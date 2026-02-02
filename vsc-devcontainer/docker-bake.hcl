@@ -4,7 +4,9 @@ variable "REGISTRY" {
   default = ""
 }
 
-// Set GITHUB_USERNAME to your GHCR org/user (e.g., volkb79-2) so pushes land at ghcr.io/<username>/vsc-devcontainer:<variant>.
+// Set GITHUB_USERNAME to your GHCR org/user (e.g., volkb79-2) so pushes land at
+// ghcr.io/<username>/modern-debian-tools-python-debug:<variant> and
+// ghcr.io/<username>/modern-debian-tools-python-debug-vsc-devcontainer:<variant>.
 variable "GITHUB_USERNAME" {
   default = ""
 }
@@ -23,11 +25,11 @@ variable "BACKPORTS_URI" {
 }
 
 variable "OCI_TITLE" {
-  default = "vsc-devcontainer"
+  default = "modern-debian-tools-python-debug"
 }
 
 variable "OCI_DESCRIPTION" {
-  default = "Pre-built VS Code devcontainer base image with Python 3.x, CIU tooling, Docker CLI, and modern ops clients (psql, redis-cli, vault, gh)."
+  default = ""
 }
 
 variable "OCI_SOURCE" {
@@ -47,7 +49,7 @@ variable "OCI_LICENSES" {
 }
 
 variable "OCI_VENDOR" {
-  default = "volkb79-2"
+  default = ""
 }
 
 variable "OCI_VERSION" {
@@ -134,14 +136,24 @@ variable "CIU_INSTALL_REQUIRED" {
   default = "false"
 }
 
-function "tag" {
+function "base_tag" {
   params = [debian, python]
-  result = "${REGISTRY}/${GITHUB_USERNAME}/vsc-devcontainer:${debian}-py${python}-${BUILD_DATE}"
+  result = "${REGISTRY}/${GITHUB_USERNAME}/modern-debian-tools-python-debug:${debian}-py${python}-${BUILD_DATE}"
 }
 
-function "latest_tag" {
+function "base_latest_tag" {
   params = [debian, python]
-  result = "${REGISTRY}/${GITHUB_USERNAME}/vsc-devcontainer:${debian}-py${python}-latest"
+  result = "${REGISTRY}/${GITHUB_USERNAME}/modern-debian-tools-python-debug:${debian}-py${python}-latest"
+}
+
+function "vsc_tag" {
+  params = [debian, python]
+  result = "${REGISTRY}/${GITHUB_USERNAME}/modern-debian-tools-python-debug-vsc-devcontainer:${debian}-py${python}-${BUILD_DATE}"
+}
+
+function "vsc_latest_tag" {
+  params = [debian, python]
+  result = "${REGISTRY}/${GITHUB_USERNAME}/modern-debian-tools-python-debug-vsc-devcontainer:${debian}-py${python}-latest"
 }
 
 target "base" {
@@ -185,21 +197,21 @@ target "base" {
 target "bookworm-py311" {
   inherits = ["base"]
   args = {
-    BASE_IMAGE = "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm"
+    BASE_IMAGE = "python:3.11-bookworm"
     PYTHON_VERSION = "3.11"
     DEBIAN_VERSION = "bookworm"
   }
-  tags = [tag("bookworm", "3.11"), latest_tag("bookworm", "3.11")]
+  tags = [base_tag("bookworm", "3.11"), base_latest_tag("bookworm", "3.11")]
 }
 
 target "bookworm-py313" {
   inherits = ["base"]
   args = {
-    BASE_IMAGE = "mcr.microsoft.com/devcontainers/python:1-3.13-bookworm"
+    BASE_IMAGE = "python:3.13-bookworm"
     PYTHON_VERSION = "3.13"
     DEBIAN_VERSION = "bookworm"
   }
-  tags = [tag("bookworm", "3.13"), latest_tag("bookworm", "3.13")]
+  tags = [base_tag("bookworm", "3.13"), base_latest_tag("bookworm", "3.13")]
 }
 
 target "trixie-py311" {
@@ -209,7 +221,7 @@ target "trixie-py311" {
     PYTHON_VERSION = "3.11"
     DEBIAN_VERSION = "trixie"
   }
-  tags = [tag("trixie", "3.11"), latest_tag("trixie", "3.11")]
+  tags = [base_tag("trixie", "3.11"), base_latest_tag("trixie", "3.11")]
 }
 
 target "trixie-py313" {
@@ -219,7 +231,7 @@ target "trixie-py313" {
     PYTHON_VERSION = "3.13"
     DEBIAN_VERSION = "trixie"
   }
-  tags = [tag("trixie", "3.13"), latest_tag("trixie", "3.13")]
+  tags = [base_tag("trixie", "3.13"), base_latest_tag("trixie", "3.13")]
 }
 
 
@@ -230,7 +242,57 @@ target "trixie-py314" {
     PYTHON_VERSION = "3.14"
     DEBIAN_VERSION = "trixie"
   }
-  tags = [tag("trixie", "3.14"), latest_tag("trixie", "3.14"), "${REGISTRY}/${GITHUB_USERNAME}/vsc-devcontainer:latest"]
+  tags = [base_tag("trixie", "3.14"), base_latest_tag("trixie", "3.14"), "${REGISTRY}/${GITHUB_USERNAME}/modern-debian-tools-python-debug:latest"]
+}
+
+target "bookworm-py311-vsc" {
+  inherits = ["base"]
+  args = {
+    BASE_IMAGE = "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm"
+    PYTHON_VERSION = "3.11"
+    DEBIAN_VERSION = "bookworm"
+  }
+  tags = [vsc_tag("bookworm", "3.11"), vsc_latest_tag("bookworm", "3.11")]
+}
+
+target "bookworm-py313-vsc" {
+  inherits = ["base"]
+  args = {
+    BASE_IMAGE = "mcr.microsoft.com/devcontainers/python:1-3.13-bookworm"
+    PYTHON_VERSION = "3.13"
+    DEBIAN_VERSION = "bookworm"
+  }
+  tags = [vsc_tag("bookworm", "3.13"), vsc_latest_tag("bookworm", "3.13")]
+}
+
+target "trixie-py311-vsc" {
+  inherits = ["base"]
+  args = {
+    BASE_IMAGE = "mcr.microsoft.com/devcontainers/python:1-3.11-trixie"
+    PYTHON_VERSION = "3.11"
+    DEBIAN_VERSION = "trixie"
+  }
+  tags = [vsc_tag("trixie", "3.11"), vsc_latest_tag("trixie", "3.11")]
+}
+
+target "trixie-py313-vsc" {
+  inherits = ["base"]
+  args = {
+    BASE_IMAGE = "mcr.microsoft.com/devcontainers/python:1-3.13-trixie"
+    PYTHON_VERSION = "3.13"
+    DEBIAN_VERSION = "trixie"
+  }
+  tags = [vsc_tag("trixie", "3.13"), vsc_latest_tag("trixie", "3.13")]
+}
+
+target "trixie-py314-vsc" {
+  inherits = ["base"]
+  args = {
+    BASE_IMAGE = "mcr.microsoft.com/devcontainers/python:1-3.14-trixie"
+    PYTHON_VERSION = "3.14"
+    DEBIAN_VERSION = "trixie"
+  }
+  tags = [vsc_tag("trixie", "3.14"), vsc_latest_tag("trixie", "3.14"), "${REGISTRY}/${GITHUB_USERNAME}/modern-debian-tools-python-debug-vsc-devcontainer:latest"]
 }
 
 group "all" {
@@ -240,5 +302,8 @@ group "all" {
     "trixie-py311",
     "trixie-py313",
     "trixie-py314",
+    "trixie-py311-vsc",
+    "trixie-py313-vsc",
+    "trixie-py314-vsc",
   ]
 }

@@ -2,7 +2,7 @@
 # Supports multiple Debian + Python variants via build args.
 
 
-ARG PYTHON_VERSION="3.13"
+ARG PYTHON_VERSION="3.14"
 ARG DEBIAN_VERSION="trixie"
 ARG BASE_IMAGE="mcr.microsoft.com/devcontainers/python:1-${PYTHON_VERSION}-${DEBIAN_VERSION}"
 FROM ${BASE_IMAGE}
@@ -95,6 +95,7 @@ RUN set -euo pipefail; \
         curl \
         dnsutils \
         fuse3 \
+        gdb \
         git \
         git-lfs \
         gnupg \
@@ -358,6 +359,7 @@ RUN set -euo pipefail; \
     /home/vscode/.venv/bin/python -m pip install --upgrade pip setuptools wheel --disable-pip-version-check --quiet; \
     /home/vscode/.venv/bin/python -m pip install --disable-pip-version-check --quiet \
         boto3 \
+        debugpy \
         PyYAML \
         aiohttp \
         asyncpg \
@@ -365,6 +367,7 @@ RUN set -euo pipefail; \
         click \
         coverage \
         hvac \
+        ipdb \
         ipython \
         isort \
         jinja2 \
@@ -377,6 +380,7 @@ RUN set -euo pipefail; \
         redis \
         requests \
         rich \
+        ruff \
         structlog \
         tomli_w
 RUN set -euo pipefail; \
@@ -437,11 +441,13 @@ if [ -n "${BASH_VERSION:-}" ] && [[ $- == *i* ]] && [ -d /home/vscode/.venv ]; t
     source /home/vscode/.venv/bin/activate
 fi
 EOF
-USER vscode
+USER root
 
-# Manifest of included tool versions
+# Manifest of included tool versions (Markdown)
 RUN set -euo pipefail; \
-    manifest="/home/vscode/devcontainer-manifest.txt"; \
+    manifest_dir="/usr/local/share/modern-debian-tools-python-debug"; \
+    manifest="${manifest_dir}/manifest.md"; \
+    mkdir -p "${manifest_dir}"; \
     if [ "${DEBIAN_VERSION}" = "trixie" ]; then \
         NETCAT_PKG="netcat-openbsd"; \
     else \
@@ -457,35 +463,48 @@ RUN set -euo pipefail; \
     fi; \
     ciu_version_output="$(/home/vscode/.venv/bin/python -c 'import importlib.metadata as m; print(m.version("ciu"))' 2>/dev/null || true)"; \
     { \
-        echo "image.debian=${DEBIAN_VERSION}"; \
-        echo "image.python=$(python3 --version 2>&1)"; \
-        echo "image.version=${OCI_VERSION}"; \
+        echo "# Image Manifest"; \
+        echo ""; \
+        echo "## Base"; \
+        echo "- Debian: ${DEBIAN_VERSION}"; \
+        echo "- Python: $(python3 --version 2>&1)"; \
+        echo "- Image version: ${OCI_VERSION}"; \
+        echo ""; \
+        echo "## Tooling"; \
         if [ -n "${ciu_version_output}" ]; then \
-            echo "tool.ciu=${ciu_version_output}"; \
+            echo "- CIU: ${ciu_version_output}"; \
         else \
-            echo "tool.ciu=not-installed"; \
+            echo "- CIU: not-installed"; \
         fi; \
-        echo "tool.b2=${b2_version_output}"; \
-        echo "tool.bat=$(bat --version 2>&1 | head -1)"; \
-        echo "tool.delta=$(delta --version 2>&1 | head -1)"; \
-        echo "tool.fd=$(fd --version 2>&1 | head -1)"; \
-        echo "tool.ripgrep=$(rg --version 2>&1 | head -1)"; \
-        echo "tool.rga=$(rga --version 2>&1 | head -1)"; \
-        echo "tool.gh=$(gh --version 2>&1 | head -1)"; \
-        echo "tool.shellcheck=${shellcheck_version_output}"; \
-        echo "tool.fzf=$(fzf --version 2>&1)"; \
-        echo "tool.yq=$(yq --version 2>&1)"; \
-        echo "tool.consul=$(consul version 2>&1 | head -1)"; \
-        echo "tool.vault=$(vault version 2>&1 | head -1)"; \
-        echo "tool.psql=$(psql --version 2>&1)"; \
-        echo "tool.redis_cli=$(redis-cli --version 2>&1)"; \
-        echo "tool.aws=$(aws --version 2>&1)"; \
-        echo "pip.packages:"; \
-        /home/vscode/.venv/bin/pip list --format=freeze; \
-        echo "dpkg.versions:"; \
+        echo "- b2: ${b2_version_output}"; \
+        echo "- bat: $(bat --version 2>&1 | head -1)"; \
+        echo "- delta: $(delta --version 2>&1 | head -1)"; \
+        echo "- fd: $(fd --version 2>&1 | head -1)"; \
+        echo "- ripgrep: $(rg --version 2>&1 | head -1)"; \
+        echo "- rga: $(rga --version 2>&1 | head -1)"; \
+        echo "- gh: $(gh --version 2>&1 | head -1)"; \
+        echo "- shellcheck: ${shellcheck_version_output}"; \
+        echo "- fzf: $(fzf --version 2>&1)"; \
+        echo "- yq: $(yq --version 2>&1)"; \
+        echo "- consul: $(consul version 2>&1 | head -1)"; \
+        echo "- vault: $(vault version 2>&1 | head -1)"; \
+        echo "- psql: $(psql --version 2>&1)"; \
+        echo "- redis-cli: $(redis-cli --version 2>&1)"; \
+        echo "- awscli: $(aws --version 2>&1)"; \
+        echo ""; \
+        echo "## Python packages"; \
+        echo ""; \
+        echo "    (installed via pip)"; \
+        /home/vscode/.venv/bin/pip list --format=freeze | sed 's/^/    /'; \
+        echo ""; \
+        echo "## System packages"; \
+        echo ""; \
+        echo "    (installed via apt)"; \
         dpkg-query -W -f='${Package}=${Version}\n' \
             bash-completion ca-certificates curl dnsutils fuse3 git git-lfs gnupg gzip htop httpie iputils-ping jq less lsb-release lsof man-db mc \
             "${NETCAT_PKG}" ncdu openssl pandoc p7zip-full poppler-utils python3-venv psmisc rsync sqlite3 strace sshfs tar tree unzip vim wget xz-utils \
-                postgresql-client redis-tools; \
-            } > "${manifest}"; \
-            chown vscode:vscode "${manifest}"
+            postgresql-client redis-tools | sed 's/^/    /'; \
+    } > "${manifest}"; \
+    chmod 644 "${manifest}"
+
+USER vscode
