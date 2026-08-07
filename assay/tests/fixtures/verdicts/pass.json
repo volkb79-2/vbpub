@@ -31,7 +31,9 @@
         "covered": 12,
         "changed_executable": 12,
         "pct": 100.0,
-        "considered": 4
+        "considered": 4,
+        "missing_lines": {},
+        "files_missing_coverage": []
       }
     }
   ],
