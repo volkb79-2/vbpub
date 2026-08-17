@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:assay:schema:verdict:5",
+  "$id": "urn:assay:schema:verdict:6",
   "title": "assay verdict artifact",
   "description": "One verdict, one lane, one commit. Computed R0-R3 claims and externally sourced evidence are separate arrays because provenance is not rigor. This hand-written schema ships as data and is never generated from the Python model. LAYER OWNERSHIP (A-182): this document owns every LOCALLY expressible rule -- enums, ranges, requiredness, string grammar, and reason/payload conditionals within a single object. It deliberately does NOT own cross-object arithmetic (candidate_count against judgment.r2.max_mutants), cross-object equality (canary.target against judgment.r3.target), or temporal ordering (ended >= started): Draft 2020-12 has no $data, so claiming those here would be a hollow contract. They live in the Python model AND, independently worded, in assay.verify's raw-document checks.",
   "type": "object",
@@ -20,7 +20,7 @@
     "schema_version": {
       "description": "The verdict schema version, independent of assay.toml's lane schema version. Exactly one schema is active in a released build (A-170): no negotiation, no default upgrade, no compatibility writer.",
       "type": "integer",
-      "const": 5
+      "const": 6
     },
     "assay_version": {
       "type": "string",
@@ -94,6 +94,9 @@
     },
     "judgment": {
       "$ref": "#/$defs/judgment"
+    },
+    "snapshot_policy": {
+      "$ref": "#/$defs/snapshot_policy"
     },
     "claims": {
       "description": "Exactly one computed claim per declared rigor level; model construction enforces the cross-array equality.",
@@ -446,6 +449,37 @@
           }
         }
       }
+    },
+    {
+      "description": "B006(a)/A-269 §5.1: snapshot_policy is required whenever declared_rigor contains R1, R2 or R3, and forbidden otherwise (an R0-only verdict, or one where no lane resolved at all).",
+      "if": {
+        "required": [
+          "declared_rigor"
+        ],
+        "properties": {
+          "declared_rigor": {
+            "contains": {
+              "enum": [
+                "R1",
+                "R2",
+                "R3"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "snapshot_policy"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "snapshot_policy"
+          ]
+        }
+      }
     }
   ],
   "unevaluatedProperties": false,
@@ -515,6 +549,7 @@
     "reason_code": {
       "enum": [
         "UNCOVERED_LINES",
+        "UNCOVERED_BRANCHES",
         "EXCLUDED_LINES",
         "UNCLASSIFIED_LINES",
         "MUTANTS_SURVIVED",
@@ -527,6 +562,8 @@
         "EXEC_FAILED",
         "OUTPUT_WRITE_FAILED",
         "MUTATION_DISCOVERY_FAILED",
+        "BRANCH_UNAVAILABLE",
+        "TARGET_NOT_MEASURED",
         "DIRTY_TREE",
         "HEAD_CHANGED",
         "BASE_IS_HEAD",
@@ -547,6 +584,7 @@
       "FAIL": {
         "enum": [
           "UNCOVERED_LINES",
+          "UNCOVERED_BRANCHES",
           "EXCLUDED_LINES",
           "UNCLASSIFIED_LINES",
           "MUTANTS_SURVIVED",
@@ -567,6 +605,8 @@
       },
       "NO_MEASUREMENT": {
         "enum": [
+          "BRANCH_UNAVAILABLE",
+          "TARGET_NOT_MEASURED",
           "DIRTY_TREE",
           "HEAD_CHANGED",
           "BASE_IS_HEAD",
@@ -729,7 +769,7 @@
       "type": "object",
       "required": [
         "covered",
-        "changed_executable",
+        "executable",
         "pct",
         "considered",
         "exclusion_capability",
@@ -738,7 +778,12 @@
         "unclassified_lines",
         "files_with_unclassified_lines",
         "excluded_lines",
-        "files_with_excluded_lines"
+        "files_with_excluded_lines",
+        "branches_covered",
+        "branches_total",
+        "branch_capability",
+        "missing_branch_lines",
+        "files_with_missing_branch_lines"
       ],
       "allOf": [
         {
@@ -763,6 +808,35 @@
               }
             }
           }
+        },
+        {
+          "description": "wave-1 §6/A-257: mirrors the exclusion-capability branch above exactly. 'unavailable' carries zero branch data; the converse is deliberately NOT a rule -- 'reported' with zero arcs is a capable format that truthfully found none on the lines this claim counted.",
+          "if": {
+            "required": [
+              "branch_capability"
+            ],
+            "properties": {
+              "branch_capability": {
+                "const": "unavailable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "branches_covered": {
+                "const": 0
+              },
+              "branches_total": {
+                "const": 0
+              },
+              "missing_branch_lines": {
+                "maxProperties": 0
+              },
+              "files_with_missing_branch_lines": {
+                "maxItems": 0
+              }
+            }
+          }
         }
       ],
       "properties": {
@@ -770,7 +844,7 @@
           "type": "integer",
           "minimum": 0
         },
-        "changed_executable": {
+        "executable": {
           "type": "integer",
           "minimum": 0
         },
@@ -849,6 +923,45 @@
         },
         "files_with_excluded_lines": {
           "description": "Paths appearing in excluded_lines, sorted (P16, the same pattern files_with_unclassified_lines already established).",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "branches_covered": {
+          "description": "wave-1 §6/A-257/A-263: branch arcs COVERED across every branch source line this claim's mode counted. Zero when branch_capability is 'unavailable'.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "branches_total": {
+          "description": "wave-1 §6: branch arcs this claim's mode counted in total. Zero when branch_capability is 'unavailable'.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "branch_capability": {
+          "description": "Whether the coverage FORMAT could report branch arcs at all (A-257), derived from unanimous parser evidence -- never inferred from branches_total happening to be zero, never from a format name.",
+          "enum": [
+            "reported",
+            "unavailable"
+          ]
+        },
+        "missing_branch_lines": {
+          "description": "wave-1 §6: counted, branch-source lines with at least one uncovered arc, keyed by path. A file contributing none is absent, never present with an empty array.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "files_with_missing_branch_lines": {
+          "description": "Paths appearing in missing_branch_lines, sorted (the same pattern files_with_excluded_lines already established).",
           "type": "array",
           "uniqueItems": true,
           "items": {
@@ -1138,13 +1251,15 @@
       "additionalProperties": false
     },
     "judgment_r1": {
-      "description": "The effective R1 policy (P16, sol finding 2): what decided the R1 claim's PASS/FAIL, so an independent consumer can re-derive it from coverage alone.",
+      "description": "The effective R1 policy (P16, sol finding 2; mode/targets/require_branch added wave-1 §6/A-260): what decided the R1 claim's PASS/FAIL, so an independent consumer can re-derive it from coverage alone. mode is REQUIRED here even though it is optional in the lane file -- the lane file records what a human declared, this records what actually judged.",
       "type": "object",
       "required": [
         "coverage_format",
         "coverage_artifact",
         "fail_under",
-        "allow_excluded"
+        "allow_excluded",
+        "mode",
+        "require_branch"
       ],
       "properties": {
         "coverage_format": {
@@ -1162,8 +1277,52 @@
         },
         "allow_excluded": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "changed_lines",
+            "whole_target"
+          ]
+        },
+        "targets": {
+          "description": "wave-1 §6: required, non-empty, unique iff mode == 'whole_target'; forbidden otherwise. Sort order is cross-object/array-order and is checked independently by the model and the raw verifier, not by this schema (draft 2020-12 cannot express it).",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/wire_path"
+          }
+        },
+        "require_branch": {
+          "type": "boolean"
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "const": "whole_target"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "targets"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "targets"
+              ]
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "judgment_r2": {
@@ -1314,17 +1473,27 @@
           ]
         },
         {
+          "description": "A-227, widened by wave-1 §6/A-260: base is required IF r2, OR r1 in changed-line mode.",
           "if": {
             "anyOf": [
               {
                 "required": [
-                  "r1"
+                  "r2"
                 ]
               },
               {
                 "required": [
-                  "r2"
-                ]
+                  "r1"
+                ],
+                "properties": {
+                  "r1": {
+                    "properties": {
+                      "mode": {
+                        "const": "changed_lines"
+                      }
+                    }
+                  }
+                }
               }
             ]
           },
@@ -1341,22 +1510,40 @@
           }
         },
         {
-          "description": "A-227: base is required IF r1|r2 and forbidden UNLESS r1|r2. Closes the only-if half, so a foreign artifact cannot record a comparison commit for a tier that reads none.",
+          "description": "A-227, widened by wave-1 §6/A-260: base is forbidden UNLESS r2, or r1 in changed-line mode -- a whole-target r1 with no r2 resolves nothing against a base. Closes the only-if half, so a foreign artifact cannot record a comparison commit for a tier that reads none.",
           "if": {
             "allOf": [
-              {
-                "not": {
-                  "required": [
-                    "r1"
-                  ]
-                }
-              },
               {
                 "not": {
                   "required": [
                     "r2"
                   ]
                 }
+              },
+              {
+                "anyOf": [
+                  {
+                    "not": {
+                      "required": [
+                        "r1"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "r1"
+                    ],
+                    "properties": {
+                      "r1": {
+                        "properties": {
+                          "mode": {
+                            "const": "whole_target"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
               }
             ]
           },
@@ -1547,6 +1734,29 @@
             "properties": {
               "rigor": {
                 "const": "R2"
+              }
+            }
+          }
+        },
+        {
+          "description": "wave-1 §4/§5, A-259/A-260: BRANCH_UNAVAILABLE and TARGET_NOT_MEASURED are read off R1's own guard sequence and nowhere else -- mirrors the MUTATION_UNSUPPORTED/MUTATION_DISCOVERY_FAILED binding immediately above, one tier over. Both are already payload-free by the NO_MEASUREMENT branch elsewhere in this allOf; this binds the RIGOR.",
+          "if": {
+            "required": [
+              "reason_code"
+            ],
+            "properties": {
+              "reason_code": {
+                "enum": [
+                  "BRANCH_UNAVAILABLE",
+                  "TARGET_NOT_MEASURED"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "rigor": {
+                "const": "R1"
               }
             }
           }
@@ -2011,6 +2221,76 @@
         }
       },
       "additionalProperties": false
+    },
+    "repo_tree_path": {
+      "description": "B006(a)/A-269 §5.3: a repository-top-relative Git tree pathname -- at least one component, none of them empty/'.'/'..'/'.git', no backslash, no NUL, at most 4096 (Unicode code point -- the UTF-8 BYTE ceiling is cross-object and checked independently by the model and the raw verifier, since maxLength counts code points).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!(?:\\.{1,2}|\\.git)(?:/|$))[^/\\\\\\u0000]+(?:/(?!(?:\\.{1,2}|\\.git)(?:/|$))[^/\\\\\\u0000]+)*$"
+    },
+    "snapshot_policy": {
+      "description": "The lane-selected initial worktree materialisation policy. Exact omissions are absent when Assay hands each unit to its command; this is not a sandbox, does not prune Git objects, and does not prevent the command restoring them.",
+      "type": "object",
+      "required": [
+        "selection"
+      ],
+      "properties": {
+        "selection": {
+          "enum": [
+            "repository",
+            "repository-minus-unsafe-symlinks"
+          ]
+        },
+        "unsafe_symlink_omissions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/repo_tree_path"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "selection"
+            ],
+            "properties": {
+              "selection": {
+                "const": "repository"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "unsafe_symlink_omissions"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "selection"
+            ],
+            "properties": {
+              "selection": {
+                "const": "repository-minus-unsafe-symlinks"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "unsafe_symlink_omissions"
+            ]
+          }
+        }
+      ]
     }
   }
 }
