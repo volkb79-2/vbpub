@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:assay:schema:verdict:9",
+  "$id": "urn:assay:schema:verdict:10",
   "title": "assay verdict artifact",
-  "description": "One verdict, one lane, one commit. Computed R0-R3 claims and externally sourced evidence are separate arrays because provenance is not rigor. This hand-written schema ships as data and is never generated from the Python model. LAYER OWNERSHIP (A-182): this document owns every LOCALLY expressible rule -- enums, ranges, requiredness, string grammar, and reason/payload conditionals within a single object. It deliberately does NOT own cross-object arithmetic (candidate_count against judgment.r2.max_mutants), cross-object equality (canary.target against judgment.r3.target), or temporal ordering (ended >= started): Draft 2020-12 has no $data, so claiming those here would be a hollow contract. They live in the Python model AND, independently worded, in assay.verify's raw-document checks.",
+  "description": "One verdict, one lane, one commit. Computed R0-R4 claims and externally sourced evidence are separate arrays because provenance is not rigor. This hand-written schema ships as data and is never generated from the Python model. LAYER OWNERSHIP (A-182): this document owns every LOCALLY expressible rule -- enums, ranges, requiredness, string grammar, and reason/payload conditionals within a single object. It deliberately does NOT own cross-object arithmetic (candidate_count against judgment.r2.max_mutants), cross-object equality (canary.attempts[i].target against judgment.r3.targets[i]), or temporal ordering (ended >= started): Draft 2020-12 has no $data, so claiming those here would be a hollow contract. They live in the Python model AND, independently worded, in assay.verify's raw-document checks. It also does not own the BYTE bound on claim.detail -- maxLength counts characters, so the document's bound is satisfied by every legal artifact and the real one is enforced in the model and the verifier (A-428).",
   "type": "object",
   "required": [
     "schema_version",
@@ -20,7 +20,7 @@
     "schema_version": {
       "description": "The verdict schema version, independent of assay.toml's lane schema version. Exactly one schema is active in a released build (A-170): no negotiation, no default upgrade, no compatibility writer.",
       "type": "integer",
-      "const": 9
+      "const": 10
     },
     "assay_version": {
       "type": "string",
@@ -495,7 +495,7 @@
       }
     },
     {
-      "description": "B006(a)/A-269 §5.1: snapshot_policy is required whenever declared_rigor contains R1, R2 or R3, and forbidden otherwise (an R0-only verdict, or one where no lane resolved at all).",
+      "description": "B006(a)/A-269 §5.1: snapshot_policy is required whenever declared_rigor contains a HIGHER-RIGOR level -- R1, R2, R3 or (from schema v10, F015/A-433) R4 -- and forbidden otherwise (an R0-only verdict, or one where no lane resolved at all). The model states this as `any(level != \"R0\")`, so this enum tracks the ladder and a new rung must be added in both places.",
       "if": {
         "required": [
           "declared_rigor"
@@ -506,7 +506,8 @@
               "enum": [
                 "R1",
                 "R2",
-                "R3"
+                "R3",
+                "R4"
               ]
             }
           }
@@ -539,11 +540,13 @@
       ]
     },
     "rigor": {
+      "description": "The ORDERED rigor ladder. 'R4' -- red-first (fail-before/pass-after) -- joins at schema v10 (F015/M7, A-433 under DA-R16): claims are keyed by rigor and the order is what canonicalises a lane's declaration, so red-first is a rung rather than a second keying model. Its wire shape lands at the v10 cut; its producer lands in phase 3.",
       "enum": [
         "R0",
         "R1",
         "R2",
-        "R3"
+        "R3",
+        "R4"
       ]
     },
     "evidence_source": {
@@ -599,6 +602,7 @@
         "MUTANTS_SURVIVED",
         "CANARY_SURVIVED",
         "COMMAND_FAILED",
+        "RED_FIRST_UNPROVEN",
         "GIT_FAILED",
         "UNREADABLE_ARTIFACT",
         "FORMAT_MISMATCH",
@@ -615,6 +619,7 @@
         "MISSING_ATTESTATION",
         "STALE_ATTESTATION",
         "MISSING_EXTERNAL_TOOL",
+        "PROVENANCE_UNVERIFIED",
         "LANE_TIMEOUT",
         "MUTANT_LIMIT_EXCEEDED",
         "SNAPSHOT_LIMIT_EXCEEDED",
@@ -633,7 +638,8 @@
           "UNCLASSIFIED_LINES",
           "MUTANTS_SURVIVED",
           "CANARY_SURVIVED",
-          "COMMAND_FAILED"
+          "COMMAND_FAILED",
+          "RED_FIRST_UNPROVEN"
         ]
       },
       "ERROR": {
@@ -657,7 +663,8 @@
           "EMPTY_COVERAGE",
           "MISSING_ATTESTATION",
           "STALE_ATTESTATION",
-          "MISSING_EXTERNAL_TOOL"
+          "MISSING_EXTERNAL_TOOL",
+          "PROVENANCE_UNVERIFIED"
         ]
       },
       "BUDGET_EXCEEDED": {
@@ -1017,28 +1024,62 @@
       "additionalProperties": false
     },
     "canary": {
-      "description": "The R3 claim payload (P09, A-092/A-108): a known-good control run alongside a deliberately minimal known-bad transform of the same input, both through the real pipeline, compared by cause -- not merely by pass/fail.",
+      "description": "The R3 claim payload at schema v10 (B007/A-432): ONE mechanism and an ORDERED array of per-target attempts, in the order the lane declared its targets. Up to v9 this was one flat record for one target; a lane that declared one target migrates to a one-element attempts array, which is a spelling normalisation of the kind wire_path already performs. The PAIRWISE, IN-ORDER equality of attempts[i].target with judgment.r3.targets[i] is cross-object and belongs to the model and the raw verifier, as is the aggregation and its bookkeeping.",
       "type": "object",
       "required": [
         "mechanism",
-        "target",
-        "description",
-        "control_outcome"
+        "attempts"
       ],
       "properties": {
         "mechanism": {
+          "description": "ONE per lane -- the transform identity, matched against judgment.r3.mechanism by the model. NOT restricted to a closed set, because a malformed/unrecognised mechanism name must still be representable.",
           "type": "string",
           "minLength": 1
         },
+        "attempts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/canary_attempt"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "canary_attempt": {
+      "description": "ONE canary target's record (P09, A-092/A-108, restated per target by B007/A-432): a known-good control run alongside a deliberately minimal known-bad transform of the same input, both through the real pipeline, compared by cause -- not merely by pass/fail. An attempt is either 'attempted', carrying the run fields, or 'not_attempted', carrying NO run fields and a required not_attempted_reason from a closed three-member vocabulary. The two dispositions are a wire fact rather than an inference from absent fields, because 'this probe was never tried' and 'this probe was tried and produced nothing' are exactly the two statements a multi-target R3 claim must keep apart.",
+      "type": "object",
+      "required": [
+        "target",
+        "description",
+        "disposition"
+      ],
+      "properties": {
         "target": {
-          "description": "The project-relative file the transform ran against (A-152/A-183). Its EQUALITY with judgment.r3.target is cross-object and belongs to the model and the raw verifier; this schema owns only the normalized spelling.",
+          "description": "The project-relative file the transform ran against (A-152/A-183). Its EQUALITY with the corresponding judgment.r3.targets entry is cross-object and belongs to the model and the raw verifier; this schema owns only the normalized spelling.",
           "$ref": "#/$defs/wire_path"
         },
         "description": {
           "type": "string",
           "minLength": 1
         },
+        "disposition": {
+          "enum": [
+            "attempted",
+            "not_attempted"
+          ]
+        },
+        "not_attempted_reason": {
+          "description": "B007/A-432, CLOSED: 'short_circuited' -- under aggregation 'any', an earlier target already PASSed. 'budget_exhausted' -- the lane deadline had nothing left before this target's control materialisation. 'earlier_target_terminal' -- an earlier attempt ended the claim (a refusal or an INCONCLUSIVE); the discriminating detail is on THAT attempt, which is why one member suffices where two would duplicate it. A free-text field would be a vocabulary nobody can check.",
+          "enum": [
+            "short_circuited",
+            "budget_exhausted",
+            "earlier_target_terminal"
+          ]
+        },
         "control_outcome": {
+          "description": "B007/A-432 moved this out of the unconditionally required set and into the 'attempted' branch: a probe that was never tried has no control run to report.",
           "$ref": "#/$defs/outcome"
         },
         "transformed_outcome": {
@@ -1053,6 +1094,40 @@
         }
       },
       "allOf": [
+        {
+          "description": "B007/A-432: the disposition fork. An 'attempted' entry ran, so it carries a control_outcome and no skip reason; a 'not_attempted' entry carries the reason and NO run field at all.",
+          "if": {
+            "required": [
+              "disposition"
+            ],
+            "properties": {
+              "disposition": {
+                "const": "attempted"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "control_outcome"
+            ],
+            "not": {
+              "required": [
+                "not_attempted_reason"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "not_attempted_reason"
+            ],
+            "allOf": [
+              {"not": {"required": ["control_outcome"]}},
+              {"not": {"required": ["transformed_outcome"]}},
+              {"not": {"required": ["expected_reason_code"]}},
+              {"not": {"required": ["observed_reason_code"]}}
+            ]
+          }
+        },
         {
           "if": {
             "not": {
@@ -1497,6 +1572,12 @@
           "description": "B046: required when producer = 'ingested', forbidden when it is 'native' (assay's own identity is judge_provenance's, not a foreign tool's).",
           "$ref": "#/$defs/mutation_producer_tool"
         },
+        "fail_under": {
+          "description": "B050/A-427 (schema v10): the mutation-score floor this judgment applied. REQUIRED under producer = 'ingested' and FORBIDDEN under 'native'. Spelled byte-identically to judgment_r1.fail_under -- the same quantity at a different tier, and two spellings of one policy number is how they drift. The fork is not ergonomics: a native R2 has no floor at all (judge_mutation's survived branch fails on any survivor whatsoever), so a native document carrying one would record a policy that nothing applied. Until this field existed the loader FORCED the floor to 100.0 so the verifier could assume it; the assumption is now READ from the document, which is what makes the re-derivation total rather than partial.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
         "survived_uncovered": {
           "description": "B046: the mutants the ingested report marked NoCoverage -- mutants no test even EXERCISED, which map to the survived bucket but are the worst kind of survivor and are never hidden inside its count. Listed by position, not counted, so a consumer sees the untested line. Required (possibly empty) when producer = 'ingested'; forbidden when 'native', because assay's own engine has no NoCoverage concept and a native document carrying this would claim a computation that did not happen. Ascending by (path, lineno) and unique; array ORDER is not expressible here and is checked by the model and the raw verifier.",
           "type": "array",
@@ -1507,7 +1588,7 @@
           }
         },
         "discarded": {
-          "description": "B046: how many mutants the ingested report marked CompileError or RuntimeError -- invalid mutants assay's native engine never emits at all. EXCLUDED from the pct denominator and COUNTED, rather than silently dropped: a report that could not compile most of its own mutants has measured much less than its score implies. Required (possibly 0) when producer = 'ingested'; forbidden when 'native'.",
+          "description": "B046: how many mutants the ingested report marked CompileError or RuntimeError -- invalid mutants assay's native engine never emits at all. EXCLUDED from the pct denominator and COUNTED, rather than silently dropped: a report that could not compile most of its own mutants has measured much less than its score implies. Required (possibly 0) when producer = 'ingested'; forbidden when 'native'. B051/DA-D4/DA-R26 (schema v10): DECLARED, NOT VERIFIED, in producer_tool's own words (A-230a). Assay DERIVES this count at ingest, by listing the report's own CompileError/RuntimeError mutants (DA-D4's 'listed' semantics, never 'encountered'), and assay verify then asserts only that it is an integer and non-negative. It can assert no more, and that is a property of the field rather than a gap in the verifier: a discarded mutant is by those same semantics OUTSIDE the document -- in no mutation bucket, in neither candidate_count nor total (which the model requires to be equal outside the limit sentinel), and its line not in lines_without_candidates, because the tool DID produce a candidate there. A truthful high-discard document is therefore byte-indistinguishable from a truthful zero-discard one, and every upper bound that would refuse an inflated count (discarded <= total, <= candidate_count) also refuses the honest report this field exists to surface. Reproduced and left standing deliberately: this count set to 9999 on a real 109-mutant ingested document verifies clean. This is a COUNT beside the payload, never enters the mutation buckets, so the score's denominator is unaffected by construction. B070 is the v11 candidate that would put the missing quantity on the wire and make this a difference verify can take.",
           "type": "integer",
           "minimum": 0,
           "maximum": 10000
@@ -1685,7 +1766,8 @@
               {"not": {"required": ["producer_tool"]}},
               {"not": {"required": ["survived_uncovered"]}},
               {"not": {"required": ["discarded"]}},
-              {"not": {"required": ["lines_without_candidates"]}}
+              {"not": {"required": ["lines_without_candidates"]}},
+              {"not": {"required": ["fail_under"]}}
             ]
           },
           "else": {
@@ -1693,7 +1775,8 @@
               "producer_tool",
               "survived_uncovered",
               "discarded",
-              "lines_without_candidates"
+              "lines_without_candidates",
+              "fail_under"
             ],
             "allOf": [
               {"not": {"required": ["jobs"]}},
@@ -1706,21 +1789,146 @@
       ]
     },
     "judgment_r3": {
-      "description": "The effective R3 policy populated by the isolated R3 CLI pipeline (P19) and correspondence-checked against the R3 claim (A-148). P21 closed A-152: `canary.target` now exists, so BOTH `mechanism` and `target` are witnessable -- though the equality itself is cross-object and therefore owned by the model and the raw verifier, not by this document.",
+      "description": "The effective R3 policy populated by the isolated R3 CLI pipeline (P19) and correspondence-checked against the R3 claim (A-148). P21 closed A-152: the canary payload names its targets, so BOTH `mechanism` and `targets` are witnessable -- though the equality itself is cross-object and therefore owned by the model and the raw verifier, not by this document. B007/A-432 (schema v10) replaced the singular `target` with an ORDERED `targets` list bounded at 8 (a measured bound: ~2.76 s of materialisation per target against the smallest documented lane budget). `aggregation` is present IFF the lane declared the plural spelling, so its ABSENCE is the checkable statement 'one declared target, no aggregation policy' rather than an invented value -- with one target 'any' and 'all' denote the same function.",
       "type": "object",
       "required": [
         "mechanism",
-        "target"
+        "targets"
       ],
       "properties": {
         "mechanism": {
           "type": "string",
           "minLength": 1
         },
-        "target": {
-          "$ref": "#/$defs/wire_path"
+        "targets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/wire_path"
+          }
+        },
+        "aggregation": {
+          "enum": [
+            "any",
+            "all"
+          ]
         }
       },
+      "allOf": [
+        {
+          "description": "B007/A-432: aggregation is REQUIRED with more than one target (the claim's status is not defined without it) and FORBIDDEN with exactly one (recording one would record a policy the lane never stated).",
+          "if": {
+            "required": [
+              "targets"
+            ],
+            "properties": {
+              "targets": {
+                "minItems": 2
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "aggregation"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "aggregation"
+              ]
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "judgment_r4": {
+      "description": "The effective R4 policy: red-first, fail-before/pass-after (F015/M7, A-433 under DA-R16, schema v10). Correspondence-checked against the R4 claim (A-148) exactly as r2 and r3 are. `broken_commit_source` is recorded because a reader must be able to tell a lane that NAMED a commit from one that inherited its resolved base, and re-resolving that base later can give a different answer. The WIRE SHAPE lands at the v10 cut so the drift guard pins it before any producer exists; the producer lands in phase 3.",
+      "type": "object",
+      "required": [
+        "tests",
+        "broken_commit",
+        "broken_commit_source"
+      ],
+      "properties": {
+        "tests": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/wire_path"
+          }
+        },
+        "broken_commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "broken_commit_source": {
+          "enum": [
+            "declared",
+            "resolved_base"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "red_first": {
+      "description": "The R4 claim payload (F015/A-433, amended by A-434 under DA-R18): BOTH recorded outcomes, so a consumer re-derives the status rather than trusting it -- PASS iff before_outcome != PASS and after_outcome == PASS, and every other combination is a judged FAIL/RED_FIRST_UNPROVEN. `after_outcome` is absent exactly when the before-run already ended the claim (the declared test PASSED at the broken commit, so a HEAD run answers a question already closed). Failures of the MECHANISM itself -- snapshot, overlay, deadline, unreadable output -- never reach this payload; they carry the outcome and code their own substrate raised.",
+      "type": "object",
+      "required": [
+        "broken_commit",
+        "tests",
+        "before_outcome"
+      ],
+      "properties": {
+        "broken_commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/wire_path"
+          }
+        },
+        "before_outcome": {
+          "$ref": "#/$defs/outcome"
+        },
+        "after_outcome": {
+          "$ref": "#/$defs/outcome"
+        }
+      },
+      "allOf": [
+        {
+          "description": "A-433: a PASS at the broken commit ends the claim, so no HEAD run happened; anything else means the HEAD run is what decides it and cannot be absent.",
+          "if": {
+            "required": [
+              "before_outcome"
+            ],
+            "properties": {
+              "before_outcome": {
+                "const": "PASS"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "after_outcome"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "after_outcome"
+            ]
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "judgment": {
@@ -1735,6 +1943,9 @@
         },
         "r3": {
           "$ref": "#/$defs/judgment_r3"
+        },
+        "r4": {
+          "$ref": "#/$defs/judgment_r4"
         },
         "resolved": {
           "$ref": "#/$defs/judgment_resolved"
@@ -1760,6 +1971,11 @@
             {
               "required": [
                 "r3"
+              ]
+            },
+            {
+              "required": [
+                "r4"
               ]
             }
           ]
@@ -2015,11 +2231,85 @@
         },
         "mutation": {
           "$ref": "#/$defs/mutation"
+        },
+        "red_first": {
+          "$ref": "#/$defs/red_first"
+        },
+        "detail": {
+          "description": "B053/DA-D2(c)/A-428 (schema v10): the refusing sentence, byte-copied from the text the same conversion site puts on the diagnostics stream, so the line a caller reads and the document a consumer archives can never say different things. Per CLAIM, not per verdict: one lane can refuse at two tiers for two different reasons. DECLARED, NOT VERIFIED, in producer_tool's own words (A-230a): assay copies this text and never parses it, and assay verify checks the presence rule and the bound and never the content. The closed (status, reason_code) pair remains the only machine-readable statement in the document (A-138/A-170), and a consumer that pattern-matches this field is reading diagnosis as policy. maxLength here counts CHARACTERS and the ruling counts BYTES: every <=2048-byte UTF-8 string satisfies this, so it never rejects a legal document, and the exact byte bound lives in the model and the verifier. Truncation keeps the HEAD -- a refusal message assay composes is most informative at its START, the opposite end from B014's command tails.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "detail_dropped_bytes": {
+          "description": "B053/A-428: B014's truncation convention. Present if and only if `detail` is, so a reader can never mistake a short message for a cut one.",
+          "type": "integer",
+          "minimum": 0
         }
       },
       "allOf": [
         {
           "$ref": "#/$defs/status_contract"
+        },
+        {
+          "description": "B053/A-428: `detail` is the refusing sentence, so a PASS carries neither it nor its byte count; and the two are an all-or-nothing pair.",
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "PASS"
+              }
+            }
+          },
+          "then": {
+            "allOf": [
+              {"not": {"required": ["detail"]}},
+              {"not": {"required": ["detail_dropped_bytes"]}}
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "detail"
+            ]
+          },
+          "then": {
+            "required": [
+              "detail_dropped_bytes"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "detail_dropped_bytes"
+              ]
+            }
+          }
+        },
+        {
+          "description": "F015/A-433: the coverage/canary/mutation payload-binding rule, restated for R4.",
+          "if": {
+            "not": {
+              "required": [
+                "rigor"
+              ],
+              "properties": {
+                "rigor": {
+                  "const": "R4"
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "red_first"
+              ]
+            }
+          }
         },
         {
           "not": {
@@ -2461,6 +2751,12 @@
             }
           },
           "else": {
+            "description": "B004/A-430 (schema v10): the adjudicated branch. Up to v9 it only forbade the attestation payload and left verified_by_assay an unconstrained boolean, so a Tier-2 result could ship verified_by_assay: true and be legal in both layers, reading as computed. Tier 2 is a document assay READ, never a measurement assay made; B004 is the first adjudicated producer, so the narrowing lands in the bump that carries its reason code (A-029: a narrowing is still a compatibility fact).",
+            "properties": {
+              "verified_by_assay": {
+                "const": false
+              }
+            },
             "not": {
               "anyOf": [
                 {
