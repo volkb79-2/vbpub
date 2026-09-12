@@ -19,7 +19,7 @@
     "peak_bytes": 796917760,
     "source": "memory.peak",
     "baseline_bytes": 524288000,
-    "peak_over_baseline_bytes": 272629760,
+    "peak_over_baseline_bytes": null,
     "p90_bytes": 734003200,
     "median_bytes": 629145600,
     "swap_peak_bytes": 0,
@@ -34,16 +34,16 @@
     "nr_throttled": 3
   },
   "pressure": {
-    "memory_some_stall_seconds": 6.1,
-    "memory_full_stall_seconds": 4.8,
-    "cpu_some_stall_seconds": 12.0,
-    "io_some_stall_seconds": 1.2,
-    "io_full_stall_seconds": 0.9
+    "memory_some_stall_seconds": 7.1,
+    "memory_full_stall_seconds": 5.3,
+    "cpu_some_stall_seconds": 14.0,
+    "io_some_stall_seconds": 1.5,
+    "io_full_stall_seconds": 1.0
   },
   "faults": {
-    "pgmajfault": 32,
+    "pgmajfault": 1032,
     "workingset_refault_anon": 0,
-    "workingset_refault_file": 210
+    "workingset_refault_file": 2210
   },
   "pids": {"peak": 5},
   "damon": {
@@ -73,5 +73,5 @@
     "memory_some_stall_seconds": 3.0,
     "slice": {"name": "dev-background.slice", "memory_full_stall_seconds": 0.7, "memory_peak_bytes": 2411724800}
   },
-  "events": {"oom_kill": 0, "limit_drift": 1, "memory_high_breach": 1}
+  "events": {"oom_kill": 0, "limit_drift": 1, "memory_high_breach": 11}
 }
