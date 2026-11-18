@@ -10,13 +10,18 @@ no separate version number, so entries are grouped by the work that landed.
 - `ctl-limits.sh`: read-only reporting of 5h/weekly Codex usage, resets, credits,
   plan, newest run evidence, and Open Design `blocked_until` for Luna, Sol/review,
   and both pinned DeepSeek routes. Rollout attribution starts from the wrapper's
-  `.route`/`.thread` records, never from a shared session directory. Supports
-  `--json`, `--route`, `--max-age-hours`, `--runs-dir`, and an explicit
-  wrapper-backed `--probe`; new `tests/test-ctl-limits.sh`.
+  `.route`/`.thread` records, never from a shared session directory; it resolves
+  the shared session root once, does not follow nested links, reads only regular
+  rollout files, inspects at most the final 2 MiB of each, and has a three-second
+  wall budget. Supports `--json`, `--route`, `--max-age-hours`, `--runs-dir`,
+  and an explicit wrapper-backed `--probe`; new `tests/test-ctl-limits.sh`.
 - `codex-impl.sh`: Luna and Sol may print one informational stderr line from the
   newest recorded run's weekly usage. It never refuses, warns, sleeps, or
   changes the launch exit status; a run proceeds until the provider's actual
-  limit hits.
+  limit hits. The reader runs with a five-second timeout, discarded errors, and
+  stdin closed. `codex-review.sh` pins the explicit `sol` route. A same thread
+  resumed under another route is documented as an informational attribution
+  limitation rather than guessed around.
 - `gate-run.sh`: `CONTROLLER_GATE_SLOTS` (integer 1 to 8, default 2) sets the number
   of local gate slots (CTL-33). Slot 1 is `CONTROLLER_GATE_LOCK`, slot 2 is
   `CONTROLLER_GATE2_LOCK`, slots 3.. are `gate<N>.lock` in `CONTROLLER_GATE_LOCK_DIR`

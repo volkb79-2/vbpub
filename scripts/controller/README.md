@@ -251,13 +251,21 @@ Luna and Sol launches run this reader before writing run evidence and may print
 one informational stderr line when the newest recorded weekly usage is at least
 90% or its reset is past. The line never changes the launch or exit status:
 the run proceeds until the provider's limit actually hits. The controller uses
-the recorded facts to choose the route. DeepSeek routes keep their existing
-Open Design blocked-account behavior.
+the recorded facts to choose the route. The reader is killed after five seconds
+and every reader error is discarded, so usage reporting cannot block a launch.
+DeepSeek routes keep their existing Open Design blocked-account behavior.
+
+A documented informational limitation: if the same thread is resumed under
+different routes, both run records identify the same rollout and the reader has
+no launch offsets. The newest recorded limit facts can therefore be inherited
+by the earlier route too. This affects reporting only; the controller chooses
+the route, and a run proceeds until the provider's limit actually hits.
 
 `--probe ROUTE` is the only mode that starts Codex: it asks the selected wrapper
-for one tiny response, `ok`, with tools disabled by the prompt. Exit 0 means the
-route answered; exit 2 means the wrapper refused or the route failed, and the
-available refusal/error text is printed. It is never run by default.
+for one tiny response, `ok`, with a prompt that instructs the model not to call
+tools. Exit 0 means the route answered; exit 2 means the wrapper refused or the
+route failed, and the available refusal/error text is printed. It is never run
+by default.
 
 ## Open Design account selection
 
@@ -337,7 +345,8 @@ Add a numeric `window_end_epoch` field to an account when recording its
 current weekly window end. The state schema rejects unknown fields so account
 keys cannot be stored there by mistake.
 
-`CODEX_HOME_OVERRIDE` is honoured only on the luna route.
+`CODEX_HOME_OVERRIDE` is honoured on the luna and sol/review routes. The review
+wrapper sets it from `CODEX_HOME_REVIEW`.
 
 ### Pi on Open Design
 

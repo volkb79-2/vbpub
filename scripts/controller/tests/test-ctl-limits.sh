@@ -14,7 +14,13 @@ cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
-contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
+contains() {
+  if ! grep -qF -- "$2" "$1"; then
+    printf '%s\n' "--- actual contents of $1 ---" >&2
+    sed -n '1,80p' -- "$1" >&2
+    fail "$3 (missing: $2)"
+  fi
+}
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
 
 HOME_ROOT=$ROOT/home
@@ -29,7 +35,9 @@ DEEPSEEK_VOLKER_HOME=$ROOT/deepseek-volker
 DEEPSEEK_GITHUB2_HOME=$ROOT/deepseek-github2
 BIN=$ROOT/bin
 mkdir -p "$HOME_ROOT" "$LUNA_HOME" "$SHARED_SESSIONS" "$RUNS" "$CONTROLLER_ROOT" "$REPO" "$BIN" \
-  "$DEEPSEEK_VOLKER_HOME" "$DEEPSEEK_GITHUB2_HOME"
+  "$DEEPSEEK_VOLKER_HOME" "$DEEPSEEK_GITHUB2_HOME" "$ROOT/limit-controller" \
+  "$ROOT/past-controller" "$ROOT/unknown-controller" "$ROOT/default-controller" \
+  "$ROOT/reader-controller"
 ln -s ../.codex/sessions "$LUNA_HOME/sessions"
 ln -s "$SHARED_SESSIONS" "$DEEPSEEK_VOLKER_HOME/sessions"
 printf 'never read\n' > "$HOME_ROOT/.codex/auth.json"
@@ -247,6 +255,44 @@ report --route deepseek-github2 > "$ROOT/github2.txt" || fail 'unknown route rep
 contains "$ROOT/github2.txt" 'unknown (no run recorded for this route)' \
   'unknown route reports no-run evidence instead of guessing'
 
+# Thread matching is an exact filename segment. A rollout for xabc must not
+# answer a run recorded for abc. A same-name FIFO is ignored without blocking.
+COLLISION_RUNS=$ROOT/collision-runs
+COLLISION_HOME=$ROOT/collision-home
+mkdir -p "$COLLISION_RUNS" "$COLLISION_HOME/sessions/trap"
+printf 'luna\n' > "$COLLISION_RUNS/collision-run.route"
+printf 'abc\n' > "$COLLISION_RUNS/collision-run.thread"
+printf 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n' > "$COLLISION_RUNS/collision-run.done"
+python3 - "$COLLISION_HOME/sessions" "$(date +%s)" <<'PY'
+from pathlib import Path
+import json, sys
+sessions = Path(sys.argv[1]); now = int(sys.argv[2])
+def payload(five, weekly):
+    return {"payload": {"rate_limits": {
+        "primary": {"used_percent": five, "window_minutes": 300, "resets_at": now + 300},
+        "secondary": {"used_percent": weekly, "window_minutes": 10080, "resets_at": now + 8000},
+    }}}
+(sessions / "rollout-2026-11-18T12-00-00-abc.jsonl").write_text(
+    json.dumps(payload(11, 12)) + "\n", encoding="utf-8")
+(sessions / "rollout-2026-11-18T12-00-01-xabc.jsonl").write_text(
+    "{malformed\n" + json.dumps(payload(99, 100)) + "\n", encoding="utf-8")
+PY
+mkfifo "$COLLISION_HOME/sessions/trap/rollout-2026-11-18T12-00-02-abc.jsonl"
+if timeout 5 env PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/collision-controller" \
+  CONTROLLER_REPO="$REPO" CONTROLLER_RUNS_DIR="$COLLISION_RUNS" CODEX_HOME_LUNA="$COLLISION_HOME" \
+  "$LIMITS" --json --route luna > "$ROOT/collision.json" 2> "$ROOT/collision.err"; then
+  :
+else
+  fail 'limit reader hung on a FIFO or exceeded its wall budget'
+fi
+python3 - "$ROOT/collision.json" <<'PY' || fail 'thread prefix collision cross-attributed a rollout'
+import json, sys
+row = json.load(open(sys.argv[1], encoding="utf-8"))["routes"][0]
+assert row["thread"] == "abc"
+assert row["five_hour"]["used_percent"] == 11.0
+assert row["weekly"]["used_percent"] == 12.0
+PY
+
 # Unreadable auth files are inert: the reader opens only the run's rollout.
 [[ $(stat -c '%a' "$HOME_ROOT/.codex/auth.json") == 0 ]] || fail 'auth fixture is not unreadable'
 [[ $(stat -c '%a' "$HOME_ROOT/.codex2/auth.json") == 0 ]] || fail 'Luna auth fixture is not unreadable'
@@ -273,17 +319,18 @@ before=$(wc -l < "$FAKE_CODEX_LOG")
 PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/limit-controller" CONTROLLER_REPO="$REPO" \
   CONTROLLER_RUNS_DIR="$LIMIT_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$LIMIT_HOME" \
   CODEX_SQLITE_HOME="$ROOT/sqlite" FAKE_CODEX_THREAD_ID=limit-luna-run \
-  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-luna > "$ROOT/limit.out" 2>&1 \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-luna > "$ROOT/limit.out" 2> "$ROOT/limit.err" \
   || fail 'Luna launch at 99% weekly usage did not proceed'
-contains "$ROOT/limit.out" 'route luna: weekly 99.0% used (reset ' \
+[[ ! -s $ROOT/limit.out ]] || fail 'Luna limit information leaked to stdout'
+contains "$ROOT/limit.err" 'route luna: weekly 99.0% used (reset ' \
   'Luna prints one weekly information line at 99%'
-not_contains "$ROOT/limit.out" 'refusing launch' 'Luna still refused the high-usage launch'
-not_contains "$ROOT/limit.out" 'WARNING:' 'Luna emitted throttle-style warning text'
-[[ $(grep -c '^route luna: weekly ' "$ROOT/limit.out" || true) -eq 1 ]] \
+not_contains "$ROOT/limit.err" 'refusing launch' 'Luna still refused the high-usage launch'
+not_contains "$ROOT/limit.err" 'WARNING:' 'Luna emitted throttle-style warning text'
+[[ $(grep -c '^route luna: weekly ' "$ROOT/limit.err" || true) -eq 1 ]] \
   || fail 'Luna printed more than one weekly information line'
 [[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run at 99% weekly usage'
 
-# Sol review is also informational, but names its own route.
+# Sol review pins its own route despite ambient implementation routing.
 SOL_LIMIT_RUNS=$ROOT/sol-limit-runs
 mkdir -p "$SOL_LIMIT_RUNS"
 cp "$LIMIT_HOME/sessions/rollout-luna-limit-thread.jsonl" "$LIMIT_HOME/sessions/rollout-sol-limit-thread.jsonl"
@@ -293,12 +340,15 @@ printf 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n' > "$SOL_LIMIT_RUNS/sol-limit.do
 before=$(wc -l < "$FAKE_CODEX_LOG")
 PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/limit-controller" CONTROLLER_REPO="$REPO" \
   CONTROLLER_RUNS_DIR="$SOL_LIMIT_RUNS" CODEX_HOME_REVIEW="$LIMIT_HOME" CODEX_SQLITE_HOME="$ROOT/sqlite" \
-  FAKE_CODEX_THREAD_ID=limit-sol-run \
-  "$REVIEW" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-sol > "$ROOT/limit-sol.out" 2>&1 \
+  CODEX_ROUTE=luna CODEX_REVIEW_MODEL=gpt-6-custom FAKE_CODEX_THREAD_ID=limit-sol-run \
+  "$REVIEW" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-sol > "$ROOT/limit-sol.out" 2> "$ROOT/limit-sol.err" \
   || fail 'Sol review at 99% weekly usage did not proceed'
-contains "$ROOT/limit-sol.out" 'route sol: weekly 99.0% used (reset ' \
+[[ ! -s $ROOT/limit-sol.out ]] || fail 'Sol limit information leaked to stdout'
+contains "$ROOT/limit-sol.err" 'route sol: weekly 99.0% used (reset ' \
   'Sol review prints its route in the information line'
-[[ $(grep -c '^route sol: weekly ' "$ROOT/limit-sol.out" || true) -eq 1 ]] \
+contains "$SOL_LIMIT_RUNS/limit-sol.route" 'sol' \
+  'Sol review records sol despite an ambient CODEX_ROUTE=luna'
+[[ $(grep -c '^route sol: weekly ' "$ROOT/limit-sol.err" || true) -eq 1 ]] \
   || fail 'Sol review printed more than one weekly information line'
 [[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run for the Sol review at 99% usage'
 
@@ -324,11 +374,13 @@ before=$(wc -l < "$FAKE_CODEX_LOG")
 PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/past-controller" CONTROLLER_REPO="$REPO" \
   CONTROLLER_RUNS_DIR="$PAST_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$PAST_HOME" \
   CODEX_SQLITE_HOME="$ROOT/sqlite" FAKE_CODEX_THREAD_ID=past-luna-run \
-  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" past-luna > "$ROOT/past.out" 2>&1 \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" past-luna > "$ROOT/past.out" 2> "$ROOT/past.err" \
   || fail 'Luna launch with a past weekly reset did not proceed'
-contains "$ROOT/past.out" 'route luna: weekly 20.0% used (reset ' \
-  'a past weekly reset produces one information line'
-[[ $(grep -c '^route luna: weekly ' "$ROOT/past.out" || true) -eq 1 ]] \
+[[ ! -s $ROOT/past.out ]] || fail 'a renewed window leaked limit information to stdout'
+contains "$ROOT/past.err" \
+  'route luna: weekly 20.0% used (window renewed: usage since then unknown)' \
+  'a renewed window uses the reader normalized fact'
+[[ $(grep -c '^route luna: weekly ' "$ROOT/past.err" || true) -eq 1 ]] \
   || fail 'a past reset produced more than one weekly information line'
 [[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run after a past weekly reset'
 
@@ -339,10 +391,54 @@ before=$(wc -l < "$FAKE_CODEX_LOG")
 PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/unknown-controller" CONTROLLER_REPO="$REPO" \
   CONTROLLER_RUNS_DIR="$UNKNOWN_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$ROOT/unknown-home" \
   CODEX_SQLITE_HOME="$ROOT/sqlite" FAKE_CODEX_THREAD_ID=unknown-thread \
-  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" unknown-luna > "$ROOT/unknown.out" 2>&1 \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" unknown-luna > "$ROOT/unknown.out" 2> "$ROOT/unknown.err" \
   || fail 'an unknown limit should continue'
-not_contains "$ROOT/unknown.out" 'route luna: weekly' 'unknown limits invented an information line'
+[[ ! -s $ROOT/unknown.out ]] || fail 'an unknown limit wrote to stdout'
+not_contains "$ROOT/unknown.err" 'route luna: weekly' 'unknown limits invented an information line'
 [[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run after an unknown limit'
+
+# Every reader failure is advisory: missing, crashing/garbage, malformed, and
+# hanging readers neither change the launch status nor leak errors to stdout.
+cat > "$BIN/limits-crash" <<'SH'
+#!/usr/bin/env bash
+printf 'garbage on stdout\n'
+printf 'reader crashed\n' >&2
+exit 9
+SH
+cat > "$BIN/limits-malformed" <<'SH'
+#!/usr/bin/env bash
+printf '{not json\n'
+SH
+cat > "$BIN/limits-hang" <<'SH'
+#!/usr/bin/env bash
+exec sleep 30
+SH
+chmod +x "$BIN/limits-crash" "$BIN/limits-malformed" "$BIN/limits-hang"
+READER_RUNS=$ROOT/reader-runs
+mkdir -p "$READER_RUNS"
+for reader_case in missing crash malformed hang; do
+  case $reader_case in
+    missing) reader=$ROOT/no-such-limits-reader ;;
+    crash) reader=$BIN/limits-crash ;;
+    malformed) reader=$BIN/limits-malformed ;;
+    hang) reader=$BIN/limits-hang ;;
+  esac
+  if timeout 8 env PATH="$BIN:$PATH" HOME="$HOME_ROOT" \
+    CONTROLLER_HOME="$ROOT/reader-controller" CONTROLLER_REPO="$REPO" \
+    CONTROLLER_RUNS_DIR="$READER_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$LIMIT_HOME" \
+    CODEX_SQLITE_HOME="$ROOT/sqlite" CTL_LIMITS_SCRIPT="$reader" \
+    FAKE_CODEX_THREAD_ID="reader-$reader_case-thread" \
+    "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" "reader-$reader_case" \
+    > "$ROOT/reader-$reader_case.out" 2> "$ROOT/reader-$reader_case.err"; then
+    :
+  else
+    fail "$reader_case limits reader prevented or delayed the launch"
+  fi
+  [[ ! -s $ROOT/reader-$reader_case.out ]] || fail "$reader_case reader leaked to stdout"
+  [[ ! -s $ROOT/reader-$reader_case.err ]] || fail "$reader_case reader error was not discarded"
+  contains "$READER_RUNS/reader-$reader_case.done" 'EXIT=0' \
+    "$reader_case reader did not leave the normal launch outcome"
+done
 
 # The Luna default follows CODEX_HOME_LUNA's operator value; SQLite remains shared.
 before=$(wc -l < "$FAKE_CODEX_LOG")
@@ -375,6 +471,19 @@ contains "$README_SOURCE" 'default `$HOME/.codex2`' 'README documents the Luna d
 contains "$README_SOURCE" 'default `$HOME/.codex`' 'README documents the Sol review default home'
 contains "$README_SOURCE" "the run proceeds until the provider's limit actually hits" \
   'README states that recorded limits never block a launch'
+not_contains "$README_SOURCE" 'tools disabled by the prompt' \
+  'README does not claim probe tools are disabled'
+contains "$README_SOURCE" 'prompt that instructs the model not to call' \
+  'README describes the probe no-tools instruction accurately'
+contains "$README_SOURCE" 'A documented informational limitation: if the same thread is resumed under' \
+  'README documents the same-thread route attribution limit'
+ENV_EXAMPLE=${ENV_EXAMPLE:-$SCRIPT_DIR/../controller.local.env.example}
+# shellcheck disable=SC2016 # literal shell assignment in the example
+contains "$ENV_EXAMPLE" 'CODEX_HOME_LUNA="$HOME/.codex2"' \
+  'the local environment example follows the Luna CODEX_HOME_LUNA default'
+CONFIGURATION_SOURCE=${CONFIGURATION_SOURCE:-$SCRIPT_DIR/../docs/CONFIGURATION.md}
+contains "$CONFIGURATION_SOURCE" 'honoured on the Luna and Sol/review routes' \
+  'CONFIGURATION documents CODEX_HOME_OVERRIDE for both Codex routes'
 AGENTS_SOURCE=${AGENTS_SOURCE:-$SCRIPT_DIR/../../../AGENTS.md}
 # shellcheck disable=SC2016
 contains "$AGENTS_SOURCE" 'They must NEVER export `CODEX_HOME` by hand' \
