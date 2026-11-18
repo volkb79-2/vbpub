@@ -81,18 +81,7 @@ if [[ $mode == new ]]; then
   fi
 fi
 
-route=${CODEX_ROUTE:-}
-if [[ -z $route ]]; then
-  # codex-review.sh keeps its historical contract of setting the Sol model and
-  # the review-home override instead of a CODEX_ROUTE. Recognize that exact
-  # default as the explicit review route so its limit evidence and note are not
-  # attributed to Luna.
-  if [[ ${CODEX_MODEL:-} == gpt-6-sol && -n ${CODEX_HOME_OVERRIDE:-} ]]; then
-    route=sol
-  else
-    route=luna
-  fi
-fi
+route=${CODEX_ROUTE:-luna}
 route_record=$route
 od_account=''
 od_start_kind=''
@@ -153,31 +142,41 @@ fi
 
 codex_limit_note() {
   local route_name=$1 limits_json
-  limits_json=$(CONTROLLER_RUNS_DIR="$out" "$limits_script" --json --route "$route_name" --runs-dir "$out" 2>/dev/null) || return 0
+  # Usage reporting is informational and must stay off the launch critical
+  # path: a broken, blocking, or malicious reader is killed and ignored.
+  limits_json=$(timeout 5 "$limits_script" --json --route "$route_name" \
+    --runs-dir "$out" </dev/null 2>/dev/null) || return 0
   python3 - "$route_name" "$limits_json" <<'PY'
-from datetime import datetime, timezone
 import json
+import math
 import sys
 
 route = sys.argv[1]
 try:
-    row = next(
-        item for item in json.loads(sys.argv[2])["routes"] if item["route"] == route
-    )
-except (KeyError, StopIteration, TypeError, ValueError):
-    raise SystemExit(0)
-
-weekly = row.get("weekly") if isinstance(row.get("weekly"), dict) else {}
-used = weekly.get("used_percent")
-reset_epoch = weekly.get("resets_at_epoch")
-reset = weekly.get("resets_at")
-renewed = weekly.get("renewed")
-if isinstance(used, (int, float)) and not isinstance(used, bool) and (used >= 90 or renewed):
-    if reset is None and isinstance(reset_epoch, (int, float)):
-        reset = datetime.fromtimestamp(reset_epoch, timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
+    document = json.loads(sys.argv[2])
+    row = next(item for item in document["routes"] if item["route"] == route)
+    weekly = row["weekly"]
+    used = weekly["used_percent"]
+    renewed = weekly["renewed"] is True
+    if (
+        isinstance(used, (int, float))
+        and not isinstance(used, bool)
+        and math.isfinite(used)
+        and (used >= 90 or renewed)
+    ):
+        if renewed:
+            reset = weekly.get("window") or "window renewed: usage since then unknown"
+        else:
+            reset = weekly.get("resets_at")
+            reset = f"reset {reset}" if reset else "reset unknown"
+        print(
+            f"route {route}: weekly {used:.1f}% used ({reset})",
+            file=sys.stderr,
         )
-    print(f"route {route}: weekly {used:.1f}% used (reset {reset or 'unknown'})")
+except Exception:
+    # The reader is advisory. Malformed JSON or epochs, unexpected fields, or
+    # formatting failures must never delay, fail, or add noise to the launch.
+    pass
 PY
 }
 

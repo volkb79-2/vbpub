@@ -130,7 +130,7 @@ else
   routes=(luna sol deepseek-volker deepseek-github2)
 fi
 
-python3 - "$runs_dir" "$json" "$max_age_hours" "${routes[@]}" <<'PY'
+timeout 3 python3 - "$runs_dir" "$json" "$max_age_hours" "${routes[@]}" <<'PY'
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -139,6 +139,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 
@@ -149,6 +150,8 @@ max_age = float(sys.argv[3]) if sys.argv[3] else None
 requested_routes = sys.argv[4:]
 now_epoch = time.time()
 now_utc = datetime.fromtimestamp(now_epoch, timezone.utc)
+wall_deadline = time.monotonic() + 2.7
+rollout_tail_bytes = 2 * 1024 * 1024
 
 
 def configured_path(variable: str, default: str) -> Path:
@@ -281,18 +284,47 @@ def walk_rate_limits(value):
     return None
 
 
+_session_roots = {}
+
+
+def session_root(home: Path):
+    key = os.fspath(home)
+    if key not in _session_roots:
+        try:
+            _session_roots[key] = Path(os.path.realpath(home / "sessions"))
+        except OSError:
+            _session_roots[key] = None
+    return _session_roots[key]
+
+
+def regular_file(path: Path):
+    try:
+        mode = os.stat(path, follow_symlinks=False).st_mode
+    except OSError:
+        return False
+    return stat.S_ISREG(mode)
+
+
 def rollout_files(home: Path, thread: str):
     if not thread or not re.fullmatch(r"[A-Za-z0-9._-]+", thread):
         return []
-    sessions = home / "sessions"
+    sessions = session_root(home)
+    if sessions is None:
+        return []
     found = []
     try:
-        for root, _dirs, files in os.walk(sessions, followlinks=True):
+        for root, _dirs, files in os.walk(sessions, followlinks=False):
+            if time.monotonic() >= wall_deadline:
+                return []
             for filename in files:
-                if filename.startswith("rollout-") and thread in filename and filename.endswith(".jsonl"):
+                # The run record carries the whole thread id. Match its exact
+                # filename segment so thread "abc" cannot claim rollout xabc.
+                if filename.startswith("rollout-") and filename.endswith(f"-{thread}.jsonl"):
                     path = Path(root) / filename
+                    if not regular_file(path):
+                        continue
                     try:
-                        mtime = path.stat().st_mtime
+                        mtime = os.stat(path, follow_symlinks=False).st_mtime
                     except OSError:
                         continue
                     found.append((mtime, str(path), path))
@@ -305,20 +337,28 @@ def newest_rate_limits(home: Path, thread: str):
     latest = None
     latest_path = None
     for path in rollout_files(home, thread):
+        if time.monotonic() >= wall_deadline:
+            return None, None
         try:
-            source = path.open(encoding="utf-8", errors="replace")
+            with path.open("rb") as source:
+                file_stat = os.fstat(source.fileno())
+                if not stat.S_ISREG(file_stat.st_mode):
+                    continue
+                source.seek(max(0, file_stat.st_size - rollout_tail_bytes))
+                data = source.read(rollout_tail_bytes)
         except OSError:
             continue
-        with source:
-            for line in source:
-                try:
-                    event = json.loads(line)
-                except (TypeError, ValueError):
-                    continue
-                limit = walk_rate_limits(event)
-                if limit is not None:
-                    latest = limit
-                    latest_path = path
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            if time.monotonic() >= wall_deadline:
+                return None, None
+            try:
+                event = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            limit = walk_rate_limits(event)
+            if limit is not None:
+                latest = limit
+                latest_path = path
     return latest, latest_path
 
 
