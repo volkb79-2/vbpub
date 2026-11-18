@@ -165,8 +165,9 @@ Use this order for each implementation task.
 4. **Review on another route.** Give an independent reviewer the exact commit
    and a read-only review prompt. Do not have an implementer review its own
    change. For a Luna implementation, `codex-review.sh` defaults to the Sol
-   review profile; for a DeepSeek or OpenCode implementation, select Luna or a
-   separate review session. Keep the review report at an absolute path.
+   review profile, records the `sol` route, and uses the preflight below; for a
+   DeepSeek or OpenCode implementation, select Luna or a separate review
+   session. Keep the review report at an absolute path.
 5. **Update the work branch.** Commit only the task's paths, with exactly one
    route trailer on each commit. After implementation and review fixes, fetch
    fresh `origin/main` and merge it into the task branch as the final content
@@ -222,6 +223,41 @@ scripts/controller/start-after.sh 1430 /path/to/worktree /absolute/path/to/brief
 See the [recovery and scheduling design](docs/DESIGN-GUIDE.md#recover-and-schedule-codex-work)
 for the safety checks.
 
+## Codex routes and remaining limits
+
+`scripts/controller/ctl-limits.sh` reports the current Luna, Sol/review, and
+Open Design Codex routes from recorded controller runs. It is read-only and
+does not use the network or start Codex. It prints the route's Codex home, newest
+matching run and end time, 5h and weekly usage with UTC resets, credits, plan,
+and for the DeepSeek routes the Open Design `blocked_until` fact.
+
+```bash
+scripts/controller/ctl-limits.sh
+scripts/controller/ctl-limits.sh --json --route luna
+scripts/controller/ctl-limits.sh --max-age-hours 12
+scripts/controller/ctl-limits.sh --runs-dir /absolute/controller/runs
+```
+
+The two Codex profiles have separate accounts but share a session store, so a
+rollout file does not identify the account that produced it. The reader uses a
+run's own `<run>.route` and `<run>.thread` records to select the newest matching
+run, then follows that thread's rollout through the configured home. It never
+attributes limits by the directory where a rollout happened to be found.
+`luna` uses `CODEX_HOME_LUNA` (default `$HOME/.codex2`); `codex-review.sh` keeps
+its Sol default and uses `CODEX_HOME_REVIEW` (default `$HOME/.codex`). A reset
+in the past is reported as `window renewed: usage since then unknown`.
+
+Luna and Sol launches run this reader before writing run evidence. Usage at or
+above 98% refuses with exit 2 while the reset is still in the future; usage at
+or above 90% is a warning. An unknown limit prints a note and continues.
+`CODEX_LIMIT_CHECK=off` bypasses this Codex preflight only. DeepSeek routes keep
+their existing Open Design blocked-account refusal.
+
+`--probe ROUTE` is the only mode that starts Codex: it asks the selected wrapper
+for one tiny response, `ok`, with tools disabled by the prompt. Exit 0 means the
+route answered; exit 2 means the wrapper refused or the route failed, and the
+available refusal/error text is printed. It is never run by default.
+
 ## Open Design account selection
 
 | Route | Launcher | Account behavior |
@@ -232,6 +268,7 @@ for the safety checks.
 | `deepseek-volker`, `deepseek-github2` | `codex-impl.sh` | Codex pinned to the named account. |
 | `opencode` | `opencode-impl.sh` | OpenCode using its configured Open Design provider. |
 | `luna` | `codex-impl.sh` | Luna Codex route. |
+| `sol/review` | `codex-review.sh` | Sol Codex review route. |
 
 The existing `luna` route remains available for side-by-side implementation
 runs while the favored Pi route gathers operating experience.
