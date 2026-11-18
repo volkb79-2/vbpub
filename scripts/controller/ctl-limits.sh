@@ -97,7 +97,7 @@ if [[ -n $probe_route ]]; then
     *) launcher=${CODEX_IMPL_SCRIPT:-$SCRIPT_DIR/codex-impl.sh} ;;
   esac
   probe_log=$probe_dir/launcher.log
-  if CONTROLLER_RUNS_DIR="$runs_dir" CODEX_ROUTE="$probe_route" CODEX_LIMIT_CHECK=on \
+  if CONTROLLER_RUNS_DIR="$runs_dir" CODEX_ROUTE="$probe_route" \
     CODEX_AUTO_CONTINUE=0 "$launcher" "$probe_dir" "$prompt" "$probe_run" \
     > "$probe_log" 2>&1; then
     probe_rc=0
@@ -522,6 +522,5 @@ report_rc=$?
 if (( report_rc != 0 )); then
   echo "ctl-limits: report generation failed (exit $report_rc); treating limits as unknown" >&2
 fi
-# The reporting contract is deliberately non-gating. Refusals belong to the
-# launcher preflight, not to this read-only inspection tool.
+# The reporting contract is deliberately informational and non-gating.
 exit 0

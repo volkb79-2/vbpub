@@ -85,8 +85,8 @@ route=${CODEX_ROUTE:-}
 if [[ -z $route ]]; then
   # codex-review.sh keeps its historical contract of setting the Sol model and
   # the review-home override instead of a CODEX_ROUTE. Recognize that exact
-  # default as the explicit review route so its limit evidence and preflight are
-  # not attributed to Luna.
+  # default as the explicit review route so its limit evidence and note are not
+  # attributed to Luna.
   if [[ ${CODEX_MODEL:-} == gpt-6-sol && -n ${CODEX_HOME_OVERRIDE:-} ]]; then
     route=sol
   else
@@ -151,14 +151,10 @@ then
   exit 2
 fi
 
-codex_limit_preflight() {
-  local route_name=$1 limits_json parsed
-  [[ ${CODEX_LIMIT_CHECK:-on} == off ]] && return 0
-  limits_json=$(CONTROLLER_RUNS_DIR="$out" "$limits_script" --json --route "$route_name" --runs-dir "$out" 2>/dev/null) || {
-    printf 'codex-impl: %s Codex limit is unknown (reader failed); continuing without a limit check\n' "$route_name" >&2
-    return 0
-  }
-  if ! parsed=$(python3 - "$route_name" "$limits_json" <<'PY'
+codex_limit_note() {
+  local route_name=$1 limits_json
+  limits_json=$(CONTROLLER_RUNS_DIR="$out" "$limits_script" --json --route "$route_name" --runs-dir "$out" 2>/dev/null) || return 0
+  python3 - "$route_name" "$limits_json" <<'PY'
 from datetime import datetime, timezone
 import json
 import sys
@@ -169,59 +165,25 @@ try:
         item for item in json.loads(sys.argv[2])["routes"] if item["route"] == route
     )
 except (KeyError, StopIteration, TypeError, ValueError):
-    print(f"{route}\tunknown")
     raise SystemExit(0)
 
-now = datetime.now(timezone.utc).timestamp()
-known = False
-refusal = None
-warning = None
-for key, label in (("weekly", "weekly"), ("five_hour", "5h")):
-    fact = row.get(key) if isinstance(row.get(key), dict) else {}
-    used = fact.get("used_percent")
-    reset_epoch = fact.get("resets_at_epoch")
-    reset = fact.get("resets_at")
-    renewed = fact.get("renewed")
-    if isinstance(used, (int, float)) and not isinstance(used, bool):
-        known = True
-        if used >= 98 and isinstance(reset_epoch, (int, float)) and reset_epoch > now:
-            refusal = refusal or f"{route}\trefuse\t{label}\t{used:.1f}\t{reset}"
-        elif used >= 90:
-            warning = warning or f"{route}\twarn\t{label}\t{used:.1f}\t{reset or 'window renewed; usage since then unknown' if renewed else reset or 'unknown'}"
-if refusal is not None:
-    print(refusal)
-elif warning is not None:
-    print(warning)
-elif known:
-    print(f"{route}\tok")
-else:
-    print(f"{route}\tunknown")
+weekly = row.get("weekly") if isinstance(row.get("weekly"), dict) else {}
+used = weekly.get("used_percent")
+reset_epoch = weekly.get("resets_at_epoch")
+reset = weekly.get("resets_at")
+renewed = weekly.get("renewed")
+if isinstance(used, (int, float)) and not isinstance(used, bool) and (used >= 90 or renewed):
+    if reset is None and isinstance(reset_epoch, (int, float)):
+        reset = datetime.fromtimestamp(reset_epoch, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+    print(f"route {route}: weekly {used:.1f}% used (reset {reset or 'unknown'})")
 PY
-  ); then
-    printf 'codex-impl: %s Codex limit is unknown (preflight parse failed); continuing without a limit check\n' "$route_name" >&2
-    return 0
-  fi
-  local verdict field used reset
-  IFS=$'\t' read -r _ verdict field used reset <<< "$parsed"
-  case $verdict in
-    refuse)
-      printf 'codex-impl: %s Codex %s limit is %s%% used (resets %s); refusing launch (set CODEX_LIMIT_CHECK=off only when the operator deliberately bypasses this preflight)\n' \
-        "$route_name" "$field" "$used" "${reset:-unknown}" >&2
-      return 2
-      ;;
-    warn)
-      printf 'codex-impl: WARNING: %s Codex %s limit is %s%% used (resets %s); continuing\n' \
-        "$route_name" "$field" "$used" "${reset:-unknown}" >&2
-      ;;
-    *)
-      printf 'codex-impl: %s Codex limit is unknown (no usable recorded run); continuing without a limit check\n' "$route_name" >&2
-      ;;
-  esac
 }
 
 limits_script=${CTL_LIMITS_SCRIPT:-$SCRIPT_DIR/ctl-limits.sh}
 if [[ $route == luna || $route == sol ]]; then
-  codex_limit_preflight "$route" || exit 2
+  codex_limit_note "$route"
 fi
 
 export CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME:-"$HOME/.codex/sqlite-shared"}
