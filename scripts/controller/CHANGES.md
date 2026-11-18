@@ -7,6 +7,15 @@ no separate version number, so entries are grouped by the work that landed.
 ## [Unreleased]
 
 ### Added
+- `ctl-limits.sh`: read-only reporting of 5h/weekly Codex usage, resets, credits,
+  plan, newest run evidence, and Open Design `blocked_until` for Luna, Sol/review,
+  and both pinned DeepSeek routes. Rollout attribution starts from the wrapper's
+  `.route`/`.thread` records, never from a shared session directory. Supports
+  `--json`, `--route`, `--max-age-hours`, `--runs-dir`, and an explicit
+  wrapper-backed `--probe`; new `tests/test-ctl-limits.sh`.
+- `codex-impl.sh`: Luna and Sol preflight the newest recorded run, refusing at
+  98% active-window usage, warning at 90%, and continuing with a note when the
+  limit is unknown. `CODEX_LIMIT_CHECK=off` bypasses it.
 - `gate-run.sh`: `CONTROLLER_GATE_SLOTS` (integer 1 to 8, default 2) sets the number
   of local gate slots (CTL-33). Slot 1 is `CONTROLLER_GATE_LOCK`, slot 2 is
   `CONTROLLER_GATE2_LOCK`, slots 3.. are `gate<N>.lock` in `CONTROLLER_GATE_LOCK_DIR`
@@ -49,6 +58,12 @@ no separate version number, so entries are grouped by the work that landed.
   gate slot count is hardcoded to two).
 
 ### Changed
+- Luna Codex runs now default to `CODEX_HOME_LUNA="$HOME/.codex2"`; the shared
+  session database keeps its existing default. `codex-review.sh` keeps its Sol
+  model and review-home default, and records the `sol` route so its limits and
+  preflight are not attributed to Luna. AGENTS.md and the controller README now
+  route repository Codex work by wrapper and route name instead of asking an
+  agent to choose a profile home.
 - `gate-run.sh` defaults `RUN_GATE_PROFILE` to `off` (the caller can still set
   `on`): local gates run without profiling data so they behave the same before
   and after the resource-observer cutover. Reconciled from the program-directory
