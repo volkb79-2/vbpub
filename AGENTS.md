@@ -84,7 +84,7 @@ selected by name. Agents must use `scripts/controller/codex-impl.sh` with
 `CODEX_ROUTE=luna`, `CODEX_ROUTE=deepseek-volker`, or
 `CODEX_ROUTE=deepseek-github2`. They must NEVER export `CODEX_HOME` by hand for
 repository work. The wrapper owns the profile-home, shared-session, and limit
-preflight details; `scripts/controller/ctl-limits.sh` shows what is left.
+record details; `scripts/controller/ctl-limits.sh` shows what is left.
 
 | Route | Launch | Model / effort | Remaining limits |
 |---|---|---|---|
@@ -94,10 +94,9 @@ preflight details; `scripts/controller/ctl-limits.sh` shows what is left.
 | `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `gpt-6-sol` / `xhigh` | `scripts/controller/ctl-limits.sh --route sol` |
 
 Confirm the selected route and model from the invocation and saved session
-metadata. Never require a Codex agent to attest its own route. The wrapper's
-Luna and Sol preflight refuses a launch at 98% weekly or 5h usage while the
-reported window is still active, warns at 90%, and continues with a note when
-the limit is unknown.
+metadata. Never require a Codex agent to attest its own route. A run proceeds
+until the provider's limit actually hits; `scripts/controller/ctl-limits.sh`
+shows what is recorded, and the controller chooses the route.
 
 For ad-hoc Codex use outside repository work only, the CLI may still be invoked
 directly with the operator's active profile settings:

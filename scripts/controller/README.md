@@ -165,7 +165,7 @@ Use this order for each implementation task.
 4. **Review on another route.** Give an independent reviewer the exact commit
    and a read-only review prompt. Do not have an implementer review its own
    change. For a Luna implementation, `codex-review.sh` defaults to the Sol
-   review profile, records the `sol` route, and uses the preflight below; for a
+   review profile, records the `sol` route, and uses the limit note below; for a
    DeepSeek or OpenCode implementation, select Luna or a separate review
    session. Keep the review report at an absolute path.
 5. **Update the work branch.** Commit only the task's paths, with exactly one
@@ -247,11 +247,12 @@ attributes limits by the directory where a rollout happened to be found.
 its Sol default and uses `CODEX_HOME_REVIEW` (default `$HOME/.codex`). A reset
 in the past is reported as `window renewed: usage since then unknown`.
 
-Luna and Sol launches run this reader before writing run evidence. Usage at or
-above 98% refuses with exit 2 while the reset is still in the future; usage at
-or above 90% is a warning. An unknown limit prints a note and continues.
-`CODEX_LIMIT_CHECK=off` bypasses this Codex preflight only. DeepSeek routes keep
-their existing Open Design blocked-account refusal.
+Luna and Sol launches run this reader before writing run evidence and may print
+one informational stderr line when the newest recorded weekly usage is at least
+90% or its reset is past. The line never changes the launch or exit status:
+the run proceeds until the provider's limit actually hits. The controller uses
+the recorded facts to choose the route. DeepSeek routes keep their existing
+Open Design blocked-account behavior.
 
 `--probe ROUTE` is the only mode that starts Codex: it asks the selected wrapper
 for one tiny response, `ok`, with tools disabled by the prompt. Exit 0 means the

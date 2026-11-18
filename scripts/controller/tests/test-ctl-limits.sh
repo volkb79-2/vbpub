@@ -3,7 +3,7 @@ set -uo pipefail
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 unset CODEX_ROUTE CODEX_HOME CODEX_HOME_OVERRIDE CODEX_HOME_LUNA CODEX_HOME_REVIEW
 unset CODEX_HOME_DEEPSEEK_VOLKER CODEX_HOME_DEEPSEEK_GITHUB2 CODEX_MODEL CODEX_EFFORT
-unset CODEX_SQLITE_HOME CODEX_LIMIT_CHECK CONTROLLER_OD_STATE CTL_LIMITS_SCRIPT CODEX_IMPL_SCRIPT
+unset CODEX_SQLITE_HOME CONTROLLER_OD_STATE CTL_LIMITS_SCRIPT CODEX_IMPL_SCRIPT
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 LIMITS=${CTL_LIMITS_SCRIPT_UNDER_TEST:-$SCRIPT_DIR/../ctl-limits.sh}
@@ -65,6 +65,7 @@ printf '{"type":"turn.completed"}\n'
 SH
 chmod +x "$BIN/codex"
 export FAKE_CODEX_LOG=$ROOT/codex.log FAKE_CODEX_PROMPT_LOG=$ROOT/codex.prompt
+: > "$FAKE_CODEX_LOG"
 
 python3 - "$RUNS" "$SHARED_SESSIONS" "$OD_STATE" <<'PY'
 from pathlib import Path
@@ -250,15 +251,14 @@ contains "$ROOT/github2.txt" 'unknown (no run recorded for this route)' \
 [[ $(stat -c '%a' "$HOME_ROOT/.codex/auth.json") == 0 ]] || fail 'auth fixture is not unreadable'
 [[ $(stat -c '%a' "$HOME_ROOT/.codex2/auth.json") == 0 ]] || fail 'Luna auth fixture is not unreadable'
 
-# A 98% active weekly window refuses before Codex starts.
-REFUSE_RUNS=$ROOT/refuse-runs
-REFUSE_HOME=$ROOT/refuse-home
-mkdir -p "$REFUSE_RUNS" "$REFUSE_HOME"
-python3 - "$REFUSE_RUNS" "$REFUSE_HOME" "$(date +%s)" <<'PY'
+# A 99% recorded weekly window is informational: the launch still proceeds.
+LIMIT_RUNS=$ROOT/limit-runs
+LIMIT_HOME=$ROOT/limit-home
+mkdir -p "$LIMIT_RUNS" "$LIMIT_HOME/sessions"
+python3 - "$LIMIT_RUNS" "$LIMIT_HOME" "$(date +%s)" <<'PY'
 from pathlib import Path
-import json, sys, time
+import json, sys
 runs = Path(sys.argv[1]); home = Path(sys.argv[2]); now = int(sys.argv[3])
-(home / "sessions").mkdir(parents=True)
 (runs / "luna-limit.route").write_text("luna\n", encoding="utf-8")
 (runs / "luna-limit.thread").write_text("luna-limit-thread\n", encoding="utf-8")
 (runs / "luna-limit.done").write_text("EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n", encoding="utf-8")
@@ -269,107 +269,70 @@ payload = {"payload": {"rate_limits": {
 }}}
 (home / "sessions" / "rollout-luna-limit-thread.jsonl").write_text(json.dumps(payload) + "\n", encoding="utf-8")
 PY
-if PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/refuse-controller" CONTROLLER_REPO="$REPO" \
-  CONTROLLER_RUNS_DIR="$REFUSE_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$REFUSE_HOME" \
-  CODEX_SQLITE_HOME="$ROOT/sqlite" "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" refuse-luna \
-  > "$ROOT/refuse.out" 2>&1; then
-  fail 'Luna launch at 99% weekly usage was accepted'
-else
-  rc=$?
-  [[ $rc == 2 ]] || fail "Luna limit refusal exited $rc, expected 2"
-fi
-contains "$ROOT/refuse.out" 'weekly limit is 99.0% used' 'refusal names the exceeded weekly window'
-contains "$ROOT/refuse.out" 'refusing launch' 'refusal says the launch was refused'
-[[ ! -e $FAKE_CODEX_LOG ]] || fail 'Codex ran after the Luna limit refusal'
+before=$(wc -l < "$FAKE_CODEX_LOG")
+PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/limit-controller" CONTROLLER_REPO="$REPO" \
+  CONTROLLER_RUNS_DIR="$LIMIT_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$LIMIT_HOME" \
+  CODEX_SQLITE_HOME="$ROOT/sqlite" FAKE_CODEX_THREAD_ID=limit-luna-run \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-luna > "$ROOT/limit.out" 2>&1 \
+  || fail 'Luna launch at 99% weekly usage did not proceed'
+contains "$ROOT/limit.out" 'route luna: weekly 99.0% used (reset ' \
+  'Luna prints one weekly information line at 99%'
+not_contains "$ROOT/limit.out" 'refusing launch' 'Luna still refused the high-usage launch'
+not_contains "$ROOT/limit.out" 'WARNING:' 'Luna emitted throttle-style warning text'
+[[ $(grep -c '^route luna: weekly ' "$ROOT/limit.out" || true) -eq 1 ]] \
+  || fail 'Luna printed more than one weekly information line'
+[[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run at 99% weekly usage'
 
-# A 99% 5h window outranks a 91% weekly warning. Evaluate both before deciding.
-python3 - "$REFUSE_RUNS" "$REFUSE_HOME" "$(date +%s)" <<'PY'
-from pathlib import Path
-import json, os, sys, time
-runs = Path(sys.argv[1]); home = Path(sys.argv[2]); now = int(sys.argv[3])
-(runs / "luna-five.route").write_text("luna\n", encoding="utf-8")
-(runs / "luna-five.thread").write_text("luna-five-thread\n", encoding="utf-8")
-(runs / "luna-five.done").write_text("EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n", encoding="utf-8")
-stamp = time.time() + 1
-os.utime(runs / "luna-five.route", (stamp, stamp))
-os.utime(runs / "luna-five.done", (stamp, stamp))
-payload = {"payload": {"rate_limits": {
-    "primary": {"used_percent": 99, "window_minutes": 300, "resets_at": now + 3600},
-    "secondary": {"used_percent": 91, "window_minutes": 10080, "resets_at": now + 86400},
-    "credits": {"balance": "1"}, "plan_type": "plus",
-}}}
-(home / "sessions" / "rollout-luna-five-thread.jsonl").write_text(json.dumps(payload) + "\n", encoding="utf-8")
-PY
-if PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/refuse-controller" CONTROLLER_REPO="$REPO" \
-  CONTROLLER_RUNS_DIR="$REFUSE_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$REFUSE_HOME" \
-  CODEX_SQLITE_HOME="$ROOT/sqlite" "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" refuse-five \
-  > "$ROOT/refuse-five.out" 2>&1; then
-  fail 'Luna launch at 99% 5h usage was accepted behind a weekly warning'
-else
-  rc=$?
-  [[ $rc == 2 ]] || fail "Luna 5h refusal exited $rc, expected 2"
-fi
-contains "$ROOT/refuse-five.out" '5h limit is 99.0% used' \
-  'a 5h refusal is not downgraded to a weekly warning'
-[[ ! -e $FAKE_CODEX_LOG ]] || fail 'Codex ran after the Luna 5h limit refusal'
+# Sol review is also informational, but names its own route.
+SOL_LIMIT_RUNS=$ROOT/sol-limit-runs
+mkdir -p "$SOL_LIMIT_RUNS"
+cp "$LIMIT_HOME/sessions/rollout-luna-limit-thread.jsonl" "$LIMIT_HOME/sessions/rollout-sol-limit-thread.jsonl"
+printf 'sol\n' > "$SOL_LIMIT_RUNS/sol-limit.route"
+printf 'sol-limit-thread\n' > "$SOL_LIMIT_RUNS/sol-limit.thread"
+printf 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n' > "$SOL_LIMIT_RUNS/sol-limit.done"
+before=$(wc -l < "$FAKE_CODEX_LOG")
+PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/limit-controller" CONTROLLER_REPO="$REPO" \
+  CONTROLLER_RUNS_DIR="$SOL_LIMIT_RUNS" CODEX_HOME_REVIEW="$LIMIT_HOME" CODEX_SQLITE_HOME="$ROOT/sqlite" \
+  FAKE_CODEX_THREAD_ID=limit-sol-run \
+  "$REVIEW" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-sol > "$ROOT/limit-sol.out" 2>&1 \
+  || fail 'Sol review at 99% weekly usage did not proceed'
+contains "$ROOT/limit-sol.out" 'route sol: weekly 99.0% used (reset ' \
+  'Sol review prints its route in the information line'
+[[ $(grep -c '^route sol: weekly ' "$ROOT/limit-sol.out" || true) -eq 1 ]] \
+  || fail 'Sol review printed more than one weekly information line'
+[[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run for the Sol review at 99% usage'
 
-# Sol review uses its separate recorded route preflight.
-rm -rf -- "$REFUSE_RUNS"
-mkdir -p "$REFUSE_RUNS"
-cp "$ROOT/refuse-home/sessions/rollout-luna-limit-thread.jsonl" "$ROOT/refuse-home/sessions/rollout-sol-limit-thread.jsonl"
-printf 'sol\n' > "$REFUSE_RUNS/sol-limit.route"
-printf 'sol-limit-thread\n' > "$REFUSE_RUNS/sol-limit.thread"
-printf 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n' > "$REFUSE_RUNS/sol-limit.done"
-if PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/refuse-controller" CONTROLLER_REPO="$REPO" \
-  CONTROLLER_RUNS_DIR="$REFUSE_RUNS" CODEX_HOME_REVIEW="$REFUSE_HOME" CODEX_SQLITE_HOME="$ROOT/sqlite" \
-  "$REVIEW" "$ROOT" "$SCRIPT_DIR/../rules.md" refuse-sol > "$ROOT/refuse-sol.out" 2>&1; then
-  fail 'Sol review at 99% weekly usage was accepted'
-else
-  rc=$?
-  [[ $rc == 2 ]] || fail "Sol limit refusal exited $rc, expected 2"
-fi
-contains "$ROOT/refuse-sol.out" 'sol Codex weekly limit is 99.0% used' \
-  'Sol review names its own route in the refusal'
-[[ ! -e $FAKE_CODEX_LOG ]] || fail 'Codex ran after the Sol limit refusal'
-
-# At 95% the launch warns and continues.
-WARN_RUNS=$ROOT/warn-runs
-WARN_HOME=$ROOT/warn-home
-mkdir -p "$WARN_RUNS" "$WARN_HOME/sessions"
-python3 - "$WARN_RUNS" "$WARN_HOME" "$(date +%s)" <<'PY'
+# A past reset also produces one informational line, even below 90%.
+PAST_RUNS=$ROOT/past-runs
+PAST_HOME=$ROOT/past-home
+mkdir -p "$PAST_RUNS" "$PAST_HOME/sessions"
+python3 - "$PAST_RUNS" "$PAST_HOME" "$(date +%s)" <<'PY'
 from pathlib import Path
 import json, sys
 runs = Path(sys.argv[1]); home = Path(sys.argv[2]); now = int(sys.argv[3])
-(runs / "warn.route").write_text("luna\n", encoding="utf-8")
-(runs / "warn.thread").write_text("warn-thread\n", encoding="utf-8")
-(runs / "warn.done").write_text("EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n", encoding="utf-8")
+(runs / "luna-past.route").write_text("luna\n", encoding="utf-8")
+(runs / "luna-past.thread").write_text("luna-past-thread\n", encoding="utf-8")
+(runs / "luna-past.done").write_text("EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0\n", encoding="utf-8")
 payload = {"payload": {"rate_limits": {
     "primary": {"used_percent": 20, "window_minutes": 300, "resets_at": now + 3600},
-    "secondary": {"used_percent": 95, "window_minutes": 10080, "resets_at": now + 86400},
+    "secondary": {"used_percent": 20, "window_minutes": 10080, "resets_at": now - 60},
     "credits": {"balance": "1"}, "plan_type": "plus",
 }}}
-(home / "sessions" / "rollout-warn-thread.jsonl").write_text(json.dumps(payload) + "\n", encoding="utf-8")
+(home / "sessions" / "rollout-luna-past-thread.jsonl").write_text(json.dumps(payload) + "\n", encoding="utf-8")
 PY
-PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/warn-controller" CONTROLLER_REPO="$REPO" \
-  CONTROLLER_RUNS_DIR="$WARN_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$WARN_HOME" \
-  CODEX_SQLITE_HOME="$ROOT/sqlite" FAKE_CODEX_THREAD_ID=warn-run-thread \
-  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" warn-luna > "$ROOT/warn.out" 2>&1 \
-  || fail '95% weekly usage should warn, not refuse'
-contains "$ROOT/warn.out" 'WARNING: luna Codex weekly limit is 95.0% used' \
-  '90% warning names route and usage'
-contains "$FAKE_CODEX_LOG" 'HOME=' 'Codex ran after the warning'
-
-# The off switch bypasses only the Codex limit preflight.
 before=$(wc -l < "$FAKE_CODEX_LOG")
-PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/off-controller" CONTROLLER_REPO="$REPO" \
-  CONTROLLER_RUNS_DIR="$WARN_RUNS" CONTROLLER_OD_STATE="$OD_STATE" CODEX_ROUTE=luna \
-  CODEX_HOME_LUNA="$WARN_HOME" CODEX_SQLITE_HOME="$ROOT/sqlite" CODEX_LIMIT_CHECK=off \
-  FAKE_CODEX_THREAD_ID=off-thread "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" off-luna \
-  > "$ROOT/off.out" 2>&1 || fail 'CODEX_LIMIT_CHECK=off did not bypass the warning'
-not_contains "$ROOT/off.out" 'Codex weekly limit' 'off switch still ran the limit preflight'
-[[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run with the limit check off'
+PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/past-controller" CONTROLLER_REPO="$REPO" \
+  CONTROLLER_RUNS_DIR="$PAST_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$PAST_HOME" \
+  CODEX_SQLITE_HOME="$ROOT/sqlite" FAKE_CODEX_THREAD_ID=past-luna-run \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" past-luna > "$ROOT/past.out" 2>&1 \
+  || fail 'Luna launch with a past weekly reset did not proceed'
+contains "$ROOT/past.out" 'route luna: weekly 20.0% used (reset ' \
+  'a past weekly reset produces one information line'
+[[ $(grep -c '^route luna: weekly ' "$ROOT/past.out" || true) -eq 1 ]] \
+  || fail 'a past reset produced more than one weekly information line'
+[[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run after a past weekly reset'
 
-# No recorded route is an unknown note, not a guess or a refusal.
+# No recorded route is silent, not a guess, note, or refusal.
 UNKNOWN_RUNS=$ROOT/unknown-runs
 mkdir -p "$UNKNOWN_RUNS"
 before=$(wc -l < "$FAKE_CODEX_LOG")
@@ -378,7 +341,7 @@ PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/unknown-controller" C
   CODEX_SQLITE_HOME="$ROOT/sqlite" FAKE_CODEX_THREAD_ID=unknown-thread \
   "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" unknown-luna > "$ROOT/unknown.out" 2>&1 \
   || fail 'an unknown limit should continue'
-contains "$ROOT/unknown.out" 'luna Codex limit is unknown' 'unknown limit is announced'
+not_contains "$ROOT/unknown.out" 'route luna: weekly' 'unknown limits invented an information line'
 [[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run after an unknown limit'
 
 # The Luna default follows CODEX_HOME_LUNA's operator value; SQLite remains shared.
@@ -410,10 +373,14 @@ contains "$README_SOURCE" 'attributes limits by the directory' \
 contains "$README_SOURCE" 'default `$HOME/.codex2`' 'README documents the Luna default home'
 # shellcheck disable=SC2016
 contains "$README_SOURCE" 'default `$HOME/.codex`' 'README documents the Sol review default home'
+contains "$README_SOURCE" "the run proceeds until the provider's limit actually hits" \
+  'README states that recorded limits never block a launch'
 AGENTS_SOURCE=${AGENTS_SOURCE:-$SCRIPT_DIR/../../../AGENTS.md}
 # shellcheck disable=SC2016
 contains "$AGENTS_SOURCE" 'They must NEVER export `CODEX_HOME` by hand' \
   'AGENTS requires wrapper-owned Codex homes'
+contains "$AGENTS_SOURCE" "until the provider's limit actually hits" \
+  'AGENTS states that usage notes never throttle a launch'
 not_contains "$AGENTS_SOURCE" '.codex' 'AGENTS names no specific Codex home'
 
 echo 'PASS ctl-limits'
