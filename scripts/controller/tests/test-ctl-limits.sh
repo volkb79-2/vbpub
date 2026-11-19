@@ -3,7 +3,7 @@ set -uo pipefail
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 unset CODEX_ROUTE CODEX_HOME CODEX_HOME_OVERRIDE CODEX_HOME_LUNA CODEX_HOME_REVIEW
 unset CODEX_HOME_DEEPSEEK_VOLKER CODEX_HOME_DEEPSEEK_GITHUB2 CODEX_MODEL CODEX_EFFORT
-unset CODEX_SQLITE_HOME CONTROLLER_OD_STATE CTL_LIMITS_SCRIPT CODEX_IMPL_SCRIPT
+unset CODEX_SQLITE_HOME CONTROLLER_OD_STATE CTL_LIMITS_SCRIPT CTL_LIMITS_IGNORE_RUN CODEX_IMPL_SCRIPT
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 LIMITS=${CTL_LIMITS_SCRIPT_UNDER_TEST:-$SCRIPT_DIR/../ctl-limits.sh}
@@ -22,6 +22,33 @@ contains() {
   fi
 }
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
+wait_for_file() {
+  local path=$1 attempts=${2:-200} attempt=0
+  while (( attempt < attempts )); do
+    [[ -e $path ]] && return 0
+    sleep 0.05
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+wait_for_line() {
+  local path=$1 text=$2 attempts=${3:-200} attempt=0
+  while (( attempt < attempts )); do
+    grep -qF -- "$text" "$path" 2>/dev/null && return 0
+    sleep 0.05
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+wait_for_process_exit() {
+  local pid=$1 attempts=${2:-200} attempt=0
+  while (( attempt < attempts )); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.05
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
 
 HOME_ROOT=$ROOT/home
 LUNA_HOME=$HOME_ROOT/.codex2
@@ -322,8 +349,8 @@ PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/limit-controller" CON
   "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-luna > "$ROOT/limit.out" 2> "$ROOT/limit.err" \
   || fail 'Luna launch at 99% weekly usage did not proceed'
 [[ ! -s $ROOT/limit.out ]] || fail 'Luna limit information leaked to stdout'
-contains "$ROOT/limit.err" 'route luna: weekly 99.0% used (reset ' \
-  'Luna prints one weekly information line at 99%'
+wait_for_line "$ROOT/limit.err" 'route luna: weekly 99.0% used (reset ' 140 \
+  || fail 'Luna did not print one weekly information line at 99%'
 not_contains "$ROOT/limit.err" 'refusing launch' 'Luna still refused the high-usage launch'
 not_contains "$ROOT/limit.err" 'WARNING:' 'Luna emitted throttle-style warning text'
 [[ $(grep -c '^route luna: weekly ' "$ROOT/limit.err" || true) -eq 1 ]] \
@@ -344,8 +371,8 @@ PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/limit-controller" CON
   "$REVIEW" "$ROOT" "$SCRIPT_DIR/../rules.md" limit-sol > "$ROOT/limit-sol.out" 2> "$ROOT/limit-sol.err" \
   || fail 'Sol review at 99% weekly usage did not proceed'
 [[ ! -s $ROOT/limit-sol.out ]] || fail 'Sol limit information leaked to stdout'
-contains "$ROOT/limit-sol.err" 'route sol: weekly 99.0% used (reset ' \
-  'Sol review prints its route in the information line'
+wait_for_line "$ROOT/limit-sol.err" 'route sol: weekly 99.0% used (reset ' 140 \
+  || fail 'Sol review did not print its route in the information line'
 contains "$SOL_LIMIT_RUNS/limit-sol.route" 'sol' \
   'Sol review records sol despite an ambient CODEX_ROUTE=luna'
 [[ $(grep -c '^route sol: weekly ' "$ROOT/limit-sol.err" || true) -eq 1 ]] \
@@ -377,9 +404,9 @@ PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/past-controller" CONT
   "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" past-luna > "$ROOT/past.out" 2> "$ROOT/past.err" \
   || fail 'Luna launch with a past weekly reset did not proceed'
 [[ ! -s $ROOT/past.out ]] || fail 'a renewed window leaked limit information to stdout'
-contains "$ROOT/past.err" \
-  'route luna: weekly 20.0% used (window renewed: usage since then unknown)' \
-  'a renewed window uses the reader normalized fact'
+wait_for_line "$ROOT/past.err" \
+  'route luna: weekly 20.0% used (window renewed: usage since then unknown)' 140 \
+  || fail 'a renewed window did not use the reader normalized fact'
 [[ $(grep -c '^route luna: weekly ' "$ROOT/past.err" || true) -eq 1 ]] \
   || fail 'a past reset produced more than one weekly information line'
 [[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run after a past weekly reset'
@@ -440,6 +467,133 @@ for reader_case in missing crash malformed hang; do
     "$reader_case reader did not leave the normal launch outcome"
 done
 
+# Informational reporting has no pre-launch rendezvous. This reader starts and
+# blocks until a synchronization file is created by the test, while Codex must
+# already have started. The outer timeout is only a deadlock guard.
+SYNC_RUNS=$ROOT/sync-runs
+mkdir -p "$SYNC_RUNS"
+cat > "$BIN/limits-sync" <<'SH'
+#!/usr/bin/env bash
+trap '' TERM
+printf 'started\n' > "$LIMIT_SYNC_STARTED"
+while [[ ! -e $LIMIT_SYNC_RELEASE ]]; do sleep 0.05; done
+printf '%s\n' '{"routes":[{"route":"luna","weekly":{"used_percent":99,"resets_at":"2099-11-19T10:00:00Z","renewed":false}}]}'
+SH
+chmod +x "$BIN/limits-sync"
+SYNC_STARTED=$ROOT/limits-sync.started
+SYNC_RELEASE=$ROOT/limits-sync.release
+before=$(wc -l < "$FAKE_CODEX_LOG")
+timeout 12 env PATH="$BIN:$PATH" HOME="$HOME_ROOT" \
+  CONTROLLER_HOME="$ROOT/reader-controller" CONTROLLER_REPO="$REPO" \
+  CONTROLLER_RUNS_DIR="$SYNC_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$LIMIT_HOME" \
+  CODEX_SQLITE_HOME="$ROOT/sqlite" CTL_LIMITS_SCRIPT="$BIN/limits-sync" \
+  LIMIT_SYNC_STARTED="$SYNC_STARTED" LIMIT_SYNC_RELEASE="$SYNC_RELEASE" \
+  FAKE_CODEX_THREAD_ID=sync-thread \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" sync-reader \
+  > "$ROOT/sync-reader.out" 2> "$ROOT/sync-reader.err" &
+sync_guard=$!
+sync_ready=0
+for _ in {1..200}; do
+  if [[ -e $SYNC_STARTED && ! -e $SYNC_RELEASE ]] \
+    && [[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]]; then
+    sync_ready=1
+    break
+  fi
+  sleep 0.05
+done
+if (( sync_ready != 1 )); then
+  touch "$SYNC_RELEASE"
+  wait "$sync_guard" 2>/dev/null || :
+  fail 'Codex did not start while the detached limits reader was blocked'
+fi
+if wait "$sync_guard"; then
+  :
+else
+  sync_rc=$?
+  touch "$SYNC_RELEASE"
+  fail "wrapper did not return while the limits reader was blocked (exit $sync_rc)"
+fi
+[[ ! -e $SYNC_RELEASE ]] || fail 'test released the reader before checking the launch'
+contains "$SYNC_RUNS/sync-reader.done" 'EXIT=0' \
+  'the wrapper did not leave its normal outcome before releasing the reader'
+touch "$SYNC_RELEASE"
+
+# timeout -k 1 5 must SIGKILL a reader that handles but ignores SIGTERM. The
+# wrapper itself returns normally and does not inherit that job's status.
+IGNORE_RUNS=$ROOT/ignore-term-runs
+mkdir -p "$IGNORE_RUNS"
+cat > "$BIN/limits-ignore-term" <<'SH'
+#!/usr/bin/env bash
+trap 'printf "TERM\n" > "$LIMIT_TERM_MARKER"' TERM
+printf '%s\n' "$$" > "$LIMIT_TERM_PID"
+while :; do sleep 1; done
+SH
+chmod +x "$BIN/limits-ignore-term"
+IGNORE_PID=$ROOT/limits-ignore-term.pid
+IGNORE_MARKER=$ROOT/limits-ignore-term.marker
+if timeout 15 env PATH="$BIN:$PATH" HOME="$HOME_ROOT" \
+  CONTROLLER_HOME="$ROOT/reader-controller" CONTROLLER_REPO="$REPO" \
+  CONTROLLER_RUNS_DIR="$IGNORE_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$LIMIT_HOME" \
+  CODEX_SQLITE_HOME="$ROOT/sqlite" CTL_LIMITS_SCRIPT="$BIN/limits-ignore-term" \
+  LIMIT_TERM_PID="$IGNORE_PID" LIMIT_TERM_MARKER="$IGNORE_MARKER" \
+  FAKE_CODEX_THREAD_ID=ignore-term-thread \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" ignore-term-reader \
+  > "$ROOT/ignore-term.out" 2> "$ROOT/ignore-term.err"; then
+  :
+else
+  fail 'a SIGTERM-ignoring limits reader changed the wrapper exit status'
+fi
+contains "$IGNORE_RUNS/ignore-term-reader.done" 'EXIT=0' \
+  'the wrapper did not retain its normal outcome with a hostile reader'
+wait_for_file "$IGNORE_PID" 200 || fail 'the SIGTERM-ignoring reader never started'
+ignore_pid=$(head -n 1 "$IGNORE_PID")
+wait_for_process_exit "$ignore_pid" 200 \
+  || fail 'the SIGTERM-ignoring reader was not killed after the SIGKILL fallback'
+contains "$IGNORE_MARKER" 'TERM' \
+  'the reader did not prove it handled SIGTERM before the SIGKILL fallback'
+
+# A reader-owned detached child holds the reader's stdout. Capturing the
+# wrapper's stdout through a pipe must reach EOF when the wrapper exits, while
+# the controlled child is still alive waiting for its release. The outer
+# timeout is only a deadlock guard; the assertion is causal, not elapsed-time.
+CHILD_HOLD_RUNS=$ROOT/child-hold-runs
+mkdir -p "$CHILD_HOLD_RUNS"
+cat > "$BIN/limits-hold-stdout" <<'SH'
+#!/usr/bin/env bash
+setsid bash -c '
+printf "%s\n" "$BASHPID" > "$LIMIT_CHILD_PID"
+while [[ ! -e $LIMIT_CHILD_RELEASE ]]; do sleep 0.05; done
+printf "detached child had inherited stdout\n"
+' &
+exit 0
+SH
+chmod +x "$BIN/limits-hold-stdout"
+CHILD_PID=$ROOT/limits-child.pid
+CHILD_RELEASE=$ROOT/limits-child.release
+before=$(wc -l < "$FAKE_CODEX_LOG")
+if timeout 15 env PATH="$BIN:$PATH" HOME="$HOME_ROOT" \
+  CONTROLLER_HOME="$ROOT/reader-controller" CONTROLLER_REPO="$REPO" \
+  CONTROLLER_RUNS_DIR="$CHILD_HOLD_RUNS" CODEX_ROUTE=luna CODEX_HOME_LUNA="$LIMIT_HOME" \
+  CODEX_SQLITE_HOME="$ROOT/sqlite" CTL_LIMITS_SCRIPT="$BIN/limits-hold-stdout" \
+  LIMIT_CHILD_PID="$CHILD_PID" LIMIT_CHILD_RELEASE="$CHILD_RELEASE" \
+  FAKE_CODEX_THREAD_ID=child-hold-thread \
+  "$IMPL" "$ROOT" "$SCRIPT_DIR/../rules.md" child-hold-reader \
+  2> "$ROOT/child-hold.err" | cat > "$ROOT/child-hold.out"; then
+  :
+else
+  fail 'the wrapper stdout pipe waited for a detached reader descendant'
+fi
+contains "$CHILD_HOLD_RUNS/child-hold-reader.done" 'EXIT=0' \
+  'the wrapper did not complete before the caller stdout pipe closed'
+[[ $(wc -l < "$FAKE_CODEX_LOG") -gt $before ]] || fail 'Codex did not run in the child-hold case'
+wait_for_file "$CHILD_PID" 200 || fail 'the stdout-holding reader child never started'
+child_pid=$(head -n 1 "$CHILD_PID")
+[[ ! -e $CHILD_RELEASE ]] || fail 'the child was released before the caller pipe returned'
+kill -0 "$child_pid" 2>/dev/null \
+  || fail 'the detached reader child was gone before the caller pipe returned'
+printf 'release\n' > "$CHILD_RELEASE"
+wait_for_process_exit "$child_pid" 200 || kill -9 "$child_pid" 2>/dev/null || :
+
 # The Luna default follows CODEX_HOME_LUNA's operator value; SQLite remains shared.
 before=$(wc -l < "$FAKE_CODEX_LOG")
 PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/default-controller" CONTROLLER_REPO="$REPO" \
@@ -469,8 +623,18 @@ contains "$README_SOURCE" 'attributes limits by the directory' \
 contains "$README_SOURCE" 'default `$HOME/.codex2`' 'README documents the Luna default home'
 # shellcheck disable=SC2016
 contains "$README_SOURCE" 'default `$HOME/.codex`' 'README documents the Sol review default home'
-contains "$README_SOURCE" "the run proceeds until the provider's limit actually hits" \
+contains "$README_SOURCE" 'The run proceeds until the' \
   'README states that recorded limits never block a launch'
+contains "$README_SOURCE" 'best-effort, detached background' \
+  'README documents the detached limits reader'
+contains "$README_SOURCE" "may print one informational line to the wrapper's original stderr" \
+  'README documents the original-stderr information channel'
+contains "$README_SOURCE" 'The job has a five-second timeout' \
+  'README documents the reader timeout'
+contains "$README_SOURCE" 'SIGKILL fallback after SIGTERM' \
+  'README documents the hard-kill fallback'
+not_contains "$README_SOURCE" 'cannot block a launch' \
+  'README must not claim the detached reader cannot affect launch capture'
 not_contains "$README_SOURCE" 'tools disabled by the prompt' \
   'README does not claim probe tools are disabled'
 contains "$README_SOURCE" 'prompt that instructs the model not to call' \
@@ -484,6 +648,13 @@ contains "$ENV_EXAMPLE" 'CODEX_HOME_LUNA="$HOME/.codex2"' \
 CONFIGURATION_SOURCE=${CONFIGURATION_SOURCE:-$SCRIPT_DIR/../docs/CONFIGURATION.md}
 contains "$CONFIGURATION_SOURCE" 'honoured on the Luna and Sol/review routes' \
   'CONFIGURATION documents CODEX_HOME_OVERRIDE for both Codex routes'
+CHANGES_SOURCE=${CHANGES_SOURCE:-$SCRIPT_DIR/../CHANGES.md}
+contains "$CHANGES_SOURCE" 'best-effort detached background job' \
+  'CHANGES documents the detached limits reader'
+contains "$CHANGES_SOURCE" 'five-second timeout with a one-second' \
+  'CHANGES documents the hard-kill fallback'
+not_contains "$CHANGES_SOURCE" 'reader runs with a five-second timeout' \
+  'CHANGES does not retain the old synchronous-reader wording'
 AGENTS_SOURCE=${AGENTS_SOURCE:-$SCRIPT_DIR/../../../AGENTS.md}
 # shellcheck disable=SC2016
 contains "$AGENTS_SOURCE" 'They must NEVER export `CODEX_HOME` by hand' \

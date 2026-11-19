@@ -18,10 +18,15 @@ no separate version number, so entries are grouped by the work that landed.
 - `codex-impl.sh`: Luna and Sol may print one informational stderr line from the
   newest recorded run's weekly usage. It never refuses, warns, sleeps, or
   changes the launch exit status; a run proceeds until the provider's actual
-  limit hits. The reader runs with a five-second timeout, discarded errors, and
-  stdin closed. `codex-review.sh` pins the explicit `sol` route. A same thread
-  resumed under another route is documented as an informational attribution
-  limitation rather than guessed around.
+  limit hits. The reader starts as a best-effort detached background job before
+  Codex launches, with no pre-launch rendezvous: the wrapper does not wait for,
+  reap, or count it; the line may be lost; the job's own I/O and reader output
+  own no caller pipe, while a duplicated original stderr carries only the
+  optional line; it excludes the in-flight new run so it reads prior completed
+  evidence; and the job uses a five-second timeout with a one-second SIGKILL
+  fallback after SIGTERM. `codex-review.sh` pins the explicit `sol` route. A
+  same thread resumed under another route is documented as an informational
+  attribution limitation rather than guessed around.
 - `gate-run.sh`: `CONTROLLER_GATE_SLOTS` (integer 1 to 8, default 2) sets the number
   of local gate slots (CTL-33). Slot 1 is `CONTROLLER_GATE_LOCK`, slot 2 is
   `CONTROLLER_GATE2_LOCK`, slots 3.. are `gate<N>.lock` in `CONTROLLER_GATE_LOCK_DIR`

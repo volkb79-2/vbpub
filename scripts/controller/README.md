@@ -247,13 +247,18 @@ attributes limits by the directory where a rollout happened to be found.
 its Sol default and uses `CODEX_HOME_REVIEW` (default `$HOME/.codex`). A reset
 in the past is reported as `window renewed: usage since then unknown`.
 
-Luna and Sol launches run this reader before writing run evidence and may print
-one informational stderr line when the newest recorded weekly usage is at least
-90% or its reset is past. The line never changes the launch or exit status:
-the run proceeds until the provider's limit actually hits. The controller uses
-the recorded facts to choose the route. The reader is killed after five seconds
-and every reader error is discarded, so usage reporting cannot block a launch.
-DeepSeek routes keep their existing Open Design blocked-account behavior.
+Luna and Sol launches start this reader as a best-effort, detached background
+job and immediately launch Codex without waiting for it. If the job finishes in
+time, it may print one informational line to the wrapper's original stderr when
+the newest recorded weekly usage is at least 90% or its reset is past; losing
+that line is fine. The job's own stdin, stdout, stderr, and reader output are
+detached from the wrapper's capture; it retains only a duplicate of original
+stderr for that optional line. It never changes the launch or exit status, and
+it is not reaped or counted by the wrapper. The job has a five-second timeout
+with a one-second SIGKILL fallback after SIGTERM. The run proceeds until the
+provider's limit actually hits; the controller uses the recorded facts to choose
+the route. DeepSeek routes keep their existing Open Design blocked-account
+behavior.
 
 A documented informational limitation: if the same thread is resumed under
 different routes, both run records identify the same rollout and the reader has
