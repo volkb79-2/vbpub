@@ -152,6 +152,7 @@ now_epoch = time.time()
 now_utc = datetime.fromtimestamp(now_epoch, timezone.utc)
 wall_deadline = time.monotonic() + 2.7
 rollout_tail_bytes = 2 * 1024 * 1024
+ignore_run = os.environ.get("CTL_LIMITS_IGNORE_RUN") or None
 
 
 def configured_path(variable: str, default: str) -> Path:
@@ -256,11 +257,13 @@ def newest_run(route: str):
             continue
         if read_text(path).splitlines()[0:1] != [route]:
             continue
+        run = path.name[: -len(".route")]
+        if run == ignore_run:
+            continue
         try:
             mtime = path.stat().st_mtime
         except OSError:
             continue
-        run = path.name[: -len(".route")]
         candidates.append((mtime, run, path))
     if not candidates:
         return None

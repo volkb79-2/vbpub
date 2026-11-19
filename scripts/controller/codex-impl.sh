@@ -141,19 +141,24 @@ then
 fi
 
 codex_limit_note() {
-  local route_name=$1 limits_json
-  # Usage reporting is informational and must stay off the launch critical
-  # path: a broken, blocking, or malicious reader is killed and ignored.
-  limits_json=$(timeout 5 "$limits_script" --json --route "$route_name" \
-    --runs-dir "$out" </dev/null 2>/dev/null) || return 0
-  python3 - "$route_name" "$limits_json" <<'PY'
+  # shellcheck disable=SC2034 # route_name is expanded by the detached evaluator below.
+  local route_name=$1 ignore_run=$2 limits_output limit_stderr_fd note_pid note_command
+  local ownership_fd=${CONTROLLER_RUN_LOCK_FD:-}
+  local limit_formatter='' limit_job=''
+  command -v setsid >/dev/null 2>&1 || return 0
+  limits_output=$(mktemp "${TMPDIR:-/tmp}/codex-limit-note.XXXXXX") || return 0
+
+  # shellcheck disable=SC2034 # formatter is passed to the detached evaluator below.
+  IFS= read -r -d '' limit_formatter <<'PY' || :
 import json
 import math
+import os
 import sys
 
 route = sys.argv[1]
 try:
-    document = json.loads(sys.argv[2])
+    with open(sys.argv[2], encoding="utf-8", errors="replace") as source:
+        document = json.load(source)
     row = next(item for item in document["routes"] if item["route"] == route)
     weekly = row["weekly"]
     used = weekly["used_percent"]
@@ -169,20 +174,71 @@ try:
         else:
             reset = weekly.get("resets_at")
             reset = f"reset {reset}" if reset else "reset unknown"
-        print(
-            f"route {route}: weekly {used:.1f}% used ({reset})",
-            file=sys.stderr,
+        os.write(
+            int(sys.argv[3]),
+            f"route {route}: weekly {used:.1f}% used ({reset})\n".encode(),
         )
 except Exception:
-    # The reader is advisory. Malformed JSON or epochs, unexpected fields, or
-    # formatting failures must never delay, fail, or add noise to the launch.
+    # The reader is advisory. Malformed input or formatting failures are silent.
     pass
 PY
+
+  # shellcheck disable=SC2034 # job body is expanded by the detached evaluator below.
+  IFS= read -r -d '' limit_job <<'SH' || :
+route_name=$1
+limits_output=$2
+limits_script=$3
+runs_dir=$4
+formatter=$5
+limit_stderr_fd=$6
+ignore_run=$7
+close_stderr() {
+  if [[ $limit_stderr_fd =~ ^[0-9]+$ ]]; then
+    eval "exec $limit_stderr_fd>&-"
+  fi
+  limit_stderr_fd=''
+}
+cleanup() {
+  close_stderr
+  rm -f -- "$limits_output"
+}
+trap cleanup EXIT HUP INT TERM
+
+(
+  close_stderr
+  CTL_LIMITS_IGNORE_RUN="$ignore_run" \
+    timeout -k 1 5 "$limits_script" --json --route "$route_name" --runs-dir "$runs_dir"
+) > "$limits_output" 2>/dev/null </dev/null
+reader_status=$?
+if (( reader_status == 0 )); then
+  python3 -c "$formatter" "$route_name" "$limits_output" "$limit_stderr_fd" \
+    >/dev/null 2>/dev/null
+fi
+close_stderr
+SH
+
+  exec {limit_stderr_fd}>&2 || { rm -f -- "$limits_output"; return 0; }
+  # The job is a separate session and inherits only the duplicated original
+  # stderr (and no run lock). Its own I/O and the reader's output own no caller
+  # pipe; only that spare stderr descriptor can carry the optional line.
+  # shellcheck disable=SC2016 # intentionally expanded by the eval immediately below.
+  note_command='setsid bash -c "$limit_job" codex-limit-note "$route_name" "$limits_output" "$limits_script" "$out" "$limit_formatter" "$limit_stderr_fd" "$ignore_run" 0</dev/null >/dev/null 2>/dev/null'
+  if [[ $ownership_fd =~ ^[0-9]+$ ]]; then
+    note_command+=" $ownership_fd>&-"
+  fi
+  # shellcheck disable=SC2294 # all expanded values are internal, quoted arguments; the numeric FD is validated above.
+  eval "$note_command &"
+  note_pid=$!
+  disown "$note_pid" 2>/dev/null || :
+  exec {limit_stderr_fd}>&-
 }
 
+# shellcheck disable=SC2034 # expanded by the detached evaluator in codex_limit_note.
 limits_script=${CTL_LIMITS_SCRIPT:-$SCRIPT_DIR/ctl-limits.sh}
 if [[ $route == luna || $route == sol ]]; then
-  codex_limit_note "$route"
+  ignore_run=''
+  [[ $mode != new ]] || ignore_run=$name
+  codex_limit_note "$route" "$ignore_run"
 fi
 
 export CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME:-"$HOME/.codex/sqlite-shared"}
