@@ -6,6 +6,9 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Gate tool reliability (P-plat-34a)
+- `remote-gate.sh` accepts only the requested lane's exact or numeric shard verdict, gives same-second runs distinct names with the PID before truncation, and isolates runner output until its own `meta.json` record can be published. Refusals without an owned record say so and do not print or copy another run's result. `codex-impl.sh` passes the approved 131072-byte project document limit to every exec and resume invocation.
+
 ### Resume and keep-alive pane guards (P-plat-22c)
 - `resume-lib.sh` owns the pane view and shared markers used by both resume helpers and `ctl-keepalive.sh`. `pane_view`
   trims rows below the mode line only for the unfocused agents-panel hint, so panel rows cannot hide busy markers or
