@@ -286,13 +286,32 @@ if [[ ${checked:-0} -ge 1 ]]; then
 fi
 oom1=$(oom_kill)
 oomd=-1; [[ $oom0 =~ ^[0-9]+$ && $oom1 =~ ^[0-9]+$ ]] && oomd=$(( oom1 - oom0 ))
-# run-gate's own verdict line for THIS lane: the last line of lane.log that STARTS with the exact prefix. A substring
-# anywhere (test output quoting a verdict) is never read as the verdict.
-rg_prefix="run-gate: lane '$lane' verdict "
-rg_line=$(awk -v p="$rg_prefix" 'index($0, p) == 1 { l = $0 } END { if (l != "") print l }' "$run_dir/lane.log" 2>/dev/null)
+# run-gate's own verdict line for THIS lane: exact lane, or a real shard name
+# (`<lane>.shard<K>of<N>`). The whole verdict line must start at column one;
+# quoted test output and similarly named lanes never count.
+rg_line=$(awk -v lane="$lane" '
+  BEGIN { tag = "run-gate: lane \047" }
+  {
+    tag_at = index($0, tag)
+    if (tag_at == 0) next
+    rest = substr($0, tag_at + length(tag))
+    quote = index(rest, "\047")
+    if (quote == 0) next
+    candidate = substr(rest, 1, quote - 1)
+    accepted = candidate == lane
+    shard_prefix = lane ".shard"
+    if (!accepted && index(candidate, shard_prefix) == 1) {
+      shard = substr(candidate, length(shard_prefix) + 1)
+      accepted = shard ~ /^[0-9]+of[0-9]+$/
+    }
+    prefix = tag candidate "\047 verdict "
+    if (accepted && index($0, prefix) == 1) line = $0
+  }
+  END { if (line != "") print line }
+' "$run_dir/lane.log" 2>/dev/null)
 rg_verdict=''
-if [[ -n $rg_line ]]; then rg_verdict=${rg_line#"$rg_prefix"}; rg_verdict=${rg_verdict%%[;[:space:]]*}; fi
-vline=${rg_line:-$(grep -E '^\s*run-gate:\s*lane\b.*\bverdict\s+[A-Z_]+' "$final" | tail -1)}
+if [[ -n $rg_line ]]; then rg_verdict=${rg_line#* verdict }; rg_verdict=${rg_verdict%%[;[:space:]]*}; fi
+vline=$rg_line
 echo '----'
 echo "log:      $final"
 echo "verdicts: $n JSON file(s) copied to $logs/$name.verdict-*.json"

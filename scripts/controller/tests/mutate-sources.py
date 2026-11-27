@@ -1382,7 +1382,17 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-delta.sh",
 mutant("scripts/controller/remote-gate.sh", "remote-gate-budget-verdict.sh",
        '[[ $rg_verdict != BUDGET_EXCEEDED ]]', 'true')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-anchor.sh",
-       "index($0, p) == 1 { l = $0 }", "index($0, p) >= 1 { l = substr($0, index($0, p)) }")
+       'if (accepted && index($0, prefix) == 1) line = $0',
+       'if (accepted && index($0, prefix) >= 1) line = $0')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-shard.sh",
+       '    if (!accepted && index(candidate, shard_prefix) == 1) {\n'
+       '      shard = substr(candidate, length(shard_prefix) + 1)\n'
+       '      accepted = shard ~ /^[0-9]+of[0-9]+$/\n'
+       '    }',
+       '    if (0) {\n'
+       '      shard = substr(candidate, length(shard_prefix) + 1)\n'
+       '      accepted = shard ~ /^[0-9]+of[0-9]+$/\n'
+       '    }')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-commit-binding.sh",
        'if [[ ${checked:-0} -ge 1 ]]; then', 'if false; then')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-slot-descriptors.sh",
