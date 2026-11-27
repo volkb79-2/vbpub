@@ -207,6 +207,7 @@ fi
 export CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME:-"$HOME/.codex/sqlite-shared"}
 model=${CODEX_MODEL:-$default_model}
 effort=${CODEX_EFFORT:-$default_effort}
+project_doc_args=(-c project_doc_max_bytes=131072)
 case $effort in
   minimal|low|medium|high|xhigh|max) ;;
   *)
@@ -293,7 +294,7 @@ if [[ $mode == resume ]]; then
   # inherited flock is what made a SIGKILLed wrapper strand its run name
   # ('owned by pid <dead>' forever, and later resumes refused with exit 2).
   if (cd -- "$worktree" && controller_close_ownership_fds && \
-    nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
+    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
     --skip-git-repo-check --json "$session_id" - < "$prompt" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
@@ -306,7 +307,7 @@ else
   # deliberately keeps a recording name alive), so no stream removal is needed.
   # Same rule as the resume above: the agent closes the ownership descriptor.
   if (controller_close_ownership_fds && \
-    nice codex exec -C "$worktree" -m "$model" -c "model_reasoning_effort=\"$effort\"" \
+    nice codex exec -C "$worktree" -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
     -s danger-full-access --skip-git-repo-check --json - \
     < "$prompt" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
@@ -382,7 +383,7 @@ while (( auto_count < auto_limit )) && reasoning_end "$out/$name.jsonl"; do
   auto_count=$((auto_count + 1))
   attempt_stream=$(mktemp "$out/.${name}.autoresume.XXXXXX") || { echo 'could not create auto-resume stream' >&2; rc=1; break; }
   if (cd -- "$worktree" && controller_close_ownership_fds && \
-    nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
+    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
     --skip-git-repo-check --json "$thread_id" - <<< "$continue_prompt" > "$attempt_stream" 2>> "$out/$name.err"); then
     attempt_rc=0
   else
