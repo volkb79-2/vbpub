@@ -923,12 +923,14 @@ per mode) plus one new `PreToolUse` entry. Controller thresholds: 200k INFORM, 2
 300k forced (`CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT`, `CTX_FORCE_GRACE`).
 Configuration is flags or environment (`CTX_STATE_DIR`,
 `CTX_EXTRACT_CMD`,
-`CTX_READBACK_BUDGET_TOKENS` = 30000, `CTX_READBACK_TAIL_PROSE_TOKENS` =
-10000, `CTX_READBACK_GOAL_FILE`, `CTX_READBACK_GOAL_PROMPT`,
+`CTX_READBACK_BUDGET_TOKENS` = 30000, `CTX_READBACK_GOAL_FILE`,
+`CTX_READBACK_GOAL_PROMPT`,
 `CTX_READBACK_REDACT_PATTERNS`, `CTX_SESSION_KIND`, `CTX_HOOK_ROLE`,
 `CTX_REPO_ROOT`, `CTX_HANDOFF_FILE`, `CTX_READBACK_TIMEOUT`, `CTX_HOOK_LOG`); the
 state directory defaults to the nearest `.controller-state` at or above the hook
 input's `cwd`, so no checkout path is hard-coded.
+The hook uses the readback preset's own prose selection and passes its token
+budget; it does not pass a separate tail-prose option.
 
 The pressure ladder (`post-tool-use`) notes every 50k from 100k on; the growth line
 counts "calls to the 300k forced yield" (no ceiling, no `autoCompactWindow`). A

@@ -395,10 +395,10 @@ intent and agent-communication surface, and now its `--since marker` resolution
 and goal discovery, are all Claude Code-specific. A controller running on
 Codex, opencode or pi therefore falls back to
 `extract --profile all --agent-comms full`, which emits no recent-prose tail
-and no marker line. That fallback also cannot pass `--tail-prose-tokens` or
-`--goal-file` (the CLI refuses the layout knobs without the readback preset),
-so a non-Claude controller must record the source marker itself and keep a
-spawned session's goal prompt in its own state files.
+and no marker line. That fallback also cannot use `--goal-file` (the CLI
+refuses the layout-specific goal option without the readback preset), so a
+non-Claude controller must record the source marker itself and keep a spawned
+session's goal prompt in its own state files.
 
 `scripts/controller/hooks/ctx-hooks.py` inherits the same limit: its
 `pre-compact` runs the preset, so it only produces a laid-out readback where a

@@ -93,8 +93,6 @@ Configuration (flags or environment; nothing is hard-coded):
                                    `nyxloom-harness` resolved on PATH.
   --budget-tokens / CTX_READBACK_BUDGET_TOKENS
                                    30000 (the controller profile).
-  --tail-prose-tokens / CTX_READBACK_TAIL_PROSE_TOKENS
-                                   10000.
   --goal-file / CTX_READBACK_GOAL_FILE
                                    pin the readback's goal anchor from this file.
   --session-kind / CTX_SESSION_KIND
@@ -181,8 +179,8 @@ REALITY_CHECK = (
 
 MANUAL = (
     "BUILD IT BY HAND (the automatic build did not produce a readback):\n"
-    "  {extract} extract {transcript} --preset readback --budget-tokens {budget} "
-    "--tail-prose-tokens {tail}{since}{goal} > {state}/readback-{sid}-N.md"
+    "  {extract} extract {transcript} --preset readback --budget-tokens {budget}"
+    "{since}{goal} > {state}/readback-{sid}-N.md"
 )
 
 RESUME_RE = re.compile(r"^## RESUME HERE #\d+", re.MULTILINE)
@@ -244,7 +242,6 @@ def options(argv: list[str]) -> tuple[str, argparse.Namespace]:
     parser.add_argument("--state-dir")
     parser.add_argument("--extract")
     parser.add_argument("--budget-tokens", type=int)
-    parser.add_argument("--tail-prose-tokens", type=int)
     parser.add_argument("--goal-file")
     parser.add_argument("--session-kind")
     parser.add_argument("--goal-prompt", action="store_true")
@@ -690,7 +687,6 @@ def readback_command(
     extract: list[str],
     transcript: str,
     budget: int,
-    tail: int,
     marker: str | None,
     flags: list[str],
 ) -> list[str]:
@@ -698,7 +694,6 @@ def readback_command(
         *extract, "extract", transcript,
         "--preset", "readback",
         "--budget-tokens", str(budget),
-        "--tail-prose-tokens", str(tail),
         "--no-color",
     ]
     if marker:
@@ -735,7 +730,6 @@ def build_readback(
     transcript: str,
     state: Path,
     budget: int,
-    tail: int,
     timeout: float,
     log_path: Path | None,
     flags: tuple[list[str], list[str]],
@@ -750,8 +744,8 @@ def build_readback(
         marker = None
     number = readback_number(state, int(stored.get("n") or 0), session)
     target = state / f"readback-{session}-{number}.md"
-    command = readback_command(extract, transcript, budget, tail, marker, flags[0])
-    shown = readback_command(extract, transcript, budget, tail, marker, flags[1])
+    command = readback_command(extract, transcript, budget, marker, flags[0])
+    shown = readback_command(extract, transcript, budget, marker, flags[1])
     result = {
         "ok": False, "n": number, "path": str(target), "marker": marker,
         "command": shown, "reason": "",
@@ -770,10 +764,20 @@ def build_readback(
         result["reason"] = f"could not run: {exc!r}"[:200]
         return _failed(state, log_path, result, None, session)
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip().splitlines()
+        output = "\n".join(part for part in (completed.stderr, completed.stdout) if part)
+        detail = [line.strip() for line in output.splitlines() if line.strip()]
+        diagnostic = next((
+            line for line in detail
+            if re.match(r"(?i)^(?:\[error\](?:\s|:|$)|error:)", line)
+        ), None)
+        if diagnostic is None:
+            diagnostic = next((
+                line for line in detail
+                if not line.lower().startswith(("usage:", "options:")) and not line.startswith("--")
+            ), None)
         result["reason"] = (
             f"extract exited {completed.returncode}: "
-            f"{detail[-1][:300] if detail else 'no output'}"
+            f"{diagnostic[:300] if diagnostic else 'no diagnostic output'}"
         )
         return _failed(state, log_path, result, completed.returncode, session)
     text = completed.stdout or ""
@@ -904,7 +908,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
 
 def session_start_text(
     state: Path, log_path: Path | None, extract: list[str], transcript: str,
-    budget: int, tail: int, flags: tuple[list[str], list[str]], session_name: str,
+    budget: int, flags: tuple[list[str], list[str]], session_name: str,
     handoff: Path | None = None, session: str = "x", repo: Path | None = None,
 ) -> str:
     """The read order, THIS session's readback (only when its own last build
@@ -929,7 +933,7 @@ def session_start_text(
             since = f" --since {stored['marker']}"
         manual = MANUAL.format(
             extract=" ".join(extract), transcript=transcript or "<session.jsonl>", sid=session,
-            budget=budget, tail=tail, since=since, state=state,
+            budget=budget, since=since, state=state,
             goal=(" " + " ".join(flags[1])) if flags[1] else "",
         )
         reason = stored.get("ok") is False and stored.get("reason")
@@ -1163,9 +1167,6 @@ def run(mode: str, args: argparse.Namespace) -> int:
     repo = resolve_repo_root(args, state)
     handoff = resolve_handoff(args, state)
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", 30_000)
-    tail = args.tail_prose_tokens
-    if tail is None:
-        tail = env_int("CTX_READBACK_TAIL_PROSE_TOKENS", 10_000)
     goal_file = args.goal_file or os.environ.get("CTX_READBACK_GOAL_FILE") or None
     kind = session_kind(args, hook)
     # The goal anchor (the session's first prompt) is for SPAWNED/targeted
@@ -1251,7 +1252,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # session needs the artifact as much as an automatically compacted one.
         # The settings matcher (`compact`) decides which events fire at all.
         print(session_start_text(
-            state, log_path, extract, transcript, budget, tail, flags, source, handoff,
+            state, log_path, extract, transcript, budget, flags, source, handoff,
             safe_id(hook.get("session_id")), repo,
         ))
         return 0
@@ -1278,7 +1279,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
             print(summariser_note(result, state or Path("."), handoff_note(handoff, repo)))
             return 0
         session = safe_id(hook.get("session_id"))
-        result = build_readback(extract, transcript, state, budget, tail, timeout, log_path, flags, session)
+        result = build_readback(extract, transcript, state, budget, timeout, log_path, flags, session)
         prune(state, session)
         print(summariser_note(result, state, handoff_note(handoff, repo)))
         return 0
@@ -1305,7 +1306,7 @@ def main(argv: list[str]) -> int:
                 print(
                     "The controller hook failed unexpectedly; build the readback by hand: "
                     "nyxloom-harness extract <session.jsonl> --preset readback "
-                    "--budget-tokens 30000 --tail-prose-tokens 10000 > readback-N.md"
+                    "--budget-tokens 30000 > readback-N.md"
                 )
         except Exception:
             pass

@@ -558,6 +558,12 @@ mutant("scripts/controller/build-readback.py", "build-readback-budget-minimum.py
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-since-marker.py",
        '    if marker:\n        command += ["--since", marker]',
        '    if False:\n        command += ["--since", marker]')
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-unknown-tail-option.py",
+       '        "--budget-tokens", str(budget),\n        "--no-color",',
+       '        "--budget-tokens", str(budget),\n        "--tail-prose-tokens", "10000",\n        "--no-color",')
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-error-uses-help-tail.py",
+       'f"{diagnostic[:300] if diagnostic else \'no diagnostic output\'}"',
+       'f"{detail[-1][:300] if detail else \'no output\'}"')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-number-next.py",
        '    return highest + 1', '    return highest')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-subagent-own.py",

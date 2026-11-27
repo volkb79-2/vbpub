@@ -430,6 +430,10 @@ expect_killed usage-retry-dated-parser \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/usage-retry-time-only-lib.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 expect_killed build-readback-budget-minimum \
   env BUILD_READBACK_SCRIPT="$ROOT/mutants/scripts/controller/build-readback-budget-minimum.py" bash "$SCRIPT_DIR/test-hardening-tools.sh"
+expect_killed ctx-hooks-unknown-tail-option \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-unknown-tail-option.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+expect_killed ctx-hooks-error-uses-help-tail \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-error-uses-help-tail.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-since-marker \
   env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-since-marker.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-number-next \
