@@ -11,7 +11,10 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "runner" / "remote-gate.py"
+SCRIPT = Path(os.environ.get(
+    "NETCUP_REMOTE_GATE_SCRIPT",
+    str(Path(__file__).resolve().parents[1] / "runner" / "remote-gate.py"),
+)).resolve()
 spec = importlib.util.spec_from_file_location("remote_gate", SCRIPT)
 rg = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True  # a __pycache__ in runner/ would trip the directory-wide runner checks

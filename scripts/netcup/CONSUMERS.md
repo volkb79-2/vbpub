@@ -490,6 +490,7 @@ cockpit. The argv regression is in `tests/test_runner_scripts.py`.
   a throwaway clone) and `RUN_GATE_TESTER_UNIFIED_IMAGE` (the host's `image`, default `tester-unified:local`, or the repo profile's `tester_image`).
   `<run-gate>` is the first in-cockpit run-gate that meets the repo's version floor (see "Per-repo prerequisites"); its directory is put first on `PATH`.
   The caller follows it, or `--detach` returns at once; the job survives the caller (`status`, `logs -f`, `collect` later).
+  `--base SHA` is placed before any pass-through `--` separator; extra run-gate arguments remain after that separator in caller order.
 - **Memory admission (live, no static ceiling).** After the PSI wait the job reads this host's own `/proc/meminfo` and starts the
   lane only when `MemAvailable - expected peak >= --mem-floor-mb` (default 1024 MiB of headroom for the control plane).
   `--mem-need-mb` is the lane's expected peak in MiB (the controller's admission weight). **Its default `0` declares no

@@ -1421,6 +1421,10 @@ for _name, _before, _after in (
     ("snapshot-leftover", '    rm -f -- "$rg_tmp"\n    die "cannot read scripts', '    die "cannot read scripts'),
 ):
     mutant("scripts/controller/remote-gate.sh", f"remote-gate-{_name}.sh", _before, _after)
+mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-base-after-pass-through.py",
+       'args=("$LANE")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")\nargs+=("${EXTRA[@]}")',
+       'args=("$LANE" "${EXTRA[@]}")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")',
+       runner)
 # chain-run.sh: the generic chain wrapper that replaces the per-package chain-*.sh files.
 chain_gate_run = 'gate_run=${CONTROLLER_GATE_RUN_SCRIPT:-$SCRIPT_DIR/gate-run.sh}'
 mutant("scripts/controller/chain-run.sh", "chain-run-log-name.sh",
