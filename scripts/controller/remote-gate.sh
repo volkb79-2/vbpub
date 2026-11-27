@@ -12,8 +12,8 @@
 #      a heavy lane cannot be starved and two callers cannot split the free slots between them.
 #   4. Throwaway detached worktree of that commit, then scripts/netcup/runner/remote-gate.py `run`: it bundles the commit,
 #      uploads and checks it out on the host, runs run-gate there, streams the log back and collects the artifacts.
-#   5. Writes $CONTROLLER_LOGS_DIR/<run-name>.log (lane log + a binding line `run-gate.commit=<full sha>`), copies the
-#      verdict JSON files next to it, prints the final verdict line and the commit binding, exits with the lane's code.
+#   5. Publishes only this invocation's private run directory when it has meta.json; writes the log and copies verdict JSON
+#      files only from that record. Without one, says so and reports no verdict or artifacts from an existing run.
 # Exit codes: the lane's exit code; 2 usage/refusal; 3 identity or transport failure; 75 PSI refused or slots busy;
 # 76 INCONCLUSIVE-OOM (an OOM kill in the host's gate slice during the run, measured by the slice oom_kill delta: not a lane
 #    FAIL). A run-gate verdict BUDGET_EXCEEDED (run-gate exits 4) is never 76: it keeps the lane's code. Both are decided
@@ -226,17 +226,31 @@ out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
 logs=$CONTROLLER_LOGS_DIR
 ts=$(date -u +%Y%m%dT%H%M%S)
 safe=$(printf '%s' "$lane" | tr -c 'A-Za-z0-9\n' -)
-name="rgw-${safe}-${ts}-${host}"; name=${name:0:60}
+# Put the PID before variable-length fields so it survives the runner's 60-character name limit.
+name="rgw-${ts}-p$$-${safe}-${host}"; name=${name:0:60}
+run_dir=$out/$name
+final=$logs/$name.log
+has_run_records() {
+  [[ -e $run_dir || -L $run_dir || -e $final || -L $final ]] && return 0
+  compgen -G "$logs/$name.verdict-*.json" >/dev/null
+}
+has_run_records && die "run name '$name' already has records; run record: NOT CREATED" 2
 # The scratch worktree is created and removed per run. Keep it OUTSIDE every editor workspace folder (the default sits under
 # $CONTROLLER_HOME, which an IDE may have open): extensions that scan folders adopt it as a repository or index it.
 workroot=${CONTROLLER_REMOTE_GATE_WORKROOT:-$CONTROLLER_HOME/remote-gate-work}
 mkdir -p -- "$workroot" "$CONTROLLER_HOME/tools" "$out"
+out=$(cd -- "$out" && pwd -P) || die "cannot enter the run output directory $out" 3
+run_dir=$out/$name
 # A relative workroot would resolve differently for `git -C "$repo"` and for the later `cd`: use one absolute physical path.
 workroot=$(cd -- "$workroot" && pwd -P) || die "cannot enter the workroot $workroot" 3
 wt=$workroot/rgw-$ts-$$
 git -C "$repo" worktree add -q --detach "$wt" "$sha" || die 'worktree add failed' 3
+stage_root=''
 # shellcheck disable=SC2329 # installed as the EXIT trap below
-cleanup() { git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || echo "remote-gate.sh: could not remove $wt" >&2; }
+cleanup() {
+  git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || echo "remote-gate.sh: could not remove $wt" >&2
+  [[ -z $stage_root ]] || rm -rf -- "$stage_root"
+}
 trap cleanup EXIT
 
 rg=${CONTROLLER_REMOTE_GATE_PY:-}
@@ -256,7 +270,8 @@ if [[ -z $rg ]]; then
 fi
 [[ -f $rg ]] || die "remote-gate.py not found: $rg" 3
 
-run_args=(--hosts-file "$hosts_file" --out-dir "$out" run "$host" . "$lane" --project-dir "$pdir")
+stage_root=$(mktemp -d "$out/.${name}.stage.XXXXXX") || die "cannot create a private output directory under $out" 3
+run_args=(--hosts-file "$hosts_file" --out-dir "$stage_root" run "$host" . "$lane" --project-dir "$pdir")
 run_args+=(--repo "${CONTROLLER_REMOTE_REPO_NAME:-vbpub}")   # this IS the vbpub repo: the checkout directory name must not decide
 [[ -z $base ]] || run_args+=(--base "$base")
 run_args+=(${store_args[@]+"${store_args[@]}"})
@@ -265,65 +280,116 @@ tmp=$(mktemp "$CONTROLLER_HOME/.rgw-XXXXXX.out")
 ( close_slots; cd "$wt" && "$py" "$rg" "${run_args[@]}" ${extra[@]+-- "${extra[@]}"} ) 2>&1 | ( close_slots; exec tee "$tmp" >&2 )
 rc=${PIPESTATUS[0]}
 
-# 5. collect and bind
-run_dir=$out/$name
-final=$logs/$name.log
-{
-  echo "remote-gate.sh: host=$host run=$name lane=$pdir:$lane requested=$ref"
-  if [[ -f $run_dir/job.log ]]; then echo '--- job.log (host side) ---'; cat "$run_dir/job.log"; fi
-  if [[ -f $run_dir/lane.log ]]; then echo '--- lane.log ---'; cat "$run_dir/lane.log"; fi
-  echo '--- remote-gate output ---'; cat "$tmp"
-} > "$final" 2>/dev/null
-rm -f -- "$tmp"
-n=0
-if [[ -d $run_dir/artifacts ]]; then
-  while IFS= read -r -d '' f; do n=$((n+1)); cp -- "$f" "$logs/$name.verdict-$n.json"; done \
-    < <(find "$run_dir/artifacts" -type f -name 'verdict*.json' -print0 2>/dev/null)
+# 5. publish only a record this invocation created in its private output directory.
+staged_run_dir=$stage_root/$name
+run_created=0
+run_published=0
+if [[ -f $staged_run_dir/meta.json ]]; then
+  run_created=1
+  # `-n` prevents a concurrent writer or stale record from being replaced. The source
+  # disappears only when this invocation's private record was published successfully.
+  mv -Tn -- "$staged_run_dir" "$run_dir" 2>/dev/null || true
+  [[ -e $staged_run_dir || -L $staged_run_dir ]] || run_published=1
 fi
-checked=$(grep -c "checkout .* at $sha" "$run_dir/job.log" 2>/dev/null || true)
-if [[ ${checked:-0} -ge 1 ]]; then
-  echo "remote-gate: bound run-gate.commit=$sha (host checkout verified at this commit) run=$name" >> "$final"
+checked=0
+if (( run_published )); then
+  checked=$(grep -c "checkout .* at $sha" "$run_dir/job.log" 2>/dev/null || true)
 fi
 oom1=$(oom_kill)
 oomd=-1; [[ $oom0 =~ ^[0-9]+$ && $oom1 =~ ^[0-9]+$ ]] && oomd=$(( oom1 - oom0 ))
 # run-gate's own verdict line for THIS lane: exact lane, or a real shard name
 # (`<lane>.shard<K>of<N>`). The whole verdict line must start at column one;
 # quoted test output and similarly named lanes never count.
-rg_line=$(awk -v lane="$lane" '
-  BEGIN { tag = "run-gate: lane \047" }
-  {
-    tag_at = index($0, tag)
-    if (tag_at == 0) next
-    rest = substr($0, tag_at + length(tag))
-    quote = index(rest, "\047")
-    if (quote == 0) next
-    candidate = substr(rest, 1, quote - 1)
-    accepted = candidate == lane
-    shard_prefix = lane ".shard"
-    if (!accepted && index(candidate, shard_prefix) == 1) {
-      shard = substr(candidate, length(shard_prefix) + 1)
-      accepted = shard ~ /^[0-9]+of[0-9]+$/
+rg_line=''
+if (( run_published )); then
+  rg_line=$(awk -v lane="$lane" '
+    BEGIN { tag = "run-gate: lane \047" }
+    {
+      tag_at = index($0, tag)
+      if (tag_at == 0) next
+      rest = substr($0, tag_at + length(tag))
+      quote = index(rest, "\047")
+      if (quote == 0) next
+      candidate = substr(rest, 1, quote - 1)
+      accepted = candidate == lane
+      shard_prefix = lane ".shard"
+      if (!accepted && index(candidate, shard_prefix) == 1) {
+        shard = substr(candidate, length(shard_prefix) + 1)
+        accepted = shard ~ /^[0-9]+of[0-9]+$/
+      }
+      prefix = tag candidate "\047 verdict "
+      if (accepted && index($0, prefix) == 1) line = $0
     }
-    prefix = tag candidate "\047 verdict "
-    if (accepted && index($0, prefix) == 1) line = $0
-  }
-  END { if (line != "") print line }
-' "$run_dir/lane.log" 2>/dev/null)
+    END { if (line != "") print line }
+  ' "$run_dir/lane.log" 2>/dev/null)
+fi
 rg_verdict=''
 if [[ -n $rg_line ]]; then rg_verdict=${rg_line#* verdict }; rg_verdict=${rg_verdict%%[;[:space:]]*}; fi
 vline=$rg_line
+
+n=0
+if (( run_published )) && [[ -d $run_dir/artifacts ]]; then
+  while IFS= read -r -d '' f; do
+    candidate=$((n + 1))
+    artifact_tmp=$(mktemp "$logs/.${name}.verdict.XXXXXX") || break
+    if cp -- "$f" "$artifact_tmp" && ln -- "$artifact_tmp" "$logs/$name.verdict-$candidate.json" 2>/dev/null; then
+      n=$candidate
+    fi
+    rm -f -- "$artifact_tmp"
+  done < <(find "$run_dir/artifacts" -type f -name 'verdict*.json' -print0 2>/dev/null)
+fi
+
+final_tmp=$(mktemp "$logs/.${name}.log.XXXXXX") || die "cannot create a private log under $logs" 3
+{
+  echo "remote-gate.sh: host=$host run=$name lane=$pdir:$lane requested=$ref"
+  if (( run_published )); then
+    if [[ -f $run_dir/job.log ]]; then echo '--- job.log (host side) ---'; cat "$run_dir/job.log"; fi
+    if [[ -f $run_dir/lane.log ]]; then echo '--- lane.log ---'; cat "$run_dir/lane.log"; fi
+  fi
+  echo '--- remote-gate output ---'; cat "$tmp"
+  if (( run_published )); then
+    if [[ ${checked:-0} -ge 1 ]]; then
+      echo "remote-gate: bound run-gate.commit=$sha (host checkout verified at this commit) run=$name"
+    fi
+  elif (( run_created )); then
+    echo 'remote-gate: run record was created but not published; no existing record was read or copied'
+  else
+    echo 'remote-gate: run record: NOT CREATED; no existing record was read or copied'
+  fi
+  echo "remote-gate: admission weight=${weight}MiB slots=${#held[@]}/$slots slice_oom_kill_delta=$oomd"
+} > "$final_tmp"
+rm -f -- "$tmp"
+log_written=0
+if ln -- "$final_tmp" "$final" 2>/dev/null; then log_written=1; fi
+rm -f -- "$final_tmp"
+
 echo '----'
-echo "log:      $final"
-echo "verdicts: $n JSON file(s) copied to $logs/$name.verdict-*.json"
-echo "commit:   run-gate.commit=$sha  (checkout verified on host: ${checked:-0} line(s))"
-echo "verdict:  ${vline:-NO VERDICT LINE (see the log and $run_dir/result.json)}"
+if (( run_published )); then
+  echo "run record: CREATED ($run_dir)"
+elif (( run_created )); then
+  echo 'run record: CREATED BUT NOT PUBLISHED (no existing record was read or copied)'
+else
+  echo 'run record: NOT CREATED (no existing record was read or copied)'
+fi
+if (( log_written )); then echo "log:      $final"; else echo "log:      NOT WRITTEN (could not publish without replacement: $final)"; fi
+if (( run_published )); then
+  echo "verdicts: $n JSON file(s) copied to $logs/$name.verdict-*.json"
+  echo "commit:   run-gate.commit=$sha  (checkout verified on host: ${checked:-0} line(s))"
+  echo "verdict:  ${vline:-NO VERDICT LINE (see the log and $run_dir/result.json)}"
+elif (( run_created )); then
+  echo 'verdicts: 0 JSON file(s) copied'
+  echo 'verdict:  NO RUN RECORD PUBLISHED'
+else
+  echo 'verdicts: 0 JSON file(s) copied'
+  echo 'verdict:  NO RUN RECORD CREATED'
+fi
 echo "admission: weight=${weight}MiB slots=${#held[@]}/$slots slice_oom_kill_delta=$oomd"
-echo "remote-gate: admission weight=${weight}MiB slots=${#held[@]}/$slots slice_oom_kill_delta=$oomd" >> "$final"
 # A budget verdict is run-gate's own kill: its anchored verdict line wins over the exit code and the slice delta. OOM
 # evidence is the runner-measured slice delta only; no word in the lane's output counts.
-if (( rc != 0 )) && [[ $rg_verdict != BUDGET_EXCEEDED ]] && (( oomd > 0 )); then
+if (( run_published && rc != 0 )) && [[ $rg_verdict != BUDGET_EXCEEDED ]] && (( oomd > 0 )); then
   echo 'verdict:  INCONCLUSIVE-OOM (an OOM kill happened in the host gate slice during this run; NOT a lane FAIL, retry with fewer neighbours)'
-  echo 'remote-gate: INCONCLUSIVE-OOM' >> "$final"
+  (( log_written )) && echo 'remote-gate: INCONCLUSIVE-OOM' >> "$final"
   exit 76
 fi
+if (( rc == 0 && !run_published )); then exit 3; fi
 exit "$rc"

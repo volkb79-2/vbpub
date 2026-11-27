@@ -63,12 +63,23 @@ if barrier:
 out = a[a.index("--out-dir") + 1]
 name = a[a.index("--name") + 1]
 d = os.path.join(out, name)
+if os.environ.get("FAKE_NO_RECORD") == "1":
+    os.makedirs(d, exist_ok=True)  # a refused runner may leave an unowned, incomplete directory
+    foreign_root = os.environ["FAKE_FOREIGN_OUT"]
+    foreign = os.path.join(foreign_root, name)
+    os.makedirs(os.path.join(foreign, "artifacts"), exist_ok=True)
+    open(os.path.join(foreign, "job.log"), "w").write("FOREIGN-RECORD-SENTINEL\n")
+    open(os.path.join(foreign, "lane.log"), "w").write("run-gate: lane 'small' verdict FOREIGN-VERDICT-SENTINEL\n")
+    open(os.path.join(foreign, "artifacts", "verdict-foreign.json"), "w").write("FOREIGN-ARTIFACT-SENTINEL")
+    print("fake runner refused before creating its run record")
+    sys.exit(2)
 os.makedirs(os.path.join(d, "artifacts"))
 open(os.path.join(d, "job.log"), "w").write(f"checkout /x at {sha}\n")
 lane = a[a.index("run") + 3]
 # like the real lane.log: the lane's own output, then run-gate's verdict line for this lane last
 vline = os.environ.get("FAKE_VERDICT_LINE", f"run-gate: lane '{lane}' verdict PASS; exit_code 0")
 open(os.path.join(d, "lane.log"), "w").write(os.environ.get("FAKE_LANE_LOG", "lane ok\n") + vline + "\n")
+open(os.path.join(d, "meta.json"), "w").write("{}\n")
 open(os.path.join(d, "artifacts", "verdict-a.json"), "w").write("{}")
 print(f"lane {lane} verdict collected")
 sys.exit(int(os.environ.get("FAKE_RG_RC", "0")))
@@ -125,6 +136,13 @@ contains "$ROOT/ok.err" "slots [1] of 4 (weight 500 MiB, unit 1024), commit $SHA
 [[ $(git -C "$ROOT/repo" worktree list | wc -l) == 1 ]] || fail 'throwaway worktree was not removed'
 [[ ! -s $RG_LOG.leak ]] || fail 'the runner inherited a slot lock descriptor'
 contains "$RG_LOG" '"--hosts-file", "'"$ROOT"'/controller/hosts.local.json"' 'the host table is passed to remote-gate.py'
+python3 - "$RG_LOG" "$ROOT/controller/remote-gates" <<'PY' || fail 'the runner did not receive a private output staging directory'
+import json, os, sys
+args = json.loads(open(sys.argv[1], encoding="utf-8").readline())
+out = args[args.index("--out-dir") + 1]
+assert out != sys.argv[2] and os.path.dirname(out) == sys.argv[2], out
+assert os.path.basename(out).startswith(".rgw-") and os.path.isdir(out), out
+PY
 contains "$RG_LOG" '"--project-dir", "proj"' 'project dir is forwarded'
 contains "$RG_LOG" '"--wait-psi", "120"' 'default PSI wait is forwarded'
 contains "$RG_LOG" '"--repo", "vbpub"' 'the runner repo name defaults to vbpub, not to the checkout directory name'
@@ -167,6 +185,53 @@ wait
 for lane in small plain; do [[ $(cat "$ROOT/conc-$lane.rc") == 0 ]] || { cat "$ROOT/conc-$lane.out" >&2; fail "concurrent run of lane $lane failed"; }; done
 cmp -s "$ROOT/controller/tools/remote-gate-main.py" <(git -C "$ROOT/repo" show HEAD:scripts/netcup/runner/remote-gate.py) || fail 'concurrent runs left a damaged runner snapshot'
 [[ $(find "$ROOT/controller/tools" -mindepth 1 ! -name remote-gate-main.py | wc -l) == 0 ]] || fail 'concurrent runs left a temporary file behind'
+
+# Same-second, same-lane calls need distinct names; the long lane also forces truncation after the PID.
+reset_logs
+rm -rf -- "$ROOT/fixed-date-bin"
+mkdir -p "$ROOT/fixed-date-bin"
+cat > "$ROOT/fixed-date-bin/date" <<'SH'
+#!/usr/bin/env bash
+if [[ $* == '-u +%Y%m%dT%H%M%S' ]]; then printf '20261127T021124\n'; else exec /usr/bin/date "$@"; fi
+SH
+chmod +x "$ROOT/fixed-date-bin/date"
+longlane=$(printf 'a%.0s' {1..80})
+for run_id in 1 2; do
+  PATH="$ROOT/fixed-date-bin:$PATH" rg gate-a proj "$longlane" "$SHA" > "$ROOT/same-$run_id.out" 2>&1 || { cat "$ROOT/same-$run_id.out" >&2; fail 'same-second same-lane run failed'; }
+done
+python3 - "$RG_LOG" <<'PY' || fail 'same-second runs did not get distinct bounded names with an untruncated PID'
+import json, re, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+names = [row[row.index("--name") + 1] for row in rows]
+assert len(names) == 2 and len(set(names)) == 2, names
+assert all(len(name) == 60 for name in names), names
+assert all(re.match(r"^rgw-20261127T021124-p[0-9]+-", name) for name in names), names
+PY
+[[ $(find "$ROOT/controller/logs" -name '*.log' | wc -l) == 2 ]] || fail 'each concurrent run must have its own final log'
+
+# An existing same-name record is a refusal, not an invitation to summarize that record.
+reset_logs
+mkdir -p "$ROOT/collision-date-bin"
+cat > "$ROOT/collision-date-bin/date" <<'SH'
+#!/usr/bin/env bash
+if [[ $* == '-u +%Y%m%dT%H%M%S' ]]; then
+  out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
+  name="rgw-20261127T021124-p$PPID-small-gate-a"
+  mkdir -p "$out/$name/artifacts"
+  printf 'FOREIGN-COLLISION-RECORD\n' > "$out/$name/job.log"
+  printf "run-gate: lane 'small' verdict FOREIGN-COLLISION-VERDICT\n" > "$out/$name/lane.log"
+  printf 'FOREIGN-COLLISION-ARTIFACT\n' > "$out/$name/artifacts/verdict-foreign.json"
+  printf '20261127T021124\n'
+else
+  exec /usr/bin/date "$@"
+fi
+SH
+chmod +x "$ROOT/collision-date-bin/date"
+if PATH="$ROOT/collision-date-bin:$PATH" rg gate-a proj small "$SHA" > "$ROOT/collision.out" 2>&1; then fail 'an existing same-name record was accepted'; else rc=$?; [[ $rc == 2 ]] || fail "record collision exit was $rc, expected 2"; fi
+contains "$ROOT/collision.out" 'run record: NOT CREATED' 'a name collision says no record was created'
+not_contains "$ROOT/collision.out" 'FOREIGN-' 'a name collision does not print the existing result'
+[[ ! -e $RG_LOG ]] || fail 'the runner ran after an existing-record collision'
+[[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'a name collision copied an existing verdict artifact'
 
 # --- refusals happen before the host is contacted
 reset_logs
@@ -372,6 +437,28 @@ contains "$ROOT/realoom.out" 'INCONCLUSIVE-OOM' 'a real slice delta stays INCONC
 reset_logs
 FAKE_RG_RC=75 rg gate-a proj small "$SHA" > /dev/null 2>&1; rc=$?
 [[ $rc == 75 ]] || fail "the runner's PSI refusal (75) must pass through, got $rc"
+
+# A refusal with no meta.json must not read or copy a same-named record already in the shared output tree.
+reset_logs
+FAKE_NO_RECORD=1 FAKE_FOREIGN_OUT="$ROOT/controller/remote-gates" \
+  rg gate-a proj small "$SHA" > "$ROOT/no-record.out" 2>&1; rc=$?
+[[ $rc == 2 ]] || fail "a runner refusal without its own record exited $rc, expected 2"
+contains "$ROOT/no-record.out" 'run record: NOT CREATED' 'the refusal says it did not create a run record'
+contains "$ROOT/no-record.out" 'verdict:  NO RUN RECORD CREATED' 'the refusal does not present a verdict'
+contains "$ROOT/no-record.out" 'verdicts: 0 JSON file(s) copied' 'the refusal reports no copied artifacts'
+not_contains "$ROOT/no-record.out" 'FOREIGN-' 'the refusal output does not read a foreign record'
+foreign_name=$(python3 - "$RG_LOG" <<'PY'
+import json, sys
+row = json.loads(open(sys.argv[1], encoding="utf-8").readline())
+print(row[row.index("--name") + 1])
+PY
+)
+[[ -f $ROOT/controller/remote-gates/$foreign_name/lane.log ]] || fail 'the foreign record fixture was not created'
+contains "$ROOT/controller/remote-gates/$foreign_name/job.log" 'FOREIGN-RECORD-SENTINEL' 'the foreign record remains available untouched'
+[[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'a refusal copied a foreign verdict artifact'
+final=$(sed -n 's/^log: *//p' "$ROOT/no-record.out")
+[[ -f $final ]] || fail 'the refusal log was not written'
+not_contains "$final" 'FOREIGN-' 'the refusal log does not include a foreign record'
 
 # --- no controller-local literal ships in the tool
 ! grep -nE '/home/vscode|/workspaces/|vbpub-release-program|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$RG_SCRIPT" || fail 'remote-gate.sh carries a controller-local literal'

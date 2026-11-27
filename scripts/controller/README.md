@@ -766,6 +766,12 @@ output, and words in the lane's own output never decide either. Every setting
 is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.
+Run names have the form `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to
+60 characters after the PID so same-second launches remain distinct. The
+runner writes into a private per-invocation directory; the wrapper publishes
+and reads a result only when that directory contains its `meta.json`. A
+refusal without its own record says `run record: NOT CREATED` and does not
+report or copy another run's log, verdict, or artifacts.
 `-- --base <ref>` (or `--base=<ref>`) after the commit is accepted as a spelling
 of `--base <ref>`: either way the base commit travels to the host with the
 bundle and `--base` is forwarded to the host's `run-gate` once.
