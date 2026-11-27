@@ -755,9 +755,11 @@ lane and writes `$CONTROLLER_LOGS_DIR/<run>.log` with a binding line
 lane's own, 2 refusal, 3 identity or transport failure, 75 slots or PSI busy,
 76 `INCONCLUSIVE-OOM` (an OOM kill in the host's gate slice during the run,
 measured by the slice oom_kill delta; not a lane FAIL; a run-gate
-`BUDGET_EXCEEDED` verdict, read only from run-gate's own verdict line for the
-lane, is never 76 and keeps run-gate's exit 4; words in the lane's own output
-never decide either). Every setting is a `CONTROLLER_REMOTE_*` variable in
+`BUDGET_EXCEEDED` verdict, read only from a line in this run's `lane.log` that
+starts with the requested lane's verdict prefix (or its exact `.shard<K>of<N>`
+form), is never 76 and keeps run-gate's exit 4; similar lane names, quoted
+output, and words in the lane's own output never decide either. Every setting
+is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.
 `-- --base <ref>` (or `--base=<ref>`) after the commit is accepted as a spelling

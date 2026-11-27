@@ -351,6 +351,20 @@ reset_logs
 FAKE_VERDICT_LINE=$BUDGET_LINE OOM_STEP=2 FAKE_RG_RC=4 rg gate-a proj small "$SHA" > "$ROOT/budgetoom.out" 2>&1; rc=$?
 [[ $rc == 4 ]] || fail "a budget verdict with a slice delta exited $rc, expected 4 (the verdict line wins)"
 not_contains "$ROOT/budgetoom.out" 'INCONCLUSIVE-OOM' 'the budget verdict beats the slice delta'
+# Run-Gate names a shard with the requested lane plus `.shard<K>of<N>`; it is
+# still this invocation's verdict and must beat the independently measured OOM.
+SHARD_BUDGET_LINE="run-gate: lane 'r2.shard0of3' verdict BUDGET_EXCEEDED; exit_code 137"
+reset_logs
+FAKE_VERDICT_LINE=$SHARD_BUDGET_LINE OOM_STEP=2 FAKE_RG_RC=4 rg gate-a proj r2 "$SHA" > "$ROOT/shard-budget.out" 2>&1; rc=$?
+[[ $rc == 4 ]] || fail "a shard budget verdict exited $rc, expected 4"
+contains "$ROOT/shard-budget.out" "verdict:  $SHARD_BUDGET_LINE" 'the shard verdict line is reported'
+not_contains "$ROOT/shard-budget.out" 'INCONCLUSIVE-OOM' 'the shard budget verdict beats the slice delta'
+for wrong_lane in r2x r2.other r2.shardXof3 r2.shard0ofX r2.shard0of3.extra; do
+  reset_logs
+  FAKE_VERDICT_LINE="run-gate: lane '$wrong_lane' verdict BUDGET_EXCEEDED; exit_code 4" \
+    OOM_STEP=2 FAKE_RG_RC=4 rg gate-a proj r2 "$SHA" > "$ROOT/wrong-shard.out" 2>&1; rc=$?
+  [[ $rc == 76 ]] || fail "a budget line for '$wrong_lane' counted as r2 (exit $rc, expected 76)"
+done
 reset_logs
 FAKE_VERDICT_LINE=$FAIL_LINE OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/realoom.out" 2>&1; rc=$?
 [[ $rc == 76 ]] || fail "a real slice delta (2) with verdict FAIL exited $rc, expected 76"
