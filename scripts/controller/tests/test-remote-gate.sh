@@ -207,7 +207,7 @@ assert len(names) == 2 and len(set(names)) == 2, names
 assert all(len(name) == 60 for name in names), names
 assert all(re.match(r"^rgw-20261127T021124-p[0-9]+-", name) for name in names), names
 PY
-[[ $(find "$ROOT/controller/logs" -name '*.log' | wc -l) == 2 ]] || fail 'each concurrent run must have its own final log'
+[[ $(find "$ROOT/controller/logs" -name '*.log' | wc -l) == 2 ]] || fail 'each same-second run must have its own final log'
 
 # An existing same-name record is a refusal, not an invitation to summarize that record.
 reset_logs

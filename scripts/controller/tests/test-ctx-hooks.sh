@@ -63,6 +63,28 @@ cat > "$BIN/fake-extract" <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$*" >> "$FAKE_EXTRACT_LOG"
+need_value=0
+unknown=()
+for arg in "$@"; do
+  if (( need_value )); then need_value=0; continue; fi
+  case $arg in
+    extract) ;;
+    --preset|--budget-tokens|--since|--goal-file|--redact-pattern) need_value=1 ;;
+    --no-color|--goal-prompt) ;;
+    --*) unknown+=("$arg") ;;
+  esac
+done
+if (( ${#unknown[@]} )); then
+  printf '[ERROR] unrecognized arguments:' >&2
+  printf ' %s' "${unknown[@]}" >&2
+  printf '\nusage: nyxloom-harness extract [options]\n  --highlight ...\n' >&2
+  exit 2
+fi
+if [[ ${FAKE_EXTRACT_RC:-0} != 0 ]]; then
+  printf '[ERROR] fake extractor failure\n' >&2
+  printf 'usage: nyxloom-harness extract [options]\n  --highlight ...\n' >&2
+  exit "$FAKE_EXTRACT_RC"
+fi
 payload=$(cat <<'TX'
 <!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->
 ## Goal of the session (anchor -- included once per read-back, never truncated)
@@ -75,7 +97,6 @@ TX
 )
 payload=${payload//fake-marker-7/${FAKE_MARKER:-fake-marker-7}}
 printf '%s\n' "$payload"
-exit "${FAKE_EXTRACT_RC:-0}"
 SH
 # A fake extract that hangs, for the timeout case.
 cat > "$BIN/fake-extract-slow" <<'SH'
@@ -120,7 +141,7 @@ assert state["n"] == 1, state
 PY
 contains "$FAKE_EXTRACT_LOG" '--preset readback' 'the extract command uses the readback preset'
 contains "$FAKE_EXTRACT_LOG" '--budget-tokens 30000' 'the controller budget is the default'
-contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 10000' 'the default tail is 10000'
+not_contains '--tail-prose-tokens' 'the command does not pass an unsupported tail option' "$FAKE_EXTRACT_LOG"
 
 # 2. second compaction: N increments and the previous marker is passed as --since.
 run "$ROOT/pc2.out" pre-compact '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"manual"}' \
@@ -147,6 +168,8 @@ python3 - "$STATE/hooks/readback-state-sess-1.json" <<'PY' || fail 'a failed bui
 import json, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
 assert state["ok"] is False and "extract exited 2" in state["reason"], state
+assert "[ERROR] fake extractor failure" in state["reason"], state
+assert "--highlight" not in state["reason"], state
 PY
 
 # 5. timeout: the 20 s hard cap keeps the hook responsive.
@@ -198,6 +221,7 @@ run "$ROOT/ss-fail.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-fail
   --extract "$BIN/fake-extract"
 contains "$ROOT/ss-fail.out" 'BUILD IT BY HAND' 'a failed build yields the manual command'
 contains "$ROOT/ss-fail.out" '--preset readback' 'the manual command names the preset'
+not_contains '--tail-prose-tokens' 'the manual command does not use the unsupported tail option' "$ROOT/ss-fail.out"
 contains "$ROOT/ss-fail.out" "$TRANSCRIPT" 'the manual command names the session file'
 contains "$ROOT/ss-fail.out" "readback-sess-1-N.md" 'the manual command names the target file'
 
