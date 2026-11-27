@@ -119,6 +119,10 @@ Use this order for each implementation task.
      scripts/controller/codex-impl.sh /path/to/worktree /absolute/path/brief.md task-run
    ```
 
+   Every Codex new launch, manual resume, and automatic continuation sets
+   `project_doc_max_bytes=131072`, so repository instructions such as this
+   checkout's `AGENTS.md` fit within Codex's project-document budget.
+
    Pi is the favored Open Design DeepSeek route. Start the wrapper detached so
    the controller can return immediately; it writes run evidence under
    `$CONTROLLER_RUNS_DIR`:

@@ -246,6 +246,8 @@ check_ctl38_last_text_all_paths() {
     || fail 'CTL-38 resume did not derive exactly FINAL-B from its stream'
   [[ $(cat "$runs/ctl38-resume.done") == 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh' ]] \
     || fail 'CTL-38 resume did not retain the additive done-marker shape'
+  contains "$ROOT/ctl38-resume.log" 'project_doc_max_bytes=131072' \
+    'a manual Codex resume receives the approved project-document budget'
 
   # Automatic continuation: the first child ends reasoning-only; the resumed
   # child's own stream supplies the final text.
@@ -259,6 +261,8 @@ check_ctl38_last_text_all_paths() {
     || fail 'CTL-38 auto-resume did not use the continuation stream final text'
   [[ $(cat "$runs/ctl38-auto.done") == 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=1 EFFORT=xhigh' ]] \
     || fail 'CTL-38 auto-resume did not record its effort and continuation count'
+  [[ $(grep -cF 'project_doc_max_bytes=131072' "$ROOT/ctl38-auto.log") == 2 ]] \
+    || fail 'both the initial exec and automatic resume must receive the project-document budget'
 
   # A child with no completed agent message leaves no file, even when a stale
   # FINAL-A already exists. Its EXIT/outcome remains the historical child result.
@@ -373,6 +377,8 @@ check_codex_route_homes_and_override() {
   home_launch route-home-luna luna "$ROOT/route-home-luna.log" env
   contains "$ROOT/route-home-luna.log" "HOME=$ROOT/home/.codex2" \
     'the luna route defaults to the .codex2 home'
+  contains "$ROOT/route-home-luna.log" 'project_doc_max_bytes=131072' \
+    'a new Codex exec receives the approved project-document budget'
   home_launch route-home-sol sol "$ROOT/route-home-sol.log" env
   contains "$ROOT/route-home-sol.log" "HOME=$ROOT/home/.codex" \
     'the sol route defaults to the .codex home'

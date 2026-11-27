@@ -418,6 +418,8 @@ mutant("scripts/controller/rules.md", "RULES-stale-last-text.md",
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-bound.sh",
        'while (( auto_count < auto_limit )) && reasoning_end',
        'while (( auto_count <= auto_limit )) && reasoning_end')
+mutant("scripts/controller/codex-impl.sh", "codex-project-doc-budget.sh",
+       'project_doc_args=(-c project_doc_max_bytes=131072)', 'project_doc_args=()')
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-attempt-stream.sh",
        '  # The whole invocation stream is the source of truth. A failed or empty later\n'
        '  # attempt must not erase a completed agent message that this invocation\'s\n'
