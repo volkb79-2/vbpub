@@ -35,6 +35,13 @@ for baseline in test-job-check.sh test-hardening-tools.sh test-gate-slots.sh tes
   fi
 done
 echo 'PASS unmutated job-check, hardening, gate-slot, pi-impl and pi-review tests before their mutation checks'
+if ! python3 -m pytest -q "$REPO_ROOT/scripts/netcup/tests/test_remote_gate_repos.py" \
+  -k test_job_places_bundle_base_before_run_gate_pass_through > "$ROOT/netcup-base-order-unmutated.log" 2>&1; then
+  cat "$ROOT/netcup-base-order-unmutated.log" >&2
+  echo 'FAIL: the unmutated remote-gate base-order test must pass before its mutant is judged' >&2
+  exit 1
+fi
+echo 'PASS unmutated remote-gate base-order test before its mutation check'
 export CONTROLLER_TEST_PARALLEL_OD_STARTS=0
 expect_killed() {
   local label=$1; shift
@@ -510,6 +517,10 @@ for remote_gate_mutant in identity allow-list project-dir-guard slot-roundup wei
   expect_killed "remote-gate-$remote_gate_mutant" \
     env REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/controller/remote-gate-$remote_gate_mutant.sh" bash "$SCRIPT_DIR/test-remote-gate.sh"
 done
+expect_killed netcup-remote-gate-base-order \
+  env NETCUP_REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/remote-gate-base-after-pass-through.py" \
+    python3 -m pytest -q "$REPO_ROOT/scripts/netcup/tests/test_remote_gate_repos.py" \
+      -k test_job_places_bundle_base_before_run_gate_pass_through
 for chain_run_mutant in log-name remote-log-name marker-text stale-marker head-pin dirty-tree stop-on-fail stop-without-flag \
                         remote-base remote-commit remote-head-lookup remote-host-ambiguity launcher-check subdir-guard \
                         lane-name-guard lane-cwd default-launcher export-image export-socket profile-default unset-env unset-env-name; do
