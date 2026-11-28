@@ -419,65 +419,9 @@ impl Backend for ProbeBackend {
 
     fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal> {
         let ring = self.store.events().ring();
-        let retained = ranked_events(ring, args.cursor.as_deref(), args.limit, |event| {
-            event.kind == EventKind::Begin
-                && event.real_ns >= args.from_real_ns
-                && event.real_ns < args.to_real_ns
-                && (args.names.is_empty() || args.names.iter().any(|name| name == &event.name))
-                && args.ctx.iter().all(|(key, value)| {
-                    let store_key = match key {
-                        EventCtxKeyView::Run => CtxKey::Run,
-                        EventCtxKeyView::Lane => CtxKey::Lane,
-                        EventCtxKeyView::Candidate => CtxKey::Candidate,
-                        EventCtxKeyView::Txn => CtxKey::Txn,
-                        EventCtxKeyView::Session => CtxKey::Session,
-                    };
-                    event.ctx.get(&store_key) == Some(value)
-                })
-        })?;
-        let selected_spans = retained
-            .iter()
-            .map(|(_, begin)| begin.span)
-            .collect::<BTreeSet<_>>();
-        let (matching_ends, _visits) = matching_span_ends(ring.with_ordinals(), &selected_spans);
-        let mut items = Vec::with_capacity(retained.len());
-        for ((_, ordinal), begin) in retained {
-            let end = matching_ends.get(&begin.span).copied();
-            let begin_view = event_item_view(ordinal, begin)?;
-            let (end, duration_ns) = if let Some((end_ordinal, event)) = end {
-                let event = event_item_view(end_ordinal, event)?;
-                let duration_ns = span_duration_ns(begin.real_ns, event.real_ns);
-                (
-                    Some(SpanEnd {
-                        t_mono_ns: event.t_mono_ns,
-                        real_ns: event.real_ns,
-                        outcome: event.outcome.ok_or(PageRefusal::Internal)?,
-                        code: event.code,
-                        attrs: event.attrs,
-                        inferred: event.inferred,
-                    }),
-                    duration_ns,
-                )
-            } else {
-                (None, None)
-            };
-            items.push(SpanItem {
-                ordinal,
-                span: begin.span,
-                name: begin_view.name,
-                key: begin_view.key,
-                issuer: begin_view.issuer,
-                peer: begin_view.peer,
-                ctx: begin_view.ctx,
-                attrs: begin_view.attrs,
-                t_mono_ns: begin_view.t_mono_ns,
-                real_ns: begin.real_ns,
-                end,
-                duration_ns,
-            });
-        }
+        let window = spans_from_ring(ring, args)?;
         Ok(SpanWindow {
-            items,
+            items: window.items,
             oldest_real_ns: ring.oldest_real_ns(),
             displaced: ring.displaced(),
             started_real_ns: self.published.started_real_ns(),
@@ -507,21 +451,112 @@ impl Backend for ProbeBackend {
     }
 }
 
+struct SpanSelection {
+    items: Vec<SpanItem>,
+}
+
+fn spans_from_ring(ring: &EventRing, args: &SpansArgs) -> Result<SpanSelection, PageRefusal> {
+    spans_from_events(
+        args,
+        ring.displaced(),
+        || ring.with_ordinals(),
+        #[cfg(test)]
+        &mut 0,
+    )
+}
+
+fn spans_from_events<'a, I>(
+    args: &SpansArgs,
+    displaced: u64,
+    mut with_ordinals: impl FnMut() -> I,
+    #[cfg(test)] materialized: &mut usize,
+) -> Result<SpanSelection, PageRefusal>
+where
+    I: Iterator<Item = (u64, &'a Event)>,
+{
+    let retained = ranked_events_from_iter(
+        &mut with_ordinals,
+        displaced,
+        args.cursor.as_deref(),
+        args.limit,
+        |event| {
+            event.kind == EventKind::Begin
+                && event.real_ns >= args.from_real_ns
+                && event.real_ns < args.to_real_ns
+                && (args.names.is_empty() || args.names.iter().any(|name| name == &event.name))
+                && args.ctx.iter().all(|(key, value)| {
+                    let store_key = match key {
+                        EventCtxKeyView::Run => CtxKey::Run,
+                        EventCtxKeyView::Lane => CtxKey::Lane,
+                        EventCtxKeyView::Candidate => CtxKey::Candidate,
+                        EventCtxKeyView::Txn => CtxKey::Txn,
+                        EventCtxKeyView::Session => CtxKey::Session,
+                    };
+                    event.ctx.get(&store_key) == Some(value)
+                })
+        },
+    )?;
+        let selected_spans = retained
+            .iter()
+            .map(|(_, begin)| begin.span)
+            .collect::<BTreeSet<_>>();
+        let matching_ends = matching_span_ends(with_ordinals(), &selected_spans);
+        let mut items = Vec::with_capacity(retained.len());
+        for ((_, ordinal), begin) in retained {
+            let end = matching_ends.get(&begin.span).copied();
+            let begin_view = event_item_view(ordinal, begin)?;
+            let (end, duration_ns) = if let Some((end_ordinal, event)) = end {
+                let event = event_item_view(end_ordinal, event)?;
+                let duration_ns = span_duration_ns(begin.real_ns, event.real_ns);
+                (
+                    Some(SpanEnd {
+                        t_mono_ns: event.t_mono_ns,
+                        real_ns: event.real_ns,
+                        outcome: event.outcome.ok_or(PageRefusal::Internal)?,
+                        code: event.code,
+                        attrs: event.attrs,
+                        inferred: event.inferred,
+                    }),
+                    duration_ns,
+                )
+            } else {
+                (None, None)
+            };
+            #[cfg(test)]
+            {
+                *materialized += 1;
+            }
+            items.push(SpanItem {
+                ordinal,
+                span: begin.span,
+                name: begin_view.name,
+                key: begin_view.key,
+                issuer: begin_view.issuer,
+                peer: begin_view.peer,
+                ctx: begin_view.ctx,
+                attrs: begin_view.attrs,
+                t_mono_ns: begin_view.t_mono_ns,
+                real_ns: begin.real_ns,
+                end,
+                duration_ns,
+            });
+        }
+    Ok(SpanSelection { items })
+}
+
 type RankedEvent<'a> = ((u64, u64), &'a Event);
 
 fn matching_span_ends<'a>(
     events: impl Iterator<Item = (u64, &'a Event)>,
     selected_spans: &BTreeSet<u64>,
-) -> (BTreeMap<u64, (u64, &'a Event)>, usize) {
+) -> BTreeMap<u64, (u64, &'a Event)> {
     let mut matching = BTreeMap::new();
-    let mut visits = 0;
     for (ordinal, event) in events {
-        visits += 1;
         if event.kind == EventKind::End && selected_spans.contains(&event.span) {
             matching.entry(event.span).or_insert((ordinal, event));
         }
     }
-    (matching, visits)
+    matching
 }
 
 fn ranked_events<'a>(
@@ -530,6 +565,25 @@ fn ranked_events<'a>(
     limit: u32,
     include: impl Fn(&Event) -> bool,
 ) -> Result<Vec<RankedEvent<'a>>, PageRefusal> {
+    ranked_events_from_iter(
+        &mut || ring.with_ordinals(),
+        ring.displaced(),
+        cursor,
+        limit,
+        include,
+    )
+}
+
+fn ranked_events_from_iter<'a, I>(
+    with_ordinals: &mut impl FnMut() -> I,
+    displaced: u64,
+    cursor: Option<&str>,
+    limit: u32,
+    include: impl Fn(&Event) -> bool,
+) -> Result<Vec<RankedEvent<'a>>, PageRefusal>
+where
+    I: Iterator<Item = (u64, &'a Event)>,
+{
     let cursor_ordinal = cursor
         .map(|cursor| {
             cursor
@@ -539,12 +593,11 @@ fn ranked_events<'a>(
                 .ok_or(PageRefusal::CursorInvalid)
         })
         .transpose()?;
-    if cursor_ordinal.is_some_and(|ordinal| ordinal < ring.displaced()) {
+    if cursor_ordinal.is_some_and(|ordinal| ordinal < displaced) {
         return Err(PageRefusal::CursorInvalid);
     }
     let cursor_key = if let Some(ordinal) = cursor_ordinal {
-        let event = ring
-            .with_ordinals()
+        let event = with_ordinals()
             .find_map(|(found, event)| (found == ordinal).then_some(event))
             .ok_or(PageRefusal::CursorInvalid)?;
         Some((
@@ -558,7 +611,7 @@ fn ranked_events<'a>(
         .unwrap_or(usize::MAX)
         .saturating_add(1);
     let mut retained: Vec<RankedEvent<'a>> = Vec::with_capacity(count);
-    for (ordinal, event) in ring.with_ordinals() {
+    for (ordinal, event) in with_ordinals() {
         if !include(event) {
             continue;
         }
@@ -679,13 +732,13 @@ impl hostobs_serve::backend::Turn for ProbeBackend {
 mod tests {
     use super::{
         append_failure_line, eviction_failure_line, failed_eviction_note,
-        inferred_end_failure_line, matching_span_ends, real_at, seal_stall_line, span_duration_ns,
+        inferred_end_failure_line, real_at, seal_stall_line, span_duration_ns, spans_from_events,
     };
     use crate::sampler::Published;
     use hostobs_store::error::StoreError;
     use hostobs_store::events::{Event, EventKind, Outcome};
     use hostobs_store::tier::{Evicted, TierNote};
-    use std::collections::BTreeSet;
+    use std::cell::Cell;
 
     #[test]
     fn real_time_is_startup_wall_time_plus_checked_monotonic_elapsed() {
@@ -702,16 +755,15 @@ mod tests {
     }
 
     #[test]
-    fn matching_end_lookup_visits_a_ring_once_with_many_unmatched_begins_and_orphans() {
+    fn spans_boundary_uses_two_bounded_passes_and_materializes_only_the_page_and_lookahead() {
         let mut events = Vec::new();
-        let mut selected = BTreeSet::new();
-        for span in 1..=1_001 {
-            selected.insert(span);
+        for span in 1..=128 {
             let mut begin = Event::new(EventKind::Begin, "span.test", None, "uid:1", 1, None)
                 .expect("valid begin");
             begin.span = span;
+            begin.real_ns = 10 + i64::try_from(span).expect("span fits");
             events.push(begin);
-            let mut orphan = Event::new(
+            let mut end = Event::new(
                 EventKind::End,
                 "span.test",
                 None,
@@ -719,21 +771,39 @@ mod tests {
                 1,
                 Some(Outcome::Ok),
             )
-            .expect("valid orphan end");
-            orphan.span = span + 1_001;
-            events.push(orphan);
+            .expect("valid end");
+            end.span = span;
+            end.real_ns = 20 + i64::try_from(span).expect("span fits");
+            events.push(end);
         }
-        let references = events
-            .iter()
-            .enumerate()
-            .map(|(index, event)| (u64::try_from(index).expect("ordinal fits"), event));
-        let (ends, visits) = matching_span_ends(references, &selected);
-        assert!(ends.is_empty());
-        assert_eq!(visits, events.len());
-        assert!(
-            visits <= events.len(),
-            "scan counter kills per-begin ring rescans"
-        );
+        let passes = Cell::new(0);
+        let visits = Cell::new(0);
+        let materialized = &mut 0;
+        let selected = spans_from_events(
+            &hostobs_serve::args::SpansArgs {
+                from_real_ns: 0,
+                to_real_ns: 1_000,
+                names: Vec::new(),
+                ctx: Default::default(),
+                limit: 1,
+                cursor: None,
+            },
+            0,
+            || {
+                passes.set(passes.get() + 1);
+                events.iter().enumerate().map(|(index, event)| {
+                    visits.set(visits.get() + 1);
+                    (u64::try_from(index).expect("ordinal fits"), event)
+                })
+            },
+            materialized,
+        )
+        .expect("bounded span page");
+        assert_eq!(passes.get(), 2, "one begin selection pass and one end-map pass");
+        assert_eq!(visits.get(), events.len() * 2);
+        assert!(visits.get() <= events.len() * 2, "two ring passes are the bound");
+        assert_eq!(*materialized, 2);
+        assert_eq!(selected.items.len(), 2);
     }
 
     #[test]
