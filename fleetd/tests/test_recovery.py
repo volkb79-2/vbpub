@@ -279,13 +279,15 @@ def test_admission_listing_exception_is_reported_without_stopping(tmp_path):
 
 
 @pytest.mark.parametrize("event_case, reason", [
-    ("missing", "repository"), ("bad-line", "event proof failed"), ("wrong-api", "event proof failed"),
+    ("missing", "path does not match"), ("missing-repo-root", "no configured root"),
+    ("bad-line", "event proof failed"), ("wrong-api", "event proof failed"),
     ("wrong-job", "event proof failed"), ("no-verdict", "exactly one verdict"),
     ("two-verdicts", "exactly one verdict"), ("bad-id", "id set is invalid"),
     ("null-id", "no container id"), ("bad-observation", "observations are invalid"),
     ("observations-nonlist", "observations are invalid"),
     ("bad-observation-id", "observation does not match"), ("bad-observation-shape", "observations are invalid"),
-    ("observation-mode-shape", "unknown container mode"), ("bad-nonstring-id", "event proof failed"),
+    ("observation-mode-shape", "unknown container mode"),
+    ("bad-observation-event", "observation does not match"), ("bad-nonstring-id", "event proof failed"),
     ("relative-path", "repository"), ("dotdot-path", "repository"),
     ("short-path", "repository"), ("missing-file", "event proof failed"),
     ("bad-event-object", "event proof failed"), ("wrong-verdict-lane", "different lane"),
@@ -312,6 +314,8 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
         state_update["event_file"] = "/x"
     elif event_case == "missing-file":
         pass
+    elif event_case == "missing-repo-root":
+        object.__setattr__(policy, "repo_roots", {})
     elif event_case == "relative-path":
         state_update["event_file"] = f"events/.fleetd-events/repo/{request['job_id']}.jsonl"
     elif event_case == "dotdot-path":
@@ -359,6 +363,12 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
                                                     "binding": {"id": None, "mode": "host"}}]
     elif event_case == "bad-observation-shape":
         state_update["lane_event_observations"] = [{"event": {}, "binding": None}]
+    elif event_case == "bad-observation-event":
+        state_update["lane_event_observations"] = [{
+            "event": {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+                      "lane": request["lane"], "container_id": "a" * 64},
+            "binding": {"id": "a" * 64, "mode": "exec"},
+        }]
     elif event_case == "observation-mode-shape":
         state_update["lane_event_observations"] = [{
             "event": {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
@@ -510,14 +520,14 @@ def test_missing_configured_runner_user_retains_job(tmp_path):
     assert book._record_path(request["job_id"]).exists() and checkout.exists() and docker.calls == []
 
 
-@pytest.mark.parametrize(("mode", "event_id", "binding_id", "runner_name", "inspect_name", "expected"), [
-    ("exec", "7" * 64, "7" * 64, "persist", "/persist", "recovered"),
-    ("exec", "7" * 64, "6" * 64, "persist", "/persist", "retained"),
-    ("exec", "7" * 64, "7" * 64, "persist", "/other", "retained"),
-    ("ephemeral", "7" * 64, "7" * 64, "persist", "/persist", "retained"),
+@pytest.mark.parametrize(("mode", "event_id", "binding_id", "runner_name", "inspect_name", "expected", "reason", "inspected"), [
+    ("exec", "7" * 64, "7" * 64, "persist", "/persist", "recovered", None, True),
+    ("exec", "7" * 64, "6" * 64, "persist", "/persist", "retained", "observation does not match", False),
+    ("exec", "7" * 64, "7" * 64, "persist", "/other", "retained", "running container", True),
+    ("ephemeral", "7" * 64, "7" * 64, "persist", "/persist", "retained", "running container", True),
 ])
 def test_running_container_exception_requires_bound_persistent_runner(
-    tmp_path, mode, event_id, binding_id, runner_name, inspect_name, expected,
+    tmp_path, mode, event_id, binding_id, runner_name, inspect_name, expected, reason, inspected,
 ):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
     event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
@@ -543,12 +553,41 @@ def test_running_container_exception_requires_bound_persistent_runner(
                                  "State": {"Running": True, "Restarting": False}}})
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
     assert result[0]["status"] == expected
-    assert docker.calls == [event_id]
+    assert docker.calls == ([event_id] if inspected else [])
     if expected == "recovered":
         assert result[0]["left_running_container_ids"] == [event_id]
         assert not book._record_path(request["job_id"]).exists()
     else:
+        assert reason in result[0]["reason"]
         assert book._record_path(request["job_id"]).exists() and checkout.exists()
+
+
+def test_exec_observation_for_another_lane_cannot_authorize_running_container(tmp_path):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "3" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    nested = {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+              "lane": "nested", "container_id": ident}
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": "2" * 64},
+        nested,
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_mode="exec", runner_name="persist", lane_may_be_live=True, lane_pid=3,
+                 lane_process_status=0, event_file=str(event_path),
+                 lane_event_observations=[{"event": nested, "binding": {"id": ident, "mode": "exec"}}])
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker({ident: {"Id": ident, "Name": "/persist", "State": {"Running": True}}})
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained" and "running container" in result[0]["reason"]
+    assert docker.calls == [ident]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
 
 
 def test_host_observation_is_rejected_with_fd069_reason(tmp_path):
