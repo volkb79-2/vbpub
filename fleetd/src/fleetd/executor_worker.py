@@ -122,10 +122,13 @@ def _measure_checkout_tree(
     The result reason is None, "bytes", "entries", "depth", or "stopped".
     A depth-first walk keeps only the descriptors for the current ancestry.
     """
-    root_device = os.fstat(root_fd).st_dev
-    total_bytes = 0
+    root_info = os.fstat(root_fd)
+    root_device = root_info.st_dev
+    total_bytes = root_info.st_blocks * 512
     total_entries = 0
     hardlinks: set[tuple[int, int]] = set()
+    if max_bytes is not None and total_bytes > max_bytes:
+        return "bytes", total_bytes, total_entries
 
     def visit(directory_fd: int, depth: int) -> str | None:
         nonlocal total_bytes, total_entries
