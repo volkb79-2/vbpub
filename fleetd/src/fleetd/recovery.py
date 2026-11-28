@@ -20,6 +20,7 @@ from .executor_worker import _RUN_GATE_VERDICT_CODES
 
 _ID = re.compile(r"[0-9a-f]{64}\Z")
 _JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+SCAN_LIMIT = 16
 
 
 def _systemctl(argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
@@ -101,7 +102,11 @@ class JobRecovery:
                 records = tuple(row for row in records if str(row.get("job_id", "")) > cursor) + tuple(
                     row for row in records if str(row.get("job_id", "")) <= cursor
                 )
+            tried = 0
             for record in records:
+                if tried >= SCAN_LIMIT:
+                    break
+                tried += 1
                 job_id, group = record.get("job_id"), record.get("group")
                 if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
                     self._last_examined_job_id = str(job_id) if job_id is not None else cursor
@@ -136,6 +141,8 @@ class JobRecovery:
                         handle.close()
                 outcomes.append(outcome)
                 return tuple(outcomes)
+            if tried == SCAN_LIMIT and tried < len(records):
+                self._last_examined_job_id = str(records[tried - 1].get("job_id", ""))
             return tuple(outcomes)
 
     def _query_budget_exhausted(self) -> bool:
