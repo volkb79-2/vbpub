@@ -295,7 +295,9 @@ What would help more, or be cleaner (non-normative):
   `assay-judge-identity/15`) folds: the projected tree digest; assay's own
   version; the effective argv; declared env names and values; names of every
   other effective env entry, plus the value fingerprint of present
-  passthrough names; declared cwd and project prefix; `link_paths`; the
+  passthrough names; SHA-256 fingerprints of resolved infrastructure values
+  unless opted out by JID-040; declared cwd and project prefix; `link_paths`
+  declarations and their linked-directory content digests; the
   cold-witness flag; the R2 transform and collection digests; the R2 hook and
   runtime fingerprints; the coverage hook and coverage runtime fingerprints;
   the equivalence ledger digest; and candidate fail-fast when
@@ -310,8 +312,19 @@ What would help more, or be cleaner (non-normative):
   move the identity. `src/assay/_judge_projection.py:65`,
   `src/assay/_judge_projection.py:93`
 - **JID-040** Deliberately outside the identity: the removed resource keys
-  (they form `resource_sha256`, JID-050); the content of linked directories;
-  infrastructure fact values (names only). `src/assay/mutation.py:1571`,
+  (they form `resource_sha256`, JID-050); and the values of infrastructure
+  facts explicitly opted out with the table form
+  `NAME = { source = "required-env:NAME", identity = false, reason = "..." }`.
+  `source` is validated as in the string form; `identity` must be exactly
+  `false`; `reason` is required, non-empty, one line, and at most 200
+  characters. No other keys are accepted. String declarations keep the
+  default hashed behavior. A name also present in `env_passthrough` remains
+  value-hashed by that rule. Linked-directory content is identity-bound;
+  symlinks leaving the linked directory are not followed, changes during a
+  campaign are not detected, and a directory tests write into makes the next
+  resume miss. Existing records get a one-time miss from the assay-version
+  component in JID-020. `src/assay/config.py:1399`,
+  `src/assay/mutation.py:1514,1662-1700,1685-1699`,
   `src/assay/_judge_projection.py:44`
 - **JID-050** `resource_sha256` digests the removed resource values plus the
   run's worker count. A resumed record whose bucket is `crashed`, `hung` or
