@@ -119,6 +119,9 @@ def test_b105_run_gate_lanes_use_the_observer_enabled_bare_host_wrapper():
         assert assay_lanes.lane(lane_id).infrastructure == {
             "ASSAY_RESOURCE_OBSERVER_SOCKET": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
         }
+        assert assay_lanes.lane(lane_id).infrastructure_identity_opt_outs == {
+            "ASSAY_RESOURCE_OBSERVER_SOCKET": "host observer transport socket"
+        }
 
 
 def test_all_observer_lanes_parse_the_socket_as_a_required_infrastructure_fact():
@@ -136,13 +139,22 @@ def test_all_observer_lanes_parse_the_socket_as_a_required_infrastructure_fact()
 
     for lane_id in observer_lanes:
         expected = {
-            "ASSAY_RESOURCE_OBSERVER_SOCKET": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+            "ASSAY_RESOURCE_OBSERVER_SOCKET": {
+                "source": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET",
+                "identity": False,
+                "reason": "host observer transport socket",
+            }
         }
         assert raw_lanes[lane_id]["infrastructure"] == expected
         assert "ASSAY_RESOURCE_OBSERVER_SOCKET" not in raw_lanes[lane_id].get(
             "env_passthrough", []
         )
-        assert lane_file.lane(lane_id).infrastructure == expected
+        assert lane_file.lane(lane_id).infrastructure == {
+            "ASSAY_RESOURCE_OBSERVER_SOCKET": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+        }
+        assert lane_file.lane(lane_id).infrastructure_identity_opt_outs == {
+            "ASSAY_RESOURCE_OBSERVER_SOCKET": "host observer transport socket"
+        }
 
 
 @pytest.mark.parametrize("lane_id", ("analysis", "analysis-r2"))
@@ -1913,6 +1925,12 @@ def test_self_qualification_judges_share_the_complete_source_inventory():
     }
     assert qualification.infrastructure == expected_observer_fact
     assert preflight.infrastructure == expected_observer_fact
+    assert qualification.infrastructure_identity_opt_outs == {
+        "ASSAY_RESOURCE_OBSERVER_SOCKET": "host observer transport socket"
+    }
+    assert preflight.infrastructure_identity_opt_outs == {
+        "ASSAY_RESOURCE_OBSERVER_SOCKET": "host observer transport socket"
+    }
 
 
 def test_b105_coverage_export_requires_explicit_paths_and_archives_raw_json(
