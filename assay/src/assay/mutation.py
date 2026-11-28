@@ -1511,6 +1511,8 @@ def judge_sha256(
     plan: "CommandPlan",
     link_paths: Sequence[str] = (),
     linked_content_sha256: Mapping[str, str] | None = None,
+    infrastructure_identity_sha256: Mapping[str, str] | None = None,
+    infrastructure_identity_opt_outs: Sequence[str] = (),
     tool_version: str | None = None,
     cold_witness_kills: bool = False,
     r2_transform: str | None = None,
@@ -1657,6 +1659,8 @@ def judge_sha256(
     parts.append(str(len(ambient)))
     passthrough = set(plan.env_passthrough)
     passthrough_value_digests: dict[str, str] = {}
+    infrastructure_digests = {} if infrastructure_identity_sha256 is None else dict(infrastructure_identity_sha256)
+    opted_out_infrastructure = set(infrastructure_identity_opt_outs)
     for name in ambient:
         parts.append(netstring(name))
         if name in passthrough:
@@ -1667,6 +1671,11 @@ def judge_sha256(
             ).hexdigest()
             passthrough_value_digests[name] = value_sha256
             parts.extend((netstring("passthrough-value"), netstring(value_sha256)))
+        elif name in infrastructure_digests and name not in opted_out_infrastructure:
+            value_sha256 = infrastructure_digests[name]
+            if re.fullmatch(r"[0-9a-f]{64}", value_sha256) is None:
+                raise ValueError("infrastructure identity values must be SHA-256 hex digests")
+            parts.extend((netstring("infrastructure-value"), netstring(value_sha256)))
         else:
             parts.append(netstring("name-only"))
     parts.append(netstring("" if plan.cwd_declared is None else str(plan.cwd_declared)))
@@ -1722,6 +1731,10 @@ def judge_sha256(
             ).hexdigest()
 
         passthrough_names = sorted(passthrough_value_digests)
+        infrastructure_names = sorted(
+            name for name in infrastructure_digests
+            if name in ambient and name not in passthrough and name not in opted_out_infrastructure
+        )
         special_passthrough_values = {
             name: digest
             for name, digest in sorted(passthrough_value_digests.items())
@@ -1792,6 +1805,13 @@ def judge_sha256(
                     if links
                     else {}
                 ),
+                **(
+                    {"infrastructure_values_sha256": component_digest(
+                        (str(len(infrastructure_names)), *(field for name in infrastructure_names for field in (name, infrastructure_digests[name])))
+                    )}
+                    if infrastructure_names
+                    else {}
+                ),
                 "tool_version": component_digest(
                     ("" if tool_version is None else tool_version,)
                 ),
@@ -1842,6 +1862,7 @@ def _judge_component_differences(
             "project_prefix",
             "link_paths",
             "linked_content",
+            "infrastructure_values_sha256",
             "tool_version",
             "tool_fingerprints",
             "cold_witness_kills",
@@ -3282,6 +3303,14 @@ def run_mutation(
                 plan=plan,
                 link_paths=prepared.spec.snapshot_policy.link_paths,
                 linked_content_sha256=linked_content_digests,
+                infrastructure_identity_sha256={
+                    name: hashlib.sha256(
+                        plan.env_effective[name].encode("utf-8", errors="surrogateescape")
+                    ).hexdigest()
+                    for name in plan.infrastructure_identity_names
+                    if name in plan.env_effective
+                },
+                infrastructure_identity_opt_outs=plan.infrastructure_identity_opt_outs,
                 tool_version=_tool_version(),
                 cold_witness_kills=cold_witness,
                 r2_transform=("assay-r2-pytest-nocov/1" if cold_witness else None),

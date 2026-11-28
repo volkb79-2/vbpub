@@ -400,6 +400,42 @@ def test_component_digests_accept_surrogateescaped_passthrough_values():
     assert len(components["passthrough_other_values_sha256"]) == 64
 
 
+def test_infrastructure_values_are_hashed_unless_fact_opts_out():
+    lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
+    first = make_plan(lane, passthrough_source={})
+    first = replace(first, env_effective={"NETWORK": "secret-a"}, infrastructure_identity_names=("NETWORK",))
+    second = replace(first, env_effective={"NETWORK": "secret-b"})
+    a_components = {}
+    b_components = {}
+    a = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-a").hexdigest()},
+        _component_digests=a_components,
+    )
+    b = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-b").hexdigest()},
+        _component_digests=b_components,
+    )
+    assert a != b
+    assert "secret-a" not in repr(a_components)
+    assert "secret-b" not in repr(b_components)
+    assert "infrastructure_values_sha256" in a_components
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-a").hexdigest()},
+        infrastructure_identity_opt_outs=("NETWORK",),
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-b").hexdigest()},
+        infrastructure_identity_opt_outs=("NETWORK",),
+    )
+
+
 def test_an_identical_passthrough_value_still_resumes_across_plans():
     first = _plan(passthrough=("SCHEMA_GATE_DSN",))
     second = make_plan(
