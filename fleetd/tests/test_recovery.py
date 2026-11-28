@@ -187,6 +187,21 @@ def test_recovery_finalization_restarts_after_each_preterminal_interruption(tmp_
     assert checkout.exists()
 
 
+def test_readable_pending_result_for_another_job_is_superseded(tmp_path):
+    worker, book, policy, request, job_dir, checkout = _booked_job(
+        tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
+    )
+    foreign_payload = json.dumps({
+        "schema": "fleet-host-result/1", "job_id": "another-job",
+        "binding": {"reasons": ["recovered-dead-worker: unrelated"]},
+    }).encode()
+    (job_dir / "result-pending.json").write_bytes(foreign_payload)
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert result[0]["status"] == "recovered"
+    assert (job_dir / "result-superseded.json").read_bytes() == foreign_payload
+    assert not book._record_path(request["job_id"]).exists() and checkout.exists()
+
+
 @pytest.mark.parametrize(("updates", "reason"), [
     ({"start_confirmed": False}, "worker start was not confirmed"),
     ({"state": "collecting"}, "job state is not recoverable"),
@@ -382,6 +397,7 @@ def test_agent_service_keeps_recovery_cursor_instance_between_calls(monkeypatch)
 ])
 def test_proof_budget_refuses_before_next_external_query(tmp_path, clock_values, expected_scope_calls):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    object.__setattr__(policy, "query_timeout_s", 1)
     ident = "b" * 64
     event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
