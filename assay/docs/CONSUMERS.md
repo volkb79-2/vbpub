@@ -4490,6 +4490,10 @@ the text form of `assay lanes`.
 
 ## Size a native mutation lane before running it
 
+The normative lane and per-candidate budget rules are **SPEC LIV-010**,
+**SPEC LIV-020** and **SPEC LIV-030**. The sizing guidance below explains
+how to choose a useful bound for a consumer's workload.
+
 For a native R2 mutation lane, inspect the workload without executing its
 command or creating mutant snapshots:
 
@@ -4738,6 +4742,11 @@ detection. `budget_per_candidate = "none"` and the `budget = "unbounded"`
 admission rule are untouched.
 
 ### Liveness for a native R2 python/pytest lane: the `hung` bucket (B091/RW-33)
+
+The normative activation, hang, timeout and progress behavior is defined by
+**SPEC LIV-040**, **SPEC LIV-050**, **SPEC LIV-060**, **SPEC LIV-070**,
+**SPEC LIV-090** and **SPEC LIV-100**. The details below give the consumer
+command shape and operational rationale.
 
 `budget_per_candidate` (above) only catches a candidate that eventually
 returns — a mutant that leaks a non-daemon thread and idles at interpreter
