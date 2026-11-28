@@ -445,6 +445,30 @@ def test_infrastructure_values_are_hashed_unless_fact_opts_out():
     )
 
 
+def test_declared_infrastructure_fact_requires_digest():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="missing SHA-256 digests: NETWORK"):
+        judge_sha256(tree_sha256="a" * 64, plan=plan)
+
+
+def test_declared_infrastructure_fact_requires_effective_environment_name():
+    plan = replace(
+        _plan(),
+        env_effective={},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="absent from the effective environment: NETWORK"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"x").hexdigest()},
+        )
+
+
 def test_infrastructure_pythonpath_identity_ignores_run_local_injections():
     lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
     first = make_plan(lane, passthrough_source={})

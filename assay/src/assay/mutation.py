@@ -1687,6 +1687,19 @@ def judge_sha256(
     passthrough_value_digests: dict[str, str] = {}
     infrastructure_digests = {} if infrastructure_identity_sha256 is None else dict(infrastructure_identity_sha256)
     opted_out_infrastructure = set(infrastructure_identity_opt_outs)
+    required_infrastructure = set(plan.infrastructure_identity_names) - opted_out_infrastructure
+    missing_environment = required_infrastructure - set(plan.env_effective)
+    if missing_environment:
+        raise ValueError(
+            "infrastructure identity names are absent from the effective environment: "
+            f"{', '.join(sorted(missing_environment))}"
+        )
+    missing_digests = required_infrastructure - set(infrastructure_digests)
+    if missing_digests:
+        raise ValueError(
+            "infrastructure identity names are missing SHA-256 digests: "
+            f"{', '.join(sorted(missing_digests))}"
+        )
     for name in ambient:
         parts.append(netstring(name))
         if name in passthrough:
