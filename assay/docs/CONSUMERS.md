@@ -7032,14 +7032,17 @@ Use the same installed wheel or zipapp that provides `assay run`. Internal
 vbpub lanes normally install Assay from the selected bind-mounted worktree at
 lane time; Assay's own self-hosting gate builds and installs an exact-OID wheel
 in temporary container environments. `analyze` is part of that CLI, not a
-separately injected tool. These operations accept explicit files and paths,
-require no lane configuration, and add no runtime dependencies.
+separately injected tool. Analysis verbs read explicit files and paths and
+add no runtime dependencies. `campaign` and `export` also require the declared
+lane file; neither runs the lane command.
 
 The analysis code is a second top-level package, `assay_analysis`, shipped in
-the same wheel and zipapp and loaded only when `assay analyze` runs. The
-`assay analyze` command line, exit codes and schema paths are unchanged. The
-undocumented `import assay.analysis` no longer exists; use the CLI. A source
-checkout needs `analysis/src` on the path as well as `src` for `analyze`.
+the same wheel and zipapp and loaded only when `assay analyze` runs. Its current
+verbs are `campaign`, `check`, `collect`, `export`, `launcher`, `plan-estimate`,
+`progress`, `receipt`, `record`, `report` and `verdict`; the sections below
+document their consumer-facing flags and results. The undocumented
+`import assay.analysis` no longer exists; use the CLI. A source checkout needs
+`analysis/src` on the path as well as `src` for `analyze`.
 
 ### Take one gate snapshot with `assay analyze report` (B100)
 
@@ -7064,8 +7067,9 @@ highest-priority status present. For several lanes,
 repeat the named options; status and exit precedence are
 `evidence_error > fail > running > pass`. Log text is diagnostic only. The
 report hashes the complete supplied files but displays at most the selected
-bounded error lines, so a controller can retrieve the full log by the reported
-path when necessary. See the [B100 design and limits](DESIGN-GUIDE.md#bounded-live-gate-snapshot-b100).
+bounded error lines (`--max-errors` accepts 0–10 and defaults to 5), so a
+controller can retrieve the full log by the reported path when necessary. See
+the [B100 design and limits](DESIGN-GUIDE.md#bounded-live-gate-snapshot-b100).
 
 Set `WORKTREE` to the reviewed project's directory containing `run-gate.toml`
 (for P5, the checkout's `run-gate-project/`) and `REVIEW_HEAD` to the full expected
@@ -7145,11 +7149,15 @@ recorded dropped-byte counts when those fields exist. Read that diagnosis before
 rerunning the judged command; absent capture fields are not invented.
 Assay's self-hosting gate prints this view on failure and keeps the gate red
 without repeating the failed suite.
-The inspection/check/receipt commands exit 0 when their stated validation
-succeeds, including for a valid FAIL or ERROR verdict or recorded failed job.
-Read the preserved outcome and exits to decide whether the job passed. Exit 1
-with a diagnostic on stderr means analysis could not validate the input;
-argparse syntax errors exit 2. `record` returns the actual job exit instead.
+`collect`, `check`, `launcher`, `receipt`, `verdict`, `progress`, `export` and
+`plan-estimate` exit 0 when their stated operation succeeds; a valid FAIL or
+ERROR verdict still makes `verdict` exit 0. `report` exits 0 for pass, 1 for
+fail, 2 for an evidence error and 3 for running. `campaign` exits 0 for a
+complete PASS, 1 for complete non-PASS, 2 for an evidence error and 3 for an
+incomplete campaign. For other validation verbs, exit 1 with a diagnostic
+means the input was refused; `plan-estimate` uses exit 2 for input errors.
+Argparse syntax errors exit 2. `record` returns the actual job exit instead.
+Read each preserved outcome and exit to decide whether the job passed.
 Existing archives and receipt paths refuse overwrite: choose a new generation
 rather than refresh frozen evidence. A partial progress stream containing
 complete JSONL events is inspectable, but a truncated JSON event refuses.
