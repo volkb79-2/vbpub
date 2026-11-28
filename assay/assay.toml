@@ -64,7 +64,7 @@ budget = "60m"
 allow_argv_append = false
 
 [lanes.tester-unified.infrastructure]
-ASSAY_RESOURCE_OBSERVER_SOCKET = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+ASSAY_RESOURCE_OBSERVER_SOCKET = { source = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET", identity = false, reason = "host observer transport socket" }
 
 # B105: explicitly invoked full-source self-qualification. It collects the judge
 # tests in `tests` only (B123): the tooling tests, including the self-hosting
@@ -104,7 +104,7 @@ budget = "5h"
 allow_argv_append = false
 
 [lanes.self-qualification.infrastructure]
-ASSAY_RESOURCE_OBSERVER_SOCKET = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+ASSAY_RESOURCE_OBSERVER_SOCKET = { source = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET", identity = false, reason = "host observer transport socket" }
 
 [lanes.self-qualification.isolation]
 snapshot_selection = "repository-minus-unsafe-symlinks"
@@ -248,7 +248,7 @@ budget = "11h"
 allow_argv_append = false
 
 [lanes.assay-r2.infrastructure]
-ASSAY_RESOURCE_OBSERVER_SOCKET = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+ASSAY_RESOURCE_OBSERVER_SOCKET = { source = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET", identity = false, reason = "host observer transport socket" }
 
 [lanes.assay-r2.isolation]
 snapshot_selection = "repository-minus-unsafe-symlinks"
@@ -379,7 +379,7 @@ budget = "60m"
 allow_argv_append = false
 
 [lanes.self-qualification-preflight.infrastructure]
-ASSAY_RESOURCE_OBSERVER_SOCKET = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+ASSAY_RESOURCE_OBSERVER_SOCKET = { source = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET", identity = false, reason = "host observer transport socket" }
 
 [lanes.self-qualification-preflight.isolation]
 snapshot_selection = "repository-minus-unsafe-symlinks"
@@ -504,7 +504,7 @@ budget = "150m"
 allow_argv_append = false
 
 [lanes.self-qualification-provisional.infrastructure]
-ASSAY_RESOURCE_OBSERVER_SOCKET = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+ASSAY_RESOURCE_OBSERVER_SOCKET = { source = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET", identity = false, reason = "host observer transport socket" }
 
 [lanes.self-qualification-provisional.isolation]
 snapshot_selection = "repository-minus-unsafe-symlinks"
@@ -632,7 +632,7 @@ budget = "60m"
 allow_argv_append = false
 
 [lanes.analysis.infrastructure]
-ASSAY_RESOURCE_OBSERVER_SOCKET = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+ASSAY_RESOURCE_OBSERVER_SOCKET = { source = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET", identity = false, reason = "host observer transport socket" }
 
 [lanes.analysis.isolation]
 snapshot_selection = "repository-minus-unsafe-symlinks"
@@ -684,7 +684,7 @@ budget = "60m"
 allow_argv_append = false
 
 [lanes.analysis-r2.infrastructure]
-ASSAY_RESOURCE_OBSERVER_SOCKET = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"
+ASSAY_RESOURCE_OBSERVER_SOCKET = { source = "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET", identity = false, reason = "host observer transport socket" }
 
 [lanes.analysis-r2.isolation]
 snapshot_selection = "repository-minus-unsafe-symlinks"
