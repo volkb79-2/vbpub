@@ -15,7 +15,7 @@ use hostobs_proto::event::{decode_event_frame, EventPayload};
 use hostobs_proto::frame::{decode_block, Block, FrameType};
 use hostobs_serve::backend::{
     AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, AnnotateRefusal, Backend,
-    BackendError, EventsArgs, Identity,
+    BackendError, EventsArgs, Identity, SpansArgs,
 };
 use hostobs_serve::conn::{CgroupKey as PeerCgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
@@ -290,6 +290,50 @@ fn events_args(names: &[&str], cursor: Option<&str>) -> String {
     format!(
         r#"{{"from_real_ns":1699999999000000000,"to_real_ns":1700001000000000000,"names":[{names}],"limit":1,"cursor":{cursor}}}"#
     )
+}
+
+fn spans_args(names: &[&str], ctx: &str, limit: u32, cursor: Option<&str>) -> String {
+    let names = names
+        .iter()
+        .map(|name| json_string(name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let cursor = cursor.map(json_string).unwrap_or_else(|| "null".into());
+    format!(
+        r#"{{"from_real_ns":1699999999000000000,"to_real_ns":1700001000000000000,"names":[{names}],"ctx":{ctx},"limit":{limit},"cursor":{cursor}}}"#
+    )
+}
+
+fn append_annotate(
+    server: &mut Server<ProbeBackend>,
+    id: ConnId,
+    now: u64,
+    corr: u32,
+    spec: (&str, &str, &str, &str, &str),
+) -> String {
+    let (kind, name, key, run, attrs) = spec;
+    let outcome = if kind == "end" { r#""ok""# } else { "null" };
+    let args = format!(
+        r#"{{"kind":"{kind}","name":{},"key":{},"ctx":{{"run":{}}},"outcome":{outcome},"code":null,"attrs":{attrs}}}"#,
+        json_string(name),
+        json_string(key),
+        json_string(run),
+    );
+    let frames = send(server, id, now, &request(corr, "annotate", &args));
+    assert_eq!(frames.len(), 1);
+    body(&frames[0])
+}
+
+fn span_id(reply: &str) -> u64 {
+    let marker = "\"span\":";
+    let start = reply
+        .find(marker)
+        .unwrap_or_else(|| panic!("span field missing from reply: {reply}"))
+        + marker.len();
+    let end = reply[start..]
+        .find(|character: char| !character.is_ascii_digit())
+        .map_or(reply.len(), |offset| start + offset);
+    reply[start..end].parse().expect("span id")
 }
 
 fn append_point(server: &mut Server<ProbeBackend>, id: ConnId, now: u64, corr: u32, name: &str) {
@@ -881,6 +925,326 @@ fn production_events_pages_sort_ties_and_reject_displaced_continuations() {
     let continued_body = body(&continued[0]);
     assert_eq!(event_names(&continued_body), ["filler.39"]);
     assert_eq!(continued_body.matches("\"name\":").count(), 1);
+}
+
+#[test]
+fn production_spans_pair_span_ids_and_keep_begin_identity_across_connections() {
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let temp = TempDir::new("live-backend-spans-pair");
+    let (mut server, observe) = server_with_ring(Arc::clone(&published), 16, &temp, 4096);
+    let base = 1_003_000_000;
+    hello_frame(&mut server, observe, base);
+    let mut open_observer = |pid| {
+        server.accept(
+            Level::Observer,
+            Some(Peer {
+                uid: 1000,
+                pid: Some(pid),
+                comm: None,
+                cgroup: None,
+            }),
+            base,
+        )
+    };
+    let first = match open_observer(8) {
+        Accept::Accepted(id) => id,
+        Accept::Refused => panic!("first observer refused"),
+    };
+    let second = match open_observer(9) {
+        Accept::Accepted(id) => id,
+        Accept::Refused => panic!("second observer refused"),
+    };
+    hello_frame(&mut server, first, base);
+    hello_frame(&mut server, second, base);
+
+    server.backend_mut().begin_turn(base + 10);
+    let begin_a = append_annotate(
+        &mut server,
+        first,
+        base + 10,
+        2,
+        ("begin", "pair.same", "shared", "first", "{\"side\":\"A\"}"),
+    );
+    let begin_a_span = span_id(&begin_a);
+    server.backend_mut().begin_turn(base + 20);
+    let begin_b = append_annotate(
+        &mut server,
+        second,
+        base + 20,
+        2,
+        ("begin", "pair.same", "shared", "second", "{\"side\":\"B\"}"),
+    );
+    let begin_b_span = span_id(&begin_b);
+    server.backend_mut().begin_turn(base + 30);
+    let end_b = append_annotate(
+        &mut server,
+        second,
+        base + 30,
+        3,
+        ("end", "pair.end", "shared", "second", "{\"closed\":\"B\"}"),
+    );
+    assert_eq!(span_id(&end_b), begin_b_span);
+    server.backend_mut().begin_turn(base + 40);
+    let end_a = append_annotate(
+        &mut server,
+        first,
+        base + 40,
+        3,
+        ("end", "pair.end", "shared", "first", "{\"closed\":\"A\"}"),
+    );
+    assert_eq!(span_id(&end_a), begin_a_span);
+
+    let first_page = send(
+        &mut server,
+        observe,
+        base + 50,
+        &request(2, "spans", &spans_args(&["pair.same"], "{}", 1, None)),
+    );
+    assert_eq!(first_page.len(), 1);
+    let first_result = body(&first_page[0]);
+    assert_eq!(
+        first_result.matches("\"span\":").count(),
+        1,
+        "{first_result}"
+    );
+    assert!(first_result.contains(&format!("\"span\":{begin_a_span},\"name\":\"pair.same\",\"key\":\"shared\",\"issuer\":\"uid:1000\"")), "{first_result}");
+    assert!(first_result.contains("\"run\":\"first\""), "{first_result}");
+    assert!(first_result.contains("\"side\":\"A\""), "{first_result}");
+    assert!(first_result.contains("\"closed\":\"A\""), "{first_result}");
+    let cursor = page_cursor(&first_result).expect("second begin cursor");
+    let second_page = send(
+        &mut server,
+        observe,
+        base + 50,
+        &request(
+            3,
+            "spans",
+            &spans_args(&["pair.same"], "{}", 1, Some(&cursor)),
+        ),
+    );
+    let second_result = body(&second_page[0]);
+    assert_eq!(
+        second_result.matches("\"span\":").count(),
+        1,
+        "{second_result}"
+    );
+    assert!(second_result.contains(&format!("\"span\":{begin_b_span},\"name\":\"pair.same\",\"key\":\"shared\",\"issuer\":\"uid:1000\"")), "{second_result}");
+    assert!(
+        second_result.contains("\"run\":\"second\""),
+        "{second_result}"
+    );
+    assert!(second_result.contains("\"side\":\"B\""), "{second_result}");
+    assert!(
+        second_result.contains("\"closed\":\"B\""),
+        "{second_result}"
+    );
+    assert!(
+        second_result.contains("\"duration_ns\":"),
+        "{second_result}"
+    );
+    assert!(
+        !second_result.contains(&format!("\"span\":{begin_a_span}")),
+        "{second_result}"
+    );
+
+    let bounded = server
+        .backend_mut()
+        .spans(&SpansArgs {
+            from_real_ns: WALL,
+            to_real_ns: i64::MAX,
+            names: vec!["pair.same".to_owned()],
+            ctx: BTreeMap::new(),
+            limit: 1,
+            cursor: None,
+        })
+        .expect("bounded backend page");
+    assert!(
+        bounded.items.len() <= 2,
+        "{} retained span items",
+        bounded.items.len()
+    );
+
+    let begin_b_real = WALL + i64::try_from(base + 20 - 1_000_000).expect("begin real time");
+    let end_real = WALL + i64::try_from(base + 30 - 1_000_000).expect("end real time");
+    let in_window = send(
+        &mut server,
+        observe,
+        base + 51,
+        &request(
+            4,
+            "spans",
+            &format!(
+                r#"{{"from_real_ns":{begin_b_real},"to_real_ns":{end_real},"names":["pair.same"],"ctx":{{}},"limit":10,"cursor":null}}"#
+            ),
+        ),
+    );
+    assert_eq!(body(&in_window[0]).matches("\"span\":").count(), 1);
+    let end_only = send(
+        &mut server,
+        observe,
+        base + 52,
+        &request(
+            5,
+            "spans",
+            &format!(
+                r#"{{"from_real_ns":{end_real},"to_real_ns":{},"names":["pair.same"],"ctx":{{}},"limit":10,"cursor":null}}"#,
+                end_real + 1
+            ),
+        ),
+    );
+    assert!(body(&end_only[0]).contains("\"spans\":[]"));
+
+    append_point(&mut server, first, base + 60, 6, "pair.point");
+    let orphan = append_annotate(
+        &mut server,
+        first,
+        base + 61,
+        7,
+        ("end", "pair.orphan", "missing", "first", "{}"),
+    );
+    assert!(orphan.contains("\"code\":\"span-unknown\""), "{orphan}");
+    let non_spans = send(
+        &mut server,
+        observe,
+        base + 62,
+        &request(
+            8,
+            "spans",
+            &spans_args(&["pair.point", "pair.orphan"], "{}", 10, None),
+        ),
+    );
+    assert!(body(&non_spans[0]).contains("\"spans\":[]"));
+}
+
+#[test]
+fn production_spans_cursor_rejects_displaced_begin_and_continues_at_surviving_begin() {
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let temp = TempDir::new("live-backend-spans-displacement");
+    let (mut server, observe) = server_with_ring(Arc::clone(&published), 16, &temp, 4096);
+    let base = 1_003_000_000;
+    hello_frame(&mut server, observe, base);
+    let observer = match server.accept(
+        Level::Observer,
+        Some(Peer {
+            uid: 1000,
+            pid: Some(8),
+            comm: None,
+            cgroup: None,
+        }),
+        base,
+    ) {
+        Accept::Accepted(id) => id,
+        Accept::Refused => panic!("observer connection refused"),
+    };
+    hello_frame(&mut server, observer, base);
+    for index in 0..3u32 {
+        let now = base + 10 + u64::from(index);
+        server.backend_mut().begin_turn(now);
+        let reply = append_annotate(
+            &mut server,
+            observer,
+            now,
+            2 + index,
+            ("begin", "span.page", "same", "run", "{}"),
+        );
+        assert!(span_id(&reply) > 0, "{reply}");
+    }
+    let first = send(
+        &mut server,
+        observe,
+        base + 20,
+        &request(2, "spans", &spans_args(&["span.page"], "{}", 1, None)),
+    );
+    let first_body = body(&first[0]);
+    assert_eq!(first_body.matches("\"span\":").count(), 1);
+    let displaced_cursor = page_cursor(&first_body).expect("second begin cursor");
+    let second = send(
+        &mut server,
+        observe,
+        base + 21,
+        &request(
+            3,
+            "spans",
+            &spans_args(&["span.page"], "{}", 1, Some(&displaced_cursor)),
+        ),
+    );
+    let second_body = body(&second[0]);
+    let surviving_cursor = page_cursor(&second_body).expect("third begin cursor");
+
+    let mut displaced_with_survivors = false;
+    for index in 0..1000u32 {
+        let now = base + 30 + u64::from(index) * 20_000_000;
+        server.backend_mut().begin_turn(now);
+        append_point(
+            &mut server,
+            observer,
+            now,
+            10 + index,
+            "displacement.filler",
+        );
+        let snapshot = server
+            .backend_mut()
+            .spans(&SpansArgs {
+                from_real_ns: WALL - 1_000_000_000,
+                to_real_ns: WALL + 1_000_000_000_000,
+                names: vec![String::from("span.page")],
+                ctx: BTreeMap::new(),
+                limit: 10,
+                cursor: None,
+            })
+            .expect("span snapshot");
+        if snapshot.displaced > 1 && snapshot.items.len() == 1 {
+            displaced_with_survivors = true;
+            break;
+        }
+    }
+    assert!(
+        displaced_with_survivors,
+        "one begin displaced while two survive"
+    );
+    let facts = send(
+        &mut server,
+        observe,
+        base + 99,
+        &request(6, "spans", &spans_args(&["span.page"], "{}", 1, None)),
+    );
+    assert!(
+        !body(&facts[0]).contains("\"displaced\":0"),
+        "{}",
+        body(&facts[0])
+    );
+    let stale = send(
+        &mut server,
+        observe,
+        base + 100,
+        &request(
+            4,
+            "spans",
+            &spans_args(&["span.page"], "{}", 1, Some(&displaced_cursor)),
+        ),
+    );
+    assert!(body(&stale[0]).contains("\"code\":\"cursor-invalid\""));
+    let continued = send(
+        &mut server,
+        observe,
+        base + 101,
+        &request(
+            5,
+            "spans",
+            &spans_args(&["span.page"], "{}", 1, Some(&surviving_cursor)),
+        ),
+    );
+    let continued_body = body(&continued[0]);
+    assert!(
+        continued_body.contains("\"name\":\"span.page\""),
+        "{continued_body}"
+    );
+    assert_eq!(
+        continued_body.matches("\"span\":").count(),
+        1,
+        "{continued_body}"
+    );
+    assert!(continued_body.contains("\"end\":null"), "{continued_body}");
 }
 
 #[test]
