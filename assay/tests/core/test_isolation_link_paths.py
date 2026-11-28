@@ -32,10 +32,12 @@ import os
 import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from conftest import GIT_MAINTENANCE_OFF, Project
 
+import assay.isolation as isolation_module
 from assay.config import IsolationConfig, LaneConfigError, load_lane_file
 from assay.errors import AssayError, Outcome, ReasonCode
 from assay.isolation import (
@@ -121,6 +123,69 @@ def test_linked_directory_digest_fails_closed_for_unreadable_kinds(
     assert raised.value.outcome is Outcome.NO_MEASUREMENT
     assert raised.value.reason_code is ReasonCode.MISSING_EXTERNAL_TOOL
     assert "entry" in str(raised.value)
+
+
+@pytest.mark.parametrize("operation", ["scandir", "root_open", "stat", "directory_open", "file_open", "fstat", "read", "readlink"])
+def test_linked_directory_digest_classifies_walk_oserrors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+):
+    root = tmp_path / "linked"
+    root.mkdir()
+    (root / "entry").write_bytes(b"content")
+    (root / "child").mkdir()
+    (root / "link").symlink_to("target")
+    original = {name: getattr(isolation_module.os, name) for name in ("scandir", "open", "stat", "fstat", "read", "readlink")}
+
+    def fail(*args, **kwargs):
+        raise OSError(f"injected {operation}")
+
+    if operation == "scandir":
+        monkeypatch.setattr(isolation_module.os, "scandir", fail)
+    elif operation == "root_open":
+        monkeypatch.setattr(isolation_module.os, "open", fail)
+    elif operation == "stat":
+        monkeypatch.setattr(isolation_module.os, "stat", fail)
+    elif operation == "directory_open":
+        def open_directory(path, flags, *args, **kwargs):
+            if path == "child":
+                return fail()
+            return original["open"](path, flags, *args, **kwargs)
+        monkeypatch.setattr(isolation_module.os, "open", open_directory)
+    elif operation == "file_open":
+        def open_file(path, flags, *args, **kwargs):
+            if path == "entry":
+                return fail()
+            return original["open"](path, flags, *args, **kwargs)
+        monkeypatch.setattr(isolation_module.os, "open", open_file)
+    elif operation == "fstat":
+        monkeypatch.setattr(isolation_module.os, "fstat", fail)
+    elif operation == "read":
+        monkeypatch.setattr(isolation_module.os, "read", fail)
+    else:
+        monkeypatch.setattr(isolation_module.os, "readlink", fail)
+
+    with pytest.raises(AssayError) as raised:
+        linked_directory_sha256(tmp_path, "linked")
+    assert raised.value.outcome is Outcome.NO_MEASUREMENT
+    assert raised.value.reason_code is ReasonCode.MISSING_EXTERNAL_TOOL
+    assert f"injected {operation}" in str(raised.value)
+
+
+def test_linked_directory_digest_rejects_entry_changed_to_nonregular(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = tmp_path / "linked"
+    root.mkdir()
+    (root / "entry").write_bytes(b"content")
+    original_fstat = isolation_module.os.fstat
+
+    def changed_kind(descriptor: int):
+        original_fstat(descriptor)
+        return SimpleNamespace(st_mode=0)
+
+    monkeypatch.setattr(isolation_module.os, "fstat", changed_kind)
+    with pytest.raises(AssayError, match="entry changed kind while opening"):
+        linked_directory_sha256(tmp_path, "linked")
 
 TIMEOUT = 600.0
 
