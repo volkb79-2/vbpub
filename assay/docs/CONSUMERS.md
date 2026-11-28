@@ -13,26 +13,16 @@ has Python.
 
 ## Capability document
 
-`assay capabilities --json` prints one closed JSON object without reading any project
-file, so it also works outside a repository. `--json` is accepted for explicitness;
-the same document is the default output. It requires the `assay_analysis` package
-shipped in the complete assay wheel and zipapp, and has no degraded mode. The fields are:
+`assay capabilities --json` prints the closed capability document without reading a
+project file; `--json` is accepted for explicitness and the same document is the
+default output. It requires the `assay_analysis` package in the complete wheel or
+zipapp. The capability and lane-inventory contracts are **SPEC CON-030** and
+**SPEC CON-040**. Consumers must recognize the schema they accept and refuse an
+unknown schema.
 
-- `schema`: the document schema, currently `"assay-capabilities/2"`.
-- `assay_version`: the running assay version.
-- `verdict_schema_version`: the verdict schema version this build emits and verifies.
-- `commands`: long options for `run`, `plan`, `verify`, `lanes`, and `analyze campaign`,
-  derived from the live argparse parsers and sorted (`--help` included).
-- `mutation_store_policies`: mutation-store flags present on the live `run`
-  parser, mapped to `same-judge`, `strict-shard`, `owner-manifest`,
-  `import-unverified`, `carry-forward`, or `hint` semantics.
-- `combine_policies`: the five policy names in their fixed per-candidate
-  precedence order: `same-judge`, `strict-shard`, `owner-manifest`,
-  `import-unverified`, `carry-forward`.
-
-The document is closed. A new key, dropped key, or changed meaning requires a new
-`schema` value. Consumers must know every key they accept instead of silently ignoring
-unknown keys, and must refuse an unrecognized `schema`.
+For verdict outcomes and their exit codes, use **SPEC VER-010**, **SPEC VER-020**
+and **SPEC VER-030**. `assay verify` has a separate validity exit contract; consumers
+must still read the verdict outcome. See **SPEC CLI-050**.
 
 ## What `assay.toml` is, and what it is not (B009)
 
@@ -1890,6 +1880,13 @@ with its bucket; missing or contradictory legacy records are re-executed. See th
 [design rationale](DESIGN-GUIDE.md#non-qualifying-candidate-pilots-b118).
 
 ## Resume and shard a long mutation lane
+
+The normative mutation-store, resume, merge, carry-over and shard rules are
+**SPEC STO-010**, **SPEC STO-020**, **SPEC STO-030**, **SPEC STO-040**,
+**SPEC STO-050**, **SPEC STO-060**, **SPEC STO-070**, **SPEC STO-080**,
+**SPEC STO-090**, **SPEC STO-100**, **SPEC STO-110** and **SPEC STO-120**.
+The commands and examples below show how to apply those rules in a consumer
+workflow.
 
 Assay-managed candidate resume and rejudge apply to **native R2** (currently
 Python and SQL). JavaScript/TypeScript's ingested R2 path has no Assay-owned
@@ -4493,6 +4490,10 @@ the text form of `assay lanes`.
 
 ## Size a native mutation lane before running it
 
+The normative lane and per-candidate budget rules are **SPEC LIV-010**,
+**SPEC LIV-020** and **SPEC LIV-030**. The sizing guidance below explains
+how to choose a useful bound for a consumer's workload.
+
 For a native R2 mutation lane, inspect the workload without executing its
 command or creating mutant snapshots:
 
@@ -4741,6 +4742,11 @@ detection. `budget_per_candidate = "none"` and the `budget = "unbounded"`
 admission rule are untouched.
 
 ### Liveness for a native R2 python/pytest lane: the `hung` bucket (B091/RW-33)
+
+The normative activation, hang, timeout and progress behavior is defined by
+**SPEC LIV-040**, **SPEC LIV-050**, **SPEC LIV-060**, **SPEC LIV-070**,
+**SPEC LIV-090** and **SPEC LIV-100**. The details below give the consumer
+command shape and operational rationale.
 
 `budget_per_candidate` (above) only catches a candidate that eventually
 returns — a mutant that leaks a non-daemon thread and idles at interpreter
@@ -7035,14 +7041,17 @@ Use the same installed wheel or zipapp that provides `assay run`. Internal
 vbpub lanes normally install Assay from the selected bind-mounted worktree at
 lane time; Assay's own self-hosting gate builds and installs an exact-OID wheel
 in temporary container environments. `analyze` is part of that CLI, not a
-separately injected tool. These operations accept explicit files and paths,
-require no lane configuration, and add no runtime dependencies.
+separately injected tool. Analysis verbs read explicit files and paths and
+add no runtime dependencies. `campaign` and `export` also require the declared
+lane file; neither runs the lane command.
 
 The analysis code is a second top-level package, `assay_analysis`, shipped in
-the same wheel and zipapp and loaded only when `assay analyze` runs. The
-`assay analyze` command line, exit codes and schema paths are unchanged. The
-undocumented `import assay.analysis` no longer exists; use the CLI. A source
-checkout needs `analysis/src` on the path as well as `src` for `analyze`.
+the same wheel and zipapp and loaded only when `assay analyze` runs. Its current
+verbs are `campaign`, `check`, `collect`, `export`, `launcher`, `plan-estimate`,
+`progress`, `receipt`, `record`, `report` and `verdict`; the sections below
+document their consumer-facing flags and results. The undocumented
+`import assay.analysis` no longer exists; use the CLI. A source checkout needs
+`analysis/src` on the path as well as `src` for `analyze`.
 
 ### Take one gate snapshot with `assay analyze report` (B100)
 
@@ -7067,8 +7076,9 @@ highest-priority status present. For several lanes,
 repeat the named options; status and exit precedence are
 `evidence_error > fail > running > pass`. Log text is diagnostic only. The
 report hashes the complete supplied files but displays at most the selected
-bounded error lines, so a controller can retrieve the full log by the reported
-path when necessary. See the [B100 design and limits](DESIGN-GUIDE.md#bounded-live-gate-snapshot-b100).
+bounded error lines (`--max-errors` accepts 0–10 and defaults to 5), so a
+controller can retrieve the full log by the reported path when necessary. See
+the [B100 design and limits](DESIGN-GUIDE.md#bounded-live-gate-snapshot-b100).
 
 Set `WORKTREE` to the reviewed project's directory containing `run-gate.toml`
 (for P5, the checkout's `run-gate-project/`) and `REVIEW_HEAD` to the full expected
@@ -7148,11 +7158,15 @@ recorded dropped-byte counts when those fields exist. Read that diagnosis before
 rerunning the judged command; absent capture fields are not invented.
 Assay's self-hosting gate prints this view on failure and keeps the gate red
 without repeating the failed suite.
-The inspection/check/receipt commands exit 0 when their stated validation
-succeeds, including for a valid FAIL or ERROR verdict or recorded failed job.
-Read the preserved outcome and exits to decide whether the job passed. Exit 1
-with a diagnostic on stderr means analysis could not validate the input;
-argparse syntax errors exit 2. `record` returns the actual job exit instead.
+`collect`, `check`, `launcher`, `receipt`, `verdict`, `progress`, `export` and
+`plan-estimate` exit 0 when their stated operation succeeds; a valid FAIL or
+ERROR verdict still makes `verdict` exit 0. `report` exits 0 for pass, 1 for
+fail, 2 for an evidence error and 3 for running. `campaign` exits 0 for a
+complete PASS, 1 for complete non-PASS, 2 for an evidence error and 3 for an
+incomplete campaign. For other validation verbs, exit 1 with a diagnostic
+means the input was refused; `plan-estimate` uses exit 2 for input errors.
+Argparse syntax errors exit 2. `record` returns the actual job exit instead.
+Read each preserved outcome and exit to decide whether the job passed.
 Existing archives and receipt paths refuse overwrite: choose a new generation
 rather than refresh frozen evidence. A partial progress stream containing
 complete JSONL events is inspectable, but a truncated JSON event refuses.

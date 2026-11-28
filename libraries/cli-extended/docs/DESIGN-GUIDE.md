@@ -513,12 +513,13 @@ inside `tester-unified`. The project gate is reproducible from the same source
 and environment used for adoption, while remaining outside the interactive
 development cockpit.
 
-Assay's hard mutation budget is 150 minutes. A registered 60-minute campaign
-on the earlier committed revision recorded 490 of 919 candidates before the
-hard cap and archived its partial state; it did not produce a mutation verdict.
-The longer budget is based on that measured throughput and preserves enough
-headroom to finish the full campaign. The combined gate budget is 180 minutes
-to include lane startup and the R0/R1 and R3 steps.
+The current `r2` Assay campaign budget is 720 minutes in `assay.toml`; its
+`run-gate.toml` lane has a 730-minute outer container budget. The `r3` lane
+has no wall budget and watches command-output silence with a 15-minute
+`stall_timeout`. The aggregate `gate` also has no wall budget; its
+760-minute `stall_timeout` watches command-output silence, allowing a single
+mutation candidate to remain silent for a long time. Historical campaign
+measurements and outcomes remain in the reports that recorded them.
 
 ## Keep consumer tests hermetic and the plugin opt-in
 
