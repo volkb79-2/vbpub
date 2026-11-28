@@ -524,9 +524,17 @@ class RealProbeSocket(unittest.TestCase):
                 pages.append(page)
                 cursor = page["next"]
             items = [item for page in pages for item in page["events"]]
+            # `spans` is narrowed by name, but `events` lists every annotated event in the
+            # window, so the open begin this test annotates for B7 is part of that page too.
             self.assertEqual(
                 {item["name"] for item in items},
-                {"probe.b6.begin", "probe.b6.point", "probe.b6.mapped", "probe.b6.end"},
+                {
+                    "probe.b6.begin",
+                    "probe.b6.point",
+                    "probe.b6.mapped",
+                    "probe.b6.end",
+                    "probe.b7.open",
+                },
             )
             by_name = {item["name"]: item for item in items}
             self.assertEqual(by_name["probe.b6.begin"]["span"], begin["span"])
@@ -550,10 +558,14 @@ class RealProbeSocket(unittest.TestCase):
                 self.assertEqual(by_name[name]["attrs"], {})
             self.assertEqual(by_name["probe.b6.mapped"]["ctx"], {"run": "b6", "lane": "conformance"})
             self.assertEqual(by_name["probe.b6.mapped"]["attrs"], {"purpose": "fix1"})
+            self.assertEqual(by_name["probe.b7.open"]["span"], open_begin["span"])
+            self.assertEqual(by_name["probe.b7.open"]["ctx"], {"run": "b7", "lane": "conformance"})
+            self.assertEqual(by_name["probe.b7.open"]["attrs"], {})
             self.assertIsNone(by_name["probe.b6.begin"]["outcome"])
             self.assertIsNone(by_name["probe.b6.point"]["outcome"])
             self.assertIsNone(by_name["probe.b6.mapped"]["outcome"])
             self.assertEqual(by_name["probe.b6.end"]["outcome"], "ok")
+            self.assertIsNone(by_name["probe.b7.open"]["outcome"])
             for item in items:
                 self.assertIsNone(item["code"])
                 self.assertEqual(item["issuer"], f"uid:{os.geteuid()}")
