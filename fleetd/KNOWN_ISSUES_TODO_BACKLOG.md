@@ -1425,6 +1425,21 @@ are stopped, and then finalize or retain the charge on failed proof.
 Source: P-fd-05 C3b-1 fix round 2 controller ruling F5 and round 3 controller
 ruling C2 (2026-11-28).
 
+## FD-080 Bound the per-tick admitted-job recovery scan
+
+**State:** FIXED in FD-074 slice 2a. **Priority:** P2. **Filed:** 2026-11-28.
+
+`recover_jobs()` now calls `resume_job` for at most 16 admitted records per
+pass. If all 16 are held/skipped, the cursor advances to the last tried record,
+so later records receive a turn on a subsequent pass. A pass that tries fewer
+than 16 records keeps its prior behavior. A null `job_id` cannot stall the
+cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
+so such a record is not listed.
+
+The remaining accepted cost is that listing still reads every admitted record
+each tick; admission decisions already do this. FD-080 bounds the skipped-record
+resume work, not the history-sized listing.
+
 ## FD-075 Bound total lane log bytes and summary scan
 
 **State:** CLOSED. **Priority:** P1. **Filed:** 2026-11-28.
