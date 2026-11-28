@@ -226,24 +226,57 @@ group (C3c). C3b-2 implements opt-in upload object collection.
 
 Only the `fleetd-agent serve` periodic reconciliation tick attempts recovery;
 the forced-command path does not. Recovery lists readable admitted records
-without terminal records, reacquires each job flock, and skips a live owner.
-It accepts only a matching `fleet-host-job-state/1` state with confirmed
-worker start and a state of `starting`, `running`, `lane-starting`, or
-`stopping`; the durable request digest and group must match admission. An
-ambiguous lane start is retained for slice 2.
+without terminal records and examines at most one job on each tick. It orders
+records by `job_id`, starts after the last examined ID, and wraps at the end.
+A held job flock or a terminal record discovered during resume is skipped and
+does not advance the cursor. A job that raises counts as examined and advances
+it. One examined job has a shared query budget of three times
+`query_timeout_s`: recovery checks it before the scope query and before every
+container inspect. A job that runs out of budget stays charged; the scope query
+and container queries together can block for about four query timeouts.
 
-Recovery proves the exact `fleetd-job-<job_id>.scope` stopped with one read-only
-`systemctl show` query and, when a control-group path is present, an absent or
-`populated 0` `cgroup.events`. For a possibly started lane it requires the
-safe, bounded event file to contain exactly one matching `lane-verdict`, then
-collects only exact 64-character IDs from lane events and durable observations
-and inspects each ID once. Non-exec containers must be absent or stopped;
-observed exec-mode containers may remain running and are reported. Recovery
-never removes containers or checkouts. Failed proof leaves the admission
-charge in place and records `recovery_blocked_reason` only when it changes.
-After both proofs, recovery publishes an ERROR terminal result and releases
-the charge; checkout and any reported exec containers remain on disk/running.
-Slice 2 covers ambiguous starts and other unfinished terminal cases.
+Recovery reacquires the job flock and accepts only matching
+`fleet-host-job-state/1` state, confirmed worker start, an allowed state of
+`starting`, `running`, `lane-starting`, or `stopping`, and a request whose digest
+and group match admission. Ambiguous lane starts remain charged for slice 2.
+The scope name must equal `fleetd-job-<job_id>.scope`. One read-only
+`systemctl show` must report `inactive` or `failed`; a non-empty control-group
+path must be absolute, contain no `..`, end in that unit, and have an absent or
+`populated 0` `cgroup.events` file.
+
+For a lane that may have started, the request repo and configured repo root
+determine the only accepted event-file path. Recovery resolves the configured
+runner identity, refuses unknown or root users, and uses the worker's strict
+bounded, no-follow event reader in final mode. The file must be complete and
+contain exactly one `lane-verdict` as its last event, for the request lane,
+with verdict, process status, and recorded lane status consistent; it must
+also contain a `lane-started` event for that lane. Started lanes are eligible
+only with captured `exec` or `ephemeral` mode. Host, missing, and unknown modes
+are retained under FD-069. Every observation must be a matching
+`lane-started` event whose exact 64-character lowercase ID and lane also occur
+in the file. A null ID is retained. Recovery inspects each distinct exact ID
+once; absent or stopped IDs are proven. A running container is reportable only
+when all three facts hold: captured mode is `exec`, a persisted observation
+for that ID is `exec` on the request lane, and the inspected name without its
+leading slash equals the non-empty persisted `runner_name`. Any other running
+or restarting container retains the charge.
+
+Before a terminal record exists, finalization can resume after interruption.
+A bounded no-follow `result-pending.json` is recovery-owned only when its job ID
+matches and its recorded reasons contain a string beginning
+`recovered-dead-worker:`. Recovery replaces its own pending result and leaves
+`result-superseded.json` untouched. Any other pending result is moved to that
+file only when it is absent; a collision retains the charge and overwrites
+nothing. A stale `terminal-pending.json` is atomically replaced. The admission
+charge is released only by durable terminal completion. Recovery never signals
+or removes containers or checkouts. Failed proof leaves
+`recovery_blocked_reason`, updated only when the reason changes; checkouts and
+containers stay on disk, and any permitted running exec container is reported.
+
+Slice 2 remains open for ambiguous lane starts, jobs without confirmed start,
+dead lanes without a verdict event, terminal records with unfinished result or
+state publication, remaining reboot cases, and cleanup of leftover containers
+and checkouts.
 
 Local socket peers are authenticated from `SO_PEERCRED`'s UID and primary GID;
 the configured supplementary socket group only grants connect permission. The
@@ -394,7 +427,8 @@ writing a request or charging admission. Keep it false until FD-067 and FD-068
 are closed and Run-Gate revision 78 is released and deployed. Host-mode
 submissions additionally require FD-069 to close; exec-mode submissions require
 the live persistent-runner probe in FD-070. This package does not install or
-enable host services. `runner_user` is required only while the executor is
+enable host services. Host-mode started lanes stay charged until FD-069 closes:
+recovery does not release them. `runner_user` is required only while the executor is
 enabled. If present while disabled, it is checked as a safe name but is not
 looked up. A lane's PASS is
 accepted only when the request sha, host-authored checkout line, one exact
