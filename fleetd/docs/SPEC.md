@@ -438,8 +438,41 @@ forward, records it once, and does not save `running` afterward. The drain
 ends after a bounded pipe-capacity read once the lane process exits.
 `_last_lane_summary` reads raw chunks, splits lines itself, and counts every
 byte fetched against the ceiling. The ceiling does not impose a lane runtime
-limit. A lane can still create arbitrary
-checkout files; FD-077 tracks that separate storage exposure.
+limit.
+
+The optional closed-schema integer `agent.toml.checkout_max_bytes` accepts
+1048576 through 1099511627776. The optional `checkout_max_entries` accepts
+1024 through 16000000. Both are opt-in and have no default; with neither set,
+there is no checkout monitor or measurement. With one set, the host supervisor
+enforces only that ceiling plus the supported tree depth. The optional
+`checkout_scan_interval_s` defaults to 30 and accepts 1 through 3600. After
+each completed walk, the monitor waits for the greater of that interval and
+nine times the walk duration, using a monotonic clock. While a lane runs, the
+root host supervisor repeatedly measures allocated checkout blocks, including
+the checkout root directory, and entry names through a metadata-only,
+fd-relative walk. After each completed walk it polls that `checkout_rel` still
+names the held directory without following a link; a rename followed by restore
+between scans is not detected. A walk that exceeds an enabled ceiling or the
+supported tree depth requests normal stop and binds ERROR after stop proof. A
+final synchronous walk after lane exit
+catches growth since the last monitor pass. This is detection by repeated
+measurement, not a kernel-enforced quota; ceilings are per job. Writes can
+overshoot during one walk, the pause, and the stop interval; overshoot grows
+with the interval and slow walks.
+Files deleted while still open and writes outside the checkout, including
+container layers and other mounted or host paths, are not counted. The
+metadata-only walk by the root supervisor is the exception to the rule that
+every step touching checkout content drops privileges. Job-checkout removal
+uses a separate unbounded, link-safe helper; other tree, archive, store, and
+artifact limits remain in force. An exceeded ceiling, failed walk, or moved or
+replaced checkout publishes a `checkout-storage-*` reason and requests normal
+stop. After stop proof, the job records terminal ERROR and the lane exit
+status; without stop proof it remains stopping and charged. If a replacement
+directory is at the checkout name, cleanup removes that directory and leaves
+the moved original on disk. If a non-directory entry is at the name, cleanup
+unlinks only that entry without following it; a symlink target is left alone.
+FD-079 tracks the broader residual that a runner-user lane can write outside
+its checkout.
 
 The listed repository- and lane-controlled inputs have explicit size and count
 ceilings. Exceeding one stops the lane through the normal stop path; after stop

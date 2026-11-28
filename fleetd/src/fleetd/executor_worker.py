@@ -50,6 +50,8 @@ from .agent_providers import (
 )
 from .hostside import open_beneath
 
+_REAL_THREAD = threading.Thread
+
 _COMMIT_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -110,6 +112,71 @@ _PERMANENT_LIMIT_MARKERS = (
     "MAX_TREE_ENTRIES", "MAX_TREE_DEPTH", "MAX_ARCHIVE_MEMBERS", "MAX_ARCHIVE_FILE_BYTES",
     "MAX_ARCHIVE_UNCOMPRESSED_BYTES", "MAX_STORE_PATHS",
 )
+
+
+def _measure_checkout_tree(
+    root_fd: int, *, max_bytes: int | None, max_entries: int | None, stop_event: threading.Event,
+) -> tuple[str | None, int, int]:
+    """Measure checkout allocation metadata without opening file contents.
+
+    The result reason is None, "bytes", "entries", "depth", or "stopped".
+    A depth-first walk keeps only the descriptors for the current ancestry.
+    """
+    root_info = os.fstat(root_fd)
+    root_device = root_info.st_dev
+    total_bytes = root_info.st_blocks * 512
+    total_entries = 0
+    hardlinks: set[tuple[int, int]] = set()
+    if max_bytes is not None and total_bytes > max_bytes:
+        return "bytes", total_bytes, total_entries
+
+    def visit(directory_fd: int, depth: int) -> str | None:
+        nonlocal total_bytes, total_entries
+        with os.scandir(directory_fd) as listing:
+            for entry in listing:
+                if stop_event.is_set():
+                    return "stopped"
+                try:
+                    info = os.stat(entry.name, dir_fd=directory_fd, follow_symlinks=False)
+                except OSError as exc:
+                    if isinstance(exc, (FileNotFoundError, NotADirectoryError)) or exc.errno == errno.ELOOP:
+                        continue
+                    raise
+                total_entries += 1
+                if max_entries is not None and total_entries > max_entries:
+                    return "entries"
+                is_directory = stat.S_ISDIR(info.st_mode)
+                key = (info.st_dev, info.st_ino)
+                if not is_directory and info.st_nlink > 1:
+                    if key not in hardlinks:
+                        total_bytes += info.st_blocks * 512
+                        hardlinks.add(key)
+                else:
+                    total_bytes += info.st_blocks * 512
+                if max_bytes is not None and total_bytes > max_bytes:
+                    return "bytes"
+                if is_directory and info.st_dev == root_device:
+                    child_depth = depth + 1
+                    if child_depth > MAX_TREE_DEPTH:
+                        return "depth"
+                    try:
+                        child_fd = os.open(
+                            entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd,
+                        )
+                    except OSError as exc:
+                        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) or exc.errno == errno.ELOOP:
+                            continue
+                        raise
+                    try:
+                        reason = visit(child_fd, child_depth)
+                    finally:
+                        os.close(child_fd)
+                    if reason is not None:
+                        return reason
+        return None
+
+    reason = visit(root_fd, 0)
+    return reason, total_bytes, total_entries
 
 
 @dataclass(frozen=True)
@@ -839,6 +906,7 @@ class HostJobWorker:
         pressure_reader: Callable[[str], str] | None = None,
         meminfo_reader: Callable[[], str] | None = None,
         waiter: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
         clock: Callable[[], str] | None = None,
         run_gate_finder: Callable[[str], str | None] = shutil.which,
         process_signals: ProcessSignals | None = None,
@@ -863,6 +931,7 @@ class HostJobWorker:
         self.pressure_reader = pressure_reader or _read_text_file
         self.meminfo_reader = meminfo_reader or _read_meminfo
         self.waiter = waiter
+        self.monotonic = monotonic
         self.clock = clock or _utc_now
         self.run_gate_finder = run_gate_finder
         self.process_signals = process_signals or SystemProcessSignals()
@@ -903,6 +972,127 @@ class HostJobWorker:
         self._lane_log_bytes = 0
         self._lane_log_thread: threading.Thread | None = None
         self._lane_exit_status: int | None = None
+        self._checkout_monitor_stop = threading.Event()
+        self._checkout_monitor_wakeup = threading.Event()
+        self._checkout_monitor_thread: threading.Thread | None = None
+        self._checkout_monitor_reason: str | None = None
+
+    def _checkout_monitor(self, checkout_fd: int) -> None:
+        try:
+            while not self._checkout_monitor_stop.is_set():
+                walk_started = self.monotonic()
+                try:
+                    reason, _used_bytes, _used_entries = _measure_checkout_tree(
+                        checkout_fd, max_bytes=self.policy.checkout_max_bytes,
+                        max_entries=self.policy.checkout_max_entries,
+                        stop_event=self._checkout_monitor_stop,
+                    )
+                except Exception as exc:
+                    self._publish_checkout_monitor_reason(f"checkout-storage-unmeasurable: {exc}")
+                    return
+                if reason == "stopped":
+                    return
+                if reason is not None:
+                    self._publish_checkout_monitor_reason(f"checkout-storage-limit-exceeded: {reason}")
+                    return
+                reason = self._checkout_identity_reason(checkout_fd)
+                if reason is not None:
+                    self._publish_checkout_monitor_reason(reason)
+                    return
+                walk_duration = max(0.0, self.monotonic() - walk_started)
+                pause = max(self.policy.checkout_scan_interval_s, 9 * walk_duration)
+                if self._checkout_monitor_stop.wait(pause):
+                    return
+        except BaseException as exc:
+            self._publish_checkout_monitor_reason(
+                f"checkout-storage-unmeasurable: {type(exc).__name__}: {exc}",
+            )
+        finally:
+            os.close(checkout_fd)
+
+    def _publish_checkout_monitor_reason(self, reason: str) -> None:
+        self._checkout_monitor_reason = self._checkout_monitor_reason or reason
+        self._checkout_monitor_wakeup.set()
+
+    def _checkout_identity_reason(self, held_fd: int) -> str | None:
+        base = "checkout-storage-unmeasurable: checkout directory was moved or replaced"
+        parent_fd = -1
+        try:
+            parent_fd, name = _open_parent(self.repo_root_fd, self.checkout_rel)
+            current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            held = os.fstat(held_fd)
+            if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (held.st_dev, held.st_ino):
+                return base
+            return None
+        except (FileNotFoundError, NotADirectoryError):
+            return base
+        except Exception as exc:
+            return f"{base}: {exc}"
+        finally:
+            _close(parent_fd)
+
+    def _check_checkout_limit(self, process: RunnerProcess) -> None:
+        reason = self._checkout_monitor_reason
+        if reason is not None:
+            self.lane_error = self.lane_error or reason
+            try:
+                status = process.poll()
+            except Exception:
+                status = None
+            if status is None and self.runner_process is process:
+                try:
+                    self._request_worker_stop(process)
+                except AdmissionError:
+                    pass
+
+    def _start_checkout_monitor(self, process: RunnerProcess) -> None:
+        self._checkout_monitor_stop.clear()
+        self._checkout_monitor_wakeup.clear()
+        self._checkout_monitor_reason = None
+        self._checkout_monitor_thread = None
+        if self.policy.checkout_max_bytes is None and self.policy.checkout_max_entries is None:
+            return
+        monitor_fd = -1
+        try:
+            monitor_fd = os.dup(self.checkout_fd)
+            monitor = _REAL_THREAD(target=self._checkout_monitor, args=(monitor_fd,), daemon=True)
+            monitor.start()
+            self._checkout_monitor_thread = monitor
+            monitor_fd = -1
+        except Exception as exc:
+            self._publish_checkout_monitor_reason(f"checkout-storage-unmeasurable: thread start failed: {exc}")
+            _close(monitor_fd)
+        self._check_checkout_limit(process)
+
+    def _stop_checkout_monitor(self, *, final_measurement: bool) -> None:
+        self._checkout_monitor_stop.set()
+        thread = self._checkout_monitor_thread
+        if thread is not None:
+            thread.join()
+            self._checkout_monitor_thread = None
+        if (
+            final_measurement and self._checkout_monitor_reason is None and self.checkout_fd >= 0
+            and (self.policy.checkout_max_bytes is not None or self.policy.checkout_max_entries is not None)
+        ):
+            try:
+                reason, _used_bytes, _used_entries = _measure_checkout_tree(
+                    self.checkout_fd, max_bytes=self.policy.checkout_max_bytes,
+                    max_entries=self.policy.checkout_max_entries, stop_event=threading.Event(),
+                )
+                if reason is not None:
+                    self._checkout_monitor_reason = f"checkout-storage-limit-exceeded: {reason}"
+                else:
+                    self._checkout_monitor_reason = self._checkout_identity_reason(self.checkout_fd)
+            except Exception as exc:
+                self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {exc}"
+        if self._checkout_monitor_reason is not None:
+            self.lane_error = self.lane_error or self._checkout_monitor_reason
+
+    def _run_lane(self, binary: str, mode: str, facts: Mapping[str, object], memory_lock_fd: int | None) -> int:
+        try:
+            return self._run_lane_started(binary, mode, facts, memory_lock_fd)
+        finally:
+            self._stop_checkout_monitor(final_measurement=self._lane_exit_status is not None)
 
     def _drain_lane_log(self, stream: object | None, log_fd: int) -> None:
         stream_fd: int | None = None
@@ -1300,7 +1490,7 @@ class HostJobWorker:
         if self.project_fd >= 0 or self.checkout_fd >= 0:
             _close(self.project_fd, self.checkout_fd)
             self.project_fd = self.checkout_fd = -1
-        self._helper("remove-tree", "--relative", self.checkout_rel)
+        self._helper("remove-tree", "--relative", self.checkout_rel, "--checkout")
         if seed_rel is None:
             result = self._run([
                 "git", "init", "--quiet", "--initial-branch=main",
@@ -1319,7 +1509,7 @@ class HostJobWorker:
                 str(self.repo_root / seed_rel), str(self.repo_root / self.checkout_rel),
             ], cwd_fd=self.repo_root_fd)
         if result.returncode != 0:
-            self._helper("remove-tree", "--relative", self.checkout_rel)
+            self._helper("remove-tree", "--relative", self.checkout_rel, "--checkout")
             return False
         try:
             self.checkout_fd = open_beneath(self.repo_root_fd, self.checkout_rel, directory=True)
@@ -1786,16 +1976,20 @@ class HostJobWorker:
         self.lane_error = self.lane_error or f"worker-post-start-error: {reason}"
         self._save_post_start_retry(reason)
         while True:
+            process = self.runner_process
+            if process is not None:
+                self._check_checkout_limit(process)
             try:
                 state = self._state()
             except Exception as exc:
                 self._save_post_start_retry(f"cannot read lane state: {exc}")
                 self.waiter(1)
+                if process is not None:
+                    self._check_checkout_limit(process)
                 continue
             status = state.get("lane_process_status")
             if type(status) is int:
                 return self._finalize_lane_with_retry(status)
-            process = self.runner_process
             if process is None:
                 # A non-OSError/ValueError interruption during start leaves no
                 # proof that a process was not created, and no owner can write
@@ -1810,7 +2004,9 @@ class HostJobWorker:
             except Exception as exc:
                 self._save_post_start_retry(f"lane status query deferred: {exc}")
                 self.waiter(1)
+                self._check_checkout_limit(process)
                 continue
+            self._check_checkout_limit(process)
             if status is not None:
                 self.runner_process = None
                 self._record_lane_exit(status)
@@ -1824,6 +2020,7 @@ class HostJobWorker:
             except Exception as exc:
                 self._save_post_start_retry(f"lane stop request deferred: {exc}")
             self.waiter(1)
+            self._check_checkout_limit(process)
 
     def _settle_worker_interruption(self, interrupted: BaseException) -> None:
         """Keep retrying safe completion until ownership can be transferred."""
@@ -2012,7 +2209,7 @@ class HostJobWorker:
         finally:
             _close(name_fd, group_fd, uploads_fd, root_fd)
 
-    def _run_lane(self, binary: str, mode: str, facts: Mapping[str, object], memory_lock_fd: int | None) -> int:
+    def _run_lane_started(self, binary: str, mode: str, facts: Mapping[str, object], memory_lock_fd: int | None) -> int:
         assert self.runner is not None and self.checkout_fd >= 0
         project = self.request.get("project")
         lane = self.request.get("lane")
@@ -2107,6 +2304,7 @@ class HostJobWorker:
                         close_error = self._close_lane_stdout(lane_stdout)
                         if close_error is not None and self._lane_log_setup_error is None:
                             self._lane_log_setup_error = f"lane-log-setup-failed: {close_error}"
+            self._start_checkout_monitor(process)
         finally:
             os.close(log_fd)
         status: int | None = self._lane_exit_status
@@ -2118,8 +2316,12 @@ class HostJobWorker:
         if memory_lock_fd is not None:
             try:
                 if status is None:
-                    self.waiter(_MEMORY_SETTLE_S)
+                    if self._checkout_monitor_thread is not None:
+                        self._checkout_monitor_wakeup.wait(_MEMORY_SETTLE_S)
+                    else:
+                        self.waiter(_MEMORY_SETTLE_S)
                     self._check_lane_log_limit(process)
+                    self._check_checkout_limit(process)
                     try:
                         status = process.poll()
                     except Exception:
@@ -2142,6 +2344,7 @@ class HostJobWorker:
                 self.memory_lock_fd = -1
         while status is None:
             self._check_lane_log_limit(process)
+            self._check_checkout_limit(process)
             self._follow_lane_events(final=False)
             try:
                 status = process.poll()
@@ -2161,6 +2364,7 @@ class HostJobWorker:
                 except AdmissionError:
                     pass
             self.waiter(1)
+            self._check_checkout_limit(process)
             try:
                 status = process.poll()
             except Exception:
@@ -2183,6 +2387,7 @@ class HostJobWorker:
         if self._lane_log_thread is not None:
             self._lane_log_thread.join()
         self._check_lane_log_limit(process)
+        self._check_checkout_limit(process)
         try:
             self._follow_lane_events(final=True)
         except AdmissionError as exc:
@@ -3302,7 +3507,7 @@ class HostJobWorker:
             return
         _close(self.project_fd, self.checkout_fd)
         self.project_fd = self.checkout_fd = -1
-        self._helper("remove-tree", "--relative", self.checkout_rel, cwd_fd=self.repo_root_fd)
+        self._helper("remove-tree", "--relative", self.checkout_rel, "--checkout", cwd_fd=self.repo_root_fd)
 
     def _simple_result(
         self, verdict: str, exit_code: int, reason: str,
@@ -3881,6 +4086,70 @@ def _remove_tree_beneath(root_fd: int, relative: str) -> None:
         os.close(parent_fd)
 
 
+def _remove_checkout_beneath(root_fd: int, relative: str) -> None:
+    """Remove a checkout without entry, depth, or listing-size ceilings."""
+    parent_fd, name = _open_parent(root_fd, relative)
+    root = -1
+    try:
+        try:
+            target_info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(target_info.st_mode):
+            os.unlink(name, dir_fd=parent_fd)
+            os.fsync(parent_fd)
+            return
+        os.chmod(
+            name, stat.S_IMODE(target_info.st_mode) | 0o700,
+            dir_fd=parent_fd, follow_symlinks=False,
+        )
+        root = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        rename_counter = 0
+        while True:
+            found = False
+            with os.scandir(root) as listing:
+                for entry in listing:
+                    found = True
+                    info = os.stat(entry.name, dir_fd=root, follow_symlinks=False)
+                    if not stat.S_ISDIR(info.st_mode):
+                        os.unlink(entry.name, dir_fd=root)
+                        continue
+                    os.chmod(
+                        entry.name, stat.S_IMODE(info.st_mode) | 0o700,
+                        dir_fd=root, follow_symlinks=False,
+                    )
+                    child = os.open(
+                        entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root,
+                    )
+                    try:
+                        with os.scandir(child) as children:
+                            for nested in children:
+                                nested_info = os.stat(nested.name, dir_fd=child, follow_symlinks=False)
+                                if not stat.S_ISDIR(nested_info.st_mode):
+                                    os.unlink(nested.name, dir_fd=child)
+                                    continue
+                                while True:
+                                    renamed = f".fleetd-remove-{rename_counter}"
+                                    rename_counter += 1
+                                    try:
+                                        os.stat(renamed, dir_fd=root, follow_symlinks=False)
+                                    except FileNotFoundError:
+                                        break
+                                os.rename(nested.name, renamed, src_dir_fd=child, dst_dir_fd=root)
+                    finally:
+                        os.close(child)
+                    os.rmdir(entry.name, dir_fd=root)
+            if not found:
+                break
+        os.close(root)
+        root = -1
+        os.rmdir(name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        _close(root)
+        os.close(parent_fd)
+
+
 def _write_stdin_file(
     root_fd: int, relative: str, input_fd: int, expected_sha256: str, expected_bytes: int,
 ) -> None:
@@ -4098,7 +4367,10 @@ def _helper_main(argv: Sequence[str]) -> int:
         elif args.command == "prepare-event":
             _prepare_event(cwd_fd, args.relative)
         elif args.command == "remove-tree":
-            _remove_tree_beneath(cwd_fd, args.relative)
+            if args.checkout:
+                _remove_checkout_beneath(cwd_fd, args.relative)
+            else:
+                _remove_tree_beneath(cwd_fd, args.relative)
         elif args.command == "archive-artifacts":
             document = _archive_artifacts(cwd_fd, args.output_fd)
             print(json.dumps(document, sort_keys=True, separators=(",", ":")))
@@ -4126,6 +4398,8 @@ def _helper_parser() -> argparse.ArgumentParser:
             command.add_argument("--relative", action="append", required=True)
         elif name in {"prepare", "prepare-event", "write-file", "remove-tree"}:
             command.add_argument("--relative", required=True)
+        if name == "remove-tree":
+            command.add_argument("--checkout", action="store_true")
         command.add_argument("--output-fd", type=int, required=name in {"archive-artifacts", "archive-store"})
         if name == "write-file":
             command.add_argument("--sha256", required=True)
