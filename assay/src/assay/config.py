@@ -1396,7 +1396,9 @@ class Lane:
     #: before snapshot execution and injected into the isolated command.
     infrastructure: Mapping[str, str] | None = None
     #: B617 per-fact opt-outs, separate from source declarations.
-    infrastructure_identity_opt_outs: Mapping[str, str] = MappingProxyType({})
+    infrastructure_identity_opt_outs: Mapping[str, str] = dataclass_field(
+        default_factory=lambda: MappingProxyType({})
+    )
     #: (B043, schema v9) The lane command's declared working directory,
     #: repository-top-relative, forward-slash. ``None`` -- the only value that
     #: existed before v9 -- means every command of this lane runs at the
