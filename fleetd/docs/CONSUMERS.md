@@ -148,16 +148,26 @@ unbounded and there is no monitor. With one key, only that ceiling and the
 depth bound are enforced. `checkout_scan_interval_s` defaults to 30 and accepts
 1 through 3600. After each completed walk, the monitor waits for the greater of
 that interval and nine times the walk duration, measured with a monotonic
-clock. A root supervisor repeatedly measures allocated blocks and entry names
-while the lane runs, then measures once more at exit. Exceeding a configured
-ceiling or a walk failure requests the normal stop path and binds ERROR after
-stop proof. This is detection by repeated measurement, not a kernel quota.
+clock. A root supervisor repeatedly measures allocated blocks, including the
+checkout root directory, and entry names while the lane runs, then measures
+once more at exit. After each completed walk it polls that the checkout name
+still identifies the held directory without following links; rename and
+restore between scans is not detected. Exceeding a configured ceiling, a walk
+failure, or a moved/replaced directory publishes a `checkout-storage-*` reason,
+requests normal stop, and binds ERROR with the lane exit status after stop
+proof. If stop cannot be proven, the job remains stopping and charged. This is
+detection by repeated measurement, not a kernel quota.
 Writes can overshoot during a walk, its pause, and the stop interval; that
 overshoot grows with the interval and slow walks. Deleted-but-open files and
 writes outside the checkout are not counted. Ceilings are per job. Checkout
-removal is link-safe and has no entry, listing-size, or depth ceiling. Bundle
-submission record reads support the maximum listed job history and maximum job
-id length; records above that derived limit are invalid and keep the bundle.
+removal is link-safe and has no entry, listing-size, or depth ceiling; after a
+replacement, cleanup removes what is at the checkout name and leaves the moved
+directory on disk. The metadata-only walk by the root supervisor is the
+exception to the rule that every step touching checkout content drops
+privileges. FD-079 tracks the residual that a runner-user lane can write
+outside its checkout. Bundle submission record reads support the maximum
+listed job history and maximum job id length; records above that derived limit
+are invalid and keep the bundle.
 
 The optional closed-schema key `executor_enabled` accepts only a TOML boolean.
 If absent it is false; a present non-boolean refuses policy loading. While

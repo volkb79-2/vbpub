@@ -79,6 +79,7 @@
 | FD-076 | A client upload can be collected before its delayed submit | P2 | CLOSED; REMAINING WINDOW DOCUMENTED | 2026-11-28 |
 | FD-077 | Lane-controlled checkout files have no aggregate storage ceiling | P2 | CLOSED; DETECTION BOUND | 2026-11-28 |
 | FD-078 | Kernel-enforced quota for a hard checkout storage bound | P2 | OPEN | 2026-11-28 |
+| FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1434,9 +1435,10 @@ Source: P-fd-05 controller rulings FD-075 (2026-11-28).
 
 **State:** CLOSED; DETECTION BOUND. **Priority:** P2. **Filed:** 2026-11-28.
 
-A root supervisor measures the job checkout repeatedly while its lane runs and
-binds ERROR after stop proof if a configured allocated-byte or entry ceiling,
-or supported depth, is exceeded. Both ceilings are opt-in with no defaults:
+A root supervisor measures the job checkout repeatedly while its lane runs,
+including the root directory's allocated blocks, and binds ERROR after stop
+proof if a configured allocated-byte or entry ceiling, or supported depth, is
+exceeded. Both ceilings are opt-in with no defaults:
 `checkout_max_bytes` accepts 1048576 through 1099511627776, and
 `checkout_max_entries` accepts 1024 through 16000000. The final synchronous
 measurement catches growth after the last pass. `checkout_scan_interval_s`
@@ -1451,7 +1453,17 @@ stop interval; overshoot grows with the interval and slow walks. Files deleted w
 (container layers, other mounted paths, or host paths) are not counted. The
 metadata-only walk by the root supervisor is the exception to “drops privileges
 for every step that touches checkout content.” Ceilings are per job. FD-078
-tracks the residual need for a kernel-enforced hard bound.
+tracks the residual need for a kernel-enforced hard bound. After each completed
+walk, the supervisor polls that the checkout name still identifies the held
+directory; a rename and restore between scans is not detected. If replacement
+is detected, cleanup removes what is at the checkout name and leaves the moved
+directory on disk. FD-079 tracks the broader residual that a runner-user lane
+can write outside its checkout.
+
+An exceeded ceiling, failed walk, or moved/replaced checkout publishes a
+`checkout-storage-*` reason and requests normal stop. After stop proof, the job
+records terminal ERROR and the lane exit status. Without stop proof it remains
+stopping and charged.
 
 Source: P-fd-05 FD-075 implementation inspection (2026-11-28).
 
@@ -1464,3 +1476,19 @@ does not prevent allocation. A kernel-enforced per-job quota is needed to
 remove overshoot during scans and stop, and to provide a hard storage bound.
 
 Source: P-fd-05 FD-077 residuals (2026-11-28).
+
+## FD-079 Runner-user lane can write outside its checkout
+
+**State:** OPEN; RESIDUAL. **Priority:** P2. **Filed:** 2026-11-28.
+
+FD-077 polls after completed walks that the checkout name still identifies the
+held directory. A rename followed by restore between scans is not detected. On
+detection, the worker requests normal stop and binds ERROR after stop proof
+with the published `checkout-storage-unmeasurable` reason; without stop proof,
+the job remains stopping and charged. Cleanup removes the directory currently
+at the checkout name, while a moved directory stays on disk. A lane running as
+the runner user can also write outside its checkout; those files and
+container-layer or other mounted writes are outside FD-077's measurements.
+Eliminating this residual requires an ownership or isolation redesign.
+
+Source: P-fd-05 FD-077 review ruling (2026-11-28).
