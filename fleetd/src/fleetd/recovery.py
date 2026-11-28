@@ -131,7 +131,7 @@ class JobRecovery:
             reason = "worker start was not confirmed"
         elif state.get("state") not in allowed:
             reason = "job state is not recoverable"
-        elif state.get("lane_may_be_live") is True and not isinstance(state.get("lane_pid"), int) and state.get("lane_process_status") is None:
+        elif state.get("lane_may_be_live") is True and type(state.get("lane_pid")) is not int and state.get("lane_process_status") is None:
             reason = "ambiguous lane start is deferred to slice 2"
         else:
             worker._read_request()
@@ -186,18 +186,21 @@ class JobRecovery:
         if len(parts) < 4 or parts[-3] != ".fleetd-events" or parts[-1] != f"{worker.job_id}.jsonl" or not Path(path).is_absolute() or ".." in parts:
             return None, "lane event path identity is invalid"
         parent = Path(path).parent
-        parent_fd = _open_absolute_directory(parent)
         try:
-            fd = os.open(Path(path).name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent_fd)
+            parent_fd = _open_absolute_directory(parent)
             try:
-                import stat
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    return None, "lane event file is not regular"
-                raw = os.read(fd, MAX_EVENT_FILE_BYTES + 1)
+                fd = os.open(Path(path).name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent_fd)
+                try:
+                    import stat
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        return None, "lane event file is not regular"
+                    raw = os.read(fd, MAX_EVENT_FILE_BYTES + 1)
+                finally:
+                    os.close(fd)
             finally:
-                os.close(fd)
-        finally:
-            os.close(parent_fd)
+                os.close(parent_fd)
+        except (OSError, AdmissionError, ValueError):
+            return None, "lane event file is unavailable"
         if len(raw) > MAX_EVENT_FILE_BYTES:
             return None, "lane event file exceeds size limit"
         lines = raw.splitlines()
@@ -224,12 +227,19 @@ class JobRecovery:
             if not isinstance(observation, Mapping):
                 return None, "lane observations are invalid"
             event, binding = observation.get("event"), observation.get("binding")
-            if isinstance(event, Mapping) and isinstance(event.get("lane"), str) and isinstance(binding, Mapping):
-                ident, mode = binding.get("id"), binding.get("mode")
-                if isinstance(ident, str):
-                    ids.add(ident)
-                    if isinstance(mode, str): modes[ident] = mode
-                if mode == "host": host_lanes.add(str(event.get("lane")))
+            if not isinstance(event, Mapping) or not isinstance(binding, Mapping):
+                return None, "lane observations are invalid"
+            ident, mode = binding.get("id"), binding.get("mode")
+            observed_event_id = event.get("container_id")
+            for value in (ident, observed_event_id):
+                if value is not None:
+                    if not isinstance(value, str):
+                        return None, "lane container id is invalid"
+                    ids.add(value)
+                    if isinstance(mode, str):
+                        modes[value] = mode
+            if mode == "host" and isinstance(event.get("lane"), str):
+                host_lanes.add(str(event["lane"]))
         for event in events:
             if event.get("event") != "lane-started":
                 continue
@@ -241,11 +251,6 @@ class JobRecovery:
                 ids.add(ident)
             else:
                 return None, "lane container id is invalid"
-        for event in events:
-            if event.get("event") == "lane-started":
-                continue
-        for ident, mode in _observation_ids(observations):
-            modes[ident] = mode
         if len(ids) > MAX_DOCKER_JOB_CONTAINER_IDS or any(not _ID.fullmatch(ident) for ident in ids):
             return None, "lane container id set is invalid or exceeds limit"
         running: set[str] = set()
@@ -256,23 +261,13 @@ class JobRecovery:
             if not isinstance(inspection, Mapping) or inspection.get("Id") != ident or not isinstance(inspection.get("State"), Mapping):
                 return None, "container inspection shape is invalid"
             container_state = inspection["State"]
+            if container_state.get("Restarting") is True:
+                return None, "container is running or restarting"
             if container_state.get("Running") is True and modes.get(ident) == "exec":
                 running.add(ident)
-            elif container_state.get("Running") is not False or container_state.get("Restarting") is True:
+            elif container_state.get("Running") is not False:
                 return None, "container is running or restarting"
         return running, running
-
-
-def _observation_ids(observations: object):
-    for observation in observations if isinstance(observations, list) else []:
-        if not isinstance(observation, Mapping):
-            continue
-        event, binding = observation.get("event"), observation.get("binding")
-        if not isinstance(event, Mapping) or not isinstance(binding, Mapping):
-            continue
-        for value in (event.get("container_id"), binding.get("id")):
-            if isinstance(value, str):
-                yield value, str(binding.get("mode", ""))
 
 
 def _fsync_dir(path: Path) -> None:
