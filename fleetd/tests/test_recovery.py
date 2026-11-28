@@ -64,6 +64,7 @@ def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     worker, book, policy, request, job_dir, checkout = _booked_job(
         tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
     )
+    worker._save_state(checkout={"path": str(checkout)})
     pending_payload = b"older pending result stays preserved"
     (job_dir / "result-pending.json").write_bytes(pending_payload)
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd).recover_jobs()
@@ -80,6 +81,10 @@ def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     assert checkout.exists()
     assert (job_dir / "recovery_blocked_reason").exists() is False
     assert (job_dir / "result-superseded.json").read_bytes() == pending_payload
+    final_state = json.loads((job_dir / "state.json").read_text())
+    assert final_state["state"] == "failed" and final_state["retry_required"] is False
+    assert final_state["ended_utc"] and final_state["recovery"]["checkout"] == {"path": str(checkout)}
+    assert final_state["result_sha256"] == terminal["result_sha256"]
 
 
 @pytest.mark.parametrize(("updates", "reason"), [
@@ -216,6 +221,7 @@ def test_each_job_exception_is_retained_and_next_job_continues():
 
 @pytest.mark.parametrize(("records", "resume_error", "expected"), [
     (({"job_id": "bad/id", "group": "g"},), None, "admission identity invalid"),
+    (({"job_id": "valid", "group": None},), None, "admission identity invalid"),
     (({"job_id": "valid", "group": "g"},), RuntimeError("resume failed"), "resume failed"),
 ])
 def test_discovery_and_resume_failures_return_small_retained_records(records, resume_error, expected):
@@ -241,6 +247,7 @@ def test_admission_listing_exception_is_reported_without_stopping(tmp_path):
     ("observations-nonlist", "observations are invalid"),
     ("bad-observation-id", "lane container id is invalid"), ("bad-observation-shape", "observations are invalid"),
     ("observation-mode-shape", "lane container id set is invalid"), ("bad-nonstring-id", "lane container id is invalid"),
+    ("relative-path", "path identity"), ("dotdot-path", "path identity"),
 ])
 def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case, reason):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
@@ -256,6 +263,10 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
                     "lane_process_status": 0}
     if event_case == "missing":
         state_update["event_file"] = str(event_dir / "elsewhere.jsonl")
+    elif event_case == "relative-path":
+        state_update["event_file"] = f"events/.fleetd-events/repo/{request['job_id']}.jsonl"
+    elif event_case == "dotdot-path":
+        state_update["event_file"] = f"{tmp_path}/x/../.fleetd-events/repo/{request['job_id']}.jsonl"
     elif event_case == "bad-line":
         lines[0] = "not-json"
     elif event_case == "wrong-api":
