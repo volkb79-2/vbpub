@@ -336,6 +336,22 @@ class AgentVerbService:
 
         return self.admission.reconcile_leases()
 
+    def recover_jobs(self) -> tuple[Mapping[str, object], ...]:
+        """Recover dead-worker jobs only when the executor is enabled."""
+        if self.executor is None:
+            return ()
+        from .recovery import JobRecovery
+        try:
+            recovery = getattr(self, "_job_recovery", None)
+            if recovery is None:
+                recovery = JobRecovery(
+                    self.admission.book, self.admission.state_dir, self.policy,
+                )
+                self._job_recovery = recovery
+            return recovery.recover_jobs()
+        except Exception as exc:
+            return ({"job_id": None, "status": "retained", "reason": f"recovery unavailable: {exc}"},)
+
     def _envelope(self, **fields: object) -> dict[str, object]:
         if "error" in fields:
             raise ValueError("success response cannot contain the reserved error field")
