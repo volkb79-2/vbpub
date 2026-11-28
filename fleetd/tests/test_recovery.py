@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import fleetd.executor_worker as executor_worker_module
 
-from fleetd.admission import AdmissionBook
+from fleetd.admission import AdmissionBook, AdmissionHandle
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_server import AgentServer
 from fleetd.agent_verbs import AgentVerbService
@@ -124,6 +124,67 @@ def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     assert final_state["state"] == "failed" and final_state["retry_required"] is False
     assert final_state["ended_utc"] and final_state["recovery"]["checkout"] == {"path": str(checkout)}
     assert final_state["result_sha256"] == terminal["result_sha256"]
+
+
+@pytest.mark.parametrize("interrupt_at", ["superseded", "result", "pending-terminal", "complete"])
+def test_recovery_finalization_restarts_after_each_preterminal_interruption(tmp_path, monkeypatch, interrupt_at):
+    worker, book, policy, request, job_dir, checkout = _booked_job(
+        tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
+    )
+    original_payload = b"original foreign pending result\n"
+    (job_dir / "result-pending.json").write_bytes(original_payload)
+    (job_dir / "terminal-pending.json").write_text('{"old":"terminal"}', encoding="utf-8")
+
+    if interrupt_at == "superseded":
+        original = executor_worker_module.HostJobWorker._simple_result
+        interrupted = [False]
+        def fail_after_supersede(instance, *args):
+            if not interrupted[0]:
+                interrupted[0] = True
+                raise OSError("interrupt after supersede")
+            return original(instance, *args)
+        monkeypatch.setattr(executor_worker_module.HostJobWorker, "_simple_result", fail_after_supersede)
+    elif interrupt_at in {"result", "pending-terminal"}:
+        original = executor_worker_module.HostJobWorker._persist_pending_terminal
+        interrupted = [False]
+        def interrupt_terminal(instance, terminal):
+            if interrupt_at == "pending-terminal":
+                original(instance, terminal)
+            if not interrupted[0]:
+                interrupted[0] = True
+                raise OSError(f"interrupt after {interrupt_at}")
+            return original(instance, terminal)
+        monkeypatch.setattr(executor_worker_module.HostJobWorker, "_persist_pending_terminal", interrupt_terminal)
+    else:
+        original = AdmissionHandle.complete
+        interrupted = [False]
+        def interrupt_complete(instance, *, terminal_details=None):
+            if not interrupted[0]:
+                interrupted[0] = True
+                raise OSError("interrupt before terminal durability")
+            return original(instance, terminal_details=terminal_details)
+        monkeypatch.setattr(AdmissionHandle, "complete", interrupt_complete)
+
+    first = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert first[0]["status"] == "retained"
+    assert book._record_path(request["job_id"]).exists()
+    assert (job_dir / "result-superseded.json").read_bytes() == original_payload
+    if interrupt_at == "superseded":
+        assert not (job_dir / "result-pending.json").exists()
+    else:
+        pending_result = json.loads((job_dir / "result-pending.json").read_text())
+        assert pending_result["job_id"] == request["job_id"]
+        assert pending_result["binding"]["reasons"][0].startswith("recovered-dead-worker:")
+
+    second = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert second[0]["status"] == "recovered"
+    assert (job_dir / "result-superseded.json").read_bytes() == original_payload
+    result_bytes = (job_dir / "result.json").read_bytes()
+    terminal = json.loads(book._terminal_path(request["job_id"]).read_text())
+    assert terminal["result_sha256"] == hashlib.sha256(result_bytes).hexdigest()
+    assert terminal["result_size"] == len(result_bytes)
+    assert not book._record_path(request["job_id"]).exists()
+    assert checkout.exists()
 
 
 @pytest.mark.parametrize(("updates", "reason"), [
@@ -648,11 +709,15 @@ def test_pending_and_superseded_collision_retains_charge(tmp_path):
     worker, book, policy, request, job_dir, checkout = _booked_job(
         tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
     )
-    (job_dir / "result-pending.json").write_text("pending", encoding="utf-8")
-    (job_dir / "result-superseded.json").write_text("already preserved", encoding="utf-8")
+    pending_bytes = b"pending"
+    superseded_bytes = b"already preserved"
+    (job_dir / "result-pending.json").write_bytes(pending_bytes)
+    (job_dir / "result-superseded.json").write_bytes(superseded_bytes)
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
     assert result[0]["status"] == "retained" and "superseded result already exists" in result[0]["reason"]
     assert book._record_path(request["job_id"]).exists() and checkout.exists()
+    assert (job_dir / "result-pending.json").read_bytes() == pending_bytes
+    assert (job_dir / "result-superseded.json").read_bytes() == superseded_bytes
 
 
 def test_recovery_tolerates_missing_pending_terminal_after_complete(tmp_path, monkeypatch):
