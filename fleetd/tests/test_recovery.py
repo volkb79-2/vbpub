@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
+import fleetd.executor_worker as executor_worker_module
 
 from fleetd.admission import AdmissionBook
 from fleetd.agent_admission import AgentAdmission
@@ -35,8 +36,26 @@ def _event_root(worker, request, event_dir):
     object.__setattr__(worker.policy, "repo_roots", roots)
 
 
-def _secure_event_file(path):
+def _write_events(path, events, *, suffix=""):
+    lines = []
+    for event in events:
+        if isinstance(event, str):
+            try:
+                value = json.loads(event)
+            except json.JSONDecodeError:
+                lines.append(event)
+                continue
+        else:
+            value = dict(event)
+        if isinstance(value, dict) and value.get("event") == "lane-started":
+            value.setdefault("image_id", None)
+            value.setdefault("adopted", False)
+        elif isinstance(value, dict) and value.get("event") == "lane-verdict":
+            value.setdefault("lane_exit_code", None)
+        lines.append(json.dumps(value) if not isinstance(event, str) or isinstance(value, dict) else event)
+    path.write_text("\n".join(lines) + ("\n" if lines else "") + suffix, encoding="utf-8")
     path.chmod(0o600)
+    return path
 
 
 def _booked_job(tmp_path, *, state_updates=None, request_updates=None):
@@ -260,28 +279,32 @@ def test_admission_listing_exception_is_reported_without_stopping(tmp_path):
 
 
 @pytest.mark.parametrize("event_case, reason", [
-    ("missing", "path identity"), ("bad-line", "invalid line"), ("wrong-api", "identity is invalid"),
-    ("wrong-job", "identity is invalid"), ("no-verdict", "exactly one verdict"),
+    ("missing", "repository"), ("bad-line", "event proof failed"), ("wrong-api", "event proof failed"),
+    ("wrong-job", "event proof failed"), ("no-verdict", "exactly one verdict"),
     ("two-verdicts", "exactly one verdict"), ("bad-id", "id set is invalid"),
-    ("null-id", "null lane container id"), ("bad-observation", "observations are invalid"),
+    ("null-id", "no container id"), ("bad-observation", "observations are invalid"),
     ("observations-nonlist", "observations are invalid"),
-    ("bad-observation-id", "lane container id is invalid"), ("bad-observation-shape", "observations are invalid"),
-    ("observation-mode-shape", "lane container id set is invalid"), ("bad-nonstring-id", "lane container id is invalid"),
-    ("relative-path", "path identity"), ("dotdot-path", "path identity"),
-    ("short-path", "path identity"), ("missing-file", "file is unavailable"),
-    ("bad-event-object", "identity is invalid"),
+    ("bad-observation-id", "observation does not match"), ("bad-observation-shape", "observations are invalid"),
+    ("observation-mode-shape", "unknown container mode"), ("bad-nonstring-id", "event proof failed"),
+    ("relative-path", "repository"), ("dotdot-path", "repository"),
+    ("short-path", "repository"), ("missing-file", "event proof failed"),
+    ("bad-event-object", "event proof failed"), ("wrong-verdict-lane", "different lane"),
+    ("started-after-verdict", "exactly one verdict"), ("verdict-status-mismatch", "inconsistent verdict"),
+    ("recorded-status-mismatch", "recorded lane status"), ("no-requested-lane-start", "requested lane has no lane-started"),
+    ("observation-id-mismatch", "observation does not match"),
 ])
 def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case, reason):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
-    event_dir = tmp_path / "evidence" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "evidence" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
     good = {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-            "lane": request["lane"], "verdict": "PASS", "exit_code": 0}
+            "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0}
     started = {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-               "lane": request["lane"], "container_id": "a" * 64}
+               "lane": request["lane"], "container_id": "a" * 64, "image_id": None, "adopted": False}
     lines = [json.dumps(started), json.dumps(good)]
-    state_update = {"event_file": str(event_path), "lane_may_be_live": True, "lane_pid": 7,
+    state_update = {"event_file": str(event_path), "lane_may_be_live": True, "lane_pid": 7, "lane_mode": "ephemeral",
                     "lane_process_status": 0}
     if event_case == "missing":
         state_update["event_file"] = str(event_dir / "elsewhere.jsonl")
@@ -305,6 +328,22 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
         lines = [json.dumps(started)]
     elif event_case == "two-verdicts":
         lines.append(json.dumps(good))
+    elif event_case == "wrong-verdict-lane":
+        lines[1] = json.dumps({**good, "lane": "another-lane"})
+    elif event_case == "verdict-status-mismatch":
+        lines[1] = json.dumps({**good, "exit_code": 1})
+    elif event_case == "recorded-status-mismatch":
+        state_update["lane_process_status"] = 1
+    elif event_case == "no-requested-lane-start":
+        lines[0] = json.dumps({**started, "lane": "nested"})
+    elif event_case == "observation-id-mismatch":
+        state_update["lane_event_observations"] = [{
+            "event": {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+                      "lane": request["lane"], "container_id": "b" * 64},
+            "binding": {"id": "b" * 64, "mode": "exec"},
+        }]
+    elif event_case == "started-after-verdict":
+        lines.reverse()
     elif event_case == "bad-id":
         lines[0] = json.dumps({**started, "container_id": "ABC"})
     elif event_case == "null-id":
@@ -314,69 +353,225 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
     elif event_case == "observations-nonlist":
         state_update["lane_event_observations"] = {"bad": "shape"}
     elif event_case == "bad-observation-id":
-        state_update["lane_event_observations"] = [{"event": {"container_id": 7}, "binding": {"id": None, "mode": "host"}}]
+        state_update["lane_event_observations"] = [{"event": {"api": "fleet-host-agent/1", "job_id": request["job_id"],
+                                                                "event": "lane-started", "lane": request["lane"],
+                                                                "container_id": 7},
+                                                    "binding": {"id": None, "mode": "host"}}]
     elif event_case == "bad-observation-shape":
         state_update["lane_event_observations"] = [{"event": {}, "binding": None}]
     elif event_case == "observation-mode-shape":
-        state_update["lane_event_observations"] = [{"event": {"lane": "nested", "container_id": None}, "binding": {"id": "bad-id", "mode": 7}}]
+        state_update["lane_event_observations"] = [{
+            "event": {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+                      "lane": request["lane"], "container_id": "a" * 64},
+            "binding": {"id": "a" * 64, "mode": 7},
+        }]
     elif event_case == "bad-nonstring-id":
         lines[0] = json.dumps({**started, "container_id": 7})
     if event_case not in {"missing", "missing-file", "short-path"}:
-        event_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _write_events(event_path, lines)
     state = json.loads((job_dir / "state.json").read_text())
     state.update(state_update)
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
     assert result[0]["status"] == "retained"
     assert reason in result[0]["reason"]
     assert book._record_path(request["job_id"]).exists() and checkout.exists()
+    assert docker.calls == []
 
 
-def test_event_file_rules_accept_truncated_last_line_host_and_exec_container(tmp_path):
+def test_strict_event_reader_retains_incomplete_last_line(tmp_path):
     worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
     container_id = "b" * 64
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
     events = [
         {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-         "lane": request["lane"], "container_id": None},
+         "lane": request["lane"], "container_id": container_id, "image_id": None, "adopted": False},
         {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-         "lane": "nested", "container_id": container_id},
+         "lane": "nested", "container_id": container_id, "image_id": None, "adopted": False},
         {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-         "lane": request["lane"], "verdict": "PASS", "exit_code": 0},
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
     ]
-    event_path.write_text("".join(json.dumps(item) + "\n" for item in events) + "{", encoding="utf-8")
+    _write_events(event_path, events, suffix="{")
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=77, lane_process_status=0, lane_mode="host", event_file=str(event_path),
-                 lane_event_observations=[{"event": {"lane": "nested", "container_id": container_id},
+    state.update(lane_may_be_live=True, lane_pid=77, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_path),
+                 lane_event_observations=[{"event": {"api": "fleet-host-agent/1", "job_id": request["job_id"],
+                                                      "event": "lane-started", "lane": "nested", "container_id": container_id},
                                            "binding": {"id": container_id, "mode": "exec"}}])
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     docker = _Docker({container_id: {"Id": container_id, "State": {"Running": True, "Restarting": False}}})
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
-    assert result[0]["status"] == "recovered"
-    assert result[0]["left_running_container_ids"] == [container_id]
-    assert docker.calls == [container_id]
+    assert result[0]["status"] == "retained" and "incomplete" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and docker.calls == []
 
 
-def test_host_observation_proves_null_lane_id_and_absent_container(tmp_path):
-    worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+def test_forged_host_mode_event_does_not_inspect_unannounced_running_container(tmp_path):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "9" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
-    events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-               "lane": "nested", "container_id": None},
-              {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
-    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+    events = [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": ident, "image_id": None, "adopted": False},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ]
+    _write_events(event_path, events)
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=12, lane_process_status=0, event_file=str(event_path),
-                 lane_event_observations=[{"event": {"lane": "nested", "container_id": None},
-                                           "binding": {"id": None, "mode": "host"}}])
+    state.update(lane_mode="host", lane_may_be_live=True, lane_pid=22, lane_process_status=0,
+                 event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker({ident: {"Id": ident, "Name": "/unannounced", "State": {"Running": True}}})
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained" and "FD-069" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
+    assert docker.calls == []
+
+
+@pytest.mark.parametrize("lane_mode", [None, "unknown"])
+def test_missing_or_unknown_captured_lane_mode_is_retained(tmp_path, lane_mode):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "8" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": ident},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_may_be_live=True, lane_pid=8, lane_process_status=0, event_file=str(event_path))
+    if lane_mode is not None:
+        state["lane_mode"] = lane_mode
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     docker = _Docker()
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
-    assert result[0]["status"] == "recovered" and docker.calls == []
+    assert result[0]["status"] == "retained" and "FD-069" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists() and docker.calls == []
+
+
+@pytest.mark.parametrize(("resolver", "reason"), [
+    (lambda _name: (_ for _ in ()).throw(LookupError("missing runner")), "missing runner"),
+    (lambda name: RunnerIdentity(name, 0, 0, (), "/root"), "resolves to root"),
+])
+def test_unknown_or_root_runner_identity_retains_job(tmp_path, resolver, reason):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "5" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": ident},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_mode="ephemeral", lane_may_be_live=True, lane_pid=5, lane_process_status=0,
+                 event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker,
+                         user_resolver=resolver).recover_jobs()
+    assert result[0]["status"] == "retained" and reason in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists() and docker.calls == []
+
+
+def test_missing_configured_runner_user_retains_job(tmp_path):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "4" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": ident},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_mode="ephemeral", lane_may_be_live=True, lane_pid=4, lane_process_status=0,
+                 event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    object.__setattr__(policy, "runner_user", None)
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained" and "runner user is unavailable" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists() and docker.calls == []
+
+
+@pytest.mark.parametrize(("mode", "event_id", "binding_id", "runner_name", "inspect_name", "expected"), [
+    ("exec", "7" * 64, "7" * 64, "persist", "/persist", "recovered"),
+    ("exec", "7" * 64, "6" * 64, "persist", "/persist", "retained"),
+    ("exec", "7" * 64, "7" * 64, "persist", "/other", "retained"),
+    ("ephemeral", "7" * 64, "7" * 64, "persist", "/persist", "retained"),
+])
+def test_running_container_exception_requires_bound_persistent_runner(
+    tmp_path, mode, event_id, binding_id, runner_name, inspect_name, expected,
+):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": event_id},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_mode=mode, runner_name=runner_name, lane_may_be_live=True, lane_pid=7,
+                 lane_process_status=0, event_file=str(event_path),
+                 lane_event_observations=[{
+                     "event": {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+                               "lane": request["lane"], "container_id": binding_id},
+                     "binding": {"id": binding_id, "mode": "exec"},
+                 }])
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker({event_id: {"Id": event_id, "Name": inspect_name,
+                                 "State": {"Running": True, "Restarting": False}}})
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == expected
+    assert docker.calls == [event_id]
+    if expected == "recovered":
+        assert result[0]["left_running_container_ids"] == [event_id]
+        assert not book._record_path(request["job_id"]).exists()
+    else:
+        assert book._record_path(request["job_id"]).exists() and checkout.exists()
+
+
+def test_host_observation_is_rejected_with_fd069_reason(tmp_path):
+    worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+               "lane": request["lane"], "container_id": "a" * 64, "image_id": None, "adopted": False},
+              {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0}]
+    _write_events(event_path, events)
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_may_be_live=True, lane_pid=12, lane_process_status=0, event_file=str(event_path),
+                 lane_mode="exec", lane_event_observations=[{"event": {"api": "fleet-host-agent/1", "job_id": request["job_id"],
+                                                     "event": "lane-started", "lane": request["lane"], "container_id": "a" * 64},
+                                           "binding": {"id": "a" * 64, "mode": "host"}}])
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained" and "FD-069" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and docker.calls == []
 
 
 def test_pending_and_superseded_collision_retains_charge(tmp_path):
@@ -416,16 +611,17 @@ def test_recovery_tolerates_missing_pending_terminal_after_complete(tmp_path, mo
 def test_container_inspection_must_prove_stopped(tmp_path, inspection):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
     ident = "a" * 64
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
     events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-               "lane": request["lane"], "container_id": ident},
+               "lane": request["lane"], "container_id": ident, "image_id": None, "adopted": False},
               {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
-    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0}]
+    _write_events(event_path, events)
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=9, lane_process_status=0, event_file=str(event_path))
+    state.update(lane_may_be_live=True, lane_pid=9, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_path))
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     docker = _Docker({ident: inspection})
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
@@ -470,8 +666,7 @@ def test_service_recovery_uses_docker_client_not_admission_identity_inspector(tm
         {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
          "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
     ]
-    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
-    _secure_event_file(event_path)
+    _write_events(event_path, events)
     state = json.loads((job_dir / "state.json").read_text())
     state.update(lane_mode="ephemeral", runner_name="runner", lane_may_be_live=True, lane_pid=99,
                  lane_process_status=0, event_file=str(event_path))
@@ -512,8 +707,9 @@ def test_admission_listing_skips_terminal_and_unreadable_rows_and_wraps_listing_
 @pytest.mark.parametrize("mode", ["missing", "directory", "symlink", "oversize"])
 def test_event_file_open_type_and_size_are_proved(tmp_path, monkeypatch, mode):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
     if mode == "directory":
         event_path.mkdir()
@@ -523,9 +719,10 @@ def test_event_file_open_type_and_size_are_proved(tmp_path, monkeypatch, mode):
         event_path.symlink_to(outside)
     elif mode == "oversize":
         event_path.write_text("x" * 40, encoding="utf-8")
-        monkeypatch.setattr(recovery_module, "MAX_EVENT_FILE_BYTES", 10)
+        event_path.chmod(0o600)
+        monkeypatch.setattr(executor_worker_module, "MAX_EVENT_FILE_BYTES", 10)
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_path))
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
     assert result[0]["status"] == "retained"
@@ -535,16 +732,17 @@ def test_event_file_open_type_and_size_are_proved(tmp_path, monkeypatch, mode):
 def test_docker_inspection_exception_retains_exact_admission(tmp_path):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
     ident = "c" * 64
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
     events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-               "lane": request["lane"], "container_id": ident},
+               "lane": request["lane"], "container_id": ident, "image_id": None, "adopted": False},
               {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
-    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0}]
+    _write_events(event_path, events)
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_path))
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     class RaisingDocker(_Docker):
         def inspect(self, container_id):
@@ -560,16 +758,17 @@ def test_docker_inspection_exception_retains_exact_admission(tmp_path):
 def test_recovery_rejects_container_id_count_over_limit(tmp_path, monkeypatch):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
     ident = "d" * 64
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
     events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-               "lane": request["lane"], "container_id": ident},
+               "lane": request["lane"], "container_id": ident, "image_id": None, "adopted": False},
               {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
-    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0}]
+    _write_events(event_path, events)
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_path))
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     monkeypatch.setattr(recovery_module, "MAX_DOCKER_JOB_CONTAINER_IDS", 0)
     docker = _Docker()
@@ -620,18 +819,19 @@ def test_server_reconcile_tick_calls_optional_recovery_and_survives_failure(with
 def test_recovery_container_proof_uses_only_exact_inspect_ids(tmp_path):
     worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
     container_id = "a" * 64
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_file = event_dir / f"{request['job_id']}.jsonl"
     events = [
         {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-         "lane": request["lane"], "container_id": container_id},
+         "lane": request["lane"], "container_id": container_id, "image_id": None, "adopted": False},
         {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-         "lane": request["lane"], "verdict": "PASS", "exit_code": 0},
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
     ]
-    event_file.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    _write_events(event_file, events)
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=123, lane_process_status=0, event_file=str(event_file))
+    state.update(lane_may_be_live=True, lane_pid=123, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_file))
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     docker = _Docker({container_id: {"Id": container_id, "State": {"Running": False, "Restarting": False}}})
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
@@ -642,16 +842,17 @@ def test_recovery_container_proof_uses_only_exact_inspect_ids(tmp_path):
 def test_recovery_accepts_absent_exact_container_id(tmp_path):
     worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
     ident = "e" * 64
-    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
     event_path = event_dir / f"{request['job_id']}.jsonl"
     events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
-               "lane": request["lane"], "container_id": ident},
+               "lane": request["lane"], "container_id": ident, "image_id": None, "adopted": False},
               {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
-               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
-    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0}]
+    _write_events(event_path, events)
     state = json.loads((job_dir / "state.json").read_text())
-    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_path))
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     docker = _Docker()
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
