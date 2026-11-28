@@ -98,14 +98,17 @@ replacement API checks the expected source bytes and receives a timeout
 (`src/assay/mutation.py:4015-4030`). An unresolvable path or node is
 `inconclusive`, not a reason to widen collection silently.
 
-Cache only a passing P result, scoped to one campaign. Key it by
-`(judge_sha256, node_id)`: the judge digest already binds tree, command,
-selection and environment (`src/assay/mutation.py:1508-1518,1540-1560`), and
-the node id names the collected test. Do not cache failures or inconclusive
-results. The cache expires at campaign end; a changed judge or node therefore
-cannot reuse it. Keep the canonical passing-receipt digest with each replayed
-state record, as the v21 delta requires for later projection and verification
-(`docs/VERDICT-V21-DELTA.md:45-58,87-88`).
+Cache a passing P result, scoped to one campaign and keyed by
+`(judge_sha256, node_id)`, only for lanes with no `link_paths` and no
+infrastructure names. For any lane declaring either, rerun P immediately for
+every mutant and do not let an earlier pass authorize a kill. `judge_sha256`
+does not bind linked-directory contents or B013 infrastructure values
+(`src/assay/mutation.py:1580-1593`; see B617); the content-change and
+infrastructure-value controls must therefore prove those lanes never reuse a
+cached P pass. Do not cache failures or inconclusive results. The eligible
+cache expires at campaign end. Keep the canonical passing-receipt digest with
+each replayed state record, as the v21 delta requires for later projection and
+verification (`docs/VERDICT-V21-DELTA.md:45-58,87-88`).
 
 ### Provenance and identity
 
@@ -199,7 +202,7 @@ estimates, not measurements.
 
 | Slice | Files and work | Size | Oracles and gate |
 |---|---|---|---|
-| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, eligible successful-baseline cache, deadline/error results. | M | Passing P/M kill control; flaky-node control that confirms a proposed kill with a second fresh alternating P/M pair; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py`. |
+| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, eligible successful-baseline cache, deadline/error results. | M | Passing P/M kill control; flaky-node control that confirms a proposed kill with a second fresh alternating P/M pair; link-content-change control proving a lane with `link_paths` reruns P for every mutant; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py`. |
 | 2. Callers and ranking | `src/assay/mutation.py`, `src/assay/mutation_store.py`, `src/assay/candidate_locus.py`, new `tests/core/test_mutation_isolated_callers.py`: carried-kill replay, top-k hint attempts, budgeted survivor probe, and L1 record/generation tie-break. | M-L | F1-F9, F12, F14 and F16; also shard/store-resume behavior. Run `run-gate tooling-tests`; then `run-gate self-qualification-provisional` on the exact source head. |
 | 3. Projection and acceptance | `src/assay/mutation_store.py`, `src/assay/verdict.py`, `src/assay/verify.py`, `src/assay/schemas/verdict.schema.json`, relevant `tests/core/test_mutation_*.py` and verify tests: persist and re-project replay provenance and node-baseline receipts using the already-cut v21 contract. | S-M | F15 and verify of fresh, resumed and merged replay records; v21 schema and closed-vocabulary checks. Run `run-gate tooling-tests` and exact-head self-qualification. This slice adds no v21 field or enum value. |
 
@@ -242,6 +245,7 @@ measured release, not a synthetic microbenchmark.
 
 - **v21 sequencing:** cut v21 before P13's producer or implement against a temporary branch; recommend v21 first, as the v21 delta says P13 adds no fields and ships after that cut (`docs/VERDICT-V21-DELTA.md:175`); cost: P13 waits for the schema/verifier package. The program plan currently schedules P17 after P13 (`/workspaces/vbpub/.controller-state/PROGRAM-2026-11-24/PLAN-assay.md:103` and P-assay-17 below it), so the documents disagree.
 - **One or two P/M pairs:** accept one pair or confirm a proposed kill with a second fresh alternating pair; recommend two. Two pairs reduce flaky-node misclassification, at the cost of additional node runs, but still leave a finite nondeterminism residual.
+- **Pristine-pass cache scope:** cache passing P results for every lane or only when there are no `link_paths` and no infrastructure names; recommend the latter, with a fresh P run for every mutant otherwise (B617). This costs repeated pristine runs for those lanes and avoids treating omitted inputs as immutable.
 - **Top-k hints:** try 1, 3, or every eligible witness; recommend 3 to limit weak-hint overhead while allowing a few independent witnesses; cost: some candidates that a later hint would kill pay for the full judge.
 - **Probe cap:** use the remaining candidate budget or a fixed per-node cap; recommend `min(remaining candidate budget, 2 × measured node baseline)`; cost: long tests can fall back without being tried if that cap is too small.
 - **State-record version:** keep schema 1 with an optional validated node-baseline receipt or bump it; recommend additive optional data under schema 1, with old records remaining readable and missing receipts forcing full judge; cost: the shared shard-summary version cannot distinguish record generations by itself.
