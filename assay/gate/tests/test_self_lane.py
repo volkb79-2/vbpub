@@ -181,9 +181,15 @@ def test_ordinary_release_lane_stays_r0_only_with_no_judge_table():
 
 def test_assays_own_lane_declares_all_eight_required_fields():
     declared = load_lane_file(SELF_LANE_FILE).lane(GATE_ID).as_declared()
-    raw = tomllib.loads(SELF_LANE_FILE.read_text(encoding="utf-8"))
+    expected = tomllib.loads(SELF_LANE_FILE.read_text(encoding="utf-8"))[
+        "lanes"
+    ][GATE_ID]
+    expected["infrastructure"] = {
+        name: value if isinstance(value, str) else value["source"]
+        for name, value in expected["infrastructure"].items()
+    }
 
-    assert declared == raw["lanes"][GATE_ID]
+    assert declared == expected
 
 
 def test_lane_name_matches_the_gate_id_p11_requires():
