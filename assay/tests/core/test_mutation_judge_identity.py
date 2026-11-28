@@ -505,6 +505,41 @@ def test_infrastructure_digest_requires_declared_value_before_injection():
         mutation._infrastructure_identity_digests(plan)
 
 
+def test_infrastructure_digest_refuses_unrecorded_effective_value_rewrite():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "child-value"},
+        pre_injection_env_effective={"NETWORK": "saved-value"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="NETWORK") as error:
+        mutation._infrastructure_identity_digests(plan)
+    assert "saved-value" not in str(error.value)
+    assert "child-value" not in str(error.value)
+
+
+def test_infrastructure_digest_refuses_unrecorded_pythonpath_rewrite():
+    plan = replace(
+        _plan(),
+        env_effective={"PYTHONPATH": "/child/rewrite"},
+        pre_injection_env_effective={"PYTHONPATH": "/saved/path"},
+        infrastructure_identity_names=("PYTHONPATH",),
+    )
+    with pytest.raises(ValueError, match="PYTHONPATH"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_opted_out_infrastructure_digest_skips_environment_consistency_check():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "child-value"},
+        pre_injection_env_effective={"NETWORK": "saved-value"},
+        infrastructure_identity_names=("NETWORK",),
+        infrastructure_identity_opt_outs=("NETWORK",),
+    )
+    assert mutation._infrastructure_identity_digests(plan) == {}
+
+
 def test_infrastructure_pythonpath_identity_ignores_run_local_injections():
     lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
     first = make_plan(lane, passthrough_source={})
@@ -676,6 +711,16 @@ def test_linked_content_digest_is_required_and_must_match_declarations():
             tree_sha256="a" * 64,
             plan=_plan(),
             linked_content_sha256={"linked": "b" * 64},
+        )
+
+
+def test_linked_content_digest_rejects_non_sha256_value():
+    with pytest.raises(ValueError, match="values must be SHA-256 hex digests"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=_plan(),
+            link_paths=("linked",),
+            linked_content_sha256={"linked": "not-a-digest"},
         )
 
 
