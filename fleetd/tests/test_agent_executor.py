@@ -159,7 +159,7 @@ def test_measure_checkout_tree_skips_entries_changed_before_stat(tmp_path, monke
         )
         assert reason is None
         assert entries == 1
-        assert allocated == real_stat(root / "keep").st_blocks * 512
+        assert allocated == (os.fstat(root_fd).st_blocks + real_stat(root / "keep").st_blocks) * 512
     finally:
         os.close(root_fd)
 
@@ -254,7 +254,7 @@ def test_measure_checkout_tree_counts_but_does_not_descend_to_other_device(tmp_p
         )
         assert reason is None
         assert entries == 1
-        assert allocated == real_stat(nested).st_blocks * 512
+        assert allocated == (os.fstat(root_fd).st_blocks + real_stat(nested).st_blocks) * 512
     finally:
         os.close(root_fd)
 
@@ -582,6 +582,9 @@ def test_checkout_identity_is_checked_after_monitor_and_final_walk(tmp_path, mon
     else:
         expected = None
     assert worker._checkout_monitor_reason == expected
+    if where == "monitor":
+        assert worker.lane_error is None  # the monitor thread only publishes; the worker thread binds
+        worker._check_checkout_limit(type("ExitedProcess", (), {"poll": lambda _self: 0})())
     assert worker.lane_error == expected
     os.close(worker.checkout_fd)
     worker.checkout_fd = -1
