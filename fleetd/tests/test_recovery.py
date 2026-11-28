@@ -404,6 +404,7 @@ def test_recovery_all_held_records_rotate_within_scan_limit():
 
     recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
     assert len(recovery.recover_jobs()) == 16
+    assert recovery._last_examined_job_id == "job-15"
     assert len(recovery.recover_jobs()) == 16
     assert len(recovery.recover_jobs()) == 8
     assert calls == job_ids

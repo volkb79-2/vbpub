@@ -141,7 +141,7 @@ class JobRecovery:
                         handle.close()
                 outcomes.append(outcome)
                 return tuple(outcomes)
-            if tried == SCAN_LIMIT and tried < len(records):
+            if tried == SCAN_LIMIT:
                 self._last_examined_job_id = str(records[tried - 1].get("job_id", ""))
             return tuple(outcomes)
 
