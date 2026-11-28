@@ -1234,13 +1234,24 @@ fn production_annotate_accepts_a_quote_heavy_legal_span() {
         );
     }
     let attr_key = format!("a00{}", "b".repeat(61));
-    let attr = format!("{}:{}", json_string(&attr_key), json_string(&"\"".repeat(256)));
-    assert_eq!(reply.matches(&attr).count(), 2, "begin and end attrs: {reply}");
+    let attr = format!(
+        "{}:{}",
+        json_string(&attr_key),
+        json_string(&"\"".repeat(256))
+    );
+    assert_eq!(
+        reply.matches(&attr).count(),
+        2,
+        "begin and end attrs: {reply}"
+    );
     assert!(reply.contains("\"issuer\":\"uid:1000\""), "{reply}");
     assert!(reply.contains("\"peer\":{\"pid\":8,\"comm\":"), "{reply}");
     assert!(reply.contains(&json_string(&"\"".repeat(15))), "{reply}");
     assert!(
-        reply.contains(&format!("\"outcome\":\"abandoned\",\"code\":{}", json_string(&"\"".repeat(64)))),
+        reply.contains(&format!(
+            "\"outcome\":\"abandoned\",\"code\":{}",
+            json_string(&"\"".repeat(64))
+        )),
         "{reply}"
     );
     assert!(reply.contains("\"inferred\":false"), "{reply}");
