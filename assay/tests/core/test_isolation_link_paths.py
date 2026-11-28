@@ -158,7 +158,19 @@ def test_linked_directory_digest_classifies_walk_oserrors(
             return original["open"](path, flags, *args, **kwargs)
         monkeypatch.setattr(isolation_module.os, "open", open_file)
     elif operation == "fstat":
-        monkeypatch.setattr(isolation_module.os, "fstat", fail)
+        file_descriptors = set()
+        def open_file(path, flags, *args, **kwargs):
+            descriptor = original["open"](path, flags, *args, **kwargs)
+            if path == "entry":
+                file_descriptors.add(descriptor)
+            return descriptor
+        original_fstat = original["fstat"]
+        def fstat_file(descriptor):
+            if descriptor in file_descriptors:
+                return fail()
+            return original_fstat(descriptor)
+        monkeypatch.setattr(isolation_module.os, "open", open_file)
+        monkeypatch.setattr(isolation_module.os, "fstat", fstat_file)
     elif operation == "read":
         monkeypatch.setattr(isolation_module.os, "read", fail)
     else:
@@ -178,11 +190,22 @@ def test_linked_directory_digest_rejects_entry_changed_to_nonregular(
     root.mkdir()
     (root / "entry").write_bytes(b"content")
     original_fstat = isolation_module.os.fstat
+    original_open = isolation_module.os.open
+    file_descriptors = set()
+
+    def open_file(path, flags, *args, **kwargs):
+        descriptor = original_open(path, flags, *args, **kwargs)
+        if path == "entry":
+            file_descriptors.add(descriptor)
+        return descriptor
 
     def changed_kind(descriptor: int):
-        original_fstat(descriptor)
-        return SimpleNamespace(st_mode=0)
+        if descriptor in file_descriptors:
+            original_fstat(descriptor)
+            return SimpleNamespace(st_mode=0)
+        return original_fstat(descriptor)
 
+    monkeypatch.setattr(isolation_module.os, "open", open_file)
     monkeypatch.setattr(isolation_module.os, "fstat", changed_kind)
     with pytest.raises(AssayError, match="entry changed kind while opening"):
         linked_directory_sha256(tmp_path, "linked")
