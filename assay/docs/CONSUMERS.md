@@ -335,7 +335,7 @@ fragment without them reads as "no level above R0 is judged, no declared paths")
 | Fragment field | Source |
 |---|---|
 | `claims` | the verified claim set: `[{rigor, outcome}]`, one per computed claim of the verdict that `verified_by_assay` marks, ordered R0..R3, `outcome` mapped as above. **The only source of R1, R2 and R3 for a consumer:** a section (`coverage`, `canary`, `r2`) is never evidence of a level on its own, and a claim whose level was not measured is listed with outcome `ERROR` while its section is `null`. An unverified claim is absent. R4 is outside this vocabulary and not carried. A consumer reads "the verdict proves level L" as: `L` is in `claims` with outcome `PASS` |
-| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Their directory contents are included in native-R2 judge identity. Symlinks that leave a linked directory are not followed. A linked directory the tests write into changes identity and makes the next resume miss. |
+| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Their directory contents are included in native-R2 judge identity. Symlinks that leave a linked directory are not followed. A linked directory the tests write into changes identity and makes the next resume miss. Content can change during the digest scan, producing a digest of a state that never existed (possibly a prior state), so a stored kill or survivor can be reused. |
 | `judged_paths` | the project-relative paths the lane judges: `judge.source_roots`, sorted (`[]` for a lane without a judge) |
 
 This section and `analysis/tests/fixtures/rigor/schemas/rigor-fragment-1.json` are the normative text and the canonical
@@ -2064,7 +2064,11 @@ Three consequences worth planning around:
 * **Linked content is identity-bound for native R2.** A content change in a
   declared `link_paths` directory makes resume miss. Symlinks that leave that
   directory are not followed, and tests that write into the linked directory
-  make the next resume miss as well.
+  make the next resume miss as well. Content can change during the digest scan,
+  yielding a digest of a state that never existed, including a prior state, so
+  a stored kill or survivor can be reused. Run-Gate's R2 lane hashes
+  `GIT_CEILING_DIRECTORIES` (the host scratch path) through `env_passthrough`;
+  shard workers need the same effective value or cross-host merge refuses.
 
 ### Resource settings are not judge identity (B529)
 

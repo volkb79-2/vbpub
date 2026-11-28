@@ -258,6 +258,7 @@ items:
   - {id: B616, title: "PUR-030 has no code citation and is exempted by the SPEC id test", type: bugfix, component: docs, context_estimate: small}
   - {id: B617, title: "Same-judge mutation verdicts survive changed linked content and B013 infrastructure values", type: bugfix, component: mutation, context_estimate: medium}
   - {id: B618, title: "Isolated-run state schema 1 cannot distinguish record generations through the shared shard-summary version", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B619, title: "Linked-directory digest scan can bind a state that never existed", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16617,10 +16618,16 @@ not establish the whole claim.
 
 The CLI combine path consumes state records and admits same-judge records only after validating them against the current judge (`src/assay/mutation.py:3364-3388`; `src/assay/mutation_store.py:4676-4705,4505-4535`). End-to-end tests prove changed hashed infrastructure values are refused through `--merge-state` for both KILL and SURVIVOR (`tests/core/test_flex_r2_campaigns.py:719-748`), and changed linked content is refused through `--resume` (`tests/core/test_mutation_judge_identity.py:1988-2021`) and `--merge-state` for both outcomes (`tests/core/test_flex_r2_campaigns.py:751-778`). These controls would have reused the stale records before the new identity components because the Git tree and linked path declaration stayed fixed.
 
-**Residuals.** Linked content can still change during a campaign; symlinks leading outside the linked directory are not followed; writing into a linked directory makes the next resume miss. Facts explicitly opted out remain outside identity by owner assertion. The separate per-candidate-budget residual remains: increasing the budget can still replay `budget_exceeded` records. Run-Gate's R2 lane passes `GIT_CEILING_DIRECTORIES` through `env_passthrough` with the same scratch path, so that value remains hashed (`run-gate-project/assay.toml:95`; `run-gate-project/run_gate.py:16032`).
+**Residuals.** Linked content can still change during a campaign; a change during the digest scan can produce a digest of a state that never existed, including a prior state, allowing a stored kill or survivor to be reused (`src/assay/isolation.py:381-442`; B619). Symlinks leading outside the linked directory are not followed; writing into a linked directory makes the next resume miss. Facts explicitly opted out remain outside identity by owner assertion. The separate per-candidate-budget residual remains: increasing the budget can still replay `budget_exceeded` records. Run-Gate's R2 lane hashes `GIT_CEILING_DIRECTORIES` (the host scratch path) through `env_passthrough`; shard workers need the same effective value or cross-host merge refuses (`run-gate-project/assay.toml:95`; `run-gate-project/run_gate.py:16032`).
 
 ## B618 — Isolated-run state schema 1 cannot distinguish record generations through the shared shard-summary version
 
 **Status: OPEN (known limit); severity: low.** The controller ruled that isolated-run node-baseline receipts remain optional additions to state-record schema 1. The shared shard-summary version therefore cannot distinguish record generations. The note records the optional receipt and shared version at `docs/DESIGN-ISOLATED-RUN.md:241-250`; the governing constants and shard-summary validation are `src/assay/mutation_store.py:97-111,3002-3018`.
 
 **Close when.** A future state-format design gives record generations an unambiguous version boundary without breaking reads of existing schema-1 records.
+
+## B619 — Linked-directory digest scan can bind a state that never existed
+
+**Status: OPEN (known limit); severity: medium.** `linked_directory_sha256` reads linked files while building the judge identity. If linked content changes during that scan, the digest can combine bytes from different states and can equal a state from before the campaign; a stored kill or survivor can then be reused (`src/assay/isolation.py:381-442`; `judge_sha256` consumes it at `src/assay/mutation.py:3324-3346`). The operator ruled out a second scan and a seed copy for this wave.
+
+**Close when.** A future design detects mutation during digesting or provides a stable linked-content snapshot without doubling the scan or copying the seed for every campaign.
