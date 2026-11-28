@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 
 
-SPEC_ID = re.compile(r"^- \*\*([A-Z]+-\d{3,})\*\*", re.MULTILINE)
+SPEC_ID_ATTEMPT = re.compile(r"^- \*\*([A-Za-z]+[-_ ]*\d+)\*\*", re.MULTILINE)
+SPEC_ID = re.compile(r"[A-Z]+-\d{3,}\Z")
 SPEC_REFERENCE = re.compile(r"\bSPEC\s+([A-Z]+-\d+)\b")
 CITATION = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+):"
@@ -47,10 +48,15 @@ def validate_spec(
     errors: list[str] = []
     counts = {"ids": 0, "citations": 0, "references": 0}
     prefixes = _chapter_prefixes(spec_text)
-    ids = SPEC_ID.findall(spec_text)
-    counts["ids"] = len(ids)
+    requirement_starts = list(SPEC_ID_ATTEMPT.finditer(spec_text))
+    counts["ids"] = 0
     seen: set[str] = set()
-    for requirement_id in ids:
+    for match in requirement_starts:
+        requirement_id = match[1]
+        if not SPEC_ID.fullmatch(requirement_id):
+            errors.append(f"malformed requirement id: {requirement_id}")
+            continue
+        counts["ids"] += 1
         if requirement_id in seen:
             errors.append(f"duplicate requirement id: {requirement_id}")
         seen.add(requirement_id)
@@ -64,11 +70,12 @@ def validate_spec(
             if requirement_id not in seen:
                 errors.append(f"{name}: unknown or malformed reference: {requirement_id}")
 
-    requirement_starts = list(SPEC_ID.finditer(spec_text))
     for index, match in enumerate(requirement_starts):
         end = requirement_starts[index + 1].start() if index + 1 < len(requirement_starts) else len(spec_text)
         block = spec_text[match.start():end]
         requirement_id = match[1]
+        if not SPEC_ID.fullmatch(requirement_id):
+            continue
         heading = block.splitlines()[0]
         if re.search(r"\*\*" + re.escape(match[1]) + r"\*\*\s*(?:PLANNED|WITHDRAWN\b)", heading):
             continue
@@ -101,6 +108,21 @@ def test_synthetic_inputs_fail_each_rule() -> None:
 """
     errors, _ = validate_spec(duplicate, {}, {"src/a.py": "one\n"})
     assert any("duplicate requirement id" in error for error in errors)
+
+    malformed = """## 0. How to read this document
+- The prefix names the chapter (ABC).
+- **ABC-010** no citation here
+- **LIV-60** malformed.
+- **ABC-020** implemented. `src/a.py:1`
+- **LIV_060** malformed.
+- **liv-070** malformed.
+"""
+    errors, counts = validate_spec(malformed, {}, {"src/a.py": "one\n"})
+    assert counts["ids"] == 2
+    assert any("malformed requirement id: LIV-60" in error for error in errors)
+    assert any("malformed requirement id: LIV_060" in error for error in errors)
+    assert any("malformed requirement id: liv-070" in error for error in errors)
+    assert any("missing code citation: ABC-010" in error for error in errors)
 
     valid = """## 0. How to read this document
 - The prefix names the chapter (ABC).
