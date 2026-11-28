@@ -107,6 +107,31 @@ def test_measure_checkout_tree_closes_open_directory_after_walk_error(tmp_path, 
         os.close(root_fd)
 
 
+def test_checkout_limit_requests_normal_stop_and_final_measurement_binds_error(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=0)
+    stopped = []
+
+    class LiveProcess:
+        def poll(self):
+            return None
+
+    process = LiveProcess()
+    worker.runner_process = process
+    monkeypatch.setattr(worker, "_request_worker_stop", lambda observed: stopped.append(observed))
+    worker._checkout_monitor_reason = "checkout-storage-limit-exceeded: bytes"
+    worker._check_checkout_limit(process)
+    assert worker.lane_error == "checkout-storage-limit-exceeded: bytes"
+    assert stopped == [process]
+    worker._checkout_monitor_reason = None
+    worker.runner_process = None
+    worker._stop_checkout_monitor(final_measurement=True)
+    assert worker.lane_error == "checkout-storage-limit-exceeded: bytes"
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
 def _fd_is_closed(fd):
     try:
         os.fstat(fd)
