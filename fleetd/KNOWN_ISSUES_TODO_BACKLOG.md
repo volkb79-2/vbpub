@@ -80,6 +80,7 @@
 | FD-077 | Lane-controlled checkout files have no aggregate storage ceiling | P2 | CLOSED; DETECTION BOUND | 2026-11-28 |
 | FD-078 | Kernel-enforced quota for a hard checkout storage bound | P2 | OPEN | 2026-11-28 |
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
+| FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1384,10 +1385,14 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 
 ## FD-074 Recover jobs after the scoped worker dies or the host reboots
 
-**State:** SLICE 1 DONE; OPEN for slice 2. **Priority:** P1. **Filed:** 2026-11-28.
+**State:** SLICE 1 DONE; slice 2a bounded scan DONE, publication recovery remains open. **Priority:** P1. **Filed:** 2026-11-28.
 
 Slice 1 recovers at most one eligible dead-worker job per `serve`
-reconciliation tick, in rotating `job_id` order. It reacquires the job flock,
+reconciliation tick, trying at most 16 admitted records to find it, in rotating
+`job_id` order. FD-080 fixes the unbounded skipped-record scan. The pass still
+lists every admitted record each tick, as admission decisions already do. A
+null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
+with `expected_id=file stem`, so such a record is not listed. It reacquires the job flock,
 validates matching state/request records, proves the exact scope stopped, and
 uses the worker's strict final event reader to require one last verdict for the
 request lane plus consistent observations and read-only inspections of exact
@@ -1396,7 +1401,8 @@ before the scope query and every inspect; a job that exceeds it stays charged.
 Preterminal finalization safely resumes after interruption, and only durable
 terminal completion releases the charge. Containers and checkouts remain on
 disk; failed proofs set `recovery_blocked_reason` only when it changes.
-Recovery does not run through forced-command. Slice 2 remains open for
+Recovery does not run through forced-command. Publication after a durable
+terminal record remains for slice 2a. Slice 2 remains open for
 ambiguous starts, jobs without confirmed start, dead lanes without verdict
 events, terminal records with unfinished result or state publication, remaining
 reboot cases, and cleanup of leftover containers and checkouts.
