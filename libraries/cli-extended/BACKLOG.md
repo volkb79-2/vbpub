@@ -1038,9 +1038,10 @@ the call returns normally.
 
 Source: P-core-10 Opus review round 2, 2026-11-24.
 
-## CLI-EXT-52 — host-load-independent R0/R1 test and gate configuration
+## CLI-EXT-52 — host-load-independent test and gate configuration
 
-**Status:** Fixed for `r0-r1`; follow-up remains for `r3` and `gate`.
+**Status:** Fixed for `r0-r1`, `r3`, and `gate`; the `r2` wall bounds remain
+in scope for a separate follow-up.
 **Type:** Test and gate configuration. **Area:** Run-Gate liveness.
 
 Two host-load hazards affected the `r0-r1` verdict. The process-tree test
@@ -1050,8 +1051,15 @@ which could expire during a healthy two-pass run. The test now waits for the
 expected last process-tree line, with witness tests for both eventual success
 and expiry. The lane emits unbuffered per-test output, has a 15-minute
 `stall_timeout` that watches command-output silence, and has no wall budget.
-No silence bound has been measured.
+The `r3` canary now streams its focused expected-failing pytest output, with
+unbuffered `-vv` output and a line announcing that failure is expected. Its
+15-minute `stall_timeout` watches command-output silence; it has no wall
+budget. The streamed assertion can show the made-up secret `private` in the
+actual and expected values; it is a test fixture, not a real credential. The
+aggregate `gate` has a 760-minute `stall_timeout` that watches command-output
+silence, with no wall budget. A mutation candidate may be silent for a long
+time. No silence bound has been measured for either lane.
 
-Follow-up: `[lanes.r3]` and `[lanes.gate]` still have wall budgets. Review
-their progress visibility and remove those wall bounds once they have
-appropriate progress-based liveness declarations.
+The `r2` lane remains bounded separately: `assay.toml` sets the 720-minute
+Assay campaign budget and `run-gate.toml` sets the 730-minute outer container
+budget. The Assay budget is the binding wall limit.

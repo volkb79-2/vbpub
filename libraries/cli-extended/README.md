@@ -663,6 +663,12 @@ cd libraries/cli-extended
 run-gate gate
 ```
 
+The `r3` canary and aggregate `gate` have no wall budget. Their respective
+15-minute and 760-minute `stall_timeout` values watch command-output silence;
+the `r3` selector streams its expected failing test output. The `r2` campaign
+remains bounded by the 720-minute Assay budget in `assay.toml`, with a
+730-minute outer container budget in `run-gate.toml`.
+
 ### Run the R2 mutation campaign sharded
 
 Lane `r2` is a native `kind = "assay"` run-gate lane (Assay lane `cli-extended`).
