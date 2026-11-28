@@ -367,6 +367,51 @@ def test_recovery_cursor_skips_live_jobs_orders_and_wraps():
     assert examined == ["first", "third", "first"]
 
 
+def test_recovery_bounds_skipped_records_and_reaches_later_job():
+    job_ids = [f"job-{index:02d}" for index in range(40)] + ["job-40-target"]
+    calls = []
+
+    class Book:
+        def admitted_job_records(self):
+            return tuple({"job_id": job_id, "group": "g"} for job_id in job_ids)
+        def resume_job(self, job_id, _group):
+            calls.append(job_id)
+            return SimpleNamespace(handle=None if job_id != "job-40-target" else Handle())
+
+    class Handle:
+        live = True
+        def fileno(self): return 19
+        def close(self): self.live = False
+
+    recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
+    recovery._recover_one = lambda job_id, _record, _handle: {"job_id": job_id, "status": "recovered"}
+    passes = [recovery.recover_jobs() for _ in range(3)]
+    assert [len(calls[:16]), len(calls[16:32]), len(calls[32:])] == [16, 16, 9]
+    assert passes[2][-1] == {"job_id": "job-40-target", "status": "recovered"}
+    assert all(len(calls[index:index + 16]) <= 16 for index in range(0, len(calls), 16))
+
+
+def test_recovery_all_held_records_rotate_within_scan_limit():
+    job_ids = [f"job-{index:02d}" for index in range(40)]
+    calls = []
+
+    class Book:
+        def admitted_job_records(self):
+            return tuple({"job_id": job_id, "group": "g"} for job_id in job_ids)
+        def resume_job(self, job_id, _group):
+            calls.append(job_id)
+            return SimpleNamespace(handle=None)
+
+    recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
+    assert len(recovery.recover_jobs()) == 16
+    assert recovery._last_examined_job_id == "job-15"
+    assert len(recovery.recover_jobs()) == 16
+    assert len(recovery.recover_jobs()) == 16
+    assert set(calls) == set(job_ids)
+    assert len(calls) == 48
+    assert all(len(calls[index:index + 16]) <= 16 for index in range(0, len(calls), 16))
+
+
 def test_agent_service_keeps_recovery_cursor_instance_between_calls(monkeypatch):
     calls = []
     class Handle:

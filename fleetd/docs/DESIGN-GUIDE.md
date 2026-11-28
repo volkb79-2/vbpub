@@ -359,10 +359,11 @@ The unimplemented Run-Gate plan client is tracked as
 ## Named jobs and restart recovery
 
 The host agent's `serve` loop runs dead-worker recovery on its lease-reconcile
-tick; forced-command requests do not run recovery. Each pass examines at most
-one admitted job in sorted `job_id` order after a persistent cursor, wrapping
-at the end. Jobs whose flock is held or whose terminal record appeared are
-skipped without advancing the cursor. A job that raises advances it. One job
+tick; forced-command requests do not run recovery. Each pass lists admitted
+jobs and tries at most 16 records in sorted `job_id` order after a persistent
+cursor, wrapping at the end. Jobs whose flock is held or whose terminal record
+appeared are skipped; after 16 skipped records the cursor advances to the last
+tried record. A job that raises advances it. One job
 shares a proof budget of three times `query_timeout_s`, checked before the
 scope query and before each container inspect. If it runs out, the job stays
 charged; one scope query and the Docker queries can block for about four query
