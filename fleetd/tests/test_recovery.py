@@ -520,14 +520,16 @@ def test_missing_configured_runner_user_retains_job(tmp_path):
     assert book._record_path(request["job_id"]).exists() and checkout.exists() and docker.calls == []
 
 
-@pytest.mark.parametrize(("mode", "event_id", "binding_id", "runner_name", "inspect_name", "expected", "reason", "inspected"), [
-    ("exec", "7" * 64, "7" * 64, "persist", "/persist", "recovered", None, True),
-    ("exec", "7" * 64, "6" * 64, "persist", "/persist", "retained", "observation does not match", False),
-    ("exec", "7" * 64, "7" * 64, "persist", "/other", "retained", "running container", True),
-    ("ephemeral", "7" * 64, "7" * 64, "persist", "/persist", "retained", "running container", True),
+@pytest.mark.parametrize(("mode", "observation_mode", "event_id", "binding_id", "runner_name", "inspect_name", "expected", "reason", "inspected"), [
+    ("exec", "exec", "7" * 64, "7" * 64, "persist", "/persist", "recovered", None, True),
+    ("exec", "exec", "7" * 64, "6" * 64, "persist", "/persist", "retained", "observation does not match", False),
+    ("exec", "exec", "7" * 64, "7" * 64, "persist", "/other", "retained", "running container", True),
+    ("ephemeral", "exec", "7" * 64, "7" * 64, "persist", "/persist", "retained", "running container", True),
+    ("exec", "ephemeral", "7" * 64, "7" * 64, "persist", "/persist", "retained", "running container", True),
+    ("exec", "exec", "7" * 64, "7" * 64, "", "/persist", "retained", "running container", True),
 ])
 def test_running_container_exception_requires_bound_persistent_runner(
-    tmp_path, mode, event_id, binding_id, runner_name, inspect_name, expected, reason, inspected,
+    tmp_path, mode, observation_mode, event_id, binding_id, runner_name, inspect_name, expected, reason, inspected,
 ):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
     event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
@@ -546,7 +548,7 @@ def test_running_container_exception_requires_bound_persistent_runner(
                  lane_event_observations=[{
                      "event": {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
                                "lane": request["lane"], "container_id": binding_id},
-                     "binding": {"id": binding_id, "mode": "exec"},
+                     "binding": {"id": binding_id, "mode": observation_mode},
                  }])
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
     docker = _Docker({event_id: {"Id": event_id, "Name": inspect_name,
@@ -743,8 +745,12 @@ def test_admission_listing_skips_terminal_and_unreadable_rows_and_wraps_listing_
         book.admitted_job_records()
 
 
-@pytest.mark.parametrize("mode", ["missing", "directory", "symlink", "oversize"])
-def test_event_file_open_type_and_size_are_proved(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize(("mode", "reason"), [
+    ("missing", "event proof failed"), ("directory", "event proof failed"),
+    ("symlink", "event proof failed"), ("oversize", "MAX_EVENT_FILE_BYTES"),
+    ("unsafe-mode", "unsafe ownership or links"),
+])
+def test_event_file_open_type_and_size_are_proved(tmp_path, monkeypatch, mode, reason):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
     event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
     event_dir.mkdir(parents=True)
@@ -760,12 +766,21 @@ def test_event_file_open_type_and_size_are_proved(tmp_path, monkeypatch, mode):
         event_path.write_text("x" * 40, encoding="utf-8")
         event_path.chmod(0o600)
         monkeypatch.setattr(executor_worker_module, "MAX_EVENT_FILE_BYTES", 10)
+    elif mode == "unsafe-mode":
+        _write_events(event_path, [
+            {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+             "lane": request["lane"], "container_id": "a" * 64},
+            {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+             "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+        ])
+        event_path.chmod(0o644)
     state = json.loads((job_dir / "state.json").read_text())
     state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, lane_mode="ephemeral", event_file=str(event_path))
     (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
-    assert result[0]["status"] == "retained"
-    assert book._record_path(request["job_id"]).exists() and checkout.exists()
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained" and reason in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists() and docker.calls == []
 
 
 def test_docker_inspection_exception_retains_exact_admission(tmp_path):
