@@ -467,8 +467,10 @@ uses a separate unbounded, link-safe helper; other tree, archive, store, and
 artifact limits remain in force. An exceeded ceiling, failed walk, or moved or
 replaced checkout publishes a `checkout-storage-*` reason and requests normal
 stop. After stop proof, the job records terminal ERROR and the lane exit
-status; without stop proof it remains stopping and charged. Cleanup removes
-what is currently at the checkout name, leaving a moved directory on disk.
+status; without stop proof it remains stopping and charged. If a replacement
+directory is at the checkout name, cleanup removes that directory and leaves
+the moved original on disk. If a non-directory entry is at the name, cleanup
+unlinks only that entry without following it; a symlink target is left alone.
 FD-079 tracks the broader residual that a runner-user lane can write outside
 its checkout.
 
