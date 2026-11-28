@@ -16603,7 +16603,12 @@ The q361 B577 merge (`a4b4a3431`) passed `tooling-tests` and `tester-unified`, b
 
 **Status: OPEN; severity: low. Owner: SPEC writer.** PUR-030 in `docs/SPEC.md` has no code citation, so `tests/core/test_spec_ids.py` exempts it in `SPEC_EXEMPTIONS`. Candidate code citations opened for this filing: `src/assay/config.py:196` (the declared rigor levels) and `src/assay/verdict.py:5882` (the verdict's declared-rigor validation).
 
-**Close when.** SPEC cites the code and the exemption is removed.
+**Close when.** SPEC cites the implementation of every claim in PUR-030: the
+accepted ordered ladder (`src/assay/config.py:1764-1779`), R0
+(`src/assay/runner.py:2382`), R1 (`src/assay/runner.py:2813`), R2
+(`src/assay/mutation.py:5999`), and R3 (`src/assay/canary.py:1350`); then
+remove `PUR-030` from `SPEC_EXEMPTIONS`. An in-range line citation alone does
+not establish the whole claim.
 
 ## B617 — Same-judge mutation verdicts survive changed linked content and B013 infrastructure values
 

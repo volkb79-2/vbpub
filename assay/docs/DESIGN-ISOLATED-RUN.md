@@ -224,8 +224,11 @@ mode (`witness-isolated`), provenance kind (`replayed`), baseline receipt
 array (`judgment.r2.node_baselines`) and fallback counters
 (`judgment.r2.provenance.replay_fallbacks`); it says P13 produces those values
 but adds no v21 fields (`docs/VERDICT-V21-DELTA.md:9-10,45-58,175`). This
-checkout remains v20 (`src/assay/verdict.py:443`), so P13's producer must
-follow the v21 verifier/schema cut rather than widening v20 ad hoc.
+checkout remains v20 (`src/assay/verdict.py:443`). Amendment A2 §8.1(c)
+settles the order: P13 produces only values the v21 schema and verifier carry,
+adds no v21 field, and does not block P17; P13's producer needs the v21
+schema/verifier cut. The older program-plan order that places P17 after P13 is
+stale (`docs/VERDICT-V21-DELTA.md:175`).
 
 The per-run cache alone cannot support resume or shard merge. Persist the
 canonical passing-node receipt with each replayed mutation state record, then
@@ -253,7 +256,6 @@ measured release, not a synthetic microbenchmark.
 
 ## Open choices for the main controller
 
-- **v21 sequencing:** cut v21 before P13's producer or implement against a temporary branch; recommend v21 first, as the v21 delta says P13 adds no fields and ships after that cut (`docs/VERDICT-V21-DELTA.md:175`); cost: P13 waits for the schema/verifier package. The program plan currently schedules P17 after P13 (`/workspaces/vbpub/.controller-state/PROGRAM-2026-11-24/PLAN-assay.md:103` and P-assay-17 below it), so the documents disagree.
 - **One or two P/M pairs:** accept one pair or confirm a proposed kill with a second fresh alternating pair; recommend two. Two pairs reduce flaky-node misclassification, at the cost of additional node runs, but still leave a finite nondeterminism residual.
 - **Pristine-pass cache scope:** cache passing P results for every lane or only when there are no `link_paths` and no infrastructure names; recommend the latter, with a fresh P run for every mutant otherwise (B617). This costs repeated pristine runs for those lanes and avoids treating omitted inputs as immutable.
 - **Top-k hints:** try 1, 3, or every eligible witness; recommend 3 to limit weak-hint overhead while allowing a few independent witnesses; cost: some candidates that a later hint would kill pay for the full judge.
