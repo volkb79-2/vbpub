@@ -1505,6 +1505,31 @@ def candidate_fail_fast_preflight_plan(
     )
 
 
+def _infrastructure_identity_digests(plan: "CommandPlan") -> dict[str, str]:
+    """Hash declared infrastructure values before assay adds run-local paths."""
+    required = set(plan.infrastructure_identity_names) - set(
+        plan.infrastructure_identity_opt_outs
+    )
+    environment = plan.pre_injection_env_effective
+    if environment is None and required:
+        raise ValueError(
+            "pre-injection environment is required for infrastructure identity"
+        )
+    values = {} if environment is None else environment
+    missing = required - set(values)
+    if missing:
+        raise ValueError(
+            "infrastructure identity names are absent from the pre-injection "
+            f"environment: {', '.join(sorted(missing))}"
+        )
+    return {
+        name: hashlib.sha256(
+            values[name].encode("utf-8", errors="surrogateescape")
+        ).hexdigest()
+        for name in sorted(required)
+    }
+
+
 def judge_sha256(
     *,
     tree_sha256: str,
@@ -3304,13 +3329,7 @@ def run_mutation(
                 plan=plan,
                 link_paths=prepared.spec.snapshot_policy.link_paths,
                 linked_content_sha256=linked_content_digests,
-                infrastructure_identity_sha256={
-                    name: hashlib.sha256(
-                        plan.env_effective[name].encode("utf-8", errors="surrogateescape")
-                    ).hexdigest()
-                    for name in plan.infrastructure_identity_names
-                    if name in plan.env_effective
-                },
+                infrastructure_identity_sha256=_infrastructure_identity_digests(plan),
                 infrastructure_identity_opt_outs=plan.infrastructure_identity_opt_outs,
                 tool_version=_tool_version(),
                 cold_witness_kills=cold_witness,

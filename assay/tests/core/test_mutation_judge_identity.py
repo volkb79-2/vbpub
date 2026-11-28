@@ -403,8 +403,17 @@ def test_component_digests_accept_surrogateescaped_passthrough_values():
 def test_infrastructure_values_are_hashed_unless_fact_opts_out():
     lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
     first = make_plan(lane, passthrough_source={})
-    first = replace(first, env_effective={"NETWORK": "secret-a"}, infrastructure_identity_names=("NETWORK",))
-    second = replace(first, env_effective={"NETWORK": "secret-b"})
+    first = replace(
+        first,
+        env_effective={"NETWORK": "secret-a"},
+        pre_injection_env_effective={"NETWORK": "secret-a"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    second = replace(
+        first,
+        env_effective={"NETWORK": "secret-b"},
+        pre_injection_env_effective={"NETWORK": "secret-b"},
+    )
     a_components = {}
     b_components = {}
     a = judge_sha256(
@@ -433,6 +442,48 @@ def test_infrastructure_values_are_hashed_unless_fact_opts_out():
         plan=second,
         infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-b").hexdigest()},
         infrastructure_identity_opt_outs=("NETWORK",),
+    )
+
+
+def test_infrastructure_pythonpath_identity_ignores_run_local_injections():
+    lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
+    first = make_plan(lane, passthrough_source={})
+    first = replace(
+        first,
+        env_effective={"PYTHONPATH": "/consumer/src"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/src"},
+        infrastructure_identity_names=("PYTHONPATH",),
+    )
+    second = replace(
+        first,
+        env_effective={"PYTHONPATH": "/liveness/two:/consumer/src"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/src"},
+        assay_pythonpath_insertions=("/liveness/two",),
+    )
+    other_user_value = replace(
+        second,
+        env_effective={"PYTHONPATH": "/liveness/two:/consumer/other"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/other"},
+    )
+    assert mutation._infrastructure_identity_digests(first) == mutation._infrastructure_identity_digests(second)
+    assert mutation._infrastructure_identity_digests(first) != mutation._infrastructure_identity_digests(other_user_value)
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(first),
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(second),
+    )
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(first),
+    ) != judge_sha256(
+        tree_sha256="a" * 64,
+        plan=other_user_value,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(other_user_value),
     )
 
 
