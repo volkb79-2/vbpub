@@ -1802,16 +1802,16 @@ ruling D-118; oracle `worst_legal_span_item_density_is_capped_at_its_measured_wo
 
 ## HOB-119 — The spans scan/allocation oracle sits on a helper, not on the production entry point
 
-**Where:** `bins/probe/src/live.rs:420-430,458-462,468-531,758-814`; `crates/serve/src/conn.rs:2134-2195`; `crates/store/src/events.rs:898-916`.
+**Where:** `bins/probe/src/live.rs:420-430,458-462,468-531,758-814`; `crates/serve/src/conn.rs:2134-2224`; `crates/store/src/events.rs:417-431,898-916`.
 
 At `9eea9dc84`, the scan/allocation test calls `spans_from_events` with a closure over a `Vec` (`live.rs:758-814`); production enters through `ProbeBackend::spans` → `spans_from_ring` → `spans_from_events` (`live.rs:420-430,458-462,468-476`). A restored per-begin `ring.with_ordinals().find(...)` in either outer function, or extra materialization there, can leave the helper counter green. The M3 B7 r2 review identifies this production-path oracle gap in Finding M and backlog candidates; the r3 “Nit, not blocking” paragraph says the outer entry point remains uncounted. This is a static reading of the current code and those review records.
 
 The density guard already asserts the explicit fixture encodes to exactly 11,418 bytes, the inferred
 variant to 11,291 bytes, and that each binary and JSON reply carries exactly 40 items under the
-448 KiB cap (`conn.rs:2134-2195`). Production has explicit and inferred end paths: an explicit end
+448 KiB cap (`conn.rs:2134-2224`). Production has explicit and inferred end paths: an explicit end
 may carry or omit `code` and supplies its own attrs; an inferred end omits `code` and copies the
 begin's identity, ctx and attrs (`serve/src/args.rs:828-839`, `store/src/annotate.rs:241-256`,
-`store/src/events.rs:898-916`). The coded explicit end is already pinned end-to-end elsewhere
+`store/src/events.rs:417-431,898-916`). The coded explicit end is already pinned end-to-end elsewhere
 (`live_backend.rs:1249-1258`). The remaining gap is that no test asserts on the production
 inferred-close path (`Annotator::connection_closed` → `OpenSpan::inferred_end`) that the stored or
 spanned end has `code` absent and that it is not copied from the begin. The density guard's inferred
