@@ -813,7 +813,7 @@ each read (a connection whose queued control bytes exceed its own level's cap is
 frame is at most `max_reply_bytes`, so this equals the hub's rule). The cap measures the binary REP payload
 alone, and the JSON-mode reply line without its `\n` and including its `,"corr":N` member. A paged verb
 (`events`, `spans`, `procs`) ends its page before the item that would push the REP over
-`max_reply_bytes` and sets `next`; every page carries at least one item, because the worst item is far
+`max_reply_bytes` and sets `next`; every nonempty page carries at least one item, because the worst item is far
 below the bound. Worst cases at 3× per client-supplied string (§4.2) and 6× per server-read string
 (`comm`, `cmdline`: a control character is escaped as `\u00XX`):
 - `events` item (keys of §4.10): name 192, key 192, ctx 1,985, outcome 24, code 192, attrs
