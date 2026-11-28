@@ -1,6 +1,6 @@
 //! The production backend: answers from the turn's immutable published tick only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hostobs_model::identity::CgroupKey;
@@ -435,11 +435,14 @@ impl Backend for ProbeBackend {
                     event.ctx.get(&store_key) == Some(value)
                 })
         })?;
+        let selected_spans = retained
+            .iter()
+            .map(|(_, begin)| begin.span)
+            .collect::<BTreeSet<_>>();
+        let (matching_ends, _visits) = matching_span_ends(ring.with_ordinals(), &selected_spans);
         let mut items = Vec::with_capacity(retained.len());
         for ((_, ordinal), begin) in retained {
-            let end = ring
-                .with_ordinals()
-                .find(|(_, event)| event.kind == EventKind::End && event.span == begin.span);
+            let end = matching_ends.get(&begin.span).copied();
             let begin_view = event_item_view(ordinal, begin)?;
             let (end, duration_ns) = if let Some((end_ordinal, event)) = end {
                 let event = event_item_view(end_ordinal, event)?;
@@ -505,6 +508,21 @@ impl Backend for ProbeBackend {
 }
 
 type RankedEvent<'a> = ((u64, u64), &'a Event);
+
+fn matching_span_ends<'a>(
+    events: impl Iterator<Item = (u64, &'a Event)>,
+    selected_spans: &BTreeSet<u64>,
+) -> (BTreeMap<u64, (u64, &'a Event)>, usize) {
+    let mut matching = BTreeMap::new();
+    let mut visits = 0;
+    for (ordinal, event) in events {
+        visits += 1;
+        if event.kind == EventKind::End && selected_spans.contains(&event.span) {
+            matching.entry(event.span).or_insert((ordinal, event));
+        }
+    }
+    (matching, visits)
+}
 
 fn ranked_events<'a>(
     ring: &'a EventRing,
@@ -661,11 +679,13 @@ impl hostobs_serve::backend::Turn for ProbeBackend {
 mod tests {
     use super::{
         append_failure_line, eviction_failure_line, failed_eviction_note,
-        inferred_end_failure_line, real_at, seal_stall_line, span_duration_ns,
+        inferred_end_failure_line, matching_span_ends, real_at, seal_stall_line, span_duration_ns,
     };
     use crate::sampler::Published;
     use hostobs_store::error::StoreError;
+    use hostobs_store::events::{Event, EventKind, Outcome};
     use hostobs_store::tier::{Evicted, TierNote};
+    use std::collections::BTreeSet;
 
     #[test]
     fn real_time_is_startup_wall_time_plus_checked_monotonic_elapsed() {
@@ -679,6 +699,41 @@ mod tests {
     fn a_negative_span_duration_is_none_and_does_not_panic() {
         assert_eq!(span_duration_ns(20, 10), None);
         assert_eq!(span_duration_ns(10, 20), Some(10));
+    }
+
+    #[test]
+    fn matching_end_lookup_visits_a_ring_once_with_many_unmatched_begins_and_orphans() {
+        let mut events = Vec::new();
+        let mut selected = BTreeSet::new();
+        for span in 1..=1_001 {
+            selected.insert(span);
+            let mut begin = Event::new(EventKind::Begin, "span.test", None, "uid:1", 1, None)
+                .expect("valid begin");
+            begin.span = span;
+            events.push(begin);
+            let mut orphan = Event::new(
+                EventKind::End,
+                "span.test",
+                None,
+                "uid:1",
+                1,
+                Some(Outcome::Ok),
+            )
+            .expect("valid orphan end");
+            orphan.span = span + 1_001;
+            events.push(orphan);
+        }
+        let references = events
+            .iter()
+            .enumerate()
+            .map(|(index, event)| (u64::try_from(index).expect("ordinal fits"), event));
+        let (ends, visits) = matching_span_ends(references, &selected);
+        assert!(ends.is_empty());
+        assert_eq!(visits, events.len());
+        assert!(
+            visits <= events.len(),
+            "scan counter kills per-begin ring rescans"
+        );
     }
 
     #[test]
