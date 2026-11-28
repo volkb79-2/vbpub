@@ -5,13 +5,16 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
+import time
+import json
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from .admission import AdmissionBook, AdmissionError, ExitCode
 from .executor_worker import (
     DockerClient, HostJobWorker, MAX_DOCKER_JOB_CONTAINER_IDS,
-    RunnerIdentity, _resolve_system_user,
+    RunnerIdentity, _read_regular, _resolve_system_user,
 )
 from .executor_worker import _RUN_GATE_VERDICT_CODES
 
@@ -74,45 +77,72 @@ class JobRecovery:
                  command: Callable[..., object] = _systemctl,
                  file_reader: Callable[[Path], str] = _read_cgroup,
                  docker: DockerClient | None = None,
-                 user_resolver: Callable[[str], RunnerIdentity] | None = None) -> None:
+                 user_resolver: Callable[[str], RunnerIdentity] | None = None,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
         self.book, self.state_dir, self.policy = book, Path(state_dir), policy
         self.command, self.file_reader = command, file_reader
         self.docker = docker or DockerClient(policy.query_timeout_s)
         self.user_resolver = user_resolver or _resolve_system_user
+        self.monotonic = monotonic
+        self._last_examined_job_id: str | None = None
+        self._pass_lock = threading.Lock()
+        self._query_started: float | None = None
 
     def recover_jobs(self) -> tuple[Mapping[str, object], ...]:
-        outcomes: list[Mapping[str, object]] = []
-        try:
-            records = self.book.admitted_job_records()
-        except Exception as exc:
-            return ({"job_id": None, "status": "retained", "reason": f"admission listing failed: {exc}"},)
-        for record in records:
-            job_id = record.get("job_id")
-            group = record.get("group")
-            if not isinstance(job_id, str) or not _JOB.fullmatch(job_id) or not isinstance(group, str):
-                outcomes.append({"job_id": job_id, "status": "retained", "reason": "admission identity invalid"})
-                continue
-            handle = None
+        with self._pass_lock:
+            outcomes: list[Mapping[str, object]] = []
             try:
-                resumed = self.book.resume_job(job_id, group)
+                records = self.book.admitted_job_records()
+            except Exception as exc:
+                return ({"job_id": None, "status": "retained", "reason": f"admission listing failed: {exc}"},)
+            records = tuple(sorted(records, key=lambda row: str(row.get("job_id", ""))))
+            cursor = self._last_examined_job_id
+            if cursor is not None:
+                records = tuple(row for row in records if str(row.get("job_id", "")) > cursor) + tuple(
+                    row for row in records if str(row.get("job_id", "")) <= cursor
+                )
+            for record in records:
+                job_id, group = record.get("job_id"), record.get("group")
+                if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
+                    self._last_examined_job_id = str(job_id) if job_id is not None else cursor
+                    return ({"job_id": job_id, "status": "retained", "reason": "admission identity invalid"},)
+                if not isinstance(group, str):
+                    self._last_examined_job_id = job_id
+                    return ({"job_id": job_id, "status": "retained", "reason": "admission identity invalid"},)
+                try:
+                    resumed = self.book.resume_job(job_id, group)
+                except Exception as exc:
+                    self._last_examined_job_id = job_id
+                    return ({"job_id": job_id, "status": "retained",
+                             "reason": f"recovery proof or finalization failed: {str(exc)[:300]}"},)
                 handle = resumed.handle
                 if handle is None:
                     outcomes.append({"job_id": job_id, "status": "skipped", "reason": "live owner or terminal record"})
                     continue
-                outcome = self._recover_one(job_id, record, handle)
-                outcomes.append(outcome)
-            except Exception as exc:
-                reason = f"recovery proof or finalization failed: {str(exc)[:300]}"
-                if handle is not None:
+                self._last_examined_job_id = job_id
+                self._query_started = self.monotonic()
+                try:
+                    outcome = self._recover_one(job_id, record, handle)
+                except Exception as exc:
+                    reason = f"recovery proof or finalization failed: {str(exc)[:300]}"
                     try:
                         self._blocked(job_id, handle.fileno(), reason)
                     except Exception:
                         pass
-                outcomes.append({"job_id": job_id, "status": "retained", "reason": reason})
-            finally:
-                if handle is not None and handle.live:
-                    handle.close()
-        return tuple(outcomes)
+                    outcome = {"job_id": job_id, "status": "retained", "reason": reason}
+                finally:
+                    self._query_started = None
+                    if handle.live:
+                        handle.close()
+                outcomes.append(outcome)
+                return tuple(outcomes)
+            return tuple(outcomes)
+
+    def _query_budget_exhausted(self) -> bool:
+        return (
+            self._query_started is not None
+            and self.monotonic() - self._query_started >= 3 * self.policy.query_timeout_s
+        )
 
     def _worker(self, job_id: str, handle: object) -> HostJobWorker:
         return HostJobWorker(
@@ -143,12 +173,15 @@ class JobRecovery:
             if worker.request_digest != record.get("digest") or worker.group != record.get("group"):
                 reason = "durable request does not match admission record"
         if reason is None:
-            stopped, scope_reason = _scope_stopped(
-                job_id, state.get("scope"), timeout=self.policy.query_timeout_s,
-                command=self.command, file_reader=self.file_reader,
-            )
-            if not stopped:
-                reason = scope_reason
+            if self._query_budget_exhausted():
+                reason = "proof time budget exhausted"
+            else:
+                stopped, scope_reason = _scope_stopped(
+                    job_id, state.get("scope"), timeout=self.policy.query_timeout_s,
+                    command=self.command, file_reader=self.file_reader,
+                )
+                if not stopped:
+                    reason = scope_reason
         if reason is None:
             containers, running = self._container_proof(worker, state)
             if containers is None:
@@ -159,10 +192,13 @@ class JobRecovery:
         leftovers = sorted(running)
         pending = worker.job_dir / "result-pending.json"
         superseded = worker.job_dir / "result-superseded.json"
-        if pending.exists():
-            if superseded.exists():
+        if os.path.lexists(pending):
+            if self._is_own_recovery_pending(pending, job_id):
+                pass
+            elif os.path.lexists(superseded):
                 raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "superseded result already exists")
-            os.replace(pending, superseded)
+            else:
+                os.replace(pending, superseded)
         detail = "recovered-dead-worker: scoped worker died after lane completion"
         terminal = worker._simple_result("ERROR", int(ExitCode.IDENTITY_OR_TRANSPORT), detail)
         worker._persist_pending_terminal(terminal)
@@ -181,6 +217,20 @@ class JobRecovery:
             recovery={"left_running_container_ids": leftovers, "checkout": state.get("checkout")},
         )
         return {"job_id": job_id, "status": "recovered", "left_running_container_ids": leftovers}
+
+    @staticmethod
+    def _is_own_recovery_pending(path: Path, job_id: str) -> bool:
+        try:
+            value = json.loads(_read_regular(path).decode("utf-8"))
+        except (AdmissionError, UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(value, Mapping) or value.get("job_id") != job_id:
+            return False
+        binding = value.get("binding")
+        reasons = binding.get("reasons") if isinstance(binding, Mapping) else None
+        return isinstance(reasons, list) and any(
+            isinstance(reason, str) and reason.startswith("recovered-dead-worker:") for reason in reasons
+        )
 
     def _container_proof(self, worker: HostJobWorker, state: Mapping[str, object]) -> tuple[set[str] | None, object]:
         may_live, pid, status = state.get("lane_may_be_live"), state.get("lane_pid"), state.get("lane_process_status")
@@ -263,6 +313,8 @@ class JobRecovery:
             return None, "lane container id set is invalid or exceeds limit"
         running: set[str] = set()
         for ident in sorted(ids):
+            if self._query_budget_exhausted():
+                return None, "proof time budget exhausted"
             inspection = self.docker.inspect(ident)
             if inspection is None:
                 continue

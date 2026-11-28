@@ -342,9 +342,13 @@ class AgentVerbService:
             return ()
         from .recovery import JobRecovery
         try:
-            return JobRecovery(
-                self.admission.book, self.admission.state_dir, self.policy,
-            ).recover_jobs()
+            recovery = getattr(self, "_job_recovery", None)
+            if recovery is None:
+                recovery = JobRecovery(
+                    self.admission.book, self.admission.state_dir, self.policy,
+                )
+                self._job_recovery = recovery
+            return recovery.recover_jobs()
         except Exception as exc:
             return ({"job_id": None, "status": "retained", "reason": f"recovery unavailable: {exc}"},)
 
