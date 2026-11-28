@@ -699,6 +699,102 @@ def test_checkout_removal_refuses_a_non_directory_checkout_target(tmp_path):
     assert target.read_text(encoding="utf-8") == "keep"
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("walk", "checkout-storage-unmeasurable: denied"),
+        ("limit", "checkout-storage-limit-exceeded: bytes"),
+        ("base", "checkout-storage-unmeasurable: KeyboardInterrupt: denied"),
+    ],
+)
+def test_checkout_monitor_without_a_runner_process_only_records_the_reason(tmp_path, monkeypatch, failure, expected):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=1048576)
+
+    def measure(*_args, **_kwargs):
+        if failure == "walk":
+            raise PermissionError("denied")
+        if failure == "base":
+            raise KeyboardInterrupt("denied")
+        return "bytes", 0, 0
+
+    monkeypatch.setattr(executor_worker_module, "_measure_checkout_tree", measure)
+    stopped = []
+    worker.runner_process = None
+    worker._request_worker_stop = stopped.append
+    # A monitor that wrongly goes on to its pause ends here instead of hanging.
+    worker._checkout_monitor_stop.wait = lambda _pause: True
+    duplicate = os.dup(worker.checkout_fd)
+    worker._checkout_monitor(duplicate)
+    assert worker._checkout_monitor_reason == expected
+    assert worker.lane_error is None
+    assert stopped == []
+    assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+@pytest.mark.parametrize("failing", ["poll", "stop"])
+def test_checkout_limit_binds_the_error_when_poll_or_stop_request_fails(tmp_path, failing):
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
+    worker._checkout_monitor_reason = "checkout-storage-limit-exceeded: bytes"
+    stopped = []
+
+    class Process:
+        def poll(self):
+            if failing == "poll":
+                raise OSError("poll failed")
+            return None
+
+    def request_stop(process):
+        stopped.append(process)
+        if failing == "stop":
+            raise AdmissionError(70, "stop refused")
+
+    process = Process()
+    worker.runner_process = process
+    worker._request_worker_stop = request_stop
+    worker._check_checkout_limit(process)
+    assert worker.lane_error == "checkout-storage-limit-exceeded: bytes"
+    assert stopped == [process]
+
+
+def test_checkout_final_measurement_under_the_ceiling_binds_nothing(tmp_path):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_entries=1024)
+    worker._stop_checkout_monitor(final_measurement=True)
+    assert worker._checkout_monitor_reason is None
+    assert worker.lane_error is None
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_removal_refuses_a_target_that_became_a_directory_after_its_stat(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    (root / "checkout").mkdir(parents=True)
+    kept = root / "checkout" / "kept"
+    kept.write_text("keep", encoding="utf-8")
+    file_info = os.stat(kept)
+    real_stat = os.stat
+
+    def stat_before_swap(path, *args, **kwargs):
+        if path == "checkout" and kwargs.get("dir_fd") is not None:
+            return file_info
+        return real_stat(path, *args, **kwargs)
+
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(executor_worker_module.os, "stat", stat_before_swap)
+            with pytest.raises(NotADirectoryError):
+                _remove_checkout_beneath(root_fd, "checkout")
+    finally:
+        os.close(root_fd)
+    assert kept.read_text(encoding="utf-8") == "keep"
+
+
 def _policy(tmp_path, identities="", extra_argv='[["--verbose"]]'):
     _policy_value, checkout = _protocol_policy(tmp_path, identities=identities, extra_argv=extra_argv)
     path = tmp_path / "agent.toml"
