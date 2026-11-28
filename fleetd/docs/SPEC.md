@@ -438,8 +438,24 @@ forward, records it once, and does not save `running` afterward. The drain
 ends after a bounded pipe-capacity read once the lane process exits.
 `_last_lane_summary` reads raw chunks, splits lines itself, and counts every
 byte fetched against the ceiling. The ceiling does not impose a lane runtime
-limit. A lane can still create arbitrary
-checkout files; FD-077 tracks that separate storage exposure.
+limit.
+
+The optional closed-schema integer `agent.toml.checkout_max_bytes` defaults to
+8589934592 and accepts 1048576 through 1099511627776. The optional
+`checkout_max_entries` defaults to 1000000 and accepts 1024 through 16000000.
+While a lane runs, the root host supervisor repeatedly measures allocated
+checkout blocks and entry names through a metadata-only, fd-relative walk. A
+walk that exceeds either ceiling or the supported tree depth requests the
+normal worker stop and binds ERROR after stop proof. A final synchronous walk
+after lane exit catches growth since the last monitor pass. This is detection
+by repeated measurement, not a kernel-enforced quota; ceilings are per job.
+Writes can overshoot during one walk, the scan pause, and the stop interval.
+Files deleted while still open and writes outside the checkout, including
+container layers and other mounted or host paths, are not counted. The
+metadata-only walk by the root supervisor is the exception to the rule that
+every step touching checkout content drops privileges. Job-checkout removal
+uses a separate unbounded, link-safe helper; other tree, archive, store, and
+artifact limits remain in force.
 
 The listed repository- and lane-controlled inputs have explicit size and count
 ceilings. Exceeding one stops the lane through the normal stop path; after stop
