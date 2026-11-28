@@ -1015,7 +1015,7 @@ def test_checkout_removal_refuses_a_target_that_became_a_directory_after_its_sta
     try:
         with monkeypatch.context() as patched:
             patched.setattr(executor_worker_module.os, "stat", stat_before_swap)
-            with pytest.raises(NotADirectoryError):
+            with pytest.raises(IsADirectoryError):
                 _remove_checkout_beneath(root_fd, "checkout")
     finally:
         os.close(root_fd)
