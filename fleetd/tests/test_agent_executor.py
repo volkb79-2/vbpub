@@ -80,7 +80,7 @@ def test_measure_checkout_tree_ceilings_links_symlinks_stop_and_depth(tmp_path, 
         )
         assert reason == "bytes"
         stop.set()
-        assert _measure_checkout_tree(root_fd, max_bytes=10, max_entries=10, stop_event=stop)[0] == "stopped"
+        assert _measure_checkout_tree(root_fd, max_bytes=10**9, max_entries=10, stop_event=stop)[0] == "stopped"
         stop.clear()
         (root / "nested").mkdir()
         monkeypatch.setattr(executor_worker_module, "MAX_TREE_DEPTH", 0)
