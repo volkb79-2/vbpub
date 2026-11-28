@@ -225,9 +225,10 @@ group (C3c). C3b-2 implements opt-in upload object collection.
 ### Dead-worker recovery (FD-074 slice 1)
 
 Only the `fleetd-agent serve` periodic reconciliation tick attempts recovery;
-the forced-command path does not. Each pass lists readable admitted records
-without terminal records and tries at most 16 records to find an examinable
-job. It orders records by `job_id`, starts after the last cursor ID, and wraps
+the forced-command path does not. Each pass lists admitted and completed
+record names, reads admitted records without terminal records, and sorts and
+rotates the list by `job_id`. Only `resume_job` attempts are capped at 16; the
+listing and reads grow with job history. The cursor starts after its last ID and wraps
 at the end. A held job flock or terminal record discovered during resume is
 skipped; when 16 records are skipped, the cursor advances to the last tried
 record so later jobs cannot be starved. A job that raises counts as examined
@@ -278,10 +279,11 @@ or removes containers or checkouts. Failed proof leaves
 `recovery_blocked_reason`, updated only when the reason changes; checkouts and
 containers stay on disk, and any permitted running exec container is reported.
 
-Slice 2 remains open for ambiguous lane starts, jobs without confirmed start,
-dead lanes without a verdict event, terminal records with unfinished result or
-state publication, remaining reboot cases, and cleanup of leftover containers
-and checkouts.
+After recovery, the serve tick attempts publication completion for one durable
+terminal record, with one exact scope query per pass. Refusals leave state and
+files unchanged. Slice 2 remains open for ambiguous lane starts, jobs without
+confirmed start, dead lanes without a verdict event, remaining reboot cases,
+and cleanup of leftover containers and checkouts.
 
 Local socket peers are authenticated from `SO_PEERCRED`'s UID and primary GID;
 the configured supplementary socket group only grants connect permission. The
