@@ -1,5 +1,6 @@
 import hashlib
 import contextlib
+import errno
 import fcntl
 import io
 import json
@@ -119,6 +120,127 @@ def test_measure_checkout_tree_closes_open_directory_after_walk_error(tmp_path, 
         os.close(root_fd)
 
 
+@pytest.mark.parametrize("failure", [FileNotFoundError("changed"), NotADirectoryError("changed"), OSError(errno.ELOOP, "loop")])
+def test_measure_checkout_tree_skips_entries_changed_before_stat(tmp_path, monkeypatch, failure):
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "changed").touch()
+    (root / "keep").write_bytes(b"written payload")
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    real_stat = os.stat
+
+    def changed_stat(path, *args, **kwargs):
+        if path == "changed":
+            raise failure
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(executor_worker_module.os, "stat", changed_stat)
+    try:
+        reason, allocated, entries = _measure_checkout_tree(
+            root_fd, max_bytes=10**9, max_entries=10, stop_event=threading.Event(),
+        )
+        assert reason is None
+        assert entries == 1
+        assert allocated == real_stat(root / "keep").st_blocks * 512
+    finally:
+        os.close(root_fd)
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError("changed"), NotADirectoryError("changed"), OSError(errno.ELOOP, "loop")])
+def test_measure_checkout_tree_skips_directory_changed_before_open(tmp_path, monkeypatch, failure):
+    root = tmp_path / "tree"
+    root.mkdir()
+    nested = root / "nested"
+    nested.mkdir()
+    (nested / "child").touch()
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    real_open = os.open
+
+    def changed_open(path, flags, *args, **kwargs):
+        if path == "nested" and kwargs.get("dir_fd") == root_fd:
+            raise failure
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(executor_worker_module.os, "open", changed_open)
+    try:
+        reason, _allocated, entries = _measure_checkout_tree(
+            root_fd, max_bytes=10**9, max_entries=10, stop_event=threading.Event(),
+        )
+        assert reason is None
+        assert entries == 1
+    finally:
+        os.close(root_fd)
+
+
+def test_measure_checkout_tree_propagates_non_transient_stat_and_open_errors(tmp_path, monkeypatch):
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "leaf").touch()
+    (root / "nested").mkdir()
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    real_stat = os.stat
+
+    def denied_stat(path, *args, **kwargs):
+        if path == "leaf":
+            raise PermissionError("stat denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(executor_worker_module.os, "stat", denied_stat)
+    try:
+        with pytest.raises(PermissionError, match="stat denied"):
+            _measure_checkout_tree(root_fd, max_bytes=10**9, max_entries=10, stop_event=threading.Event())
+    finally:
+        monkeypatch.setattr(executor_worker_module.os, "stat", real_stat)
+
+    real_open = os.open
+
+    def denied_open(path, flags, *args, **kwargs):
+        if path == "nested" and kwargs.get("dir_fd") == root_fd:
+            raise PermissionError("open denied")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(executor_worker_module.os, "open", denied_open)
+    try:
+        with pytest.raises(PermissionError, match="open denied"):
+            _measure_checkout_tree(root_fd, max_bytes=10**9, max_entries=10, stop_event=threading.Event())
+    finally:
+        os.close(root_fd)
+
+
+def test_measure_checkout_tree_counts_but_does_not_descend_to_other_device(tmp_path, monkeypatch):
+    root = tmp_path / "tree"
+    root.mkdir()
+    nested = root / "nested"
+    nested.mkdir()
+    (nested / "child").touch()
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    real_stat = os.stat
+
+    class OtherDevice:
+        def __init__(self, info):
+            self.info = info
+
+        def __getattr__(self, name):
+            if name == "st_dev":
+                return self.info.st_dev + 1
+            return getattr(self.info, name)
+
+    def other_device_stat(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        return OtherDevice(info) if path == "nested" else info
+
+    monkeypatch.setattr(executor_worker_module.os, "stat", other_device_stat)
+    try:
+        reason, allocated, entries = _measure_checkout_tree(
+            root_fd, max_bytes=10**9, max_entries=10, stop_event=threading.Event(),
+        )
+        assert reason is None
+        assert entries == 1
+        assert allocated == real_stat(nested).st_blocks * 512
+    finally:
+        os.close(root_fd)
+
+
 def test_checkout_limit_requests_normal_stop_and_final_measurement_binds_error(tmp_path, monkeypatch):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
     (checkout / "allocated").write_bytes(b"checkout overage")
@@ -181,6 +303,130 @@ def test_checkout_monitor_maps_walk_error_to_unmeasurable(tmp_path, monkeypatch)
     worker._checkout_monitor(duplicate)
     assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: denied"
     assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_stopped_walk_does_not_bind_a_checkout_reason(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=1048576)
+    duplicate = os.dup(worker.checkout_fd)
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **_kwargs: ("stopped", 0, 0),
+    )
+    worker._checkout_monitor(duplicate)
+    assert worker._checkout_monitor_reason is None
+    assert worker.lane_error is None
+    assert _fd_is_closed(duplicate)
+
+    worker._checkout_monitor_stop.set()
+    duplicate = os.dup(worker.checkout_fd)
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **_kwargs: pytest.fail("a pre-stopped monitor must not start a walk"),
+    )
+    worker._checkout_monitor(duplicate)
+    assert worker._checkout_monitor_reason is None
+    assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_repeats_after_a_false_wait_result(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_entries=1024)
+    walk_count = []
+    pause_calls = []
+
+    class StopOnSecondWait:
+        stopped = False
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, duration):
+            pause_calls.append(duration)
+            if len(pause_calls) == 2:
+                self.stopped = True
+                return True
+            return False
+
+    stop = StopOnSecondWait()
+    worker._checkout_monitor_stop = stop
+    ticks = iter((0.0, 0.1, 1.0, 1.1))
+    worker.monotonic = lambda: next(ticks)
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **_kwargs: (walk_count.append(True) or None, 0, 0),
+    )
+    duplicate = os.dup(worker.checkout_fd)
+    worker._checkout_monitor(duplicate)
+    assert len(walk_count) == 2
+    assert pause_calls == [30, 30]
+    assert worker._checkout_monitor_reason is None
+    assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_unexpected_baseexception_requests_stop(tmp_path):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=1048576)
+    stopped = []
+
+    class LiveProcess:
+        def poll(self):
+            return None
+
+    process = LiveProcess()
+    worker.runner_process = process
+    worker._request_worker_stop = lambda observed: stopped.append(observed)
+    worker.monotonic = lambda: (_ for _ in ()).throw(KeyboardInterrupt("clock interrupted"))
+    duplicate = os.dup(worker.checkout_fd)
+    worker._checkout_monitor(duplicate)
+    assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: KeyboardInterrupt: clock interrupted"
+    assert worker.lane_error == worker._checkout_monitor_reason
+    assert stopped == [process]
+    assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_limit_ignores_an_already_exited_process_and_preserves_first_error(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
+    worker.lane_error = "prior lane failure"
+    worker._checkout_monitor_reason = "checkout-storage-limit-exceeded: entries"
+    stopped = []
+
+    class ExitedProcess:
+        def poll(self):
+            return 0
+
+    worker.runner_process = ExitedProcess()
+    worker._request_worker_stop = lambda process: stopped.append(process)
+    worker._check_checkout_limit(worker.runner_process)
+    assert worker.lane_error == "prior lane failure"
+    assert stopped == []
+    worker._checkout_monitor_reason = None
+    worker._check_checkout_limit(worker.runner_process)
+    assert stopped == []
+
+
+def test_checkout_final_measurement_maps_walk_error_to_unmeasurable(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_entries=1024)
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("final walk denied")),
+    )
+    worker._stop_checkout_monitor(final_measurement=True)
+    assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: final walk denied"
+    assert worker.lane_error == worker._checkout_monitor_reason
     os.close(worker.checkout_fd)
     worker.checkout_fd = -1
 
@@ -348,6 +594,20 @@ def test_checkout_removal_ignores_old_tree_bounds_and_never_follows_links(tmp_pa
         os.close(root_fd)
     assert not checkout.exists()
     assert (outside / "keep").read_text(encoding="utf-8") == "outside"
+
+
+def test_checkout_removal_refuses_a_non_directory_checkout_target(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "checkout"
+    target.write_text("keep", encoding="utf-8")
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(NotADirectoryError):
+            _remove_checkout_beneath(root_fd, "checkout")
+    finally:
+        os.close(root_fd)
+    assert target.read_text(encoding="utf-8") == "keep"
 
 
 def _policy(tmp_path, identities="", extra_argv='[["--verbose"]]'):
