@@ -33,9 +33,10 @@ then
   exit 2
 fi
 
-if PYTHONPATH="$work_dir/src" PYTHONDONTWRITEBYTECODE=1 "$python_bin" \
+echo "canary: the following test run is EXPECTED to fail"
+if PYTHONUNBUFFERED=1 PYTHONPATH="$work_dir/src" PYTHONDONTWRITEBYTECODE=1 "$python_bin" \
   -m pytest "$work_dir/tests/test_output.py::test_primary_json_and_json_mode_redact_nested_values" \
-  -q -x -p no:cacheprovider --basetemp="$work_dir/pytest-tmp" >/dev/null 2>&1
+  -vv -x -p no:cacheprovider --basetemp="$work_dir/pytest-tmp"
 then
   echo "canary survived: JSON redaction test did not reject disabled redaction" >&2
   exit 1
