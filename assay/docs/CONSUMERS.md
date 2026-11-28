@@ -13,26 +13,16 @@ has Python.
 
 ## Capability document
 
-`assay capabilities --json` prints one closed JSON object without reading any project
-file, so it also works outside a repository. `--json` is accepted for explicitness;
-the same document is the default output. It requires the `assay_analysis` package
-shipped in the complete assay wheel and zipapp, and has no degraded mode. The fields are:
+`assay capabilities --json` prints the closed capability document without reading a
+project file; `--json` is accepted for explicitness and the same document is the
+default output. It requires the `assay_analysis` package in the complete wheel or
+zipapp. The capability and lane-inventory contracts are **SPEC CON-030** and
+**SPEC CON-040**. Consumers must recognize the schema they accept and refuse an
+unknown schema.
 
-- `schema`: the document schema, currently `"assay-capabilities/2"`.
-- `assay_version`: the running assay version.
-- `verdict_schema_version`: the verdict schema version this build emits and verifies.
-- `commands`: long options for `run`, `plan`, `verify`, `lanes`, and `analyze campaign`,
-  derived from the live argparse parsers and sorted (`--help` included).
-- `mutation_store_policies`: mutation-store flags present on the live `run`
-  parser, mapped to `same-judge`, `strict-shard`, `owner-manifest`,
-  `import-unverified`, `carry-forward`, or `hint` semantics.
-- `combine_policies`: the five policy names in their fixed per-candidate
-  precedence order: `same-judge`, `strict-shard`, `owner-manifest`,
-  `import-unverified`, `carry-forward`.
-
-The document is closed. A new key, dropped key, or changed meaning requires a new
-`schema` value. Consumers must know every key they accept instead of silently ignoring
-unknown keys, and must refuse an unrecognized `schema`.
+For verdict outcomes and their exit codes, use **SPEC VER-010**, **SPEC VER-020**
+and **SPEC VER-030**. `assay verify` has a separate validity exit contract; consumers
+must still read the verdict outcome. See **SPEC CLI-050**.
 
 ## What `assay.toml` is, and what it is not (B009)
 
@@ -1890,6 +1880,13 @@ with its bucket; missing or contradictory legacy records are re-executed. See th
 [design rationale](DESIGN-GUIDE.md#non-qualifying-candidate-pilots-b118).
 
 ## Resume and shard a long mutation lane
+
+The normative mutation-store, resume, merge, carry-over and shard rules are
+**SPEC STO-010**, **SPEC STO-020**, **SPEC STO-030**, **SPEC STO-040**,
+**SPEC STO-050**, **SPEC STO-060**, **SPEC STO-070**, **SPEC STO-080**,
+**SPEC STO-090**, **SPEC STO-100**, **SPEC STO-110** and **SPEC STO-120**.
+The commands and examples below show how to apply those rules in a consumer
+workflow.
 
 Assay-managed candidate resume and rejudge apply to **native R2** (currently
 Python and SQL). JavaScript/TypeScript's ingested R2 path has no Assay-owned

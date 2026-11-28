@@ -145,4 +145,5 @@ def test_real_spec_ids_and_citations_parse() -> None:
     errors, counts = validate_spec(spec_text, documents, files)
     assert counts["ids"] > 0
     assert counts["citations"] > 0
+    assert counts["references"] > 0
     assert not errors, "\n".join(errors)
