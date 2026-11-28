@@ -231,3 +231,10 @@ the prior estimate of 35-56 serial hours (`docs/DESIGN-SUBFILE-CANDIDATE-IDENTIT
 Report the actual elapsed wall time and the model inputs separately; do not
 present the estimate as measured performance. The required acceptance is one
 measured release, not a synthetic microbenchmark.
+
+## Open choices for the main controller
+
+- **v21 sequencing:** cut v21 before P13's producer or implement against a temporary branch; recommend v21 first, as the v21 delta says P13 adds no fields and ships after that cut (`docs/VERDICT-V21-DELTA.md:175`); cost: P13 waits for the schema/verifier package. The program plan currently schedules P17 after P13 (`/workspaces/vbpub/.controller-state/PROGRAM-2026-11-24/PLAN-assay.md:103` and P-assay-17 below it), so the documents disagree.
+- **Top-k hints:** try 1, 3, or every eligible witness; recommend 3 to limit weak-hint overhead while allowing a few independent witnesses; cost: some candidates that a later hint would kill pay for the full judge.
+- **Probe cap:** use the remaining candidate budget or a fixed per-node cap; recommend `min(remaining candidate budget, 2 × measured node baseline)`; cost: long tests can fall back without being tried if that cap is too small.
+- **State-record version:** keep schema 1 with an optional validated node-baseline receipt or bump it; recommend additive optional data under schema 1, with old records remaining readable and missing receipts forcing full judge; cost: the shared shard-summary version cannot distinguish record generations by itself.
