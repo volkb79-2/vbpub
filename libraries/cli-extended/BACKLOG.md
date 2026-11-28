@@ -1040,8 +1040,8 @@ Source: P-core-10 Opus review round 2, 2026-11-24.
 
 ## CLI-EXT-52 — host-load-independent test and gate configuration
 
-**Status:** Fixed for `r0-r1`, `r3`, and `gate`; the `r2` wall bounds remain
-in scope for a separate follow-up.
+**Status:** Fixed for `r0-r1`, `r3`, and `gate`; the `r2` wall bounds are
+filed as CLI-EXT-53.
 **Type:** Test and gate configuration. **Area:** Run-Gate liveness.
 
 Two host-load hazards affected the `r0-r1` verdict. The process-tree test
@@ -1063,3 +1063,21 @@ time. No silence bound has been measured for either lane.
 The `r2` lane remains bounded separately: `assay.toml` sets the 720-minute
 Assay campaign budget and `run-gate.toml` sets the 730-minute outer container
 budget. The Assay budget is the binding wall limit.
+
+## CLI-EXT-53 — the `r2` mutation lane is still bounded by wall time
+
+**Status:** Open.
+**Type:** Test and gate configuration. **Area:** Run-Gate liveness.
+
+`assay.toml` gives the `cli-extended` lane a 720-minute `budget` and
+`[lanes.r2]` in `run-gate.toml` gives its container a 730-minute `budget`. A
+campaign that is still making progress on a loaded host ends at the first of
+these, so the verdict can depend on host load (the hazard CLI-EXT-52 removed
+from `r0-r1`, `r3` and `gate`).
+
+Not a plain key removal: `run-gate lanes --check --all --strict` (the
+`estate-lint` lane) applies an outer-budget-at-least-inner-plus-5-minutes rule
+to assay lanes. Decide what bounds a stalled campaign (assay liveness or a
+measured stall bound) before removing either wall bound.
+
+Source: CLI-EXT-52, 2026-11-28.
