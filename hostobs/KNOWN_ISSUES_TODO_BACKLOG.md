@@ -1772,19 +1772,24 @@ verify a keyed MAC before serving the continuation.
 
 Source: M3 B6 review round 2.
 
-## HOB-118 — A legal derived span exceeds the 9,800-byte page-item ceiling
+## HOB-118 — A legal derived span exceeds the 9,800-byte page-item ceiling — Resolved by D-118
 
 **Where:** `crates/serve/src/encode.rs` (`push_span_item`) and WIRE §4.10.
 
 The current event limits allow quotes in 128-byte context values, 256-byte attribute values,
 and 64-byte code values. JSON must escape each quote, and a span contains both the begin and end
-attributes. A fixture with maximum-length legal values encodes to 11,320 bytes, so it exceeds the
-required 9,800-byte item ceiling and a 448 KiB page cannot guarantee 46 such items.
+attributes. The legal maximum-length fixture encodes to 11,320 bytes. D-118 rules that §5.1's
+density claim is per verb: `events` remains ≤ 9,800 B / ≥ 46 per page, while `spans` is measured
+at ≤ 11,320 B / ≥ 40 per page. No wire limit or representation changed.
 
-**Impact.** B7 cannot satisfy the reviewed worst-item/page-density guarantee without changing a
-wire limit or representation. Truncating or omitting fields would violate the exact item contract.
+**Impact.** The event item ceiling cannot describe a derived span that carries both endpoints'
+attrs. Truncating or omitting fields would violate the exact item contract.
 
-**Exit criteria.** Record a `D-<NNN>` product decision on the bound or representation, then add a
-legal worst-case span oracle that proves the chosen limit and minimum page density.
+**Exit criteria — met.** D-118 records the per-verb density ruling. The legal worst-case oracle
+asserts that the encoded item is ≤ 11,320 B and > 10,000 B at today's limits, that 448 KiB holds
+≥ 40 such items, and that binary and JSON pages carry at least one item and end early with
+`next`, without answering `internal`. The fixture is legal under current limits, so a future field
+or limit change that exceeds 11,320 B fails until the number is deliberately raised.
 
-Source: M3 B7 counterexample, `worst_legal_span_counterexample_exceeds_the_9800_byte_contract_ceiling`.
+Source: M3 B7 counterexample, `worst_legal_span_counterexample_exceeds_the_9800_byte_contract_ceiling`;
+ruling D-118; oracle `worst_legal_span_item_density_is_capped_at_its_measured_worst_case`.
