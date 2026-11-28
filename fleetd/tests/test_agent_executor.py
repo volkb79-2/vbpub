@@ -38,6 +38,7 @@ from fleetd.executor_worker import (
     SubprocessRunnerCommands,
     _extract_seed,
     _measure_checkout_tree,
+    _remove_checkout_beneath,
     _version_from_output,
     _version_key,
     _write_stdin_file,
@@ -138,6 +139,32 @@ def _fd_is_closed(fd):
     except OSError:
         return True
     return False
+
+
+def test_checkout_removal_ignores_old_tree_bounds_and_never_follows_links(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    checkout = root / ".fleetd-worktrees" / "job"
+    outside = tmp_path / "outside"
+    checkout.mkdir(parents=True)
+    outside.mkdir()
+    (outside / "keep").write_text("outside", encoding="utf-8")
+    deep = checkout
+    for index in range(6):
+        deep = deep / f"d{index}"
+        deep.mkdir()
+    for index in range(20):
+        (checkout / f"f{index}").write_text("payload", encoding="utf-8")
+    (deep / "outside-link").symlink_to(outside, target_is_directory=True)
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    monkeypatch.setattr(executor_worker_module, "MAX_TREE_ENTRIES", 1)
+    monkeypatch.setattr(executor_worker_module, "MAX_DIRECTORY_ENTRIES", 1)
+    monkeypatch.setattr(executor_worker_module, "MAX_TREE_DEPTH", 1)
+    try:
+        _remove_checkout_beneath(root_fd, ".fleetd-worktrees/job")
+    finally:
+        os.close(root_fd)
+    assert not checkout.exists()
+    assert (outside / "keep").read_text(encoding="utf-8") == "outside"
 
 
 def _policy(tmp_path, identities="", extra_argv='[["--verbose"]]'):
