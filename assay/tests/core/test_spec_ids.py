@@ -81,10 +81,9 @@ def validate_spec(
             continue
         citations = list(CITATION.finditer(block))
         counts["citations"] += len(citations)
-        if not citations:
-            if requirement_id not in SPEC_EXEMPTIONS:
-                errors.append(f"missing code citation: {requirement_id}")
-            continue
+        has_code_citation = any(citation[1].startswith("src/") for citation in citations)
+        if not has_code_citation and requirement_id not in SPEC_EXEMPTIONS:
+            errors.append(f"missing code citation: {requirement_id}")
         for citation in citations:
             path, line_spec = citation.groups()
             content = files.get(path)
@@ -92,11 +91,17 @@ def validate_spec(
                 errors.append(f"{requirement_id}: missing citation file: {path}")
                 continue
             line_count = len(content.splitlines())
-            for line_number in _citation_numbers(line_spec):
-                if line_number < 1 or line_number > line_count:
-                    errors.append(
-                        f"{requirement_id}: citation line outside {path} (1-{line_count}): {line_number}"
-                    )
+            for item in line_spec.split(","):
+                bounds = item.strip().split("-", 1)
+                start = int(bounds[0])
+                end = int(bounds[1]) if len(bounds) == 2 else start
+                if start > end:
+                    errors.append(f"{requirement_id}: reversed citation range in {path}: {item.strip()}")
+                for line_number in (start, end):
+                    if line_number < 1 or line_number > line_count:
+                        errors.append(
+                            f"{requirement_id}: citation line outside {path} (1-{line_count}): {line_number}"
+                        )
     return errors, counts
 
 
@@ -139,6 +144,14 @@ def test_synthetic_inputs_fail_each_rule() -> None:
     missing_file = valid.replace("src/a.py", "src/missing.py")
     errors, _ = validate_spec(missing_file, {}, {})
     assert any("missing citation file" in error for error in errors)
+
+    docs_only = valid.replace("src/a.py:1", "docs/guide.md:1")
+    errors, _ = validate_spec(docs_only, {}, {"docs/guide.md": "one\n"})
+    assert any("missing code citation: ABC-010" in error for error in errors)
+
+    reversed_range = valid.replace("src/a.py:1", "src/a.py:9-3")
+    errors, _ = validate_spec(reversed_range, {}, {"src/a.py": "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"})
+    assert any("reversed citation range" in error for error in errors)
 
     past_end = valid.replace(":1", ":2")
     errors, _ = validate_spec(past_end, {}, {"src/a.py": "one\n"})
