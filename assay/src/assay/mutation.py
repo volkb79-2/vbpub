@@ -1505,6 +1505,37 @@ def candidate_fail_fast_preflight_plan(
     )
 
 
+def _recorded_pythonpath_insertions_match(
+    plan: "CommandPlan", original_environment: Mapping[str, str]
+) -> bool:
+    """Whether recorded Assay insertions exactly explain the child's path."""
+    original_has_pythonpath = "PYTHONPATH" in original_environment
+    original_pythonpath = original_environment.get("PYTHONPATH")
+    insertions = getattr(plan, "assay_pythonpath_insertions", ())
+    insertions_are_valid = isinstance(insertions, tuple) and all(
+        isinstance(path, str) and path for path in insertions
+    )
+    if not insertions_are_valid or (
+        original_has_pythonpath and not isinstance(original_pythonpath, str)
+    ):
+        return False
+    if insertions:
+        expected_pythonpath = os.pathsep.join(insertions)
+        if original_pythonpath:
+            expected_pythonpath = os.pathsep.join(
+                (expected_pythonpath, original_pythonpath)
+            )
+        expected_has_pythonpath = True
+    else:
+        expected_pythonpath = original_pythonpath
+        expected_has_pythonpath = original_has_pythonpath
+    current_has_pythonpath = "PYTHONPATH" in plan.env_effective
+    return current_has_pythonpath == expected_has_pythonpath and (
+        not expected_has_pythonpath
+        or plan.env_effective.get("PYTHONPATH") == expected_pythonpath
+    )
+
+
 def _infrastructure_identity_digests(plan: "CommandPlan") -> dict[str, str]:
     """Hash declared infrastructure values before assay adds run-local paths."""
     required = set(plan.infrastructure_identity_names) - set(
@@ -1521,6 +1552,29 @@ def _infrastructure_identity_digests(plan: "CommandPlan") -> dict[str, str]:
         raise ValueError(
             "infrastructure identity names are absent from the pre-injection "
             f"environment: {', '.join(sorted(missing))}"
+        )
+    missing_effective = required - set(plan.env_effective)
+    if missing_effective:
+        raise ValueError(
+            "infrastructure identity names are absent from the effective "
+            f"environment: {', '.join(sorted(missing_effective))}"
+        )
+    mismatched = {
+        name
+        for name in required
+        if (
+            plan.env_effective[name] != values[name]
+            and not (
+                name == "PYTHONPATH"
+                and isinstance(values, Mapping)
+                and _recorded_pythonpath_insertions_match(plan, values)
+            )
+        )
+    }
+    if mismatched:
+        raise ValueError(
+            "infrastructure identity values do not match the effective "
+            f"environment: {', '.join(sorted(mismatched))}"
         )
     return {
         name: hashlib.sha256(
@@ -1640,39 +1694,13 @@ def judge_sha256(
     # `plan.env_effective` below the identity boundary.
     identity_env_effective = dict(plan.env_effective)
     pre_injection_env = getattr(plan, "pre_injection_env_effective", None)
-    if isinstance(pre_injection_env, Mapping):
-        original_has_pythonpath = "PYTHONPATH" in pre_injection_env
-        original_pythonpath = pre_injection_env.get("PYTHONPATH")
-        insertions = getattr(plan, "assay_pythonpath_insertions", ())
-        insertions_are_valid = isinstance(insertions, tuple) and all(
-            isinstance(path, str) and path for path in insertions
-        )
-        if insertions_are_valid and (
-            not original_has_pythonpath or isinstance(original_pythonpath, str)
-        ):
-            if insertions:
-                expected_pythonpath = os.pathsep.join(insertions)
-                if original_pythonpath:
-                    expected_pythonpath = os.pathsep.join(
-                        (expected_pythonpath, original_pythonpath)
-                    )
-                expected_has_pythonpath = True
-            else:
-                expected_pythonpath = original_pythonpath
-                expected_has_pythonpath = original_has_pythonpath
-            current_has_pythonpath = "PYTHONPATH" in plan.env_effective
-            current_pythonpath = plan.env_effective.get("PYTHONPATH")
-            if (
-                current_has_pythonpath == expected_has_pythonpath
-                and (
-                    not expected_has_pythonpath
-                    or current_pythonpath == expected_pythonpath
-                )
-            ):
-                if original_has_pythonpath:
-                    identity_env_effective["PYTHONPATH"] = original_pythonpath
-                else:
-                    identity_env_effective.pop("PYTHONPATH", None)
+    if isinstance(pre_injection_env, Mapping) and _recorded_pythonpath_insertions_match(
+        plan, pre_injection_env
+    ):
+        if "PYTHONPATH" in pre_injection_env:
+            identity_env_effective["PYTHONPATH"] = pre_injection_env["PYTHONPATH"]
+        else:
+            identity_env_effective.pop("PYTHONPATH", None)
 
     parts: list[str] = [_JUDGE_DIGEST_LABEL, tree_sha256]
     parts.append(netstring("" if tool_version is None else tool_version))
