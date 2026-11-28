@@ -1283,6 +1283,7 @@ def read_judge_components(
         "project_prefix",
         "link_paths",
         "linked_content",
+        "infrastructure_values_sha256",
         "tool_version",
         "tool_fingerprints",
         "cold_witness_kills",
@@ -1292,6 +1293,8 @@ def read_judge_components(
     if set(components) not in (
         expected_component_fields,
         expected_component_fields - {"linked_content"},
+        expected_component_fields - {"infrastructure_values_sha256"},
+        expected_component_fields - {"linked_content", "infrastructure_values_sha256"},
     ):
         return None
     if any(

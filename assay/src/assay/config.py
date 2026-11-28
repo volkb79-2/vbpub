@@ -1395,6 +1395,8 @@ class Lane:
     #: (B013) Declared infrastructure facts, resolved in the invoking context
     #: before snapshot execution and injected into the isolated command.
     infrastructure: Mapping[str, str] | None = None
+    #: B617 per-fact opt-outs, separate from source declarations.
+    infrastructure_identity_opt_outs: Mapping[str, str] = MappingProxyType({})
     #: (B043, schema v9) The lane command's declared working directory,
     #: repository-top-relative, forward-slash. ``None`` -- the only value that
     #: existed before v9 -- means every command of this lane runs at the
@@ -1840,11 +1842,34 @@ def _load_lane(
                 f"facts; the bound is {MAX_INFRASTRUCTURE_FACTS}"
             )
         parsed_facts: dict[str, str] = {}
+        infrastructure_identity_opt_outs: dict[str, str] = {}
         for key, declaration in raw_infrastructure.items():
             if not is_nonempty_str(key):
                 raise LaneConfigError(
                     f"{where}: infrastructure names must be non-empty strings"
                 )
+            identity = True
+            reason = None
+            if isinstance(declaration, dict):
+                if set(declaration) != {"source", "identity", "reason"}:
+                    raise LaneConfigError(
+                        f"{where}: 'infrastructure.{key}' table must contain exactly source, identity, and reason"
+                    )
+                if declaration.get("identity") is not False:
+                    raise LaneConfigError(
+                        f"{where}: 'infrastructure.{key}'.identity must be false"
+                    )
+                identity = False
+                reason = declaration.get("reason")
+                if (
+                    not is_nonempty_str(reason)
+                    or len(reason) > 200
+                    or any(ord(character) < 32 or 127 <= ord(character) <= 159 for character in reason)
+                ):
+                    raise LaneConfigError(
+                        f"{where}: 'infrastructure.{key}'.reason must be a non-empty single line of at most 200 characters without control characters"
+                    )
+                declaration = declaration["source"]
             if not is_nonempty_str(declaration):
                 raise LaneConfigError(
                     f"{where}: 'infrastructure.{key}' must be a non-empty string, "
@@ -1867,7 +1892,11 @@ def _load_lane(
                     f"{expression!r}"
                 )
             parsed_facts[key] = declaration
+            if not identity:
+                infrastructure_identity_opt_outs[key] = reason
         infrastructure = MappingProxyType(dict(parsed_facts))
+    else:
+        infrastructure_identity_opt_outs = {}
     # (A-254) `env_required` must be a SUBSET of `env_passthrough`, because a
     # name outside it is unreachable by construction -- `resolve_command_plan`
     # only ever copies declared passthrough names, so requiring a name the lane
@@ -2019,6 +2048,7 @@ def _load_lane(
         env_passthrough_defaults=tuple(env_passthrough_defaults),
         env_required=tuple(env_required),
         infrastructure=infrastructure,
+        infrastructure_identity_opt_outs=MappingProxyType(infrastructure_identity_opt_outs),
         budget=budget,
         budget_seconds=budget_seconds,
         allow_argv_append=allow_argv_append,
