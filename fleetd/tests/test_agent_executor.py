@@ -300,6 +300,9 @@ def test_checkout_monitor_sets_error_and_requests_stop_on_live_overage(tmp_path)
     duplicate = os.dup(worker.checkout_fd)
     worker._checkout_monitor(duplicate)
     assert worker._checkout_monitor_reason == "checkout-storage-limit-exceeded: bytes"
+    assert worker.lane_error is None
+    assert stopped == []
+    worker._check_checkout_limit(process)
     assert worker.lane_error == worker._checkout_monitor_reason
     assert stopped == [process]
     assert _fd_is_closed(duplicate)
@@ -326,6 +329,9 @@ def test_checkout_monitor_maps_walk_error_to_unmeasurable(tmp_path, monkeypatch)
     )
     worker._checkout_monitor(duplicate)
     assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: denied"
+    assert worker.lane_error is None
+    assert stopped == []
+    worker._check_checkout_limit(process)
     assert worker.lane_error == worker._checkout_monitor_reason
     assert stopped == [process]
     assert _fd_is_closed(duplicate)
@@ -478,6 +484,9 @@ def test_checkout_monitor_unexpected_baseexception_requests_stop(tmp_path):
     duplicate = os.dup(worker.checkout_fd)
     worker._checkout_monitor(duplicate)
     assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: KeyboardInterrupt: clock interrupted"
+    assert worker.lane_error is None
+    assert stopped == []
+    worker._check_checkout_limit(process)
     assert worker.lane_error == worker._checkout_monitor_reason
     assert stopped == [process]
     assert _fd_is_closed(duplicate)
@@ -733,6 +742,111 @@ def test_checkout_monitor_without_a_runner_process_only_records_the_reason(tmp_p
     assert _fd_is_closed(duplicate)
     os.close(worker.checkout_fd)
     worker.checkout_fd = -1
+
+
+@pytest.mark.parametrize("memory_settle", [False, True])
+def test_checkout_reason_is_handled_on_worker_thread_in_wait_and_memory_settle(
+    tmp_path, memory_settle,
+):
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker.runner_identity = RunnerIdentity("runner", 1001, 1002, (1002,))
+    worker.request = {"repo": "vbpub", "project": ".", "lane": "r0-r1", "extra_argv": [], "base": None}
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    worker.repo_root = repo
+    worker.checkout_rel = ".fleetd-worktrees/controller-run-1"
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.job_dir.mkdir(parents=True)
+    (worker.job_dir / "state.json").write_text(json.dumps({
+        "schema": "fleet-host-job-state/1", "job_id": worker.job_id, "state": "running",
+        "guard": {"present": False}, "lane_mode": "host",
+    }), encoding="utf-8")
+    worker._helper = lambda _mode, *args, cwd_fd=None: (
+        executor_worker_module._prepare_event(cwd_fd, args[1]), CommandResult(0),
+    )[1]
+    worker._read_events = lambda *, final=True: []
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=1048576)
+    reason = "checkout-storage-limit-exceeded: bytes"
+    worker._checkout_monitor_reason = None
+    worker._checkout_monitor_wakeup.clear()
+    stops = []
+    joins = []
+
+    class Process:
+        pid = 998
+        status = None
+        stdout = None
+
+        def poll(self):
+            return self.status
+
+    process = Process()
+
+    class Runner:
+        def start(self, *_args, **_kwargs):
+            return process
+
+    class Signals:
+        def terminate_group(self, pid):
+            stops.append(pid)
+            process.status = 143
+
+    class MonitorThread:
+        def join(self):
+            joins.append(True)
+
+    worker.runner = Runner()
+    worker.process_signals = Signals()
+
+    def start_monitor(_process):
+        worker._checkout_monitor_thread = MonitorThread()
+        if memory_settle:
+            worker._checkout_monitor_reason = reason
+            worker._checkout_monitor_wakeup.set()
+
+    worker._start_checkout_monitor = start_monitor
+    waits = []
+
+    def waiter(_duration):
+        waits.append(True)
+        if memory_settle or len(waits) > 1:
+            pytest.fail("worker loop did not stop at its own fake sequence")
+        worker._publish_checkout_monitor_reason(reason)
+
+    worker.waiter = waiter
+    memory_lock = os.open(tmp_path / "memory.lock", os.O_CREAT | os.O_RDWR, 0o600) if memory_settle else None
+    try:
+        status = worker._run_lane("run-gate", "host", {"runner_name": None}, memory_lock)
+        assert status == 143
+        assert worker.lane_error == reason
+        assert stops == [process.pid]
+        assert joins == [True]
+        assert waits == ([] if memory_settle else [True])
+    finally:
+        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
+def test_resumed_lane_handles_checkout_reason_on_worker_thread(tmp_path):
+    class StopAfterAction(BaseException):
+        pass
+
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
+    worker.runner_process = type("Process", (), {"poll": lambda _self: None})()
+    worker._checkout_monitor_reason = "checkout-storage-limit-exceeded: entries"
+    worker._save_post_start_retry = lambda _reason: None
+    worker._state = lambda: {"lane_process_status": None}
+    worker._follow_lane_events = lambda **_kwargs: None
+    stops = []
+    worker._request_worker_stop = lambda process: stops.append(process)
+    worker.waiter = lambda _duration: (_ for _ in ()).throw(StopAfterAction())
+    with pytest.raises(StopAfterAction):
+        worker._resume_lane_after_worker_error("recovery")
+    assert worker.lane_error == "worker-post-start-error: recovery"
+    assert stops == [worker.runner_process, worker.runner_process, worker.runner_process]
 
 
 @pytest.mark.parametrize("failing", ["poll", "stop"])
