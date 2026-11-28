@@ -194,7 +194,17 @@ class JobRecovery:
                     import stat
                     if not stat.S_ISREG(os.fstat(fd).st_mode):
                         return None, "lane event file is not regular"
-                    raw = os.read(fd, MAX_EVENT_FILE_BYTES + 1)
+                    chunks: list[bytes] = []
+                    size = 0
+                    while True:
+                        chunk = os.read(fd, min(65536, MAX_EVENT_FILE_BYTES + 1 - size))
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        size += len(chunk)
+                        if size > MAX_EVENT_FILE_BYTES:
+                            return None, "lane event file exceeds size limit"
+                    raw = b"".join(chunks)
                 finally:
                     os.close(fd)
             finally:
@@ -221,9 +231,11 @@ class JobRecovery:
         lane = worker.request.get("lane")
         ids: set[str] = set()
         observations = state.get("lane_event_observations", [])
+        if not isinstance(observations, list):
+            return None, "lane observations are invalid"
         modes: dict[str, str] = {}
         host_lanes: set[str] = set()
-        for observation in observations if isinstance(observations, list) else []:
+        for observation in observations:
             if not isinstance(observation, Mapping):
                 return None, "lane observations are invalid"
             event, binding = observation.get("event"), observation.get("binding")

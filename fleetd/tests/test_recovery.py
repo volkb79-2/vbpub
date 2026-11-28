@@ -219,6 +219,7 @@ def test_each_job_exception_is_retained_and_next_job_continues():
     ("wrong-job", "identity is invalid"), ("no-verdict", "exactly one verdict"),
     ("two-verdicts", "exactly one verdict"), ("bad-id", "id set is invalid"),
     ("null-id", "null lane container id"), ("bad-observation", "observations are invalid"),
+    ("observations-nonlist", "observations are invalid"),
     ("bad-observation-id", "lane container id is invalid"),
 ])
 def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case, reason):
@@ -251,6 +252,8 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
         lines[0] = json.dumps({**started, "container_id": None})
     elif event_case == "bad-observation":
         state_update["lane_event_observations"] = ["not an observation"]
+    elif event_case == "observations-nonlist":
+        state_update["lane_event_observations"] = {"bad": "shape"}
     elif event_case == "bad-observation-id":
         state_update["lane_event_observations"] = [{"event": {"container_id": 7}, "binding": {"id": None, "mode": "host"}}]
     if event_case != "missing":
