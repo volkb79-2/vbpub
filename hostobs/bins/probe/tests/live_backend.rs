@@ -981,7 +981,13 @@ fn production_spans_pair_span_ids_and_keep_begin_identity_across_connections() {
         second,
         base + 30,
         3,
-        ("end", "pair.end", "shared", "second", "{\"closed\":\"B\"}"),
+        (
+            "end",
+            "pair.end",
+            "shared",
+            "end-second",
+            "{\"closed\":\"B\"}",
+        ),
     );
     assert_eq!(span_id(&end_b), begin_b_span);
     server.backend_mut().begin_turn(base + 40);
@@ -990,7 +996,13 @@ fn production_spans_pair_span_ids_and_keep_begin_identity_across_connections() {
         first,
         base + 40,
         3,
-        ("end", "pair.end", "shared", "first", "{\"closed\":\"A\"}"),
+        (
+            "end",
+            "pair.end",
+            "shared",
+            "end-first",
+            "{\"closed\":\"A\"}",
+        ),
     );
     assert_eq!(span_id(&end_a), begin_a_span);
 
@@ -1009,6 +1021,16 @@ fn production_spans_pair_span_ids_and_keep_begin_identity_across_connections() {
     );
     assert!(first_result.contains(&format!("\"span\":{begin_a_span},\"name\":\"pair.same\",\"key\":\"shared\",\"issuer\":\"uid:1000\"")), "{first_result}");
     assert!(first_result.contains("\"run\":\"first\""), "{first_result}");
+    assert!(first_result.contains("\"pid\":8"), "{first_result}");
+    assert!(
+        first_result.contains("\"key\":\"shared\""),
+        "{first_result}"
+    );
+    assert!(
+        first_result.contains("\"name\":\"pair.same\""),
+        "{first_result}"
+    );
+    assert!(!first_result.contains("end-first"), "{first_result}");
     assert!(first_result.contains("\"side\":\"A\""), "{first_result}");
     assert!(first_result.contains("\"closed\":\"A\""), "{first_result}");
     let cursor = page_cursor(&first_result).expect("second begin cursor");
@@ -1033,13 +1055,23 @@ fn production_spans_pair_span_ids_and_keep_begin_identity_across_connections() {
         second_result.contains("\"run\":\"second\""),
         "{second_result}"
     );
+    assert!(second_result.contains("\"pid\":9"), "{second_result}");
+    assert!(
+        second_result.contains("\"key\":\"shared\""),
+        "{second_result}"
+    );
+    assert!(
+        second_result.contains("\"name\":\"pair.same\""),
+        "{second_result}"
+    );
+    assert!(!second_result.contains("end-second"), "{second_result}");
     assert!(second_result.contains("\"side\":\"B\""), "{second_result}");
     assert!(
         second_result.contains("\"closed\":\"B\""),
         "{second_result}"
     );
     assert!(
-        second_result.contains("\"duration_ns\":"),
+        second_result.contains("\"duration_ns\":10"),
         "{second_result}"
     );
     assert!(
@@ -1114,6 +1146,88 @@ fn production_spans_pair_span_ids_and_keep_begin_identity_across_connections() {
         ),
     );
     assert!(body(&non_spans[0]).contains("\"spans\":[]"));
+}
+
+#[test]
+fn production_annotate_accepts_a_quote_heavy_legal_span() {
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let temp = TempDir::new("live-backend-spans-legal-maximum");
+    let (mut server, observe) = server_with_ring(Arc::clone(&published), 16, &temp, 1 << 20);
+    let base = 1_003_000_000;
+    hello_frame(&mut server, observe, base);
+    let observer = match server.accept(
+        Level::Observer,
+        Some(Peer {
+            uid: 1000,
+            pid: Some(8),
+            comm: Some("\"".repeat(15)),
+            cgroup: None,
+        }),
+        base,
+    ) {
+        Accept::Accepted(id) => id,
+        Accept::Refused => panic!("observer refused"),
+    };
+    hello_frame(&mut server, observer, base);
+
+    let name = "n".repeat(64);
+    let key = "\"".repeat(64);
+    let quote = "\"".repeat(128);
+    let ctx = ["run", "lane", "candidate", "txn", "session"]
+        .into_iter()
+        .map(|name| format!("{}:{}", json_string(name), json_string(&quote)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let attrs = (0..8)
+        .map(|index| {
+            format!(
+                "{}:{}",
+                json_string(&format!("a{index:02}{}", "b".repeat(61))),
+                json_string(&"\"".repeat(256))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    for (corr, kind, outcome, code) in [
+        (2, "begin", "null", "null"),
+        (3, "end", "\"abandoned\"", &json_string(&"\"".repeat(64))),
+    ] {
+        server.backend_mut().begin_turn(base + u64::from(corr));
+        let args = format!(
+            r#"{{"kind":"{kind}","name":{},"key":{},"ctx":{{{ctx}}},"outcome":{outcome},"code":{code},"attrs":{{{attrs}}}}}"#,
+            json_string(&name),
+            json_string(&key),
+        );
+        let reply = send(
+            &mut server,
+            observer,
+            base + u64::from(corr),
+            &request(corr, "annotate", &args),
+        );
+        assert_eq!(reply.len(), 1);
+        assert!(
+            body(&reply[0]).contains("\"ok\":true"),
+            "{}",
+            body(&reply[0])
+        );
+    }
+    let result = send(
+        &mut server,
+        observe,
+        base + 10,
+        &request(4, "spans", &spans_args(&[&name], "{}", 10, None)),
+    );
+    assert_eq!(result.len(), 1);
+    let reply = body(&result[0]);
+    assert!(
+        reply.contains(&format!("\"name\":{}", json_string(&name))),
+        "{reply}"
+    );
+    assert!(
+        reply.contains(&format!("\"key\":{}", json_string(&key))),
+        "{reply}"
+    );
+    assert!(reply.contains(&json_string(&quote)), "{reply}");
 }
 
 #[test]
