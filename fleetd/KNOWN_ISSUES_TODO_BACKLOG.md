@@ -80,6 +80,7 @@
 | FD-077 | Lane-controlled checkout files have no aggregate storage ceiling | P2 | CLOSED; DETECTION BOUND | 2026-11-28 |
 | FD-078 | Kernel-enforced quota for a hard checkout storage bound | P2 | OPEN | 2026-11-28 |
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
+| FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1327,7 +1328,8 @@ rewrite that file and influence event binding. Before host-mode submissions are
 enabled, move event ownership behind a host-only writer or provide an equivalent
 mechanism that preserves the Run-Gate event contract. Even after the common
 FD-067/FD-068 and Run-Gate revision 78 rollout conditions are met, host-mode
-submissions stay disabled until this item is closed.
+submissions stay disabled until this item is closed. Host-mode started lanes
+stay charged until FD-069 closes: recovery does not release them.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for M6 (2026-11-27).
 
@@ -1383,16 +1385,36 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 
 ## FD-074 Recover jobs after the scoped worker dies or the host reboots
 
-**State:** OPEN; no recovery owner in C3b-1. **Priority:** P1. **Filed:** 2026-11-28.
+**State:** SLICE 1 DONE; slice 2a bounded scan DONE, publication recovery remains open. **Priority:** P1. **Filed:** 2026-11-28.
 
-If the worker process dies or the host reboots after a lane may have started,
+Slice 1 recovers at most one eligible dead-worker job per `serve`
+reconciliation tick, trying at most 16 admitted records to find it, in rotating
+`job_id` order. FD-080 fixes the unbounded skipped-record scan. The pass still
+lists every admitted record each tick, as admission decisions already do. A
+null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
+with `expected_id=file stem`, so such a record is not listed. It reacquires the job flock,
+validates matching state/request records, proves the exact scope stopped, and
+uses the worker's strict final event reader to require one last verdict for the
+request lane plus consistent observations and read-only inspections of exact
+container IDs. A shared budget of three times `query_timeout_s` is checked
+before the scope query and every inspect; a job that exceeds it stays charged.
+Preterminal finalization safely resumes after interruption, and only durable
+terminal completion releases the charge. Containers and checkouts remain on
+disk; failed proofs set `recovery_blocked_reason` only when it changes.
+Recovery does not run through forced-command. Publication after a durable
+terminal record remains for slice 2a. Slice 2 remains open for
+ambiguous starts, jobs without confirmed start, dead lanes without verdict
+events, terminal records with unfinished result or state publication, remaining
+reboot cases, and cleanup of leftover containers and checkouts.
+
+Original filed scope, now split between completed slice 1 and open slice 2: If the worker process dies or the host reboots after a lane may have started,
 the durable admission charge can remain while the scope, lane process or
 container needs stop proof. C3b-1 does not reconnect to or reap that work. C3b-2
 must discover the durable job, re-establish ownership, prove all processes and
 job containers stopped, finalize the terminal record, and only then release the
 charge. Do not infer safety from an expired process handle or reboot alone.
 
-The same recovery owner must handle an ambiguous lane-start interruption outside
+Slice 2 must handle an ambiguous lane-start interruption outside
 the `OSError`/`ValueError` cases that prove no child was created. When the start
 call did not return a process handle, C3b-1 records
 `lane-start-outcome-uncertain-no-worker-handle`, leaves the job stopping and
@@ -1402,6 +1424,21 @@ are stopped, and then finalize or retain the charge on failed proof.
 
 Source: P-fd-05 C3b-1 fix round 2 controller ruling F5 and round 3 controller
 ruling C2 (2026-11-28).
+
+## FD-080 Bound the per-tick admitted-job recovery scan
+
+**State:** FIXED in FD-074 slice 2a. **Priority:** P2. **Filed:** 2026-11-28.
+
+`recover_jobs()` now calls `resume_job` for at most 16 admitted records per
+pass. If all 16 are held/skipped, the cursor advances to the last tried record,
+so later records receive a turn on a subsequent pass. A pass that tries fewer
+than 16 records keeps its prior behavior. A null `job_id` cannot stall the
+cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
+so such a record is not listed.
+
+The remaining accepted cost is that listing still reads every admitted record
+each tick; admission decisions already do this. FD-080 bounds the skipped-record
+resume work, not the history-sized listing.
 
 ## FD-075 Bound total lane log bytes and summary scan
 

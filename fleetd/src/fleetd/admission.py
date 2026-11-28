@@ -1112,6 +1112,27 @@ class AdmissionBook:
         finally:
             _unlock_close(queue_fd)
 
+    def admitted_job_records(self) -> tuple[Mapping[str, object], ...]:
+        """List readable admitted jobs that have no durable terminal record."""
+        queue_fd = self._queue_lock()
+        try:
+            try:
+                paths = sorted(path for path in self.admitted_dir.iterdir() if path.name.endswith(".json"))
+                terminal_names = {path.name for path in self.completed_dir.iterdir() if path.name.endswith(".json")}
+            except OSError as exc:
+                raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"cannot list admitted jobs: {exc}") from exc
+            records: list[Mapping[str, object]] = []
+            for path in paths:
+                if path.name in terminal_names:
+                    continue
+                try:
+                    records.append(dict(_read_json_record(path, expected_id=path.stem)))
+                except AdmissionError:
+                    continue
+            return tuple(records)
+        finally:
+            _unlock_close(queue_fd)
+
     @staticmethod
     def _inspection(inspector: Callable[[str], InspectorAnswer], target: str) -> InspectorAnswer | object:
         try:
