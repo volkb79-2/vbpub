@@ -2079,6 +2079,69 @@ mod tests {
             spans_refused(&valid.replace("\"from_real_ns\":0", "\"from_real_ns\":2")),
             "to_real_ns"
         );
+        let too_many_names = format!(
+            "\"names\":[{}]",
+            (0..17)
+                .map(|index| format!("\"n{index}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"names\":[]", &too_many_names)),
+            "names"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"names\":[]",
+                &format!("\"names\":[\"{}\"]", "n".repeat(65))
+            )),
+            "names"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"names\":[]", "\"names\":[\"Bad\"]")),
+            "names"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"limit\":1", "\"limit\":1001")),
+            "limit"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"cursor\":null",
+                &format!("\"cursor\":\"{}\"", "x".repeat(257))
+            )),
+            "cursor"
+        );
+        for control in ["\\n", "\\u007f"] {
+            assert_eq!(
+                spans_refused(
+                    &valid.replace("\"cursor\":null", &format!("\"cursor\":\"x{control}\""))
+                ),
+                "cursor"
+            );
+        }
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"run\":\"a\",\"run\":\"b\"}")),
+            "ctx.run"
+        );
+        let accepted_boundary = valid.replace(
+            "\"ctx\":{}",
+            &format!("\"ctx\":{{\"run\":\"{}\"}}", "x".repeat(128)),
+        );
+        assert_eq!(
+            spans(accepted_boundary.as_bytes())
+                .expect("128-byte context value")
+                .ctx[&EventCtxKeyView::Run]
+                .len(),
+            128
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"ctx\":{}",
+                &format!("\"ctx\":{{\"run\":\"{}\"}}", "x".repeat(129))
+            )),
+            "ctx.run"
+        );
         let populated = r#"{"from_real_ns":0,"to_real_ns":2,"names":["run"],"ctx":{"run":"r1","lane":"build","candidate":"c1","txn":"t1","session":"s1"},"limit":5,"cursor":"next"}"#;
         let parsed = spans(populated.as_bytes()).expect("populated context");
         assert_eq!(parsed.ctx.len(), 5);
