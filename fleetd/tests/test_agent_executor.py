@@ -37,12 +37,82 @@ from fleetd.executor_worker import (
     HostJobWorker,
     SubprocessRunnerCommands,
     _extract_seed,
+    _measure_checkout_tree,
     _version_from_output,
     _version_key,
     _write_stdin_file,
     main as worker_main,
 )
 from test_agent_protocol import SHA, _policy as _protocol_policy, _submit
+
+
+def test_measure_checkout_tree_ceilings_links_symlinks_stop_and_depth(tmp_path, monkeypatch):
+    root = tmp_path / "tree"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "large").write_bytes(b"outside" * 100)
+    (root / "one").write_bytes(b"x" * 4096)
+    os.link(root / "one", root / "two")
+    (root / "outside-link").symlink_to(outside, target_is_directory=True)
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        stop = threading.Event()
+        reason, _allocated, entries = _measure_checkout_tree(
+            root_fd, max_bytes=10**9, max_entries=4, stop_event=stop,
+        )
+        assert reason is None
+        assert entries == 3
+        reason, _allocated, _entries = _measure_checkout_tree(
+            root_fd, max_bytes=10**9, max_entries=2, stop_event=stop,
+        )
+        assert reason == "entries"
+        reason, _allocated, _entries = _measure_checkout_tree(
+            root_fd, max_bytes=0, max_entries=4, stop_event=stop,
+        )
+        assert reason == "bytes"
+        stop.set()
+        assert _measure_checkout_tree(root_fd, max_bytes=10, max_entries=10, stop_event=stop)[0] == "stopped"
+        stop.clear()
+        (root / "nested").mkdir()
+        monkeypatch.setattr(executor_worker_module, "MAX_TREE_DEPTH", 0)
+        assert _measure_checkout_tree(root_fd, max_bytes=10**9, max_entries=10, stop_event=stop)[0] == "depth"
+    finally:
+        os.close(root_fd)
+
+
+def test_measure_checkout_tree_closes_open_directory_after_walk_error(tmp_path, monkeypatch):
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "nested").mkdir()
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    opened = []
+    real_open = os.open
+
+    def tracking_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def fail_stat(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(executor_worker_module.os, "open", tracking_open)
+    monkeypatch.setattr(executor_worker_module.os, "stat", fail_stat)
+    try:
+        with pytest.raises(PermissionError, match="denied"):
+            _measure_checkout_tree(root_fd, max_bytes=100, max_entries=10, stop_event=threading.Event())
+        assert all(_fd_is_closed(fd) for fd in opened)
+    finally:
+        os.close(root_fd)
+
+
+def _fd_is_closed(fd):
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    return False
 
 
 def _policy(tmp_path, identities="", extra_argv='[["--verbose"]]'):

@@ -71,6 +71,7 @@ _MEMORY_FLOOR_MIB = 1024
 _MEMORY_WAIT_S = 900
 _MEMORY_POLL_S = 10
 _MEMORY_SETTLE_S = 20
+CHECKOUT_SCAN_PAUSE_S = 5
 _ARTIFACT_MAX_BYTES = 50 * 1024 * 1024
 _STORE_MAX_BYTES = 512 * 1024 * 1024
 MAX_STATE_RECORD_BYTES = _EXECUTOR_JSON_MAX
@@ -110,6 +111,68 @@ _PERMANENT_LIMIT_MARKERS = (
     "MAX_TREE_ENTRIES", "MAX_TREE_DEPTH", "MAX_ARCHIVE_MEMBERS", "MAX_ARCHIVE_FILE_BYTES",
     "MAX_ARCHIVE_UNCOMPRESSED_BYTES", "MAX_STORE_PATHS",
 )
+
+
+def _measure_checkout_tree(
+    root_fd: int, *, max_bytes: int, max_entries: int, stop_event: threading.Event,
+) -> tuple[str | None, int, int]:
+    """Measure checkout allocation metadata without opening file contents.
+
+    The result reason is None, "bytes", "entries", "depth", or "stopped".
+    A depth-first walk keeps only the descriptors for the current ancestry.
+    """
+    root_device = os.fstat(root_fd).st_dev
+    total_bytes = 0
+    total_entries = 0
+    hardlinks: set[tuple[int, int]] = set()
+
+    def visit(directory_fd: int, depth: int) -> str | None:
+        nonlocal total_bytes, total_entries
+        with os.scandir(directory_fd) as listing:
+            for entry in listing:
+                if stop_event.is_set():
+                    return "stopped"
+                try:
+                    info = os.stat(entry.name, dir_fd=directory_fd, follow_symlinks=False)
+                except OSError as exc:
+                    if isinstance(exc, (FileNotFoundError, NotADirectoryError)) or exc.errno == errno.ELOOP:
+                        continue
+                    raise
+                total_entries += 1
+                if total_entries > max_entries:
+                    return "entries"
+                is_directory = stat.S_ISDIR(info.st_mode)
+                key = (info.st_dev, info.st_ino)
+                if not is_directory and info.st_nlink > 1:
+                    if key not in hardlinks:
+                        total_bytes += info.st_blocks * 512
+                        hardlinks.add(key)
+                else:
+                    total_bytes += info.st_blocks * 512
+                if total_bytes > max_bytes:
+                    return "bytes"
+                if is_directory and info.st_dev == root_device:
+                    child_depth = depth + 1
+                    if child_depth > MAX_TREE_DEPTH:
+                        return "depth"
+                    try:
+                        child_fd = os.open(
+                            entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd,
+                        )
+                    except OSError as exc:
+                        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) or exc.errno == errno.ELOOP:
+                            continue
+                        raise
+                    try:
+                        reason = visit(child_fd, child_depth)
+                    finally:
+                        os.close(child_fd)
+                    if reason is not None:
+                        return reason
+        return None
+
+    reason = visit(root_fd, 0)
+    return reason, total_bytes, total_entries
 
 
 @dataclass(frozen=True)

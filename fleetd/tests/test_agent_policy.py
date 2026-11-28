@@ -68,6 +68,8 @@ def test_agent_policy_loads_closed_identity_and_allowlist_config(tmp_path):
     assert policy.extra_argv == frozenset({("--verbose",)})
     assert policy.dev_argv == frozenset({("status",)})
     assert policy.env_values["CI"] == frozenset({"1", "true"})
+    assert policy.checkout_max_bytes == 8589934592
+    assert policy.checkout_max_entries == 1000000
     assert policy.resolve_peer(1000, 100) == policy.identities[0]
     assert policy.resolve_forced_group("worker") == policy.identities[1]
 
@@ -123,6 +125,34 @@ def test_lane_log_max_bytes_refuses_invalid_values(tmp_path, value):
     source = _policy_text(tmp_path / "checkouts").replace("query_timeout_s = 5", f"query_timeout_s = 5\nlane_log_max_bytes = {rendered}")
     path.write_text(source, encoding="utf-8")
     with pytest.raises(ContractError, match="lane_log_max_bytes"):
+        load_agent_policy(path)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("checkout_max_bytes", 1048576), ("checkout_max_bytes", 1099511627776),
+    ("checkout_max_entries", 1024), ("checkout_max_entries", 16000000),
+])
+def test_checkout_limits_accept_range_values(tmp_path, key, value):
+    path = tmp_path / "agent.toml"
+    path.write_text(_policy_text(tmp_path / "checkouts").replace(
+        "query_timeout_s = 5", f"query_timeout_s = 5\n{key} = {value}",
+    ), encoding="utf-8")
+    assert getattr(load_agent_policy(path), key) == value
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("checkout_max_bytes", 1048575), ("checkout_max_bytes", 1099511627777),
+    ("checkout_max_bytes", 1.5), ("checkout_max_bytes", True),
+    ("checkout_max_entries", 1023), ("checkout_max_entries", 16000001),
+    ("checkout_max_entries", 1.5), ("checkout_max_entries", True),
+])
+def test_checkout_limits_refuse_invalid_values(tmp_path, key, value):
+    rendered = str(value).lower() if isinstance(value, bool) else str(value)
+    path = tmp_path / "agent.toml"
+    path.write_text(_policy_text(tmp_path / "checkouts").replace(
+        "query_timeout_s = 5", f"query_timeout_s = 5\n{key} = {rendered}",
+    ), encoding="utf-8")
+    with pytest.raises(ContractError, match=key):
         load_agent_policy(path)
 
 
