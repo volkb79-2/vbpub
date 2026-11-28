@@ -18,7 +18,7 @@
 //! 10. a one-block verb (`current`, `snapshot_at`) while the connection's Query pool holds
 //!     unwritten blocks: `too-many-requests` (other verbs are never refused by it);
 //! 11. the argument schema (`hello`, `status`, `current`, `subscribe`, `unsubscribe`, `annotate`,
-//!     `events`):
+//!     `events`, `spans`):
 //!     `bad-request` with the schema path, or, for a JSON-mode `hello` with a `proto.major`
 //!     other than 1, `unsupported-version` (fatal, R8); a binary `hello.proto` must equal the
 //!     client's own prefix (R7).
@@ -31,7 +31,7 @@ use hostobs_proto::envelope::{check_req, members, EnvelopeError, Kind};
 use hostobs_proto::frame::{FrameType, PROTO_MINOR};
 
 use crate::args::{self, bounded_key, HelloArgs, SubscribeArgs};
-use crate::backend::{AnnotateArgs, EventsArgs};
+use crate::backend::{AnnotateArgs, EventsArgs, SpansArgs};
 use crate::codes::{Code, Detail};
 use crate::limits::{IntervalRule, Level};
 use crate::selection::Selection;
@@ -123,6 +123,8 @@ pub enum Call {
     Annotate(AnnotateArgs),
     /// `events` with its checked page request.
     Events(EventsArgs),
+    /// `spans` with its checked page request.
+    Spans(SpansArgs),
 }
 
 /// A request that passed every check.
@@ -325,6 +327,10 @@ fn call_of(
             Ok(args) => Ok(Call::Events(args)),
             Err(error) => Err(bad_args(corr, &error)),
         },
+        "spans" => match args::spans(text) {
+            Ok(args) => Ok(Call::Spans(args)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
         // Unreachable while `verb_gate` passes only served verbs with a schema here: a served
         // verb without one is a server defect, never the client's `unknown-verb`.
         _ => Err(refuse(Code::Internal, corr)),
@@ -405,7 +411,7 @@ pub fn classify_with(query: &Query<'_>, facts: &ConnFacts) -> Result<Dispatch, R
 mod tests {
     use super::{
         call_after_served, call_of, classify, classify_with, Call, ConnFacts, Dispatch, EventsArgs,
-        Mode, Phase, Prefix, Query, Refusal, HELLO_CORR, SERVER_MAJOR,
+        Mode, Phase, Prefix, Query, Refusal, SpansArgs, HELLO_CORR, SERVER_MAJOR,
     };
     use crate::args::HelloArgs;
     use crate::codes::{Code, Detail};
@@ -910,15 +916,31 @@ mod tests {
 
     #[test]
     fn step_9_a_known_verb_that_is_not_served_is_unknown_verb() {
-        for verb in ["spans", "procs", "snapshot_at"] {
+        for verb in ["procs", "snapshot_at", "series_batch"] {
             let text = req(verb, "{}");
             assert_plain(&binary(text.as_bytes()), Code::UnknownVerb, 5);
         }
         {
             let text = line("spans", "{}", 5);
-            assert_refusal(&json(text.as_bytes()), Code::UnknownVerb, 5, &Detail::Empty);
+            let query = Query {
+                level: Level::Observer,
+                ..json(text.as_bytes())
+            };
+            assert_refusal(&query, Code::Forbidden, 5, &Detail::Empty);
         }
         let text = req("events", "{}");
+        let query = Query {
+            level: Level::Observer,
+            ..binary(text.as_bytes())
+        };
+        assert_refusal(&query, Code::Forbidden, 5, &Detail::Empty);
+        let query = Query {
+            level: Level::Control,
+            ..binary(text.as_bytes())
+        };
+        assert_refusal(&query, Code::UnknownVerb, 5, &Detail::Empty);
+
+        let text = req("spans", "{}");
         let query = Query {
             level: Level::Observer,
             ..binary(text.as_bytes())
@@ -947,7 +969,7 @@ mod tests {
 
     #[test]
     fn step_9_beats_step_10() {
-        let text = req("spans", "{\"a\":1,\"a\":2}");
+        let text = req("series_batch", "{\"a\":1,\"a\":2}");
         assert_plain(&binary(text.as_bytes()), Code::UnknownVerb, 5);
         for verb in ["snapshot_at", "series_batch"] {
             let text = req(verb, "{}");
@@ -1396,10 +1418,14 @@ mod tests {
             "{\"client\":1,\"proto\":{\"major\":2,\"minor\":2}}",
             2,
         );
-        let unserved_text = req("spans", "{}");
+        let unserved_text = req("procs", "{}");
         let events_text = req(
             "events",
             r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
+        );
+        let spans_text = req(
+            "spans",
+            r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{},"limit":1,"cursor":null}"#,
         );
         let mismatched_hello_text = req("hello", &hello_with(2, 2));
         let duplicate_status_text = line("status", "{\"pid\":1,\"pid\":1}", 6);
@@ -1461,6 +1487,7 @@ mod tests {
         };
         let unserved = binary(unserved_text.as_bytes());
         let events = binary(events_text.as_bytes());
+        let spans = binary(spans_text.as_bytes());
         let mismatched_hello = before_hello(mismatched_hello_text.as_bytes());
         let duplicate_status = json(duplicate_status_text.as_bytes());
 
@@ -1653,6 +1680,20 @@ mod tests {
                         from_real_ns: 0,
                         to_real_ns: 1,
                         names: Vec::new(),
+                        limit: 1,
+                        cursor: None,
+                    }),
+                }),
+            ),
+            (
+                spans,
+                OldOutcome::Dispatch(Dispatch {
+                    corr: 5,
+                    call: Call::Spans(SpansArgs {
+                        from_real_ns: 0,
+                        to_real_ns: 1,
+                        names: Vec::new(),
+                        ctx: std::collections::BTreeMap::new(),
                         limit: 1,
                         cursor: None,
                     }),

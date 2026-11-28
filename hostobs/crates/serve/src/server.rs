@@ -306,6 +306,13 @@ impl<B: Backend> Backend for StatusView<'_, B> {
         self.backend.events(args)
     }
 
+    fn spans(
+        &mut self,
+        args: &crate::backend::SpansArgs,
+    ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+        self.backend.spans(args)
+    }
+
     fn connection_closed(&mut self, conn: ConnId) {
         self.backend.connection_closed(conn);
     }
@@ -835,6 +842,13 @@ mod tests {
             args: &crate::backend::EventsArgs,
         ) -> Result<crate::backend::EventWindow, crate::backend::PageRefusal> {
             self.fixed.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            self.fixed.spans(args)
         }
 
         fn connection_closed(&mut self, conn: ConnId) {
@@ -2418,7 +2432,7 @@ mod tests {
             d.pump(id, usize::MAX);
             let out = text(&d.take_out(id));
             let expected = if level.serves_blocks() {
-                "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"events\"]"
+                "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"events\",\"spans\"]"
             } else {
                 "\"verbs\":[\"hello\",\"annotate\"]"
             };
