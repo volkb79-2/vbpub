@@ -4093,16 +4093,17 @@ def _remove_checkout_beneath(root_fd: int, relative: str) -> None:
     try:
         try:
             target_info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            if stat.S_ISDIR(target_info.st_mode):
-                os.chmod(
-                    name, stat.S_IMODE(target_info.st_mode) | 0o700,
-                    dir_fd=parent_fd, follow_symlinks=False,
-                )
-            root = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
         except FileNotFoundError:
             return
         if not stat.S_ISDIR(target_info.st_mode):
-            raise NotADirectoryError(name)
+            os.unlink(name, dir_fd=parent_fd)
+            os.fsync(parent_fd)
+            return
+        os.chmod(
+            name, stat.S_IMODE(target_info.st_mode) | 0o700,
+            dir_fd=parent_fd, follow_symlinks=False,
+        )
+        root = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
         rename_counter = 0
         while True:
             found = False
