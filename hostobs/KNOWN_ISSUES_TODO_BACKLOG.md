@@ -1800,30 +1800,36 @@ variant measures 11,291 B with no end code and `inferred=true`.
 Source: M3 B7 counterexample, `worst_legal_span_counterexample_exceeds_the_9800_byte_contract_ceiling`;
 ruling D-118; oracle `worst_legal_span_item_density_is_capped_at_its_measured_worst_case`.
 
-## HOB-119 — The spans scan/allocation oracle sits on a helper, not on the production entry point
+## HOB-119 — Production-entry scan/allocation and inferred-end shape oracles are missing
 
-**Where:** `bins/probe/src/live.rs:420-430,458-462,468-531,758-814`; `crates/serve/src/conn.rs:2134-2224`; `crates/store/src/events.rs:417-431,898-916`.
+**Where:** `bins/probe/src/live.rs:420-430,458-462,468-531,758-814`;
+`crates/serve/src/conn.rs:2134-2224`; `crates/store/src/annotate.rs:287-320,713-778`;
+`crates/store/src/events.rs:417-431,898-916`.
 
-At `9eea9dc84`, the scan/allocation test calls `spans_from_events` with a closure over a `Vec` (`live.rs:758-814`); production enters through `ProbeBackend::spans` → `spans_from_ring` → `spans_from_events` (`live.rs:420-430,458-462,468-476`). A restored per-begin `ring.with_ordinals().find(...)` in either outer function, or extra materialization there, can leave the helper counter green. The M3 B7 r2 review identifies this production-path oracle gap in Finding M and backlog candidates; the r3 “Nit, not blocking” paragraph says the outer entry point remains uncounted. This is a static reading of the current code and those review records.
+At `9eea9dc84`, the scan/allocation test calls `spans_from_events` with a closure over a `Vec`
+(`live.rs:758-814`); production enters through `ProbeBackend::spans` → `spans_from_ring` →
+`spans_from_events` (`live.rs:420-430,458-462,468-476`). A restored per-begin
+`ring.with_ordinals().find(...)` in either outer function, or extra materialization there, can
+leave the helper counter green. The M3 B7 r2 review identifies this production-path oracle gap in
+Finding M and backlog candidates; the r3 “Nit, not blocking” paragraph says the outer entry point
+remains uncounted. This is a static reading of the current code and those review records.
 
-The density guard already asserts the explicit fixture encodes to exactly 11,418 bytes, the inferred
-variant to 11,291 bytes, and that each binary and JSON reply carries exactly 40 items under the
-448 KiB cap (`conn.rs:2134-2224`). Production has explicit and inferred end paths: an explicit end
-may carry or omit `code` and supplies its own attrs; an inferred end omits `code` and copies the
-begin's identity, ctx and attrs (`serve/src/args.rs:828-839`, `store/src/annotate.rs:241-256`,
-`store/src/events.rs:417-431,898-916`). The coded explicit end is already pinned end-to-end elsewhere
-(`live_backend.rs:1249-1258`). The remaining gap is that no test asserts on the production
-inferred-close path (`Annotator::connection_closed` → `OpenSpan::inferred_end`) that the stored or
-spanned end has `code` absent and that it is not copied from the begin. The density guard's inferred
-variant alone does not assert this production behavior. The M3 B7 r2 review Finding H and first
-backlog candidate identify this remaining regression guard. The existing byte and item-count
-assertions are not alleged to be wrong.
-
-The §5.1 nonempty-page wording is closed: B7 commit `30ed3bba6` qualified it to “every nonempty page,” and WIRE §4.10 states the empty-window case. This is recorded to prevent reopening a resolved item; it is not outstanding residue.
+The density guard already asserts the explicit fixture encodes to exactly 11,418 bytes, the
+inferred variant to 11,291 bytes, and that each binary and JSON reply carries exactly 40 items
+under the 448 KiB cap (`conn.rs:2134-2224`). Production has explicit and inferred end paths: an
+explicit end may carry or omit `code` and supplies its own attrs; an inferred end omits `code` and
+copies the begin's identity, ctx and attrs (`serve/src/args.rs:828-839`,
+`store/src/annotate.rs:241-256`, `store/src/events.rs:417-431,898-916`). The coded explicit end is
+already pinned end-to-end elsewhere (`live_backend.rs:1191-1197,1249-1258`). The remaining gap is
+that no test asserts on the production inferred-close path (`Annotator::connection_closed` →
+`OpenSpan::inferred_end`) that the stored or spanned end has `code` absent and that it is not
+copied from the begin. The density guard's inferred variant alone does not assert this production
+behavior. The M3 B7 r2 review Finding H and first backlog candidate identify this remaining
+regression guard. The existing byte and item-count assertions are not alleged to be wrong.
 
 **Impact.** The current helper-level counter cannot detect a scan or materialization regression
 added at the production entry point, and the measured lengths do not alone pin the production
-inferred-end code rule. The density values and nonempty-page wording are already settled.
+inferred-end code rule. D-118's density values are settled and must not be re-measured.
 
 **Exit criteria.**
 
@@ -1835,13 +1841,18 @@ references, two end-map entries, and two materialised `SpanItem`s (`limit + 1` l
 `#[cfg(test)]` counting iterator factory threaded from the production entry must observe both
 `spans` and `spans_from_ring`; it is compiled out of release builds. A cursor case is a second
 criterion because it adds a separate ordinal-lookup pass (`live.rs:599-606`), and is not part of
-this bound. Re-introducing a per-begin `ring.with_ordinals().find(...)` in `spans` or
-`spans_from_ring` must make the oracle red.
+this bound. As a counterexample, re-introducing a per-begin `ring.with_ordinals().find(...)` in
+`spans` or `spans_from_ring` must make the oracle red.
 
 (b) The production inferred-end shape criterion exercises a begin carrying a code (or a begin
 request supplying one), then disconnects and reads spans. It asserts the stored/spanned end has
 `end.code == null`, `end.inferred == true`, and `end.attrs` equal to the begin's, proving the code
 was not copied. It also asserts an explicit end keeps its own code; the coded explicit production
-end is already pinned at `live_backend.rs:1249-1258`. The §5.1 wording stays closed.
+end is already pinned at `live_backend.rs:1191-1197,1249-1258`.
 
-Source: M3 B7 reviews `.controller-state/hostobs/reviews/m3b7-sol-r2.md` (Findings H and M; Backlog candidates) and `.controller-state/hostobs/reviews/m3b7-sol-r3.md` (“Nit, not blocking”); static reading of `live.rs`, `conn.rs`, and `store/src/events.rs` at `9eea9dc84`.
+**Not open:** The §5.1 nonempty-page wording was recorded and closed by B7 commit `30ed3bba6`;
+WIRE §4.10 states the empty-window case.
+
+Source: M3 B7 reviews `.controller-state/hostobs/reviews/m3b7-sol-r2.md` (Findings H and M;
+Backlog candidates) and `.controller-state/hostobs/reviews/m3b7-sol-r3.md` (“Nit, not blocking”);
+static reading of `live.rs`, `conn.rs`, and `store/src/events.rs` at `9eea9dc84`.
