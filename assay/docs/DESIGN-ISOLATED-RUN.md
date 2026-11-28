@@ -185,3 +185,49 @@ fallback, not a veto of the ordinary R2 verdict. Hint rank, match quality,
 baseline-cache hits, and probe order must never themselves change a verdict.
 Only the complete P/M proof may create a replayed kill; otherwise use the
 caller-specific full-judge or carried fallback above.
+
+## 5. Implementation slices, compatibility, and measurement
+
+Keep the implementation in three ordered slices. The estimates are planning
+estimates, not measurements.
+
+| Slice | Files and work | Size | Oracles and gate |
+|---|---|---|---|
+| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, successful-baseline cache, deadline/error results. | M | Passing P/M kill control; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests`. |
+| 2. Callers and ranking | `src/assay/mutation.py`, `src/assay/mutation_store.py`, `src/assay/candidate_locus.py`, new `tests/core/test_mutation_isolated_callers.py`: carried-kill replay, top-k hint attempts, budgeted survivor probe, and L1 record/generation tie-break. | M-L | F1-F9, F12, F14 and F16; also shard/store-resume behavior. Run `run-gate tooling-tests`; then `run-gate self-qualification-provisional` on the exact source head. |
+| 3. Projection and acceptance | `src/assay/mutation_store.py`, `src/assay/verdict.py`, `src/assay/verify.py`, `src/assay/schemas/verdict.schema.json`, relevant `tests/core/test_mutation_*.py` and verify tests: persist and re-project replay provenance and node-baseline receipts using the already-cut v21 contract. | S-M | F15 and verify of fresh, resumed and merged replay records; v21 schema and closed-vocabulary checks. Run `run-gate tooling-tests` and exact-head self-qualification. This slice adds no v21 field or enum value. |
+
+### Store and verdict compatibility
+
+P13 must not change `candidate_id`, `judge_sha256`, shard assignment, or the
+closed verdict vocabulary. The v21 delta already lists the only new execution
+mode (`witness-isolated`), provenance kind (`replayed`), baseline receipt
+array (`judgment.r2.node_baselines`) and fallback counters
+(`judgment.r2.provenance.replay_fallbacks`); it says P13 produces those values
+but adds no v21 fields (`docs/VERDICT-V21-DELTA.md:9-10,45-58,175`). This
+checkout remains v20 (`src/assay/verdict.py:443`), so P13's producer must
+follow the v21 verifier/schema cut rather than widening v20 ad hoc.
+
+The per-run cache alone cannot support resume or shard merge. Persist the
+canonical passing-node receipt with each replayed mutation state record, then
+project and de-duplicate it into v21 `node_baselines`, as the v21 contract
+requires (`docs/VERDICT-V21-DELTA.md:55-58`). Store provenance already allows
+`replayed` and `replay_node_id` (`src/assay/mutation_store.py:642-648`), but
+the baseline receipt is new state-record data. Keep old records readable and
+make the receipt optional outside replayed kills; validate the node, digest
+and outcome whenever it is present. Whether this additive state-record field
+needs a state schema-version change is an open choice below: the current state
+schema is 1 and that constant also versions shard summaries
+(`src/assay/mutation_store.py:97-111,3002-3018`).
+
+### Measurement
+
+On one real cmru whole-source carry-forward release, record wall time from
+campaign start to completion, serial candidate time, counts of full judges,
+baseline cache hits/misses, isolated kills, passes, fallbacks by reason, and
+carried survivors. Compare like-for-like candidate inventory against the
+existing C-model row: 210 full judges plus about 4,190 isolated replays, with
+the prior estimate of 35-56 serial hours (`docs/DESIGN-SUBFILE-CANDIDATE-IDENTITY.md:32-40`).
+Report the actual elapsed wall time and the model inputs separately; do not
+present the estimate as measured performance. The required acceptance is one
+measured release, not a synthetic microbenchmark.
