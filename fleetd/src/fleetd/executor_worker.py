@@ -1435,7 +1435,7 @@ class HostJobWorker:
         if self.project_fd >= 0 or self.checkout_fd >= 0:
             _close(self.project_fd, self.checkout_fd)
             self.project_fd = self.checkout_fd = -1
-        self._helper("remove-tree", "--relative", self.checkout_rel)
+        self._helper("remove-tree", "--relative", self.checkout_rel, "--checkout")
         if seed_rel is None:
             result = self._run([
                 "git", "init", "--quiet", "--initial-branch=main",
@@ -1454,7 +1454,7 @@ class HostJobWorker:
                 str(self.repo_root / seed_rel), str(self.repo_root / self.checkout_rel),
             ], cwd_fd=self.repo_root_fd)
         if result.returncode != 0:
-            self._helper("remove-tree", "--relative", self.checkout_rel)
+            self._helper("remove-tree", "--relative", self.checkout_rel, "--checkout")
             return False
         try:
             self.checkout_fd = open_beneath(self.repo_root_fd, self.checkout_rel, directory=True)
@@ -2215,6 +2215,7 @@ class HostJobWorker:
             except Exception as exc:
                 self._checkout_monitor_reason = f"checkout-storage-unmeasurable: thread start failed: {exc}"
                 os.close(monitor_fd)
+            self._check_checkout_limit(process)
             self._lane_log_thread = None
             self._lane_log_bytes = 0
             self._lane_log_overflow.clear()
@@ -3452,7 +3453,7 @@ class HostJobWorker:
             return
         _close(self.project_fd, self.checkout_fd)
         self.project_fd = self.checkout_fd = -1
-        self._helper("remove-tree", "--relative", self.checkout_rel, cwd_fd=self.repo_root_fd)
+        self._helper("remove-tree", "--relative", self.checkout_rel, "--checkout", cwd_fd=self.repo_root_fd)
 
     def _simple_result(
         self, verdict: str, exit_code: int, reason: str,
@@ -4031,6 +4032,69 @@ def _remove_tree_beneath(root_fd: int, relative: str) -> None:
         os.close(parent_fd)
 
 
+def _remove_checkout_beneath(root_fd: int, relative: str) -> None:
+    """Remove a checkout without entry, depth, or listing-size ceilings."""
+    parent_fd, name = _open_parent(root_fd, relative)
+    root = -1
+    try:
+        try:
+            target_info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if stat.S_ISDIR(target_info.st_mode):
+                os.chmod(
+                    name, stat.S_IMODE(target_info.st_mode) | 0o700,
+                    dir_fd=parent_fd, follow_symlinks=False,
+                )
+            root = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(target_info.st_mode):
+            raise NotADirectoryError(name)
+        rename_counter = 0
+        while True:
+            found = False
+            with os.scandir(root) as listing:
+                for entry in listing:
+                    found = True
+                    info = os.stat(entry.name, dir_fd=root, follow_symlinks=False)
+                    if not stat.S_ISDIR(info.st_mode):
+                        os.unlink(entry.name, dir_fd=root)
+                        continue
+                    os.chmod(
+                        entry.name, stat.S_IMODE(info.st_mode) | 0o700,
+                        dir_fd=root, follow_symlinks=False,
+                    )
+                    child = os.open(
+                        entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root,
+                    )
+                    try:
+                        with os.scandir(child) as children:
+                            for nested in children:
+                                nested_info = os.stat(nested.name, dir_fd=child, follow_symlinks=False)
+                                if not stat.S_ISDIR(nested_info.st_mode):
+                                    os.unlink(nested.name, dir_fd=child)
+                                    continue
+                                while True:
+                                    renamed = f".fleetd-remove-{rename_counter}"
+                                    rename_counter += 1
+                                    try:
+                                        os.stat(renamed, dir_fd=root, follow_symlinks=False)
+                                    except FileNotFoundError:
+                                        break
+                                os.rename(nested.name, renamed, src_dir_fd=child, dst_dir_fd=root)
+                    finally:
+                        os.close(child)
+                    os.rmdir(entry.name, dir_fd=root)
+            if not found:
+                break
+        os.close(root)
+        root = -1
+        os.rmdir(name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        _close(root)
+        os.close(parent_fd)
+
+
 def _write_stdin_file(
     root_fd: int, relative: str, input_fd: int, expected_sha256: str, expected_bytes: int,
 ) -> None:
@@ -4248,7 +4312,10 @@ def _helper_main(argv: Sequence[str]) -> int:
         elif args.command == "prepare-event":
             _prepare_event(cwd_fd, args.relative)
         elif args.command == "remove-tree":
-            _remove_tree_beneath(cwd_fd, args.relative)
+            if args.checkout:
+                _remove_checkout_beneath(cwd_fd, args.relative)
+            else:
+                _remove_tree_beneath(cwd_fd, args.relative)
         elif args.command == "archive-artifacts":
             document = _archive_artifacts(cwd_fd, args.output_fd)
             print(json.dumps(document, sort_keys=True, separators=(",", ":")))
@@ -4276,6 +4343,8 @@ def _helper_parser() -> argparse.ArgumentParser:
             command.add_argument("--relative", action="append", required=True)
         elif name in {"prepare", "prepare-event", "write-file", "remove-tree"}:
             command.add_argument("--relative", required=True)
+        if name == "remove-tree":
+            command.add_argument("--checkout", action="store_true")
         command.add_argument("--output-fd", type=int, required=name in {"archive-artifacts", "archive-store"})
         if name == "write-file":
             command.add_argument("--sha256", required=True)
