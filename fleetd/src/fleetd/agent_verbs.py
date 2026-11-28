@@ -336,6 +336,22 @@ class AgentVerbService:
 
         return self.admission.reconcile_leases()
 
+    def recover_jobs(self) -> tuple[Mapping[str, object], ...]:
+        """Recover dead-worker jobs only when the executor is enabled."""
+        if self.executor is None:
+            return ()
+        from .recovery import JobRecovery
+        try:
+            inspector = self.admission.container_inspector
+            docker = None if inspector is None else lambda ident: self.admission._inspector_call(
+                lambda: inspector(ident),
+            )
+            return JobRecovery(
+                self.admission.book, self.admission.state_dir, self.policy, docker=docker,
+            ).recover_jobs()
+        except Exception as exc:
+            return ({"job_id": None, "status": "retained", "reason": f"recovery unavailable: {exc}"},)
+
     def _envelope(self, **fields: object) -> dict[str, object]:
         if "error" in fields:
             raise ValueError("success response cannot contain the reserved error field")
