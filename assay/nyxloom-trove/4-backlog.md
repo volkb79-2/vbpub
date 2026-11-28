@@ -254,6 +254,8 @@ items:
   - {id: B607, title: "B594/B606 review follow-ups: re-run command omits selection options; campaign_bounded_deadline drops expiry scope", type: bugfix, component: mutation, context_estimate: small}
   - {id: B611, title: "The campaign-nearer deadline test passes without the scope fix", type: bugfix, component: mutation, context_estimate: small}
   - {id: B610, title: "Assay merges that touch src/assay must pass self-qualification-provisional before merge", type: bugfix, component: gate, context_estimate: small}
+  - {id: B615, title: "SPEC reference validation treats linked-reference destinations as part of the token", type: bugfix, component: docs, context_estimate: small}
+  - {id: B616, title: "PUR-030 has no code citation and is exempted by the SPEC id test", type: bugfix, component: docs, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16589,3 +16591,15 @@ The q361 B577 merge (`a4b4a3431`) passed `tooling-tests` and `tester-unified`, b
 **Coverage gap closed in this branch.** Commit `739c3793d` adds behavioral assertions for every uncovered B577 component-sidecar line and branch from the 12.4.1 candidate. The tests pin the documented pre-injection `PYTHONPATH` identity, mismatch names and redaction, unavailable diagnostics for missing or corrupt metadata, sidecar write cleanup on I/O errors, and the reader's size and shape bounds. The process rule above remains OPEN; this branch does not establish that merge automation enforced it.
 
 **Close when.** The merge checklist mechanically runs `self-qualification-provisional` for every `assay/src/**` change against the exact branch head, and a passing receipt is required before merge.
+
+## B615 — SPEC reference validation treats linked-reference destinations as part of the token
+
+**Status: OPEN; severity: medium.** In `tests/core/test_spec_ids.py`, the reference rule falsely rejects a linked reference such as `SPEC [RIG-010](SPEC.md#rig-010)` because the link destination is consumed as part of the token. `[SPEC RIG-010](SPEC.md)` is affected by the same parsing issue through `SPEC_REFERENCE`. This fails loudly; the three documents checked for the filing use neither form on 2026-11-28.
+
+**Close when.** Validate the whole link label without its destination, with a passing linked control and a must-fail `SPEC [RIG-010x](SPEC.md#rig-010)` control.
+
+## B616 — PUR-030 has no code citation and is exempted by the SPEC id test
+
+**Status: OPEN; severity: low. Owner: SPEC writer.** PUR-030 in `docs/SPEC.md` has no code citation, so `tests/core/test_spec_ids.py` exempts it in `SPEC_EXEMPTIONS`. Candidate code citations opened for this filing: `src/assay/config.py:196` (the declared rigor levels) and `src/assay/verdict.py:5882` (the verdict's declared-rigor validation).
+
+**Close when.** SPEC cites the code and the exemption is removed.
