@@ -419,7 +419,7 @@ def test_recovery_all_held_records_rotate_within_scan_limit():
     assert recovery._last_examined_job_id == "job-31"
     third = recovery.recover_jobs()
     assert len(third) == 16
-    assert calls == job_ids[:32] + job_ids[32:]
+    assert calls == job_ids[:32] + job_ids[32:] + job_ids[:8]
     assert recovery._last_examined_job_id == "job-07"
     assert set(calls) == set(job_ids)
     assert len(calls) == 48

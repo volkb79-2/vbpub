@@ -279,10 +279,9 @@ or removes containers or checkouts. Failed proof leaves
 `recovery_blocked_reason`, updated only when the reason changes; checkouts and
 containers stay on disk, and any permitted running exec container is reported.
 
-After recovery, the serve tick attempts publication completion for one durable
-terminal record, with one exact scope query per pass. Refusals leave state and
-files unchanged. Slice 2 remains open for ambiguous lane starts, jobs without
-confirmed start, dead lanes without a verdict event, remaining reboot cases,
+Slice 2 remains open for ambiguous lane starts, jobs without confirmed start,
+dead lanes without a verdict event, terminal records with unfinished result or
+state publication (the publication case is FD-081), remaining reboot cases,
 and cleanup of leftover containers and checkouts.
 
 Local socket peers are authenticated from `SO_PEERCRED`'s UID and primary GID;
