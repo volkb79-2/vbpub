@@ -78,7 +78,12 @@ fresh P/M pair in alternating order (first P then M, second M then P), with
 the same unique call-phase witness in both mutant failures. Any differing
 result falls back to the full judge. The finite confirmation still has a
 nondeterminism residual: a flaky node can produce the same two observed pairs
-without being deterministic. M must report a single call-phase test failure
+without being deterministic. Before recording an isolated kill, apply the
+same equivalence, kill-signal, resource and process-tree checks that classify
+a full mutant run (`src/assay/mutation_store.py:4929-4981`). If a required
+artifact is missing or contradicts a kill, use the existing non-kill/error
+classification and caller fallback; the P/M receipt alone is insufficient.
+M must report a single call-phase test failure
 with the requested node as its witness; a nonzero process exit alone is not
 enough. The existing prefix receipt already checks unique target, no
 collection error, no earlier failure, and the requested target
@@ -165,14 +170,19 @@ usable witness.
 ### Carried survivor probe
 
 Probe only a carried survivor whose judge predates changed tests, within the
-remaining per-candidate and lane budgets. Use changed test nodes as candidate
-hints, ordered by the same qualname/file/window rules. A confirmed isolated
+remaining per-candidate and lane budgets. Persist a per-judge test-file
+manifest and derive changed files by comparing it with the current tree;
+collect candidate nodes from those files under the supported pytest shape,
+then rank them by the same qualname/file/window rules. If the manifest or
+collection is unavailable, record a skipped/refused reason and leave the
+survivor carried, as R-a/F12 requires
+(`docs/DESIGN-SUBFILE-CANDIDATE-IDENTITY.md:252-255`). A confirmed isolated
 kill becomes a `witness-isolated` kill. If the tests pass on M, or the probe
-budget ends without a kill, keep the record carried as specified by R-a/F12;
-do not manufacture a kill or promote a timeout to survival. This is a
-budget-capped probe, not a new unbounded full-suite run. Existing mutation
-execution derives a per-candidate command deadline from the lane remainder
-and configured candidate budget (`src/assay/mutation.py:4058-4083`).
+budget ends without a kill, keep the record carried; do not manufacture a
+kill or promote a timeout to survival. This is a budget-capped probe, not a
+new unbounded full-suite run. Existing mutation execution derives a
+per-candidate command deadline from the lane remainder and configured
+candidate budget (`src/assay/mutation.py:4058-4083`).
 
 ### Mandatory fallback/refusal matrix
 
@@ -202,9 +212,9 @@ estimates, not measurements.
 
 | Slice | Files and work | Size | Oracles and gate |
 |---|---|---|---|
-| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, eligible successful-baseline cache, deadline/error results. | M | Passing P/M kill control; flaky-node control that confirms a proposed kill with a second fresh alternating P/M pair; link-content-change control proving a lane with `link_paths` reruns P for every mutant; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py`. |
-| 2. Callers and ranking | `src/assay/mutation.py`, `src/assay/mutation_store.py`, `src/assay/candidate_locus.py`, new `tests/core/test_mutation_isolated_callers.py`: carried-kill replay, top-k hint attempts, budgeted survivor probe, and L1 record/generation tie-break. | M-L | F1-F9, F12, F14 and F16; also shard/store-resume behavior. Run `run-gate tooling-tests`; then `run-gate self-qualification-provisional` on the exact source head. |
-| 3. Projection and acceptance | `src/assay/mutation_store.py`, `src/assay/verdict.py`, `src/assay/verify.py`, `src/assay/schemas/verdict.schema.json`, relevant `tests/core/test_mutation_*.py` and verify tests: persist and re-project replay provenance and node-baseline receipts using the already-cut v21 contract. | S-M | F15 and verify of fresh, resumed and merged replay records; v21 schema and closed-vocabulary checks. Run `run-gate tooling-tests` and exact-head self-qualification. This slice adds no v21 field or enum value. |
+| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, eligible successful-baseline cache, deadline/error results. | M | Passing P/M kill control; flaky-node control that confirms a proposed kill with a second fresh alternating P/M pair; link-content-change control proving a lane with `link_paths` reruns P for every mutant; equivalence, kill-signal, resource and process-tree artifact controls; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py`. |
+| 2. Callers and ranking | `src/assay/mutation.py`, `src/assay/mutation_store.py`, `src/assay/candidate_locus.py`, new `tests/core/test_mutation_isolated_callers.py`: carried-kill replay, top-k hint attempts, budgeted survivor probe, and L1 record/generation tie-break. | M-L | F1-F9, F12, F14 and F16; also shard/store-resume behavior. Test persisted per-judge manifest comparison, changed-file node collection, and skipped/refused reason with survivor left carried when the manifest or collection is unavailable. Run `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py tests/core/test_mutation_isolated_callers.py`; then `run-gate self-qualification-provisional` on the exact source head. |
+| 3. Projection and acceptance | `src/assay/mutation_store.py`, `src/assay/verdict.py`, `src/assay/verify.py`, `src/assay/schemas/verdict.schema.json`, relevant `tests/core/test_mutation_*.py` and verify tests: persist and re-project replay provenance and node-baseline receipts using the already-cut v21 contract. | S-M | F15 and verify of fresh, resumed and merged replay records; v21 schema and closed-vocabulary checks. Run `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py tests/core/test_mutation_isolated_callers.py` and exact-head self-qualification. This slice adds no v21 field or enum value. |
 
 ### Store and verdict compatibility
 
