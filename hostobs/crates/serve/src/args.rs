@@ -2079,11 +2079,14 @@ mod tests {
             spans_refused(&valid.replace("\"from_real_ns\":0", "\"from_real_ns\":2")),
             "to_real_ns"
         );
-        let populated = r#"{"from_real_ns":0,"to_real_ns":2,"names":["run"],"ctx":{"run":"r1","lane":"build"},"limit":5,"cursor":"next"}"#;
+        let populated = r#"{"from_real_ns":0,"to_real_ns":2,"names":["run"],"ctx":{"run":"r1","lane":"build","candidate":"c1","txn":"t1","session":"s1"},"limit":5,"cursor":"next"}"#;
         let parsed = spans(populated.as_bytes()).expect("populated context");
-        assert_eq!(parsed.ctx.len(), 2);
+        assert_eq!(parsed.ctx.len(), 5);
         assert_eq!(parsed.ctx[&EventCtxKeyView::Run], "r1");
         assert_eq!(parsed.ctx[&EventCtxKeyView::Lane], "build");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Candidate], "c1");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Txn], "t1");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Session], "s1");
     }
 
     #[test]
