@@ -496,51 +496,51 @@ where
                 })
         },
     )?;
-        let selected_spans = retained
-            .iter()
-            .map(|(_, begin)| begin.span)
-            .collect::<BTreeSet<_>>();
-        let matching_ends = matching_span_ends(with_ordinals(), &selected_spans);
-        let mut items = Vec::with_capacity(retained.len());
-        for ((_, ordinal), begin) in retained {
-            let end = matching_ends.get(&begin.span).copied();
-            let begin_view = event_item_view(ordinal, begin)?;
-            let (end, duration_ns) = if let Some((end_ordinal, event)) = end {
-                let event = event_item_view(end_ordinal, event)?;
-                let duration_ns = span_duration_ns(begin.real_ns, event.real_ns);
-                (
-                    Some(SpanEnd {
-                        t_mono_ns: event.t_mono_ns,
-                        real_ns: event.real_ns,
-                        outcome: event.outcome.ok_or(PageRefusal::Internal)?,
-                        code: event.code,
-                        attrs: event.attrs,
-                        inferred: event.inferred,
-                    }),
-                    duration_ns,
-                )
-            } else {
-                (None, None)
-            };
-            #[cfg(test)]
-            {
-                *materialized += 1;
-            }
-            items.push(SpanItem {
-                ordinal,
-                span: begin.span,
-                name: begin_view.name,
-                key: begin_view.key,
-                issuer: begin_view.issuer,
-                peer: begin_view.peer,
-                ctx: begin_view.ctx,
-                attrs: begin_view.attrs,
-                t_mono_ns: begin_view.t_mono_ns,
-                real_ns: begin.real_ns,
-                end,
+    let selected_spans = retained
+        .iter()
+        .map(|(_, begin)| begin.span)
+        .collect::<BTreeSet<_>>();
+    let matching_ends = matching_span_ends(with_ordinals(), &selected_spans);
+    let mut items = Vec::with_capacity(retained.len());
+    for ((_, ordinal), begin) in retained {
+        let end = matching_ends.get(&begin.span).copied();
+        let begin_view = event_item_view(ordinal, begin)?;
+        let (end, duration_ns) = if let Some((end_ordinal, event)) = end {
+            let event = event_item_view(end_ordinal, event)?;
+            let duration_ns = span_duration_ns(begin.real_ns, event.real_ns);
+            (
+                Some(SpanEnd {
+                    t_mono_ns: event.t_mono_ns,
+                    real_ns: event.real_ns,
+                    outcome: event.outcome.ok_or(PageRefusal::Internal)?,
+                    code: event.code,
+                    attrs: event.attrs,
+                    inferred: event.inferred,
+                }),
                 duration_ns,
-            });
+            )
+        } else {
+            (None, None)
+        };
+        #[cfg(test)]
+        {
+            *materialized += 1;
         }
+        items.push(SpanItem {
+            ordinal,
+            span: begin.span,
+            name: begin_view.name,
+            key: begin_view.key,
+            issuer: begin_view.issuer,
+            peer: begin_view.peer,
+            ctx: begin_view.ctx,
+            attrs: begin_view.attrs,
+            t_mono_ns: begin_view.t_mono_ns,
+            real_ns: begin.real_ns,
+            end,
+            duration_ns,
+        });
+    }
     Ok(SpanSelection { items })
 }
 
@@ -799,9 +799,16 @@ mod tests {
             materialized,
         )
         .expect("bounded span page");
-        assert_eq!(passes.get(), 2, "one begin selection pass and one end-map pass");
+        assert_eq!(
+            passes.get(),
+            2,
+            "one begin selection pass and one end-map pass"
+        );
         assert_eq!(visits.get(), events.len() * 2);
-        assert!(visits.get() <= events.len() * 2, "two ring passes are the bound");
+        assert!(
+            visits.get() <= events.len() * 2,
+            "two ring passes are the bound"
+        );
         assert_eq!(*materialized, 2);
         assert_eq!(selected.items.len(), 2);
     }

@@ -2149,7 +2149,11 @@ mod tests {
         end.inferred = true;
         let mut inferred_encoded = String::new();
         crate::encode::push_span_item(&mut inferred_encoded, &inferred);
-        assert_eq!(inferred_encoded.len(), 11_291, "measured inferred-end shape");
+        assert_eq!(
+            inferred_encoded.len(),
+            11_291,
+            "measured inferred-end shape"
+        );
         assert!(inferred_encoded.len() < encoded.len());
 
         let items = || (0..50).map(worst_span_item).collect::<Vec<_>>();
