@@ -966,6 +966,78 @@ class HostJobWorker:
         self._lane_log_bytes = 0
         self._lane_log_thread: threading.Thread | None = None
         self._lane_exit_status: int | None = None
+        self._checkout_monitor_stop = threading.Event()
+        self._checkout_monitor_thread: threading.Thread | None = None
+        self._checkout_monitor_reason: str | None = None
+
+    def _checkout_monitor(self, checkout_fd: int) -> None:
+        try:
+            while not self._checkout_monitor_stop.is_set():
+                try:
+                    reason, _used_bytes, _used_entries = _measure_checkout_tree(
+                        checkout_fd, max_bytes=self.policy.checkout_max_bytes,
+                        max_entries=self.policy.checkout_max_entries,
+                        stop_event=self._checkout_monitor_stop,
+                    )
+                except Exception as exc:
+                    self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {exc}"
+                    if self.runner_process is not None:
+                        self._check_checkout_limit(self.runner_process)
+                    return
+                if reason == "stopped":
+                    return
+                if reason is not None:
+                    self._checkout_monitor_reason = f"checkout-storage-limit-exceeded: {reason}"
+                    if self.runner_process is not None:
+                        self._check_checkout_limit(self.runner_process)
+                    return
+                if self._checkout_monitor_stop.wait(CHECKOUT_SCAN_PAUSE_S):
+                    return
+        except BaseException as exc:
+            self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {type(exc).__name__}: {exc}"
+            if self.runner_process is not None:
+                self._check_checkout_limit(self.runner_process)
+        finally:
+            os.close(checkout_fd)
+
+    def _check_checkout_limit(self, process: RunnerProcess) -> None:
+        reason = self._checkout_monitor_reason
+        if reason is not None:
+            self.lane_error = self.lane_error or reason
+            try:
+                status = process.poll()
+            except Exception:
+                status = None
+            if status is None and self.runner_process is process:
+                try:
+                    self._request_worker_stop(process)
+                except AdmissionError:
+                    pass
+
+    def _stop_checkout_monitor(self, *, final_measurement: bool) -> None:
+        self._checkout_monitor_stop.set()
+        thread = self._checkout_monitor_thread
+        if thread is not None:
+            thread.join()
+            self._checkout_monitor_thread = None
+        if final_measurement and self._checkout_monitor_reason is None and self.checkout_fd >= 0:
+            try:
+                reason, _used_bytes, _used_entries = _measure_checkout_tree(
+                    self.checkout_fd, max_bytes=self.policy.checkout_max_bytes,
+                    max_entries=self.policy.checkout_max_entries, stop_event=threading.Event(),
+                )
+                if reason is not None:
+                    self._checkout_monitor_reason = f"checkout-storage-limit-exceeded: {reason}"
+            except Exception as exc:
+                self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {exc}"
+        if self._checkout_monitor_reason is not None:
+            self.lane_error = self.lane_error or self._checkout_monitor_reason
+
+    def _run_lane(self, binary: str, mode: str, facts: Mapping[str, object], memory_lock_fd: int | None) -> int:
+        try:
+            return self._run_lane_started(binary, mode, facts, memory_lock_fd)
+        finally:
+            self._stop_checkout_monitor(final_measurement=self._lane_exit_status is not None)
 
     def _drain_lane_log(self, stream: object | None, log_fd: int) -> None:
         stream_fd: int | None = None
@@ -2075,7 +2147,7 @@ class HostJobWorker:
         finally:
             _close(name_fd, group_fd, uploads_fd, root_fd)
 
-    def _run_lane(self, binary: str, mode: str, facts: Mapping[str, object], memory_lock_fd: int | None) -> int:
+    def _run_lane_started(self, binary: str, mode: str, facts: Mapping[str, object], memory_lock_fd: int | None) -> int:
         assert self.runner is not None and self.checkout_fd >= 0
         project = self.request.get("project")
         lane = self.request.get("lane")
@@ -2131,6 +2203,18 @@ class HostJobWorker:
                     ExitCode.IDENTITY_OR_TRANSPORT, f"lane-spawn-failed: {detail}",
                 ) from exc
             self.runner_process = process
+            self._checkout_monitor_stop.clear()
+            self._checkout_monitor_reason = None
+            self._checkout_monitor_thread = None
+            monitor_fd = os.dup(self.checkout_fd)
+            try:
+                monitor = threading.Thread(target=self._checkout_monitor, args=(monitor_fd,), daemon=True)
+                monitor.start()
+                self._checkout_monitor_thread = monitor
+                monitor_fd = -1
+            except Exception as exc:
+                self._checkout_monitor_reason = f"checkout-storage-unmeasurable: thread start failed: {exc}"
+                os.close(monitor_fd)
             self._lane_log_thread = None
             self._lane_log_bytes = 0
             self._lane_log_overflow.clear()
@@ -2183,6 +2267,7 @@ class HostJobWorker:
                 if status is None:
                     self.waiter(_MEMORY_SETTLE_S)
                     self._check_lane_log_limit(process)
+                    self._check_checkout_limit(process)
                     try:
                         status = process.poll()
                     except Exception:
@@ -2205,6 +2290,7 @@ class HostJobWorker:
                 self.memory_lock_fd = -1
         while status is None:
             self._check_lane_log_limit(process)
+            self._check_checkout_limit(process)
             self._follow_lane_events(final=False)
             try:
                 status = process.poll()
@@ -2246,6 +2332,7 @@ class HostJobWorker:
         if self._lane_log_thread is not None:
             self._lane_log_thread.join()
         self._check_lane_log_limit(process)
+        self._check_checkout_limit(process)
         try:
             self._follow_lane_events(final=True)
         except AdmissionError as exc:
