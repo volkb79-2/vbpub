@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -11,9 +10,10 @@ from typing import Callable, Mapping, Sequence
 
 from .admission import AdmissionBook, AdmissionError, ExitCode
 from .executor_worker import (
-    DockerClient, HostJobWorker, MAX_DOCKER_JOB_CONTAINER_IDS, MAX_EVENT_FILE_BYTES,
-    _open_absolute_directory,
+    DockerClient, HostJobWorker, MAX_DOCKER_JOB_CONTAINER_IDS,
+    RunnerIdentity, _resolve_system_user,
 )
+from .executor_worker import _RUN_GATE_VERDICT_CODES
 
 _ID = re.compile(r"[0-9a-f]{64}\Z")
 _JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -73,10 +73,12 @@ class JobRecovery:
     def __init__(self, book: AdmissionBook, state_dir: Path, policy: object, *,
                  command: Callable[..., object] = _systemctl,
                  file_reader: Callable[[Path], str] = _read_cgroup,
-                 docker: DockerClient | None = None) -> None:
+                 docker: DockerClient | None = None,
+                 user_resolver: Callable[[str], RunnerIdentity] | None = None) -> None:
         self.book, self.state_dir, self.policy = book, Path(state_dir), policy
         self.command, self.file_reader = command, file_reader
         self.docker = docker or DockerClient(policy.query_timeout_s)
+        self.user_resolver = user_resolver or _resolve_system_user
 
     def recover_jobs(self) -> tuple[Mapping[str, object], ...]:
         outcomes: list[Mapping[str, object]] = []
@@ -113,7 +115,10 @@ class JobRecovery:
         return tuple(outcomes)
 
     def _worker(self, job_id: str, handle: object) -> HostJobWorker:
-        return HostJobWorker(self.state_dir, self.policy, job_id, handle.fileno(), docker=self.docker)
+        return HostJobWorker(
+            self.state_dir, self.policy, job_id, handle.fileno(), docker=self.docker,
+            user_resolver=self.user_resolver,
+        )
 
     def _blocked(self, job_id: str, lock_fd: int, reason: str) -> None:
         worker = self._worker(job_id, type("Handle", (), {"fileno": lambda _self: lock_fd})())
@@ -181,58 +186,48 @@ class JobRecovery:
         may_live, pid, status = state.get("lane_may_be_live"), state.get("lane_pid"), state.get("lane_process_status")
         if may_live is not True and pid is None and status is None:
             return set(), set()
-        path = state.get("event_file")
-        parts = Path(path).parts if isinstance(path, str) else ()
-        if len(parts) < 4 or parts[-3] != ".fleetd-events" or parts[-1] != f"{worker.job_id}.jsonl" or not Path(path).is_absolute() or ".." in parts:
-            return None, "lane event path identity is invalid"
-        parent = Path(path).parent
+        lane_mode = state.get("lane_mode")
+        if lane_mode not in {"exec", "ephemeral"}:
+            return None, "FD-069: recovery requires captured exec or ephemeral lane mode"
+        repo = worker.request.get("repo")
+        if not isinstance(repo, str) or repo not in self.policy.repo_roots:
+            return None, "durable request repo has no configured root"
+        worker.repo_root = self.policy.repo_roots[repo]
+        worker.event_rel = f".fleetd-events/{repo}/{worker.job_id}.jsonl"
+        expected_path = worker.repo_root.parent / worker.event_rel
+        if state.get("event_file") != str(expected_path):
+            return None, "lane event path does not match the configured repository"
         try:
-            parent_fd = _open_absolute_directory(parent)
-            try:
-                fd = os.open(Path(path).name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent_fd)
-                try:
-                    import stat
-                    if not stat.S_ISREG(os.fstat(fd).st_mode):
-                        return None, "lane event file is not regular"
-                    chunks: list[bytes] = []
-                    size = 0
-                    while True:
-                        chunk = os.read(fd, min(65536, MAX_EVENT_FILE_BYTES + 1 - size))
-                        if not chunk:
-                            break
-                        chunks.append(chunk)
-                        size += len(chunk)
-                        if size > MAX_EVENT_FILE_BYTES:
-                            return None, "lane event file exceeds size limit"
-                    raw = b"".join(chunks)
-                finally:
-                    os.close(fd)
-            finally:
-                os.close(parent_fd)
-        except (OSError, AdmissionError, ValueError):
-            return None, "lane event file is unavailable"
-        lines = raw.splitlines()
-        events = []
-        for index, line in enumerate(lines):
-            try:
-                value = json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                if index == len(lines) - 1:
-                    continue
-                return None, "lane event file has an invalid line"
-            if not isinstance(value, dict) or value.get("api") != "fleet-host-agent/1" or value.get("job_id") != worker.job_id:
-                return None, "lane event identity is invalid"
-            events.append(value)
+            runner_user = self.policy.runner_user
+            if not isinstance(runner_user, str) or not runner_user:
+                return None, "configured runner user is unavailable"
+            worker.runner_identity = worker.user_resolver(runner_user)
+            if worker.runner_identity.uid == 0:
+                return None, "configured runner user resolves to root"
+            events = worker._read_events(final=True)
+        except Exception as exc:
+            return None, f"Run-Gate event proof failed: {str(exc)[:200]}"
         verdicts = [event for event in events if event.get("event") == "lane-verdict"]
-        if len(verdicts) != 1:
+        if len(verdicts) != 1 or not events or events[-1] is not verdicts[0]:
             return None, "lane event file must contain exactly one verdict"
         lane = worker.request.get("lane")
+        verdict = verdicts[0]
+        if verdict.get("lane") != lane:
+            return None, "lane-verdict event names a different lane"
+        verdict_name, verdict_code = verdict.get("verdict"), verdict.get("exit_code")
+        if not isinstance(verdict_name, str) or type(verdict_code) is not int \
+                or _RUN_GATE_VERDICT_CODES.get(verdict_name) != verdict_code:
+            return None, "lane-verdict event has inconsistent verdict and exit code"
+        if type(status) is int and verdict_code != status:
+            return None, "lane-verdict process status differs from recorded lane status"
+        lane_started = [event for event in events if event.get("event") == "lane-started"]
+        if not any(event.get("lane") == lane for event in lane_started):
+            return None, "requested lane has no lane-started event"
         ids: set[str] = set()
         observations = state.get("lane_event_observations", [])
         if not isinstance(observations, list):
             return None, "lane observations are invalid"
-        modes: dict[str, str] = {}
-        host_lanes: set[str] = set()
+        observations_by_id: dict[str, tuple[str, str]] = {}
         for observation in observations:
             if not isinstance(observation, Mapping):
                 return None, "lane observations are invalid"
@@ -240,23 +235,26 @@ class JobRecovery:
             if not isinstance(event, Mapping) or not isinstance(binding, Mapping):
                 return None, "lane observations are invalid"
             ident, mode = binding.get("id"), binding.get("mode")
-            observed_event_id = event.get("container_id")
-            for value in (ident, observed_event_id):
-                if value is not None:
-                    if not isinstance(value, str):
-                        return None, "lane container id is invalid"
-                    ids.add(value)
-                    if isinstance(mode, str):
-                        modes[value] = mode
-            if mode == "host" and isinstance(event.get("lane"), str):
-                host_lanes.add(str(event["lane"]))
-        for event in events:
-            if event.get("event") != "lane-started":
-                continue
+            event_id = event.get("container_id")
+            if (
+                event.get("api") != "fleet-host-agent/1" or event.get("job_id") != worker.job_id
+                or event.get("event") != "lane-started" or not isinstance(event.get("lane"), str)
+                or not isinstance(ident, str)
+                or not _ID.fullmatch(ident) or ident != event_id
+                or not any(item.get("event") == "lane-started" and item.get("lane") == event.get("lane")
+                           and item.get("container_id") == ident for item in lane_started)
+            ):
+                return None, "lane event observation does not match a durable lane-started event"
+            if mode == "host":
+                return None, "FD-069: host-mode observations cannot prove container completion"
+            if mode not in {"exec", "ephemeral"}:
+                return None, "lane event observation has an unknown container mode"
+            ids.add(ident)
+            observations_by_id[ident] = (str(mode), str(event.get("lane")))
+        for event in lane_started:
             ident = event.get("container_id")
             if ident is None:
-                if not (event.get("lane") == lane and state.get("lane_mode") == "host") and event.get("lane") not in host_lanes:
-                    return None, "null lane container id lacks host-mode proof"
+                return None, "lane-started event has no container id"
             elif isinstance(ident, str):
                 ids.add(ident)
             else:
@@ -273,8 +271,18 @@ class JobRecovery:
             container_state = inspection["State"]
             if container_state.get("Restarting") is True:
                 return None, "container is running or restarting"
-            if container_state.get("Running") is True and modes.get(ident) == "exec":
-                running.add(ident)
+            if container_state.get("Running") is True:
+                runner_name = state.get("runner_name")
+                observation = observations_by_id.get(ident)
+                container_name = inspection.get("Name")
+                if (
+                    lane_mode == "exec" and observation == ("exec", str(lane))
+                    and isinstance(runner_name, str) and runner_name
+                    and isinstance(container_name, str) and container_name.removeprefix("/") == runner_name
+                ):
+                    running.add(ident)
+                else:
+                    return None, "running container is not the recorded persistent runner"
             elif container_state.get("Running") is not False:
                 return None, "container is running or restarting"
         return running, running
