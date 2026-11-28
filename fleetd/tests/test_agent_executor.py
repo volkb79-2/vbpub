@@ -112,7 +112,7 @@ def test_measure_checkout_tree_closes_open_directory_after_walk_error(tmp_path, 
     monkeypatch.setattr(executor_worker_module.os, "scandir", fail_child_listing)
     try:
         with pytest.raises(PermissionError, match="denied"):
-            _measure_checkout_tree(root_fd, max_bytes=100, max_entries=10, stop_event=threading.Event())
+            _measure_checkout_tree(root_fd, max_bytes=100000, max_entries=10, stop_event=threading.Event())
         assert len(opened) == 1
         assert all(_fd_is_closed(fd) for fd in opened)
     finally:
@@ -146,6 +146,7 @@ def test_checkout_limit_requests_normal_stop_and_final_measurement_binds_error(t
 
 def test_checkout_monitor_sets_error_and_requests_stop_on_live_overage(tmp_path):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    (checkout / "allocated").write_bytes(b"checkout overage")
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
     worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=0)
     stopped = []
