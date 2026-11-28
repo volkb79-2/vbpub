@@ -587,6 +587,14 @@ on this module" is `mode = "whole_target"` + `require_branch = true` +
 | **SQL/DDL** | ✅ | ❌ **not registered** — SQL's only rigor entry is R2 | — (moot) | ✅ registered, native; uses the same Assay candidate state, resume/rejudge, one serial tail retry for current-run `crashed`, per-candidate `budget_exceeded` results, `progress` records and resource-event path as Python. **`hung` is unreachable here, and `tests_completed` is `null`**: liveness (the idle rule, the CPU-without-progress bound and the per-test bound) is injected only for a Python/pytest lane, so the per-candidate budget always binds — see [what each runtime actually watches](#mutation-runtime-matrix) | ❌ not registered |
 | **Rust** | ✅ | ✅ **registered at R1** (R2 only by ingesting a cargo-mutants report, see the R2 column) — changed-line LCOV judgment; the lane must run Cargo in `tester-unified-rust` or an equivalent pinned environment; if it is declared `kind = "assay"`, Run-Gate source-installs assay there and the environment must ALSO carry `pip`, which that image ships none of (B549). Declaring it `kind = "command"` and running the judge from the worktree's own `assay/src` needs no install and no `pip`, which is what hostobs does | ❌ **unavailable on stable Rust** — marker-only `BRF:0` / `BRH:0` records normalize to `branches = None`; `require_branch = true` refuses `NO_MEASUREMENT/BRANCH_UNAVAILABLE` | ✅ **by ingestion only** — format `cargo-mutants-outcomes` (`outcomes.json` plus `diff/*.diff`, cargo-mutants 27.x, run with `--test-tool nextest`; changed-lines through the `{assay.changed_diff}` argv placeholder); no assay-native mutator. Assay's side is implemented (B245 U0-U5c), and the registered `rust-r2-qualification` real-toolchain lane passed 12/12 cases (B245 U7). Hostobs has a hand-run consumer lane, but no consumer release gate has adopted Rust R2, so it remains a known issue, not a per-release waiver; see [CONSUMERS](docs/CONSUMERS.md#rust-r2-lanes-cargo-mutants) | ❌ **not registered** — the design target has one test-break/import-break canary per lane; uncovered-line remains a separate T3 probe |
 
+The closed rigor ladder, per-level configuration, and language reachability are
+defined by **SPEC RIG-010**, **SPEC RIG-020** and **SPEC RIG-040**. This table is
+a consumer-oriented summary; the generated runtime matrix below remains the
+source for language-specific watch behavior, whose normative contracts are in
+**SPEC LIV-010**, **SPEC LIV-020**, **SPEC LIV-040**, **SPEC LIV-050**,
+**SPEC LIV-070**, **SPEC LIV-100**, **SPEC LIV-130**, **SPEC LIV-145** and
+**SPEC LIV-150**.
+
 <!-- assay-mutation-runtime-matrix:begin -->
 
 <a id="mutation-runtime-matrix"></a>
