@@ -81,6 +81,7 @@
 | FD-078 | Kernel-enforced quota for a hard checkout storage bound | P2 | OPEN | 2026-11-28 |
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 | FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
+| FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1404,8 +1405,8 @@ terminal completion releases the charge. Containers and checkouts remain on
 disk; failed proofs set `recovery_blocked_reason` only when it changes.
 Recovery does not run through forced-command. Slice 2 remains open for
 ambiguous starts, jobs without confirmed start, dead lanes without verdict
-events, terminal records with unfinished result or state publication, remaining
-reboot cases, and cleanup of leftover containers and checkouts.
+events, terminal records with unfinished result or state publication (FD-081),
+remaining reboot cases, and cleanup of leftover containers and checkouts.
 
 Original filed scope, now split between completed slice 1 and open slice 2: If the worker process dies or the host reboots after a lane may have started,
 the durable admission charge can remain while the scope, lane process or
@@ -1440,6 +1441,22 @@ Each pass lists admitted and completed record names, reads each listed
 admitted record that has no terminal record, and sorts and rotates that list.
 Only the `resume_job` attempts are capped at 16; listing and admitted-record
 reads grow with job history. This is the accepted FD-080 cost.
+
+## FD-081 Finish unfinished publication after a durable terminal record
+
+**State:** OPEN, parked (not merged). **Priority:** P2. **Filed:** 2026-11-28.
+
+This was part (b) of FD-074 slice 2a. If the process dies between writing the
+durable terminal record and publication, `result-pending.json` stays unrenamed,
+`terminal-pending.json` may remain, and `state.json` keeps a non-final state;
+the admission charge is already released.
+
+An attempt is on the local, unmerged branch `core-fd074s2b`, head
+`fa91a9238a569afbd3bce17a74764a2297a3814a` (base `335b2ba57`). Open there: one
+new test fails with `NameError` (`tests/test_recovery.py` near line 687); branch
+194->196 of `recovery.py` is uncovered; the behavior is not documented. It has
+had no independent review, which must include the narrowed `except Exception`
+in `_scope_stopped` (also used by `recover_jobs`).
 
 ## FD-075 Bound total lane log bytes and summary scan
 
