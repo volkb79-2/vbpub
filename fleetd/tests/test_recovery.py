@@ -219,7 +219,7 @@ def test_each_job_exception_is_retained_and_next_job_continues():
     ("wrong-job", "identity is invalid"), ("no-verdict", "exactly one verdict"),
     ("two-verdicts", "exactly one verdict"), ("bad-id", "id set is invalid"),
     ("null-id", "null lane container id"), ("bad-observation", "observations are invalid"),
-    ("bad-observation-id", "id set is invalid"),
+    ("bad-observation-id", "lane container id is invalid"),
 ])
 def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case, reason):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
@@ -337,9 +337,114 @@ def test_service_recovery_noop_and_catches_setup_failure():
         container_inspector=None, book=SimpleNamespace(admitted_job_records=lambda: (_ for _ in ()).throw(OSError("broken"))),
         state_dir=Path("/unused"),
     )
-    service.policy = SimpleNamespace(query_timeout_s=1)
+    service.policy = SimpleNamespace()
     outcome = AgentVerbService.recover_jobs(service)
     assert outcome[0]["status"] == "retained" and "recovery unavailable" in outcome[0]["reason"]
+
+
+def test_admission_listing_skips_terminal_and_unreadable_rows_and_wraps_listing_error(tmp_path, monkeypatch):
+    worker, book, _policy_value, request, _job_dir, _checkout = _booked_job(tmp_path)
+    (book.admitted_dir / "broken.json").write_text("{", encoding="utf-8")
+    terminal_record = book._record_path("done")
+    terminal_record.write_text(json.dumps({"job_id": "done"}), encoding="utf-8")
+    (book.completed_dir / "done.json").write_text("present", encoding="utf-8")
+    assert [row["job_id"] for row in book.admitted_job_records()] == [request["job_id"]]
+    real_iterdir = Path.iterdir
+    def fail_admitted(path):
+        if path == book.admitted_dir:
+            raise OSError("listing denied")
+        return real_iterdir(path)
+    monkeypatch.setattr(Path, "iterdir", fail_admitted)
+    with pytest.raises(Exception, match="cannot list admitted jobs"):
+        book.admitted_job_records()
+
+
+@pytest.mark.parametrize("mode", ["missing", "directory", "symlink", "oversize"])
+def test_event_file_open_type_and_size_are_proved(tmp_path, monkeypatch, mode):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir.mkdir(parents=True)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    if mode == "directory":
+        event_path.mkdir()
+    elif mode == "symlink":
+        outside = tmp_path / "outside.jsonl"
+        outside.write_text("{}\n", encoding="utf-8")
+        event_path.symlink_to(outside)
+    elif mode == "oversize":
+        event_path.write_text("x" * 40, encoding="utf-8")
+        monkeypatch.setattr(recovery_module, "MAX_EVENT_FILE_BYTES", 10)
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert result[0]["status"] == "retained"
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
+
+
+def test_docker_inspection_exception_retains_exact_admission(tmp_path):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "c" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir.mkdir(parents=True)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+               "lane": request["lane"], "container_id": ident},
+              {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
+    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    class RaisingDocker(_Docker):
+        def inspect(self, container_id):
+            super().inspect(container_id)
+            raise OSError("daemon unavailable")
+    docker = RaisingDocker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained"
+    assert docker.calls == [ident]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
+
+
+def test_recovery_rejects_container_id_count_over_limit(tmp_path, monkeypatch):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "d" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir.mkdir(parents=True)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+               "lane": request["lane"], "container_id": ident},
+              {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
+    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(recovery_module, "MAX_DOCKER_JOB_CONTAINER_IDS", 0)
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained" and "exceeds limit" in result[0]["reason"]
+    assert docker.calls == []
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
+
+
+def test_request_mismatch_and_unreadable_state_retain_charge(tmp_path):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    request_path = job_dir / "request.json"
+    request_record = json.loads(request_path.read_text())
+    request_record["group"] = "different"
+    request_path.write_text(json.dumps(request_record), encoding="utf-8")
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert result[0]["status"] == "retained"
+    assert "durable request does not match" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
+    request_record["group"] = "controller"
+    request_path.write_text(json.dumps(request_record), encoding="utf-8")
+    (job_dir / "state.json").write_text("not-json", encoding="utf-8")
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert result[0]["status"] == "retained"
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
 
 
 @pytest.mark.parametrize("with_recovery", [True, False])
