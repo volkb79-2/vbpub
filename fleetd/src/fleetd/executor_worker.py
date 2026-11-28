@@ -992,6 +992,10 @@ class HostJobWorker:
                 if reason is not None:
                     self._publish_checkout_monitor_reason(f"checkout-storage-limit-exceeded: {reason}")
                     return
+                reason = self._checkout_identity_reason(checkout_fd)
+                if reason is not None:
+                    self._publish_checkout_monitor_reason(reason)
+                    return
                 walk_duration = max(0.0, self.monotonic() - walk_started)
                 pause = max(self.policy.checkout_scan_interval_s, 9 * walk_duration)
                 if self._checkout_monitor_stop.wait(pause):
@@ -1006,6 +1010,23 @@ class HostJobWorker:
     def _publish_checkout_monitor_reason(self, reason: str) -> None:
         self._checkout_monitor_reason = self._checkout_monitor_reason or reason
         self._checkout_monitor_wakeup.set()
+
+    def _checkout_identity_reason(self, held_fd: int) -> str | None:
+        base = "checkout-storage-unmeasurable: checkout directory was moved or replaced"
+        parent_fd = -1
+        try:
+            parent_fd, name = _open_parent(self.repo_root_fd, self.checkout_rel)
+            current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            held = os.fstat(held_fd)
+            if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (held.st_dev, held.st_ino):
+                return base
+            return None
+        except (FileNotFoundError, NotADirectoryError):
+            return base
+        except Exception as exc:
+            return f"{base}: {exc}"
+        finally:
+            _close(parent_fd)
 
     def _check_checkout_limit(self, process: RunnerProcess) -> None:
         reason = self._checkout_monitor_reason
@@ -1057,6 +1078,8 @@ class HostJobWorker:
                 )
                 if reason is not None:
                     self._checkout_monitor_reason = f"checkout-storage-limit-exceeded: {reason}"
+                else:
+                    self._checkout_monitor_reason = self._checkout_identity_reason(self.checkout_fd)
             except Exception as exc:
                 self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {exc}"
         if self._checkout_monitor_reason is not None:

@@ -529,6 +529,59 @@ def test_checkout_final_measurement_maps_walk_error_to_unmeasurable(tmp_path, mo
     worker.checkout_fd = -1
 
 
+@pytest.mark.parametrize("where", ["monitor", "final"])
+@pytest.mark.parametrize("change", ["replaced", "missing", "symlink", "error", "unchanged"])
+def test_checkout_identity_is_checked_after_monitor_and_final_walk(tmp_path, monkeypatch, where, change):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_entries=1024)
+    moved = checkout.with_name("moved-checkout")
+    if change == "replaced":
+        checkout.rename(moved)
+        checkout.mkdir()
+    elif change == "missing":
+        checkout.rmdir()
+    elif change == "symlink":
+        outside = tmp_path / "outside-checkout"
+        outside.mkdir()
+        checkout.rmdir()
+        checkout.symlink_to(outside, target_is_directory=True)
+    elif change == "error":
+        monkeypatch.setattr(
+            executor_worker_module, "_open_parent",
+            lambda *_args: (_ for _ in ()).throw(PermissionError("identity denied")),
+        )
+    monkeypatch.setattr(executor_worker_module, "_measure_checkout_tree", lambda *_a, **_kw: (None, 0, 0))
+    if where == "monitor":
+        worker._checkout_monitor_stop.wait = lambda _pause: True
+        worker._checkout_monitor(os.dup(worker.checkout_fd))
+    else:
+        worker._stop_checkout_monitor(final_measurement=True)
+    if change in {"replaced", "missing", "symlink"}:
+        expected = "checkout-storage-unmeasurable: checkout directory was moved or replaced"
+    elif change == "error":
+        expected = "checkout-storage-unmeasurable: checkout directory was moved or replaced: identity denied"
+    else:
+        expected = None
+    assert worker._checkout_monitor_reason == expected
+    assert worker.lane_error == expected
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_identity_is_not_checked_when_both_ceilings_are_absent(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(worker.repo_root / worker.checkout_rel, os.O_RDONLY | os.O_DIRECTORY)
+    monkeypatch.setattr(worker, "_checkout_identity_reason", lambda *_a: (_ for _ in ()).throw(AssertionError("identity check ran")))
+    monkeypatch.setattr(executor_worker_module, "_measure_checkout_tree", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("walk ran")))
+    worker._start_checkout_monitor(type("Exited", (), {"poll": lambda _self: 0})())
+    assert worker._checkout_monitor_thread is None
+    worker._stop_checkout_monitor(final_measurement=True)
+    assert worker._checkout_monitor_reason is None
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
 def test_checkout_monitor_start_failure_is_fail_closed(tmp_path, monkeypatch):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
