@@ -73,7 +73,6 @@ _MEMORY_FLOOR_MIB = 1024
 _MEMORY_WAIT_S = 900
 _MEMORY_POLL_S = 10
 _MEMORY_SETTLE_S = 20
-CHECKOUT_SCAN_PAUSE_S = 5
 _ARTIFACT_MAX_BYTES = 50 * 1024 * 1024
 _STORE_MAX_BYTES = 512 * 1024 * 1024
 MAX_STATE_RECORD_BYTES = _EXECUTOR_JSON_MAX
@@ -116,7 +115,7 @@ _PERMANENT_LIMIT_MARKERS = (
 
 
 def _measure_checkout_tree(
-    root_fd: int, *, max_bytes: int, max_entries: int, stop_event: threading.Event,
+    root_fd: int, *, max_bytes: int | None, max_entries: int | None, stop_event: threading.Event,
 ) -> tuple[str | None, int, int]:
     """Measure checkout allocation metadata without opening file contents.
 
@@ -141,7 +140,7 @@ def _measure_checkout_tree(
                         continue
                     raise
                 total_entries += 1
-                if total_entries > max_entries:
+                if max_entries is not None and total_entries > max_entries:
                     return "entries"
                 is_directory = stat.S_ISDIR(info.st_mode)
                 key = (info.st_dev, info.st_ino)
@@ -151,7 +150,7 @@ def _measure_checkout_tree(
                         hardlinks.add(key)
                 else:
                     total_bytes += info.st_blocks * 512
-                if total_bytes > max_bytes:
+                if max_bytes is not None and total_bytes > max_bytes:
                     return "bytes"
                 if is_directory and info.st_dev == root_device:
                     child_depth = depth + 1
@@ -904,6 +903,7 @@ class HostJobWorker:
         pressure_reader: Callable[[str], str] | None = None,
         meminfo_reader: Callable[[], str] | None = None,
         waiter: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
         clock: Callable[[], str] | None = None,
         run_gate_finder: Callable[[str], str | None] = shutil.which,
         process_signals: ProcessSignals | None = None,
@@ -928,6 +928,7 @@ class HostJobWorker:
         self.pressure_reader = pressure_reader or _read_text_file
         self.meminfo_reader = meminfo_reader or _read_meminfo
         self.waiter = waiter
+        self.monotonic = monotonic
         self.clock = clock or _utc_now
         self.run_gate_finder = run_gate_finder
         self.process_signals = process_signals or SystemProcessSignals()
@@ -975,6 +976,7 @@ class HostJobWorker:
     def _checkout_monitor(self, checkout_fd: int) -> None:
         try:
             while not self._checkout_monitor_stop.is_set():
+                walk_started = self.monotonic()
                 try:
                     reason, _used_bytes, _used_entries = _measure_checkout_tree(
                         checkout_fd, max_bytes=self.policy.checkout_max_bytes,
@@ -993,7 +995,9 @@ class HostJobWorker:
                     if self.runner_process is not None:
                         self._check_checkout_limit(self.runner_process)
                     return
-                if self._checkout_monitor_stop.wait(CHECKOUT_SCAN_PAUSE_S):
+                walk_duration = max(0.0, self.monotonic() - walk_started)
+                pause = max(self.policy.checkout_scan_interval_s, 9 * walk_duration)
+                if self._checkout_monitor_stop.wait(pause):
                     return
         except BaseException as exc:
             self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {type(exc).__name__}: {exc}"
@@ -1020,6 +1024,8 @@ class HostJobWorker:
         self._checkout_monitor_stop.clear()
         self._checkout_monitor_reason = None
         self._checkout_monitor_thread = None
+        if self.policy.checkout_max_bytes is None and self.policy.checkout_max_entries is None:
+            return
         monitor_fd = -1
         try:
             monitor_fd = os.dup(self.checkout_fd)
@@ -1038,7 +1044,10 @@ class HostJobWorker:
         if thread is not None:
             thread.join()
             self._checkout_monitor_thread = None
-        if final_measurement and self._checkout_monitor_reason is None and self.checkout_fd >= 0:
+        if (
+            final_measurement and self._checkout_monitor_reason is None and self.checkout_fd >= 0
+            and (self.policy.checkout_max_bytes is not None or self.policy.checkout_max_entries is not None)
+        ):
             try:
                 reason, _used_bytes, _used_entries = _measure_checkout_tree(
                     self.checkout_fd, max_bytes=self.policy.checkout_max_bytes,

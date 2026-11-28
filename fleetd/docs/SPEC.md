@@ -440,16 +440,22 @@ ends after a bounded pipe-capacity read once the lane process exits.
 byte fetched against the ceiling. The ceiling does not impose a lane runtime
 limit.
 
-The optional closed-schema integer `agent.toml.checkout_max_bytes` defaults to
-8589934592 and accepts 1048576 through 1099511627776. The optional
-`checkout_max_entries` defaults to 1000000 and accepts 1024 through 16000000.
-While a lane runs, the root host supervisor repeatedly measures allocated
-checkout blocks and entry names through a metadata-only, fd-relative walk. A
-walk that exceeds either ceiling or the supported tree depth requests the
-normal worker stop and binds ERROR after stop proof. A final synchronous walk
-after lane exit catches growth since the last monitor pass. This is detection
-by repeated measurement, not a kernel-enforced quota; ceilings are per job.
-Writes can overshoot during one walk, the scan pause, and the stop interval.
+The optional closed-schema integer `agent.toml.checkout_max_bytes` accepts
+1048576 through 1099511627776. The optional `checkout_max_entries` accepts
+1024 through 16000000. Both are opt-in and have no default; with neither set,
+there is no checkout monitor or measurement. With one set, the host supervisor
+enforces only that ceiling plus the supported tree depth. The optional
+`checkout_scan_interval_s` defaults to 30 and accepts 1 through 3600. After
+each completed walk, the monitor waits for the greater of that interval and
+nine times the walk duration, using a monotonic clock. While a lane runs, the
+root host supervisor repeatedly measures allocated checkout blocks and entry
+names through a metadata-only, fd-relative walk. A walk that exceeds an
+enabled ceiling or the supported tree depth requests the normal worker stop
+and binds ERROR after stop proof. A final synchronous walk after lane exit
+catches growth since the last monitor pass. This is detection by repeated
+measurement, not a kernel-enforced quota; ceilings are per job. Writes can
+overshoot during one walk, the pause, and the stop interval; overshoot grows
+with the interval and slow walks.
 Files deleted while still open and writes outside the checkout, including
 container layers and other mounted or host paths, are not counted. The
 metadata-only walk by the root supervisor is the exception to the rule that
