@@ -472,7 +472,7 @@ installer. Use it from a checkout (`PYTHONPATH=hostobs/python`; the units in `ho
 are installed by hand).
 
 **Available:** the observe and operator sockets; observer `hello` and `annotate`; the observe and
-operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe` and `events`; fixed-width BLOCK
+operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events` and `spans`; fixed-width BLOCK
 frames with a quality byte per value; the Rust client (`hostobs/crates/client`) and the stdlib-only
 Python `hostobs_client`; the `cgroup_id` selector and the `limit.cpu.max.*` metrics (wire minor 2).
 `deploy/` installs the observer socket.
@@ -480,8 +480,7 @@ Python `hostobs_client`; the `cgroup_id` selector and the `limit.cpu.max.*` metr
 `hostobs-operator` is reserved for reads with command-line details (`procs`, not served yet);
 today it returns the same data as `hostobs-observe`.
 
-**Not available yet:** `spans` (it answers `unknown-verb` at every probe level);
-the control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
+**Not available yet:** the control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
 packages are in.
 
 Limits:
@@ -585,6 +584,9 @@ follow them.
    length: at the roughly 9.5 KB worst item, a 4 MiB ring holds about 440 events, and one observer
    member emitting at the 64-event burst plus 50/s rate can fill it in about 8 seconds. `attrs`
    are not filterable in M3; readers match them client-side.
+   **Reading intervals.** `spans` returns closed and open spans with `duration_ns`; an open span
+   may remain open forever, so a reader must not assume it will close. A displaced span window
+   must be restarted, and the required `ctx` filter may be `{}` to match every span.
 3. **act never writes `io.cost`, `io.weight` or sysctl.** `hostobs-act` serves only the verbs
    of plan v4 §A.2, and iogovmon owns `io.cost.*`, `io.weight` and the sysctls (plan v4 §A.1,
    "Never does" column for `hostobs-act`).

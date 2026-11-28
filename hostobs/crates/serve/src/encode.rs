@@ -11,7 +11,7 @@
 //! - the error envelope is `{"ok":false,"error":{"code","message","detail"}}` with `detail`
 //!   always present; the JSON line variant adds `"corr"` and ends in `\n`.
 
-use crate::backend::EventItem;
+use crate::backend::{EventItem, SpanItem};
 use crate::codes::{Code, Detail};
 use hostobs_proto::frame::{FrameType, FRAME_HEADER_LEN, MAGIC};
 
@@ -134,6 +134,84 @@ pub fn push_event_item(out: &mut String, item: &EventItem) {
     out.push_str("},\"span\":");
     push_optional_number(out, item.span);
     out.push_str(&format!(",\"inferred\":{}}}", item.inferred));
+}
+
+/// Append one derived span item, with begin identity and optional end fields.
+pub fn push_span_item(out: &mut String, item: &SpanItem) {
+    out.push_str("{\"span\":");
+    out.push_str(&item.span.to_string());
+    out.push_str(",\"name\":");
+    push_string(out, &item.name);
+    out.push_str(",\"key\":");
+    push_string(out, &item.key);
+    out.push_str(",\"issuer\":");
+    push_string(out, &item.issuer);
+    out.push_str(",\"peer\":{\"pid\":");
+    push_optional_number(out, item.peer.pid.map(u64::from));
+    out.push_str(",\"comm\":");
+    if let Some(comm) = &item.peer.comm {
+        push_string(out, comm);
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"cgroup\":");
+    if let Some((dev, inode)) = item.peer.cgroup {
+        out.push_str(&format!("{{\"dev\":{dev},\"inode\":{inode}}}"));
+    } else {
+        out.push_str("null");
+    }
+    out.push_str("},\"ctx\":{");
+    for (index, (key, value)) in item.ctx.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_string(out, key.name());
+        out.push(':');
+        push_string(out, value);
+    }
+    out.push_str("},\"attrs\":{");
+    for (index, (key, value)) in item.attrs.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_string(out, key);
+        out.push(':');
+        push_string(out, value);
+    }
+    out.push_str("},\"t_mono_ns\":");
+    out.push_str(&item.t_mono_ns.to_string());
+    out.push_str(",\"real_ns\":");
+    out.push_str(&item.real_ns.to_string());
+    out.push_str(",\"end\":");
+    if let Some(end) = &item.end {
+        out.push_str("{\"t_mono_ns\":");
+        out.push_str(&end.t_mono_ns.to_string());
+        out.push_str(",\"real_ns\":");
+        out.push_str(&end.real_ns.to_string());
+        out.push_str(",\"outcome\":");
+        push_string(out, end.outcome.name());
+        out.push_str(",\"code\":");
+        if let Some(code) = &end.code {
+            push_string(out, code);
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"attrs\":{");
+        for (index, (key, value)) in end.attrs.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            push_string(out, key);
+            out.push(':');
+            push_string(out, value);
+        }
+        out.push_str(&format!("}},\"inferred\":{}}}", end.inferred));
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"duration_ns\":");
+    push_optional_number(out, item.duration_ns);
+    out.push('}');
 }
 
 fn push_optional_number(out: &mut String, value: Option<u64>) {
