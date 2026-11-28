@@ -1485,9 +1485,11 @@ FD-077 polls after completed walks that the checkout name still identifies the
 held directory. A rename followed by restore between scans is not detected. On
 detection, the worker requests normal stop and binds ERROR after stop proof
 with the published `checkout-storage-unmeasurable` reason; without stop proof,
-the job remains stopping and charged. Cleanup removes the directory currently
-at the checkout name, while a moved directory stays on disk. A lane running as
-the runner user can also write outside its checkout; those files and
+the job remains stopping and charged. If a replacement directory is at the
+checkout name, cleanup removes it and leaves the moved original on disk. If a
+non-directory replacement is at the name, cleanup unlinks only the entry
+without following it; a symlink target is untouched. A lane running as the
+runner user can also write outside its checkout; those files and
 container-layer or other mounted writes are outside FD-077's measurements.
 Eliminating this residual requires an ownership or isolation redesign.
 

@@ -160,9 +160,11 @@ detection by repeated measurement, not a kernel quota.
 Writes can overshoot during a walk, its pause, and the stop interval; that
 overshoot grows with the interval and slow walks. Deleted-but-open files and
 writes outside the checkout are not counted. Ceilings are per job. Checkout
-removal is link-safe and has no entry, listing-size, or depth ceiling; after a
-replacement, cleanup removes what is at the checkout name and leaves the moved
-directory on disk. The metadata-only walk by the root supervisor is the
+removal is link-safe and has no entry, listing-size, or depth ceiling. After a
+replacement directory is placed at the checkout name, cleanup removes that
+directory and the moved original stays on disk. If the replacement is a
+non-directory entry, cleanup unlinks only that entry without following it; a
+symlink target is left untouched. The metadata-only walk by the root supervisor is the
 exception to the rule that every step touching checkout content drops
 privileges. FD-079 tracks the residual that a runner-user lane can write
 outside its checkout. Bundle submission record reads support the maximum
