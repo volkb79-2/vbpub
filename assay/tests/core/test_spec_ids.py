@@ -5,11 +5,9 @@ from __future__ import annotations
 import re
 
 
-SPEC_ID_ATTEMPT = re.compile(r"^- \*\*([A-Za-z]+[-_ ]*\d+)\*\*", re.MULTILINE)
 SPEC_ID = re.compile(r"[A-Z]+-\d{3,}\Z")
-SPEC_REFERENCE = re.compile(
-    r"\bSPEC\b\s+(?:(?:\*\*|`|\[)\s*)?([A-Za-z]+[-_ ]*\d+)\b"
-)
+SPEC_BOLD_BULLET = re.compile(r"^[ \t]*[-*+][ \t]+\*\*(.*?)(\*\*|$)", re.MULTILINE)
+SPEC_REFERENCE = re.compile(r"\bSPEC\b\s+(?:[*`_\[]\s*)*(\S+)")
 CITATION = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+):"
     r"(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)"
@@ -40,11 +38,17 @@ def validate_spec(
     errors: list[str] = []
     counts = {"ids": 0, "citations": 0, "references": 0}
     prefixes = _chapter_prefixes(spec_text)
-    requirement_starts = list(SPEC_ID_ATTEMPT.finditer(spec_text))
+    section_one = re.search(r"^## 1\b.*$", spec_text, re.MULTILINE)
+    section_text = spec_text[section_one.end():] if section_one else ""
+    requirement_starts = []
+    for match in SPEC_BOLD_BULLET.finditer(section_text):
+        requirement_id = match[1].strip()
+        requirement_starts.append((match.start(), requirement_id))
+        if match[2] != "**":
+            errors.append(f"malformed requirement id: {requirement_id} (unclosed bold token)")
     counts["ids"] = 0
     seen: set[str] = set()
-    for match in requirement_starts:
-        requirement_id = match[1]
+    for _, requirement_id in requirement_starts:
         if not SPEC_ID.fullmatch(requirement_id):
             errors.append(f"malformed requirement id: {requirement_id}")
             continue
@@ -57,19 +61,28 @@ def validate_spec(
 
     for name, document in documents.items():
         for match in SPEC_REFERENCE.finditer(document):
-            requirement_id = match[1]
+            requirement_id = match[1].rstrip("*`_])}.,;:!?")
+            is_attempt = bool(re.match(r"^[A-Za-z]+(?:[-_]\d|\d)", requirement_id)) or any(
+                requirement_id.startswith(prefix + separator)
+                for prefix in prefixes
+                for separator in "-_"
+            )
+            if not is_attempt:
+                continue
             counts["references"] += 1
             if requirement_id not in seen:
                 errors.append(f"{name}: unknown or malformed reference: {requirement_id}")
 
-    for index, match in enumerate(requirement_starts):
-        end = requirement_starts[index + 1].start() if index + 1 < len(requirement_starts) else len(spec_text)
-        block = spec_text[match.start():end]
-        requirement_id = match[1]
+    for index, (start, requirement_id) in enumerate(requirement_starts):
+        end = requirement_starts[index + 1][0] if index + 1 < len(requirement_starts) else len(section_text)
+        block = section_text[start:end]
         if not SPEC_ID.fullmatch(requirement_id):
             continue
         heading = block.splitlines()[0]
-        if re.search(r"\*\*" + re.escape(match[1]) + r"\*\*\s*(?:PLANNED|WITHDRAWN\b)", heading):
+        if re.search(
+            r"\*\*" + re.escape(requirement_id) + r"\*\*\s*(?:PLANNED\b|WITHDRAWN\b)",
+            heading,
+        ):
             continue
         citations = list(CITATION.finditer(block))
         counts["citations"] += len(citations)
@@ -100,6 +113,7 @@ def validate_spec(
 def test_synthetic_inputs_fail_each_rule() -> None:
     duplicate = """## 0. How to read this document
 - The prefix names the chapter (ABC).
+## 1. Requirements
 - **ABC-010** text. `src/a.py:1`
 - **ABC-010** repeated. `src/a.py:1`
 """
@@ -108,8 +122,10 @@ def test_synthetic_inputs_fail_each_rule() -> None:
 
     malformed = """## 0. How to read this document
 - The prefix names the chapter (ABC).
+## 1. Requirements
 - **ABC-010** no citation here
 - **LIV-60** malformed.
+- **LIV-060a** malformed and is a block boundary. `src/a.py:1`
 - **ABC-020** implemented. `src/a.py:1`
 - **LIV_060** malformed.
 - **liv-070** malformed.
@@ -117,12 +133,22 @@ def test_synthetic_inputs_fail_each_rule() -> None:
     errors, counts = validate_spec(malformed, {}, {"src/a.py": "one\n"})
     assert counts["ids"] == 2
     assert any("malformed requirement id: LIV-60" in error for error in errors)
+    assert any("malformed requirement id: LIV-060a" in error for error in errors)
     assert any("malformed requirement id: LIV_060" in error for error in errors)
     assert any("malformed requirement id: liv-070" in error for error in errors)
     assert any("missing code citation: ABC-010" in error for error in errors)
 
+    borrowed_citation = malformed.replace(
+        "- **ABC-010** no citation here\n- **LIV-60** malformed.\n- **LIV-060a** malformed and is a block boundary. `src/a.py:1`",
+        "- **ABC-010** no citation here\n- **LIV-060a** text. `src/a.py:1`",
+    )
+    errors, _ = validate_spec(borrowed_citation, {}, {"src/a.py": "one\n"})
+    assert any("malformed requirement id: LIV-060a" in error for error in errors)
+    assert any("missing code citation: ABC-010" in error for error in errors)
+
     valid = """## 0. How to read this document
 - The prefix names the chapter (ABC).
+## 1. Requirements
 - **ABC-010** text. `src/a.py:1`
 """
     errors, _ = validate_spec(valid, {"README.md": "SPEC XYZ-010 and SPEC ABC-1"}, {"src/a.py": "one\n"})
@@ -143,6 +169,9 @@ def test_synthetic_inputs_fail_each_rule() -> None:
     assert any("unknown or malformed reference: RIG_010" in error for error in errors)
     assert any("unknown or malformed reference: RIG-1" in error for error in errors)
     assert any("unknown or malformed reference: RIG-999" in error for error in errors)
+    trailing_letter_reference = {"README.md": "SPEC RIG-010x"}
+    errors, _ = validate_spec(valid, trailing_letter_reference, {"src/a.py": "one\n"})
+    assert any("unknown or malformed reference: RIG-010x" in error for error in errors)
 
     missing_citation = valid.replace(" `src/a.py:1`", "")
     errors, _ = validate_spec(missing_citation, {}, {"src/a.py": "one\n"})
@@ -169,6 +198,7 @@ def test_synthetic_inputs_fail_each_rule() -> None:
 
     status_blocks = """## 0. How to read this document
 - The prefix names the chapter (ABC).
+## 1. Requirements
 - **ABC-010** PLANNED. docs/plan.md:1
 - **ABC-020** WITHDRAWN (2026-01-01, reason).
 - **ABC-030** implemented but has no citation
