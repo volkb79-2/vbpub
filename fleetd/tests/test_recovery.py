@@ -9,15 +9,15 @@ import pytest
 from fleetd.admission import AdmissionBook
 from fleetd.agent_admission import AgentAdmission
 from fleetd.recovery import JobRecovery
-from test_agent_executor import _policy, _ready_worker
+from test_agent_executor import _ready_worker
 from test_agent_protocol import _submit
 
 
 def _booked_job(tmp_path, *, state_updates=None, request_updates=None):
-    policy, _checkout = _policy(tmp_path)
     request = dict(_submit())
     request.update(request_updates or {})
     worker, _runner, job_dir, checkout = _ready_worker(tmp_path, request=request)
+    policy = worker.policy
     worker.request.update(request)
     digest = AgentAdmission.request_model(request).digest()
     request_record = {"schema": "fleet-host-job-request/1", "group": "controller", "digest": digest,
@@ -56,8 +56,7 @@ def _systemd(_argv, _timeout, *, active="inactive", group="", rc=0):
 
 def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     worker, book, policy, request, job_dir, checkout = _booked_job(
-        tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None,
-                                "checkout": {"path": str(checkout) if False else "kept"}},
+        tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
     )
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
     assert result[0]["status"] == "recovered"
