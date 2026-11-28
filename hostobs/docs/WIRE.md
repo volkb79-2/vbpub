@@ -443,14 +443,15 @@ P5b-2d serves `current`, `subscribe` and `unsubscribe` at observe and operator. 
 | snapshot_at | reserved for M2 | reserved for M2 | | | BLK | M2 |
 | series_batch | reserved for M4 | reserved for M4 | | | BLK | M2 |
 | events | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
-| spans | | | | M6, relayed by `act`; `unknown-verb` until then | JSON | M6 |
+| spans | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
 | procs | reserved for M5 (no cmdline) | reserved for M5 (+cmdline) | | | JSON | M2 |
 | annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
 | export | reserved for M6 | reserved for M6 | | | BLK | M6 reserved |
 | resource-limits, window-open, window-close | | | reserved for M5 | | JSON | M5 reserved |
 | version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | M6 reserved |
 
-A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`.
+A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
+operator serve `events` and `spans`; observer keeps `hello, annotate`.
 
 4.4 **hello** — args `{"client": str ≤ 64, "proto": {"major": 1, "minor": u16}}` (binary: `proto` MUST
 equal the client's own prefix, major 1 and its highest minor C, not the negotiated N, else `bad-request`
@@ -608,19 +609,56 @@ restarts its read. A window with `from_real_ns < started_real_ns` is incomplete 
 has not displaced an event.
 
 The opaque cursor is `v1:<epoch>:<digest>:<ordinal>` and is at most 256 bytes. Epoch is the current
-`identity().epoch`; the digest binds the canonical encoding of `from_real_ns`, `to_real_ns` and
-`names`, excluding `limit` (a continuation may change page size). The ordinal names the first item
+`identity().epoch`; the digest binds the verb and canonical encoding of `from_real_ns`,
+`to_real_ns` and `names`, excluding `limit` (a continuation may change page size). The ordinal names the first item
 not returned. A malformed cursor, another epoch or another bound/filter is `cursor-invalid`; a
 continuation whose ordinal was displaced is also `cursor-invalid`. `next` is null at the window's
 upper bound or ring end. A page holds at most `limit` items and ends earlier, with `next`, before
 the item that would push the REP over `max_reply_bytes` (§5.1 reply sizes).
 
-**`spans` (B7).** Args remain `{"from_real_ns":i64, "to_real_ns":i64, "names":[name] (0..16,
-empty = all), "ctx":{"run"|"lane"|"candidate"|"txn"|"session":str ≤ 128} (0..5 keys),
-"limit":u32 (1..1000), "cursor":str|null}`. Result `{"spans":[object], "next":cursor|null,
-"displaced":u64}`; item keys are plan §C.4 (`kind, name, key, ctx, outcome, code, attrs,
-t_mono_ns, real_ns, issuer, inferred`). A page holds at most `limit` items and ends earlier, with
-`next`, before the item that would push the REP over `max_reply_bytes` (§5.1 reply sizes).
+**`spans` (M3 B7).** All six args are required: `from_real_ns` and `to_real_ns` are i64;
+`names` is an array of 0..16 §C.4 names (empty means every name); `ctx` is an object with 0..5
+members from `run`, `lane`, `candidate`, `txn`, `session`, each value 1..128 decoded bytes with
+no control character (empty matches every span); `limit` is u32 in 1..=1000; `cursor` is null or
+a string of at most 256 bytes with no control character. Repeated or invalid names are
+`bad-request` at `names`; `ctx` keys or values are refused at `ctx.<key>`; `from_real_ns >
+to_real_ns` is `bad-request` at `to_real_ns`, while equal bounds produce an empty page.
+
+The server derives spans from this same process-local event ring. A `begin` opens a span and an
+`end` closes it only when both carry the same stored `span` id. A `point` and an orphan `end` are
+not spans. A begin without an end is an open span. The begin must lie in `[from_real_ns,
+to_real_ns)` for the span to be listed, and every supplied `ctx` member must equal the begin's
+value. `duration_ns` is checked `end.real_ns - begin.real_ns`; an open span has null `end` and null
+duration, and a negative difference yields null duration.
+
+The result is `{"spans":[item...], "next":cursor|null, "displaced":u64,
+"oldest_real_ns":i64|null, "started_real_ns":i64}`. Every item has exactly
+`span, name, key, issuer, peer, ctx, attrs, t_mono_ns, real_ns, end, duration_ns`; all fields
+through `real_ns` are from the begin. `end` is null or has exactly `t_mono_ns, real_ns, outcome,
+code, attrs, inferred`, from the matching end. Context and attrs are objects; absent code is
+null; peer has exactly `pid`, `comm`, and `cgroup` as defined above. Items are ordered by the
+begin's `(t_mono_ns, ordinal)`; ordinal is the ring's accepted-event ordinal and is used for
+paging, not a deque index. The span encoder's legal worst-case fixture measures 11,320 B at
+today's limits, so 448 KiB holds at least 40 such items; the density oracle
+`worst_legal_span_item_density_is_capped_at_its_measured_worst_case` owns that measured number.
+The one-item invariant is the safety property: every legal page carries at least one item.
+
+The process-local RAM ring is the only source; serving `spans` reads no segment. Completeness is
+the same as `events`: a page set covers `[from_real_ns, to_real_ns)` completely iff
+`from_real_ns >= started_real_ns` and (`displaced == 0` or, on the first page,
+`from_real_ns > oldest_real_ns`). A reader that sees a gap restarts its read. A window beginning
+before `started_real_ns` is incomplete even when the ring has not displaced an event.
+
+The opaque cursor is `v1:<epoch>:<digest>:<ordinal>` and is at most 256 bytes. Epoch is the
+current `identity().epoch`; the digest binds the verb, `from_real_ns`, `to_real_ns`, `names` and
+`ctx`, excluding `limit` (a continuation may change page size). The ordinal names the first item
+not returned. A malformed cursor, another epoch or changed bounds/filter is `cursor-invalid`; a
+continuation whose begin ordinal was displaced is also `cursor-invalid`. `next` is null at the
+window's upper bound or ring end. A page holds at most `limit` items and ends earlier, with
+`next`, before the item that would push the REP over `max_reply_bytes` (§5.1); when even the first
+item does not fit, the page is empty and `next` points to that item. M3 excludes
+session-sourced `cpu_seconds`, stall deltas, I/O bytes and memory summaries; those arrive with
+`spans/1` and sessions in M6 (HOB-103).
 
 4.11 **procs** — args `{"subject": {"inc": u64}, "descendants": bool, "fields": [str], "limit": u32
 (1..256), "cursor": str|null}`; `fields` ⊆ {`comm`, `ppid`, `state`, `cpu_usec`, `rss_bytes`,
@@ -776,10 +814,15 @@ alone, and the JSON-mode reply line without its `\n` and including its `,"corr":
 `max_reply_bytes` and sets `next`; every page carries at least one item, because the worst item is far
 below the bound. Worst cases at 3× per client-supplied string (§4.2) and 6× per server-read string
 (`comm`, `cmdline`: a control character is escaped as `\u00XX`):
-- `events`/`spans` item (keys of §4.10): name 192, key 192, ctx 1,985, outcome 24, code 192, attrs
-  6,720 (the §4.12 bounds), two i64 + issuer + `kind` + `inferred` + 11 keys < 400: < 9,800 B, so a
-  page holds ≥ 46 items; a full 1,000-item page fits when items average ≤ 450 B (typical events have
-  no attrs: ~250 B).
+- `events` item (keys of §4.10): name 192, key 192, ctx 1,985, outcome 24, code 192, attrs
+  6,720 (the §4.12 bounds), two i64 + issuer + `kind` + `inferred` + 11 keys < 400: ≤ 9,800 B,
+  so a page holds ≥ 46 items; a full 1,000-item page fits when items average ≤ 450 B (typical
+  events have no attrs: ~250 B).
+- `spans` item (keys of §4.10): the legal worst case is **measured** at 11,320 B by
+  `worst_legal_span_item_density_is_capped_at_its_measured_worst_case`; the test asserts the
+  encoded item stays within that number and 448 KiB holds ≥ 40. This is an encoder measurement at
+  today's limits, not a derivation from individual field bounds, and the test owns the number.
+  Both paged verbs retain the one-item invariant: every legal page carries at least one item.
 - `procs` item: `cmdline` ≤ 4,096 B decoded (§4.11) × 6 = 24,576, `comm` 15 × 6 = 90, eight integer
   fields and `pid`/`start_ticks`/`inc` with keys < 500: < 25,200 B, so a page holds ≥ 18 items; without
   `cmdline` < 600 B, so a full 256-item page (< 154 KB) always fits.
