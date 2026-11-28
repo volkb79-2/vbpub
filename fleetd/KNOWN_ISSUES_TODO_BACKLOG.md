@@ -1327,7 +1327,8 @@ rewrite that file and influence event binding. Before host-mode submissions are
 enabled, move event ownership behind a host-only writer or provide an equivalent
 mechanism that preserves the Run-Gate event contract. Even after the common
 FD-067/FD-068 and Run-Gate revision 78 rollout conditions are met, host-mode
-submissions stay disabled until this item is closed.
+submissions stay disabled until this item is closed. Host-mode started lanes
+stay charged until FD-069 closes: recovery does not release them.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for M6 (2026-11-27).
 
@@ -1385,16 +1386,20 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 
 **State:** SLICE 1 DONE; OPEN for slice 2. **Priority:** P1. **Filed:** 2026-11-28.
 
-Slice 1 recovers eligible dead-worker jobs on the `serve` reconciliation tick.
-It reacquires the job flock, validates matching state/request records, proves
-the exact scope stopped and requires a matching lane verdict plus read-only
-inspection of exact event-derived Docker IDs when the lane may have started.
-Eligible jobs finalize as ERROR and release their charge only after both
-proofs. Containers and checkouts remain on disk; failed proofs retain the
-charge and set `recovery_blocked_reason`. Recovery does not run through
-forced-command. Slice 2 remains open for ambiguous starts, jobs without
-confirmed start, dead lanes without verdict events, incomplete terminal
-publication, remaining reboot cases, and leftover cleanup.
+Slice 1 recovers at most one eligible dead-worker job per `serve`
+reconciliation tick, in rotating `job_id` order. It reacquires the job flock,
+validates matching state/request records, proves the exact scope stopped, and
+uses the worker's strict final event reader to require one last verdict for the
+request lane plus consistent observations and read-only inspections of exact
+container IDs. A shared budget of three times `query_timeout_s` is checked
+before the scope query and every inspect; a job that exceeds it stays charged.
+Preterminal finalization safely resumes after interruption, and only durable
+terminal completion releases the charge. Containers and checkouts remain on
+disk; failed proofs set `recovery_blocked_reason` only when it changes.
+Recovery does not run through forced-command. Slice 2 remains open for
+ambiguous starts, jobs without confirmed start, dead lanes without verdict
+events, terminal records with unfinished result or state publication, remaining
+reboot cases, and cleanup of leftover containers and checkouts.
 
 Original filed scope, now split between completed slice 1 and open slice 2: If the worker process dies or the host reboots after a lane may have started,
 the durable admission charge can remain while the scope, lane process or
