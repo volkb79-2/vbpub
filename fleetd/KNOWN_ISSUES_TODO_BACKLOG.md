@@ -1383,16 +1383,27 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 
 ## FD-074 Recover jobs after the scoped worker dies or the host reboots
 
-**State:** OPEN; no recovery owner in C3b-1. **Priority:** P1. **Filed:** 2026-11-28.
+**State:** SLICE 1 DONE; OPEN for slice 2. **Priority:** P1. **Filed:** 2026-11-28.
 
-If the worker process dies or the host reboots after a lane may have started,
+Slice 1 recovers eligible dead-worker jobs on the `serve` reconciliation tick.
+It reacquires the job flock, validates matching state/request records, proves
+the exact scope stopped and requires a matching lane verdict plus read-only
+inspection of exact event-derived Docker IDs when the lane may have started.
+Eligible jobs finalize as ERROR and release their charge only after both
+proofs. Containers and checkouts remain on disk; failed proofs retain the
+charge and set `recovery_blocked_reason`. Recovery does not run through
+forced-command. Slice 2 remains open for ambiguous starts, jobs without
+confirmed start, dead lanes without verdict events, incomplete terminal
+publication, remaining reboot cases, and leftover cleanup.
+
+Original filed scope, now split between completed slice 1 and open slice 2: If the worker process dies or the host reboots after a lane may have started,
 the durable admission charge can remain while the scope, lane process or
 container needs stop proof. C3b-1 does not reconnect to or reap that work. C3b-2
 must discover the durable job, re-establish ownership, prove all processes and
 job containers stopped, finalize the terminal record, and only then release the
 charge. Do not infer safety from an expired process handle or reboot alone.
 
-The same recovery owner must handle an ambiguous lane-start interruption outside
+Slice 2 must handle an ambiguous lane-start interruption outside
 the `OSError`/`ValueError` cases that prove no child was created. When the start
 call did not return a process handle, C3b-1 records
 `lane-start-outcome-uncertain-no-worker-handle`, leaves the job stopping and

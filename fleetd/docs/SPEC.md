@@ -220,8 +220,30 @@ include the in-flight executor work. C3b-1 adds the standard-library
 transient systemd scope per job and hands its admission flock to that worker.
 When enabled, repository content steps run as the required non-root
 `agent.toml.runner_user`; the supervisor remains root. C3b-1 does not install a systemd unit or socket
-group (C3c), or recover after executor/host loss. C3b-2 implements opt-in
-upload object collection.
+group (C3c). C3b-2 implements opt-in upload object collection.
+
+### Dead-worker recovery (FD-074 slice 1)
+
+Only the `fleetd-agent serve` periodic reconciliation tick attempts recovery;
+the forced-command path does not. Recovery lists readable admitted records
+without terminal records, reacquires each job flock, and skips a live owner.
+It accepts only a matching `fleet-host-job-state/1` state with confirmed
+worker start and a state of `starting`, `running`, `lane-starting`, or
+`stopping`; the durable request digest and group must match admission. An
+ambiguous lane start is retained for slice 2.
+
+Recovery proves the exact `fleetd-job-<job_id>.scope` stopped with one read-only
+`systemctl show` query and, when a control-group path is present, an absent or
+`populated 0` `cgroup.events`. For a possibly started lane it requires the
+safe, bounded event file to contain exactly one matching `lane-verdict`, then
+collects only exact 64-character IDs from lane events and durable observations
+and inspects each ID once. Non-exec containers must be absent or stopped;
+observed exec-mode containers may remain running and are reported. Recovery
+never removes containers or checkouts. Failed proof leaves the admission
+charge in place and records `recovery_blocked_reason` only when it changes.
+After both proofs, recovery publishes an ERROR terminal result and releases
+the charge; checkout and any reported exec containers remain on disk/running.
+Slice 2 covers ambiguous starts and other unfinished terminal cases.
 
 Local socket peers are authenticated from `SO_PEERCRED`'s UID and primary GID;
 the configured supplementary socket group only grants connect permission. The
