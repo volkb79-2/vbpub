@@ -66,7 +66,7 @@ def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     )
     pending_payload = b"older pending result stays preserved"
     (job_dir / "result-pending.json").write_bytes(pending_payload)
-    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd).recover_jobs()
     assert result[0]["status"] == "recovered"
     assert (job_dir / "result.json").is_file()
     result_bytes = (job_dir / "result.json").read_bytes()
@@ -214,13 +214,33 @@ def test_each_job_exception_is_retained_and_next_job_continues():
     assert all(not handle.live for handle in handles)
 
 
+@pytest.mark.parametrize(("records", "resume_error", "expected"), [
+    (({"job_id": "bad/id", "group": "g"},), None, "admission identity invalid"),
+    (({"job_id": "valid", "group": "g"},), RuntimeError("resume failed"), "resume failed"),
+])
+def test_discovery_and_resume_failures_return_small_retained_records(records, resume_error, expected):
+    class Book:
+        def admitted_job_records(self): return records
+        def resume_job(self, *_args): raise resume_error
+    outcomes = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker()).recover_jobs()
+    assert outcomes[0]["status"] == "retained" and expected in outcomes[0]["reason"]
+
+
+def test_admission_listing_exception_is_reported_without_stopping(tmp_path):
+    class BrokenBook:
+        def admitted_job_records(self): raise OSError("admission directory unreadable")
+    result = JobRecovery(BrokenBook(), tmp_path, SimpleNamespace(query_timeout_s=1), docker=_Docker()).recover_jobs()
+    assert result == ({"job_id": None, "status": "retained", "reason": "admission listing failed: admission directory unreadable"},)
+
+
 @pytest.mark.parametrize("event_case, reason", [
     ("missing", "path identity"), ("bad-line", "invalid line"), ("wrong-api", "identity is invalid"),
     ("wrong-job", "identity is invalid"), ("no-verdict", "exactly one verdict"),
     ("two-verdicts", "exactly one verdict"), ("bad-id", "id set is invalid"),
     ("null-id", "null lane container id"), ("bad-observation", "observations are invalid"),
     ("observations-nonlist", "observations are invalid"),
-    ("bad-observation-id", "lane container id is invalid"),
+    ("bad-observation-id", "lane container id is invalid"), ("bad-observation-shape", "observations are invalid"),
+    ("observation-mode-shape", "lane container id set is invalid"), ("bad-nonstring-id", "lane container id is invalid"),
 ])
 def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case, reason):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
@@ -256,6 +276,12 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
         state_update["lane_event_observations"] = {"bad": "shape"}
     elif event_case == "bad-observation-id":
         state_update["lane_event_observations"] = [{"event": {"container_id": 7}, "binding": {"id": None, "mode": "host"}}]
+    elif event_case == "bad-observation-shape":
+        state_update["lane_event_observations"] = [{"event": {}, "binding": None}]
+    elif event_case == "observation-mode-shape":
+        state_update["lane_event_observations"] = [{"event": {"lane": "nested", "container_id": None}, "binding": {"id": "bad-id", "mode": 7}}]
+    elif event_case == "bad-nonstring-id":
+        lines[0] = json.dumps({**started, "container_id": 7})
     if event_case != "missing":
         event_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     state = json.loads((job_dir / "state.json").read_text())
@@ -292,6 +318,52 @@ def test_event_file_rules_accept_truncated_last_line_host_and_exec_container(tmp
     assert result[0]["status"] == "recovered"
     assert result[0]["left_running_container_ids"] == [container_id]
     assert docker.calls == [container_id]
+
+
+def test_host_observation_proves_null_lane_id_and_absent_container(tmp_path):
+    worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
+    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir.mkdir(parents=True)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+               "lane": "nested", "container_id": None},
+              {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
+    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_may_be_live=True, lane_pid=12, lane_process_status=0, event_file=str(event_path),
+                 lane_event_observations=[{"event": {"lane": "nested", "container_id": None},
+                                           "binding": {"id": None, "mode": "host"}}])
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "recovered" and docker.calls == []
+
+
+def test_pending_and_superseded_collision_retains_charge(tmp_path):
+    worker, book, policy, request, job_dir, checkout = _booked_job(
+        tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
+    )
+    (job_dir / "result-pending.json").write_text("pending", encoding="utf-8")
+    (job_dir / "result-superseded.json").write_text("already preserved", encoding="utf-8")
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert result[0]["status"] == "retained" and "superseded result already exists" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
+
+
+def test_recovery_tolerates_missing_pending_terminal_after_complete(tmp_path, monkeypatch):
+    worker, book, policy, request, job_dir, _checkout = _booked_job(
+        tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
+    )
+    original = worker._persist_pending_terminal
+    def remove_after_write(instance, terminal):
+        original(terminal)
+        (instance.job_dir / "terminal-pending.json").unlink()
+    monkeypatch.setattr("fleetd.recovery.HostJobWorker._persist_pending_terminal", remove_after_write)
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert result[0]["status"] == "recovered"
+    assert not book._record_path(request["job_id"]).exists()
+    assert (job_dir / "result.json").exists()
 
 
 @pytest.mark.parametrize("inspection", [
@@ -490,3 +562,22 @@ def test_recovery_container_proof_uses_only_exact_inspect_ids(tmp_path):
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
     assert result[0]["status"] == "recovered"
     assert docker.calls == [container_id]
+
+
+def test_recovery_accepts_absent_exact_container_id(tmp_path):
+    worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
+    ident = "e" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / "repo"
+    event_dir.mkdir(parents=True)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    events = [{"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+               "lane": request["lane"], "container_id": ident},
+              {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+               "lane": request["lane"], "verdict": "PASS", "exit_code": 0}]
+    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_may_be_live=True, lane_pid=10, lane_process_status=0, event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "recovered" and docker.calls == [ident]
