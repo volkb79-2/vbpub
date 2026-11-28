@@ -1327,7 +1327,8 @@ rewrite that file and influence event binding. Before host-mode submissions are
 enabled, move event ownership behind a host-only writer or provide an equivalent
 mechanism that preserves the Run-Gate event contract. Even after the common
 FD-067/FD-068 and Run-Gate revision 78 rollout conditions are met, host-mode
-submissions stay disabled until this item is closed.
+submissions stay disabled until this item is closed. Host-mode started lanes
+stay charged until FD-069 closes: recovery does not release them.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for M6 (2026-11-27).
 
@@ -1383,16 +1384,31 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 
 ## FD-074 Recover jobs after the scoped worker dies or the host reboots
 
-**State:** OPEN; no recovery owner in C3b-1. **Priority:** P1. **Filed:** 2026-11-28.
+**State:** SLICE 1 DONE; OPEN for slice 2. **Priority:** P1. **Filed:** 2026-11-28.
 
-If the worker process dies or the host reboots after a lane may have started,
+Slice 1 recovers at most one eligible dead-worker job per `serve`
+reconciliation tick, in rotating `job_id` order. It reacquires the job flock,
+validates matching state/request records, proves the exact scope stopped, and
+uses the worker's strict final event reader to require one last verdict for the
+request lane plus consistent observations and read-only inspections of exact
+container IDs. A shared budget of three times `query_timeout_s` is checked
+before the scope query and every inspect; a job that exceeds it stays charged.
+Preterminal finalization safely resumes after interruption, and only durable
+terminal completion releases the charge. Containers and checkouts remain on
+disk; failed proofs set `recovery_blocked_reason` only when it changes.
+Recovery does not run through forced-command. Slice 2 remains open for
+ambiguous starts, jobs without confirmed start, dead lanes without verdict
+events, terminal records with unfinished result or state publication, remaining
+reboot cases, and cleanup of leftover containers and checkouts.
+
+Original filed scope, now split between completed slice 1 and open slice 2: If the worker process dies or the host reboots after a lane may have started,
 the durable admission charge can remain while the scope, lane process or
 container needs stop proof. C3b-1 does not reconnect to or reap that work. C3b-2
 must discover the durable job, re-establish ownership, prove all processes and
 job containers stopped, finalize the terminal record, and only then release the
 charge. Do not infer safety from an expired process handle or reboot alone.
 
-The same recovery owner must handle an ambiguous lane-start interruption outside
+Slice 2 must handle an ambiguous lane-start interruption outside
 the `OSError`/`ValueError` cases that prove no child was created. When the start
 call did not return a process handle, C3b-1 records
 `lane-start-outcome-uncertain-no-worker-handle`, leaves the job stopping and
