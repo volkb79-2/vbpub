@@ -123,7 +123,7 @@ def test_recovery_live_lock_is_skipped_without_writes(tmp_path):
 @pytest.mark.parametrize(("active", "group", "rc", "reader", "reason"), [
     ("active", "", 0, lambda _p: "populated 0", "not stopped"),
     ("inactive", "", 1, lambda _p: "populated 0", "query failed"),
-    ("inactive", "", 0, lambda _p: "populated 1", "populated or unreadable"),
+    ("inactive", "/x/fleetd-job-controller-run-1.scope", 0, lambda _p: "populated 1", "populated or unreadable"),
     ("inactive", "/wrong/unit.scope", 0, lambda _p: "populated 0", "path is invalid"),
     ("inactive", "relative/fleetd-job-controller-run-1.scope", 0, lambda _p: "populated 0", "path is invalid"),
     ("inactive", "/x/../fleetd-job-controller-run-1.scope", 0, lambda _p: "populated 0", "path is invalid"),
@@ -459,7 +459,8 @@ def test_server_reconcile_tick_calls_optional_recovery_and_survives_failure(with
             calls.append("recovery")
             raise RuntimeError("fake failure")
     service = Service() if with_recovery else SimpleNamespace(reconcile_leases=lambda: calls.append("leases"))
-    server = AgentServer(object(), service, SimpleNamespace(lease_reconcile_interval_s=1),
+    listener = SimpleNamespace(close=lambda: None)
+    server = AgentServer(listener, service, SimpleNamespace(lease_reconcile_interval_s=1),
                          monotonic=iter([0, 1, 2, 3]).__next__,
                          select_waiter=lambda *_args: ([], [], []) if calls.count("leases") == 0 else ([server._wake_read], [], []))
     try:
