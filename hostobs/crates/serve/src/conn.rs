@@ -1892,17 +1892,17 @@ mod tests {
             .map(|key| (key, "\"".repeat(128)))
             .collect(),
             attrs: attrs.clone(),
-            t_mono_ns: i64::MAX as u64 - 100,
-            real_ns: i64::MAX - 100,
+            t_mono_ns: (i64::MAX / 2) as u64,
+            real_ns: i64::MAX / 2,
             end: Some(SpanEnd {
                 t_mono_ns: i64::MAX as u64,
                 real_ns: i64::MAX,
                 outcome: EventOutcomeView::Abandoned,
                 code: Some("\"".repeat(64)),
                 attrs,
-                inferred: true,
+                inferred: false,
             }),
-            duration_ns: Some(100),
+            duration_ns: Some(u64::try_from(i64::MAX - i64::MAX / 2).expect("positive duration")),
         }
     }
 
@@ -2135,13 +2135,22 @@ mod tests {
         let item = worst_span_item(0);
         let mut encoded = String::new();
         crate::encode::push_span_item(&mut encoded, &item);
-        assert_eq!(encoded.len(), 11_401, "measured legal worst-case fixture");
+        assert_eq!(encoded.len(), 11_418, "measured legal worst-case fixture");
         assert!(
             encoded.len() > 10_000,
             "fixture only encoded to {} bytes",
             encoded.len()
         );
-        assert!(448 * 1024 / encoded.len() >= 40);
+        assert_eq!(448 * 1024 / encoded.len(), 40);
+
+        let mut inferred = item.clone();
+        let end = inferred.end.as_mut().expect("inferred end shape");
+        end.code = None;
+        end.inferred = true;
+        let mut inferred_encoded = String::new();
+        crate::encode::push_span_item(&mut inferred_encoded, &inferred);
+        assert_eq!(inferred_encoded.len(), 11_291, "measured inferred-end shape");
+        assert!(inferred_encoded.len() < encoded.len());
 
         let items = || (0..50).map(worst_span_item).collect::<Vec<_>>();
 
@@ -2155,7 +2164,7 @@ mod tests {
         };
         binary.send(&spans_req(
             2,
-            i64::MAX - 100,
+            i64::MAX / 2,
             i64::MAX,
             "[]",
             "{}",
@@ -2164,10 +2173,7 @@ mod tests {
         ));
         let binary_reply = event_reply(&mut binary);
         let binary_count = binary_reply.matches("\"span\":").count();
-        assert!(
-            binary_count >= 39,
-            "{binary_count} span items: {binary_reply}"
-        );
+        assert_eq!(binary_count, 40, "{binary_reply}");
         assert!(
             binary_reply.len() <= 448 * 1024,
             "{} bytes",
@@ -2194,7 +2200,7 @@ mod tests {
         json.execute(
             2,
             Call::Spans(crate::args::SpansArgs {
-                from_real_ns: i64::MAX - 100,
+                from_real_ns: i64::MAX / 2,
                 to_real_ns: i64::MAX,
                 names: Vec::new(),
                 ctx: BTreeMap::new(),
@@ -2204,7 +2210,7 @@ mod tests {
         );
         let json_reply = text(&json.finish());
         let json_count = json_reply.matches("\"span\":").count();
-        assert!(json_count >= 39, "{json_count} span items: {json_reply}");
+        assert_eq!(json_count, 40, "{json_reply}");
         assert!(json_reply.contains("\"next\":\"v1:1:"), "{json_reply}");
         assert!(
             !json_reply.contains("\"code\":\"internal\""),
