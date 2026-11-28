@@ -335,7 +335,7 @@ fragment without them reads as "no level above R0 is judged, no declared paths")
 | Fragment field | Source |
 |---|---|
 | `claims` | the verified claim set: `[{rigor, outcome}]`, one per computed claim of the verdict that `verified_by_assay` marks, ordered R0..R3, `outcome` mapped as above. **The only source of R1, R2 and R3 for a consumer:** a section (`coverage`, `canary`, `r2`) is never evidence of a level on its own, and a claim whose level was not measured is listed with outcome `ERROR` while its section is `null`. An unverified claim is absent. R4 is outside this vocabulary and not carried. A consumer reads "the verdict proves level L" as: `L` is in `claims` with outcome `PASS` |
-| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Names only: the linked content is outside the verdict's identity, so a consumer that matches results by tree identity adds these paths to the judged targets |
+| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Their directory contents are included in native-R2 judge identity. Symlinks that leave a linked directory are not followed. A linked directory the tests write into changes identity and makes the next resume miss. |
 | `judged_paths` | the project-relative paths the lane judges: `judge.source_roots`, sorted (`[]` for a lane without a judge) |
 
 This section and `analysis/tests/fixtures/rigor/schemas/rigor-fragment-1.json` are the normative text and the canonical
@@ -1991,7 +1991,7 @@ mutant was never re-executed against the assertion that kills it.
   `PYTHONPATH` receive per-name passthrough value digests.” All other present passthrough
   variables share one aggregate digest over their names and values, with the
   names retained for candidate diagnostics.
-  Infrastructure facts remain name-only under B088's existing rule;
+  Resolved infrastructure fact values are SHA-256 hashed into judge identity by default. A fact may opt out in `assay.toml` with `NAME = { source = "required-env:NAME", identity = false, reason = "..." }`; the non-empty single-line reason is required. A name also present in `env_passthrough` remains hashed by the passthrough rule.
 * **`cwd` and the project prefix** — which decide what the relative paths in
   `argv` resolve to;
 * **the declared `link_paths`** — declaring, dropping or re-pointing one
@@ -2061,10 +2061,10 @@ Three consequences worth planning around:
   fingerprints all match.
 * **An assay upgrade re-executes.** Records produced by an earlier version
   are not replayed by a later one.
-* **A `link_paths` directory's contents are still outside the identity.**
-  Only its declaration is folded in. This is the same limit already stated
-  above: a lane declaring `link_paths` is only as reproducible as the linked
-  directory, and that now applies to its resume records too.
+* **Linked content is identity-bound for native R2.** A content change in a
+  declared `link_paths` directory makes resume miss. Symlinks that leave that
+  directory are not followed, and tests that write into the linked directory
+  make the next resume miss as well.
 
 ### Resource settings are not judge identity (B529)
 
@@ -2628,6 +2628,14 @@ late and opaquely at `E2BIG` on exec. An infrastructure name colliding with a
 declared `env` or `env_passthrough` name refuses at load time; the same
 collision is refused again at run time as defence-in-depth, so a `Lane`
 constructed directly (bypassing the loader) cannot reach it unprotected.
+
+Resolved values are SHA-256 hashed into native-R2 judge identity by default.
+To opt a fact out, use the table declaration
+`NAME = { source = "required-env:NAME", identity = false, reason = "..." }`;
+`reason` must be a non-empty single line. The legacy string declaration keeps
+the default hashed behavior. If the same name is also in `env_passthrough`,
+the passthrough value remains hashed even when the infrastructure declaration
+opts out.
 
 **An R3 canary's side-run sees the same facts.** A lane may declare
 `[lanes.<name>.infrastructure]` alongside `rigor = [..., "R3"]`; both halves

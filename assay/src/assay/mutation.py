@@ -1566,8 +1566,9 @@ def judge_sha256(
       value captured before its per-run liveness and cold-witness plugin
       paths are prepended; those injected paths remain in the child
       environment but do not change identity. The consumer's own
-      ``PYTHONPATH`` value remains part of the fingerprint. Infrastructure
-      values remain name-only under B088's existing rule;
+      ``PYTHONPATH`` value remains part of the fingerprint. Resolved
+      infrastructure values are SHA-256 hashed by default; only facts
+      explicitly marked ``identity = false`` remain name-only;
     * ``plan.cwd_declared`` and ``plan.project_prefix`` -- WHERE it runs,
       which decides what relative paths in argv even resolve to;
     * *link_paths* -- the lane's declared ``[isolation] link_paths``
@@ -1591,9 +1592,9 @@ def judge_sha256(
 
     Other known residuals, named rather than left implicit:
 
-    * the VALUES of B013 infrastructure names remain outside this identity
-      under B088's existing rule. A lane whose judgment depends on one of
-      those facts still needs a future explicit identity policy;
+    * facts explicitly marked ``identity = false`` remain outside this
+      identity; their required reason is the lane owner's assertion that the
+      value cannot change the result;
     * the per-candidate budget is not folded in. Raising a budget and
       resuming still replays a stale ``budget_exceeded``; that is a real,
       separate defect of the same family, noted as a residual on B088 rather
