@@ -2203,19 +2203,6 @@ class HostJobWorker:
                     ExitCode.IDENTITY_OR_TRANSPORT, f"lane-spawn-failed: {detail}",
                 ) from exc
             self.runner_process = process
-            self._checkout_monitor_stop.clear()
-            self._checkout_monitor_reason = None
-            self._checkout_monitor_thread = None
-            monitor_fd = os.dup(self.checkout_fd)
-            try:
-                monitor = threading.Thread(target=self._checkout_monitor, args=(monitor_fd,), daemon=True)
-                monitor.start()
-                self._checkout_monitor_thread = monitor
-                monitor_fd = -1
-            except Exception as exc:
-                self._checkout_monitor_reason = f"checkout-storage-unmeasurable: thread start failed: {exc}"
-                os.close(monitor_fd)
-            self._check_checkout_limit(process)
             self._lane_log_thread = None
             self._lane_log_bytes = 0
             self._lane_log_overflow.clear()
@@ -2255,6 +2242,19 @@ class HostJobWorker:
                         close_error = self._close_lane_stdout(lane_stdout)
                         if close_error is not None and self._lane_log_setup_error is None:
                             self._lane_log_setup_error = f"lane-log-setup-failed: {close_error}"
+            self._checkout_monitor_stop.clear()
+            self._checkout_monitor_reason = None
+            self._checkout_monitor_thread = None
+            monitor_fd = os.dup(self.checkout_fd)
+            try:
+                monitor = threading.Thread(target=self._checkout_monitor, args=(monitor_fd,), daemon=True)
+                monitor.start()
+                self._checkout_monitor_thread = monitor
+                monitor_fd = -1
+            except Exception as exc:
+                self._checkout_monitor_reason = f"checkout-storage-unmeasurable: thread start failed: {exc}"
+                os.close(monitor_fd)
+            self._check_checkout_limit(process)
         finally:
             os.close(log_fd)
         status: int | None = self._lane_exit_status
