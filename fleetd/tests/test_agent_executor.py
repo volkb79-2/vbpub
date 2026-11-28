@@ -768,18 +768,31 @@ def test_checkout_removal_ignores_old_tree_bounds_and_never_follows_links(tmp_pa
     assert (outside / "keep").read_text(encoding="utf-8") == "outside"
 
 
-def test_checkout_removal_refuses_a_non_directory_checkout_target(tmp_path):
+@pytest.mark.parametrize("target_kind", ["file", "directory-link", "file-link"])
+def test_checkout_removal_unlinks_a_non_directory_without_following_it(tmp_path, target_kind):
     root = tmp_path / "repo"
     root.mkdir()
     target = root / "checkout"
-    target.write_text("keep", encoding="utf-8")
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    outside_content = outside_dir / "keep"
+    outside_content.write_text("outside", encoding="utf-8")
+    outside_file = tmp_path / "outside-file"
+    outside_file.write_text("outside-file", encoding="utf-8")
+    if target_kind == "file":
+        target.write_text("checkout-file", encoding="utf-8")
+    elif target_kind == "directory-link":
+        target.symlink_to(outside_dir, target_is_directory=True)
+    else:
+        target.symlink_to(outside_file)
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with pytest.raises(NotADirectoryError):
-            _remove_checkout_beneath(root_fd, "checkout")
+        _remove_checkout_beneath(root_fd, "checkout")
     finally:
         os.close(root_fd)
-    assert target.read_text(encoding="utf-8") == "keep"
+    assert not target.exists() and not target.is_symlink()
+    assert outside_content.read_text(encoding="utf-8") == "outside"
+    assert outside_file.read_text(encoding="utf-8") == "outside-file"
 
 
 @pytest.mark.parametrize(
@@ -5211,6 +5224,44 @@ def test_finalize_lane_keeps_charge_for_retryable_checkout_removal_failure(tmp_p
             worker._finalize_lane(0)
         assert not (job_dir / "result.json").exists()
         assert worker._state()["retry_required"] is True
+    finally:
+        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
+def test_finalize_lane_unlinks_non_directory_checkout_and_publishes_terminal_result(tmp_path, monkeypatch):
+    worker, _runner, job_dir, checkout = _ready_worker(tmp_path)
+    worker.request.update(sha=SHA, lane="r0-r1", project=".")
+    worker._persist_pending_terminal({
+        "verdict": "ERROR", "exit_code": int(ExitCode.REFUSAL), "lane": "r0-r1",
+        "api": "fleet-host-agent/1", "collected_at": "2026-11-28T00:00:00Z",
+        "result_sha256": "b" * 64, "result_size": 11,
+    })
+    (job_dir / "result-pending.json").write_text(
+        json.dumps({"containers": [], "binding": {"reasons": ["prior refusal"]}}),
+        encoding="utf-8",
+    )
+    checkout.rmdir()
+    checkout.write_text("replacement", encoding="utf-8")
+    worker._teardown_containers = lambda *_args, **_kwargs: None
+    worker._ensure_job_containers_stopped = lambda **_kwargs: None
+    worker._ensure_scope_is_only_worker = lambda: None
+    worker.waiter = lambda _seconds: pytest.fail("finalization retried after checkout removal failure")
+
+    def helper_boundary(verb, *_args, cwd_fd):
+        assert verb == "remove-tree"
+        _remove_checkout_beneath(cwd_fd, worker.checkout_rel)
+        return CommandResult(0)
+
+    monkeypatch.setattr(worker, "_helper", helper_boundary)
+    try:
+        assert worker._finalize_lane(0) == int(ExitCode.REFUSAL)
+        assert (job_dir / "result.json").is_file()
+        assert not checkout.exists()
+        state = worker._state()
+        assert state["state"] == "failed"
+        assert state["retry_required"] is False
     finally:
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
