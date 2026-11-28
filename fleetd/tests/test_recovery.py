@@ -13,10 +13,30 @@ from fleetd.admission import AdmissionBook
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_server import AgentServer
 from fleetd.agent_verbs import AgentVerbService
+from fleetd.executor import RunnerIdentity
 import fleetd.recovery as recovery_module
 from fleetd.recovery import JobRecovery
 from test_agent_executor import _ready_worker
 from test_agent_protocol import _submit
+
+
+@pytest.fixture(autouse=True)
+def _fake_recovery_identity(monkeypatch):
+    monkeypatch.setattr(
+        recovery_module, "_resolve_system_user",
+        lambda username: RunnerIdentity(username, os.getuid(), os.getgid(), (), str(Path.home())),
+    )
+
+
+def _event_root(worker, request, event_dir):
+    repo = request["repo"]
+    roots = dict(worker.policy.repo_roots)
+    roots[repo] = event_dir.parents[1] / repo
+    object.__setattr__(worker.policy, "repo_roots", roots)
+
+
+def _secure_event_file(path):
+    path.chmod(0o600)
 
 
 def _booked_job(tmp_path, *, state_updates=None, request_updates=None):
@@ -435,6 +455,41 @@ def test_service_recovery_noop_and_catches_setup_failure():
     service.policy = SimpleNamespace()
     outcome = AgentVerbService.recover_jobs(service)
     assert outcome[0]["status"] == "retained" and "recovery unavailable" in outcome[0]["reason"]
+
+
+def test_service_recovery_uses_docker_client_not_admission_identity_inspector(tmp_path, monkeypatch):
+    worker, book, policy, request, job_dir, _checkout = _booked_job(tmp_path)
+    ident = "f" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    events = [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": ident, "image_id": "sha256:fake", "adopted": False},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ]
+    event_path.write_text("".join(json.dumps(item) + "\n" for item in events), encoding="utf-8")
+    _secure_event_file(event_path)
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_mode="ephemeral", runner_name="runner", lane_may_be_live=True, lane_pid=99,
+                 lane_process_status=0, event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    docker = _Docker({ident: {"Id": ident, "Name": "/short-lived", "State": {"Running": False, "Restarting": False}}})
+    monkeypatch.setattr(recovery_module, "DockerClient", lambda _timeout: docker)
+    monkeypatch.setattr(recovery_module, "_scope_stopped", lambda *_args, **_kwargs: (True, ""))
+    service = object.__new__(AgentVerbService)
+    service.executor = object()
+    service.policy = policy
+    service.admission = SimpleNamespace(
+        book=book, state_dir=worker.state_dir,
+        container_inspector=lambda _ident: pytest.fail("admission identity inspector must not serve recovery"),
+    )
+    result = AgentVerbService.recover_jobs(service)
+    assert result[0]["status"] == "recovered"
+    assert docker.calls == [ident]
+    assert not book._record_path(request["job_id"]).exists()
 
 
 def test_admission_listing_skips_terminal_and_unreadable_rows_and_wraps_listing_error(tmp_path, monkeypatch):
