@@ -448,10 +448,13 @@ enforces only that ceiling plus the supported tree depth. The optional
 `checkout_scan_interval_s` defaults to 30 and accepts 1 through 3600. After
 each completed walk, the monitor waits for the greater of that interval and
 nine times the walk duration, using a monotonic clock. While a lane runs, the
-root host supervisor repeatedly measures allocated checkout blocks and entry
-names through a metadata-only, fd-relative walk. A walk that exceeds an
-enabled ceiling or the supported tree depth requests the normal worker stop
-and binds ERROR after stop proof. A final synchronous walk after lane exit
+root host supervisor repeatedly measures allocated checkout blocks, including
+the checkout root directory, and entry names through a metadata-only,
+fd-relative walk. After each completed walk it polls that `checkout_rel` still
+names the held directory without following a link; a rename followed by restore
+between scans is not detected. A walk that exceeds an enabled ceiling or the
+supported tree depth requests normal stop and binds ERROR after stop proof. A
+final synchronous walk after lane exit
 catches growth since the last monitor pass. This is detection by repeated
 measurement, not a kernel-enforced quota; ceilings are per job. Writes can
 overshoot during one walk, the pause, and the stop interval; overshoot grows
@@ -461,7 +464,13 @@ container layers and other mounted or host paths, are not counted. The
 metadata-only walk by the root supervisor is the exception to the rule that
 every step touching checkout content drops privileges. Job-checkout removal
 uses a separate unbounded, link-safe helper; other tree, archive, store, and
-artifact limits remain in force.
+artifact limits remain in force. An exceeded ceiling, failed walk, or moved or
+replaced checkout publishes a `checkout-storage-*` reason and requests normal
+stop. After stop proof, the job records terminal ERROR and the lane exit
+status; without stop proof it remains stopping and charged. Cleanup removes
+what is currently at the checkout name, leaving a moved directory on disk.
+FD-079 tracks the broader residual that a runner-user lane can write outside
+its checkout.
 
 The listed repository- and lane-controlled inputs have explicit size and count
 ceilings. Exceeding one stops the lane through the normal stop path; after stop
