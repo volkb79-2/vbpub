@@ -68,7 +68,7 @@ def test_measure_checkout_tree_ceilings_links_symlinks_stop_and_depth(tmp_path, 
         assert _measure_checkout_tree(
             root_fd, max_bytes=allocated, max_entries=entries, stop_event=stop,
         )[0] is None
-        assert allocated == os.stat(root / "one").st_blocks * 512 + os.stat(
+        assert allocated == os.stat(root).st_blocks * 512 + os.stat(root / "one").st_blocks * 512 + os.stat(
             root / "outside-link", follow_symlinks=False,
         ).st_blocks * 512
         reason, _allocated, _entries = _measure_checkout_tree(
@@ -85,6 +85,24 @@ def test_measure_checkout_tree_ceilings_links_symlinks_stop_and_depth(tmp_path, 
         (root / "nested").mkdir()
         monkeypatch.setattr(executor_worker_module, "MAX_TREE_DEPTH", 0)
         assert _measure_checkout_tree(root_fd, max_bytes=10**9, max_entries=10, stop_event=stop)[0] == "depth"
+    finally:
+        os.close(root_fd)
+
+
+def test_measure_checkout_tree_counts_root_blocks_before_empty_listing(tmp_path, monkeypatch):
+    root = tmp_path / "empty-tree"
+    root.mkdir()
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    real_fstat = os.fstat
+    monkeypatch.setattr(
+        executor_worker_module.os, "fstat",
+        lambda fd: __import__("types").SimpleNamespace(st_dev=real_fstat(fd).st_dev, st_blocks=8)
+        if fd == root_fd else real_fstat(fd),
+    )
+    try:
+        assert _measure_checkout_tree(
+            root_fd, max_bytes=4095, max_entries=0, stop_event=threading.Event(),
+        ) == ("bytes", 4096, 0)
     finally:
         os.close(root_fd)
 
