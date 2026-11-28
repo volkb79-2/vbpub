@@ -77,7 +77,8 @@
 | FD-072 | Bind Run-Gate repo/project labels to the request | P2 | FIXED IN THIS BRANCH (C3b-1) | 2026-11-27 |
 | FD-075 | Bound total lane log bytes and summary scan before executor enablement | P1 | CLOSED | 2026-11-28 |
 | FD-076 | A client upload can be collected before its delayed submit | P2 | CLOSED; REMAINING WINDOW DOCUMENTED | 2026-11-28 |
-| FD-077 | Lane-controlled checkout files have no aggregate storage ceiling | P2 | OPEN | 2026-11-28 |
+| FD-077 | Lane-controlled checkout files have no aggregate storage ceiling | P2 | CLOSED; DETECTION BOUND | 2026-11-28 |
+| FD-078 | Kernel-enforced quota for a hard checkout storage bound | P2 | OPEN | 2026-11-28 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1423,19 +1424,40 @@ pipe-capacity drain when the lane process exits. `_last_lane_summary` uses raw
 chunks and counts all fetched bytes against the ceiling. There is no lane
 runtime limit.
 
-The lane can still create arbitrary files in its checkout; FD-077 tracks that
-separate aggregate-storage exposure.
+The lane can still create arbitrary files in its checkout; FD-077 closes this
+with a repeated supervisor measurement, not a kernel quota. FD-078 tracks the
+residual need for kernel enforcement.
 
 Source: P-fd-05 controller rulings FD-075 (2026-11-28).
 
 ## FD-077 Lane-controlled checkout files have no aggregate storage ceiling
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-28.
+**State:** CLOSED; DETECTION BOUND. **Priority:** P2. **Filed:** 2026-11-28.
 
-A lane can create or grow arbitrary files in its job checkout. Existing archive
-and individual input ceilings do not cap total checkout growth during the
-lane, so a lane can consume host storage independently of `lane.log`. Define
-and implement a host-enforced aggregate checkout storage bound before relying
-on the executor for untrusted lanes. No lane runtime limit is implied.
+A root supervisor measures the job checkout repeatedly while its lane runs and
+binds ERROR after stop proof if allocated bytes, entry count, or supported
+depth exceeds policy. The final synchronous measurement catches growth after
+the last pass. `checkout_max_bytes` defaults to 8589934592 (range 1048576 to
+1099511627776); `checkout_max_entries` defaults to 1000000 (range 1024 to
+16000000). A job checkout is removed by a link-safe helper without the generic
+tree entry, listing-size, or depth bounds.
+
+This bound is detection by repeated measurement, not a kernel-enforced quota.
+A lane can overshoot by what it writes during one walk, the scan pause, and the
+stop interval. Files deleted while still open and writes outside the checkout
+(container layers, other mounted paths, or host paths) are not counted. The
+metadata-only walk by the root supervisor is the exception to “drops privileges
+for every step that touches checkout content.” Ceilings are per job. FD-078
+tracks the residual need for a kernel-enforced hard bound.
 
 Source: P-fd-05 FD-075 implementation inspection (2026-11-28).
+
+## FD-078 Kernel-enforced quota for a hard checkout storage bound
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-28.
+
+FD-077 detects a checkout ceiling breach with repeated host metadata walks but
+does not prevent allocation. A kernel-enforced per-job quota is needed to
+remove overshoot during scans and stop, and to provide a hard storage bound.
+
+Source: P-fd-05 FD-077 residuals (2026-11-28).

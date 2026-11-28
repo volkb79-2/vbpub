@@ -139,8 +139,18 @@ closes the captured stdout pipe and duplicate log descriptor. The worker
 reports `lane-log-setup-failed` after stop proof. It records an already
 observed exit once without returning state to `running`. The summary scan reads
 raw chunks and counts every fetched byte against the ceiling; the post-exit
-pipe drain is bounded as well. No lane runtime limit is imposed. Arbitrary files
-created in the checkout remain an open aggregate storage issue (FD-077). Bundle
+pipe drain is bounded as well. No lane runtime limit is imposed.
+
+The optional closed-schema integer `checkout_max_bytes` defaults to 8589934592
+and accepts 1048576 through 1099511627776. `checkout_max_entries` defaults to
+1000000 and accepts 1024 through 16000000. A root supervisor repeatedly
+measures allocated blocks and entry names in the job checkout while its lane
+runs, then measures once more at exit. Exceeding a ceiling or a walk failure
+requests the normal stop path and binds ERROR after stop proof. This is
+detection by repeated measurement, not a kernel quota. Writes can overshoot
+during a walk, its pause, and the stop interval; deleted-but-open files and
+writes outside the checkout are not counted. Ceilings are per job. Checkout
+removal is link-safe and has no entry, listing-size, or depth ceiling. Bundle
 submission record reads support the maximum listed job history and maximum job
 id length; records above that derived limit are invalid and keep the bundle.
 

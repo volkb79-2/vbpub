@@ -59,17 +59,23 @@ def test_measure_checkout_tree_ceilings_links_symlinks_stop_and_depth(tmp_path, 
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         stop = threading.Event()
-        reason, _allocated, entries = _measure_checkout_tree(
+        reason, allocated, entries = _measure_checkout_tree(
             root_fd, max_bytes=10**9, max_entries=4, stop_event=stop,
         )
         assert reason is None
         assert entries == 3
+        assert _measure_checkout_tree(
+            root_fd, max_bytes=allocated, max_entries=entries, stop_event=stop,
+        )[0] is None
+        assert allocated == os.stat(root / "one").st_blocks * 512 + os.stat(
+            root / "outside-link", follow_symlinks=False,
+        ).st_blocks * 512
         reason, _allocated, _entries = _measure_checkout_tree(
             root_fd, max_bytes=10**9, max_entries=2, stop_event=stop,
         )
         assert reason == "entries"
         reason, _allocated, _entries = _measure_checkout_tree(
-            root_fd, max_bytes=0, max_entries=4, stop_event=stop,
+            root_fd, max_bytes=allocated - 1, max_entries=4, stop_event=stop,
         )
         assert reason == "bytes"
         stop.set()
@@ -95,14 +101,19 @@ def test_measure_checkout_tree_closes_open_directory_after_walk_error(tmp_path, 
         opened.append(fd)
         return fd
 
-    def fail_stat(*_args, **_kwargs):
-        raise PermissionError("denied")
+    real_scandir = os.scandir
+
+    def fail_child_listing(fd):
+        if fd != root_fd:
+            raise PermissionError("denied")
+        return real_scandir(fd)
 
     monkeypatch.setattr(executor_worker_module.os, "open", tracking_open)
-    monkeypatch.setattr(executor_worker_module.os, "stat", fail_stat)
+    monkeypatch.setattr(executor_worker_module.os, "scandir", fail_child_listing)
     try:
         with pytest.raises(PermissionError, match="denied"):
             _measure_checkout_tree(root_fd, max_bytes=100, max_entries=10, stop_event=threading.Event())
+        assert len(opened) == 1
         assert all(_fd_is_closed(fd) for fd in opened)
     finally:
         os.close(root_fd)
@@ -129,6 +140,99 @@ def test_checkout_limit_requests_normal_stop_and_final_measurement_binds_error(t
     worker.runner_process = None
     worker._stop_checkout_monitor(final_measurement=True)
     assert worker.lane_error == "checkout-storage-limit-exceeded: bytes"
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_sets_error_and_requests_stop_on_live_overage(tmp_path):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=0)
+    stopped = []
+
+    class LiveProcess:
+        def poll(self):
+            return None
+
+    process = LiveProcess()
+    worker.runner_process = process
+    worker._request_worker_stop = lambda observed: stopped.append(observed)
+    duplicate = os.dup(worker.checkout_fd)
+    worker._checkout_monitor(duplicate)
+    assert worker._checkout_monitor_reason == "checkout-storage-limit-exceeded: bytes"
+    assert worker.lane_error == worker._checkout_monitor_reason
+    assert stopped == [process]
+    assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_maps_walk_error_to_unmeasurable(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.runner_process = None
+    duplicate = os.dup(worker.checkout_fd)
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("denied")),
+    )
+    worker._checkout_monitor(duplicate)
+    assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: denied"
+    assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_start_failure_is_fail_closed(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    stopped = []
+
+    class LiveProcess:
+        def poll(self):
+            return None
+
+    process = LiveProcess()
+    worker.runner_process = process
+    worker._request_worker_stop = lambda observed: stopped.append(observed)
+    monkeypatch.setattr(
+        executor_worker_module.os, "dup",
+        lambda _fd: (_ for _ in ()).throw(OSError("dup refused")),
+    )
+    worker._start_checkout_monitor(process)
+    assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: thread start failed: dup refused"
+    assert worker.lane_error == worker._checkout_monitor_reason
+    assert stopped == [process]
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_stops_after_a_completed_walk_wait(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    calls = []
+
+    class StopAfterWait:
+        stopped = False
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, _seconds):
+            self.stopped = True
+            calls.append("wait")
+            return True
+
+    stop = StopAfterWait()
+    worker._checkout_monitor_stop = stop
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **kwargs: (calls.append(kwargs["stop_event"]) or None, 0, 0),
+    )
+    duplicate = os.dup(worker.checkout_fd)
+    worker._checkout_monitor(duplicate)
+    assert calls == [stop, "wait"]
+    assert _fd_is_closed(duplicate)
     os.close(worker.checkout_fd)
     worker.checkout_fd = -1
 
