@@ -255,9 +255,10 @@ class JobRecovery:
             ident = event.get("container_id")
             if ident is None:
                 return None, "lane-started event has no container id"
-            # HostJobWorker._read_events validates the strict Run-Gate shape,
-            # where container_id is exactly a string or null.
-            ids.add(ident)
+            elif isinstance(ident, str):
+                ids.add(ident)
+            else:
+                return None, "lane container id is invalid"
         if len(ids) > MAX_DOCKER_JOB_CONTAINER_IDS or any(not _ID.fullmatch(ident) for ident in ids):
             return None, "lane container id set is invalid or exceeds limit"
         running: set[str] = set()

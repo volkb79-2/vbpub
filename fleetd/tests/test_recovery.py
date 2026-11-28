@@ -418,6 +418,35 @@ def test_strict_event_reader_retains_incomplete_last_line(tmp_path):
     assert book._record_path(request["job_id"]).exists() and docker.calls == []
 
 
+def test_container_proof_retains_unexpected_id_shape_from_event_reader(tmp_path, monkeypatch):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": "a" * 64},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_mode="ephemeral", lane_may_be_live=True, lane_pid=8, lane_process_status=0,
+                 event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    original_reader = executor_worker_module.HostJobWorker._read_events
+
+    def unexpected_shape(instance, *, final=True):
+        events = original_reader(instance, final=final)
+        return [{**events[0], "container_id": 7}, *events[1:]]
+
+    monkeypatch.setattr(executor_worker_module.HostJobWorker, "_read_events", unexpected_shape)
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+    assert result[0]["status"] == "retained" and "container id is invalid" in result[0]["reason"]
+    assert book._record_path(request["job_id"]).exists() and checkout.exists() and docker.calls == []
+
+
 def test_forged_host_mode_event_does_not_inspect_unannounced_running_container(tmp_path):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
     ident = "9" * 64
