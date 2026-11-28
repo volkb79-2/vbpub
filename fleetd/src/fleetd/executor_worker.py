@@ -50,6 +50,8 @@ from .agent_providers import (
 )
 from .hostside import open_beneath
 
+_REAL_THREAD = threading.Thread
+
 _COMMIT_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -2247,7 +2249,7 @@ class HostJobWorker:
             self._checkout_monitor_thread = None
             monitor_fd = os.dup(self.checkout_fd)
             try:
-                monitor = threading.Thread(target=self._checkout_monitor, args=(monitor_fd,), daemon=True)
+                monitor = _REAL_THREAD(target=self._checkout_monitor, args=(monitor_fd,), daemon=True)
                 monitor.start()
                 self._checkout_monitor_thread = monitor
                 monitor_fd = -1
