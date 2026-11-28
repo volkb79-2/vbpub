@@ -72,14 +72,20 @@ confirmed kill:
 | `inconclusive` | No valid proof: missing/renamed/duplicate node, collection error, baseline failure, receipt mismatch, unsupported pytest shape, or test-level outcome not attributable to the mutant. | Never infer a kill; use full judge when the caller allows it. |
 | `error` | Snapshot, command, resource, or deadline failure prevents a trustworthy attempt. | Preserve the existing error/budget classification; do not write a kill. |
 
-An isolated kill requires P to pass before M can confirm it. M must report a
-single call-phase test failure with the requested node as its witness; a
-nonzero process exit alone is not enough. The existing prefix receipt already
-checks unique target, no collection error, no earlier failure, and the
-requested target (`src/assay/mutation_witness.py:1429-1455`); isolated mode
-must make the one-node collection facts equally explicit. A mutant pass,
-collection failure, setup/teardown failure, timeout, signal, resource-limit
-event, absent receipt, or deadline expiry is never a confirmed kill.
+An isolated P-pass/M-fail pair is evidence under the declared determinism
+assumption, not proof against flakiness. Confirm a proposed kill with a second
+fresh P/M pair in alternating order (first P then M, second M then P), with
+the same unique call-phase witness in both mutant failures. Any differing
+result falls back to the full judge. The finite confirmation still has a
+nondeterminism residual: a flaky node can produce the same two observed pairs
+without being deterministic. M must report a single call-phase test failure
+with the requested node as its witness; a nonzero process exit alone is not
+enough. The existing prefix receipt already checks unique target, no
+collection error, no earlier failure, and the requested target
+(`src/assay/mutation_witness.py:1429-1455`); isolated mode must make the
+one-node collection facts equally explicit. A mutant pass, collection error,
+setup/teardown failure, timeout, signal, resource-limit event, absent receipt,
+or deadline expiry is never a confirmed kill.
 
 ### Tree preparation and collection
 
@@ -193,7 +199,7 @@ estimates, not measurements.
 
 | Slice | Files and work | Size | Oracles and gate |
 |---|---|---|---|
-| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, successful-baseline cache, deadline/error results. | M | Passing P/M kill control; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests`. |
+| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, eligible successful-baseline cache, deadline/error results. | M | Passing P/M kill control; flaky-node control that confirms a proposed kill with a second fresh alternating P/M pair; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py`. |
 | 2. Callers and ranking | `src/assay/mutation.py`, `src/assay/mutation_store.py`, `src/assay/candidate_locus.py`, new `tests/core/test_mutation_isolated_callers.py`: carried-kill replay, top-k hint attempts, budgeted survivor probe, and L1 record/generation tie-break. | M-L | F1-F9, F12, F14 and F16; also shard/store-resume behavior. Run `run-gate tooling-tests`; then `run-gate self-qualification-provisional` on the exact source head. |
 | 3. Projection and acceptance | `src/assay/mutation_store.py`, `src/assay/verdict.py`, `src/assay/verify.py`, `src/assay/schemas/verdict.schema.json`, relevant `tests/core/test_mutation_*.py` and verify tests: persist and re-project replay provenance and node-baseline receipts using the already-cut v21 contract. | S-M | F15 and verify of fresh, resumed and merged replay records; v21 schema and closed-vocabulary checks. Run `run-gate tooling-tests` and exact-head self-qualification. This slice adds no v21 field or enum value. |
 
@@ -235,6 +241,7 @@ measured release, not a synthetic microbenchmark.
 ## Open choices for the main controller
 
 - **v21 sequencing:** cut v21 before P13's producer or implement against a temporary branch; recommend v21 first, as the v21 delta says P13 adds no fields and ships after that cut (`docs/VERDICT-V21-DELTA.md:175`); cost: P13 waits for the schema/verifier package. The program plan currently schedules P17 after P13 (`/workspaces/vbpub/.controller-state/PROGRAM-2026-11-24/PLAN-assay.md:103` and P-assay-17 below it), so the documents disagree.
+- **One or two P/M pairs:** accept one pair or confirm a proposed kill with a second fresh alternating pair; recommend two. Two pairs reduce flaky-node misclassification, at the cost of additional node runs, but still leave a finite nondeterminism residual.
 - **Top-k hints:** try 1, 3, or every eligible witness; recommend 3 to limit weak-hint overhead while allowing a few independent witnesses; cost: some candidates that a later hint would kill pay for the full judge.
 - **Probe cap:** use the remaining candidate budget or a fixed per-node cap; recommend `min(remaining candidate budget, 2 × measured node baseline)`; cost: long tests can fall back without being tried if that cap is too small.
 - **State-record version:** keep schema 1 with an optional validated node-baseline receipt or bump it; recommend additive optional data under schema 1, with old records remaining readable and missing receipts forcing full judge; cost: the shared shard-summary version cannot distinguish record generations by itself.
