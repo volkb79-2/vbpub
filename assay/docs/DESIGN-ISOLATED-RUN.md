@@ -117,3 +117,71 @@ still implements verdict v20 and lacks `witness-isolated`
 (`src/assay/verdict.py:443,2188-2207`); it cannot emit this result until the
 v21 cut lands. The future code must project the v21 node-baseline receipt and
 `replay_fallbacks` count exactly, without changing `judge_sha256`.
+
+## 4. Callers, budgets, hints, and full-judge fallbacks
+
+### Carried kill
+
+Eligible records are prior kills with a concrete failed-test node, matched to
+the current candidate by exact id or the advisory locus/window lookup. The
+match locates evidence; it does not establish that the candidate is still
+killed. The current carry-forward path already queues kills for a fresh
+current run and extracts their witness as a hint
+(`src/assay/mutation_store.py:3750-3787`). For P13, run P on the pristine tree
+and M on the current mutant for `T = {X}`. P passes and M cleanly fails at X:
+write the current-judge kill as `kind: replayed`, `match` from the lookup,
+`replay_node_id: X`, and `execution.mode: witness-isolated`. Every other
+validly executed outcome goes to the full judge. If execution itself errors
+or exhausts the campaign deadline, keep the existing error/budget result;
+never preserve the old kill as current evidence.
+
+### Pending candidate with prior witnesses
+
+Offer hints only for pending candidates whose locus has the same qualname, or
+whose file matches when no qualname match is available. Try a small top-k in
+stable order: same qualname first, then same file; window key B ranks within
+those groups only. For conflicting records, the requested L1 order is flat
+record first, then newest generation. `LocusIndex` currently deduplicates
+candidate ids by sorting the payload type and `repr(payload)`
+(`src/assay/candidate_locus.py:440-477`), and current carry-forward match rank
+uses exact id, locus, window and source/relative path
+(`src/assay/mutation_store.py:3422-3432`). Replace those tie decisions for
+this hint selection with L1; do not let a tie-break select an outcome.
+
+For each hint, require the same P-pass/M-fail proof. A mutant pass advances to
+the next hint. When top-k is exhausted, or no eligible hint exists, run the
+full judge. The full judge remains the sole path for candidates without a
+usable witness.
+
+### Carried survivor probe
+
+Probe only a carried survivor whose judge predates changed tests, within the
+remaining per-candidate and lane budgets. Use changed test nodes as candidate
+hints, ordered by the same qualname/file/window rules. A confirmed isolated
+kill becomes a `witness-isolated` kill. If the tests pass on M, or the probe
+budget ends without a kill, keep the record carried as specified by R-a/F12;
+do not manufacture a kill or promote a timeout to survival. This is a
+budget-capped probe, not a new unbounded full-suite run. Existing mutation
+execution derives a per-candidate command deadline from the lane remainder
+and configured candidate budget (`src/assay/mutation.py:4058-4083`).
+
+### Mandatory fallback/refusal matrix
+
+| Case | Required route |
+|---|---|
+| F8: X is deleted, renamed, absent or no longer unique | Full judge for carried kill or pending candidate; survivor stays carried if its probe budget is spent. |
+| F9: X fails on pristine P | Full judge; no replay kill. |
+| F16: xdist, cold-witness, nonempty `PYTEST_ADDOPTS`, wrapper/unsupported command, or unsupported hooks | Full judge for ordinary candidates; no isolated probe for survivor. The current sequential-pytest check refuses xdist options, config overrides, `PYTEST_PLUGINS`, nonempty addopts, and non-direct command shapes (`src/assay/mutation_witness.py:694-735`). |
+| Missing/ambiguous locus, no prior witness, no candidate hints, or all top-k hints pass | Full judge for carried kills and pending candidates; carried survivor remains carried. |
+| Collection error, receipt mismatch, non-test failure, setup/teardown failure, or an M outcome that is not a clean failure at X | Full judge if there is remaining budget and execution was otherwise healthy; otherwise keep the existing budget/error result. |
+| P or M timeout, signal, resource limit, snapshot/materialization failure, or lane deadline expiry | Do not retry as a full judge merely to erase the failure. Preserve the existing liveness, resource, error, or budget classification. |
+
+F1-F7 continue to require a full judge whenever P passes but M does not
+produce the required clean failure. F12 is the carried-survivor probe above.
+F14 is advisory: a bad stored locus/window is dropped and counted as
+`locus_unavailable`, then exact-id lookup proceeds; it does not become a
+state error (`src/assay/mutation_store.py:2246-2272`). F16 is a full-judge
+fallback, not a veto of the ordinary R2 verdict. Hint rank, match quality,
+baseline-cache hits, and probe order must never themselves change a verdict.
+Only the complete P/M proof may create a replayed kill; otherwise use the
+caller-specific full-judge or carried fallback above.
