@@ -1532,9 +1532,9 @@ measured `0`. Fixture tests cover the parsers and one sampler tick.
 
 The current model publishes raw `cpu.usage_usec` and the freeze-state metrics, but it has no
 per-window effective CPU result. The verb table marks `resource-limits`, `window-open` and
-`window-close` as reserved and unserved; `events` and `spans` are also unserved. A consumer that
-needs effective CPU time cannot obtain a server-side window joined to freeze/thaw events from
-this head.
+`window-close` as reserved and unserved; `events` and `spans` are served at observe and operator
+levels (`crates/serve/src/verbs.rs:99-100`). A consumer that needs effective CPU time cannot obtain
+a server-side `window/1` attribution verb joined to freeze/thaw events from this head.
 
 **Impact.** Computing `effective_cpu_s = cpu_s` and `effective_wall_s = wall_s - frozen_seconds`
 requires the window's cgroup incarnation and freeze/thaw events matched on `boot_id`,
@@ -1595,9 +1595,10 @@ Source: assay q308; PLAN-M3-carve.md HOB-105; WIRE §5.1; thrashguard D15.
 At accept, the driver reads raw `SO_PEERCRED` into `Peer { uid, pid, comm, cgroup }` (M3 B1).
 `comm` and the cgroup `(st_dev, inode)` are an advisory label read from `/proc` after accept: the
 label can describe another process and carries no authority. The event store accepts an issuer
-string from its caller and does not verify that it names the peer's sampled cgroup. The event
-verbs are unserved, so the current code has no served path that establishes verified
-issuer-cgroup provenance.
+string from its caller and does not verify that it names the peer's sampled cgroup. The `events`
+verb is served, but `annotate` derives the issuer from server-side `SO_PEERCRED` uid and stores
+`pid`, `comm` and cgroup only as an unverified peer label; no served path verifies issuer↔cgroup
+provenance.
 
 **Impact.** A client-written subject or an unverified peer label must not be treated as proof that
 an event belongs to a sampled cgroup. Consumer authorization and telemetry attribution remain
