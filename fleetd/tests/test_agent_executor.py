@@ -849,6 +849,32 @@ def test_resumed_lane_handles_checkout_reason_on_worker_thread(tmp_path):
     assert stops == [worker.runner_process, worker.runner_process, worker.runner_process]
 
 
+def test_resumed_lane_checks_state_again_after_error_without_process_handle(tmp_path):
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
+    reads = []
+    waits = []
+    retries = []
+
+    def state():
+        reads.append(True)
+        if len(reads) == 1:
+            raise OSError("state unavailable")
+        return {"lane_process_status": None}
+
+    worker._state = state
+    worker._save_post_start_retry = lambda _reason: None
+    worker._retry_state_save = lambda **updates: retries.append(updates)
+    worker.waiter = waits.append
+    result = worker._resume_lane_after_worker_error("worker recovery")
+    assert result == int(ExitCode.QUEUED_WITHDRAWN)
+    assert len(reads) == 2
+    assert waits == [1]
+    assert retries == [{
+        "state": "stopping", "exit_code": ExitCode.QUEUED_WITHDRAWN,
+        "reason": "lane-start-outcome-uncertain-no-worker-handle", "retry_required": True,
+    }]
+
+
 @pytest.mark.parametrize("failing", ["poll", "stop"])
 def test_checkout_limit_binds_the_error_when_poll_or_stop_request_fails(tmp_path, failing):
     worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
