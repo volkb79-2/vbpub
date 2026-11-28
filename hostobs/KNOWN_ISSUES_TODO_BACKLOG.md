@@ -1533,8 +1533,9 @@ measured `0`. Fixture tests cover the parsers and one sampler tick.
 The current model publishes raw `cpu.usage_usec` and the freeze-state metrics, but it has no
 per-window effective CPU result. The verb table marks `resource-limits`, `window-open` and
 `window-close` as reserved and unserved; `events` and `spans` are served at observe and operator
-levels (`crates/serve/src/verbs.rs:99-100`). A consumer that needs effective CPU time cannot obtain
-a server-side `window/1` attribution verb joined to freeze/thaw events from this head.
+levels (`crates/serve/src/verbs.rs:99-100`). A consumer that needs effective CPU time cannot
+obtain the M5 `window/1` attribution result: `window-open` and `window-close` are reserved and
+unserved, so no server-side window is joined to freeze/thaw events at this head.
 
 **Impact.** Computing `effective_cpu_s = cpu_s` and `effective_wall_s = wall_s - frozen_seconds`
 requires the window's cgroup incarnation and freeze/thaw events matched on `boot_id`,
