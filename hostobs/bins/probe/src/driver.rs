@@ -711,6 +711,14 @@ mod tests {
             self.fixed.events(args)
         }
 
+        fn spans(
+            &mut self,
+            args: &hostobs_serve::backend::SpansArgs,
+        ) -> Result<hostobs_serve::backend::SpanWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.fixed.spans(args)
+        }
+
         fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {
             self.closed.fetch_add(1, Ordering::SeqCst);
             self.fixed.connection_closed(conn);
@@ -759,6 +767,14 @@ mod tests {
         ) -> Result<hostobs_serve::backend::EventWindow, hostobs_serve::backend::PageRefusal>
         {
             self.inner.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &hostobs_serve::backend::SpansArgs,
+        ) -> Result<hostobs_serve::backend::SpanWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.inner.spans(args)
         }
 
         fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {

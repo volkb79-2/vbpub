@@ -214,7 +214,7 @@ class RealProbeSocket(unittest.TestCase):
             self.assertEqual(connection.level, "observe")
             self.assertEqual(
                 connection.verbs,
-                ["hello", "status", "current", "subscribe", "unsubscribe", "events"],
+                ["hello", "status", "current", "subscribe", "unsubscribe", "events", "spans"],
             )
             self.assertEqual(connection.limits["tick_ms"], 100)
             self.assertEqual(connection.limits["min_interval_ms"], 1_000)
@@ -397,6 +397,7 @@ class RealProbeSocket(unittest.TestCase):
                 observer_address, "observer", client="m3-b6-annotate", timeout_s=CHILD_WAIT_S
             )
             self.assertIn("events", observe.verbs)
+            self.assertIn("spans", observe.verbs)
             self.assertEqual(observer.verbs, ["hello", "annotate"])
             status = observe.request("status", {})
             started = status["started_real_ns"]
@@ -450,6 +451,55 @@ class RealProbeSocket(unittest.TestCase):
                 },
             )
             self.assertEqual(end["span"], begin["span"])
+            open_begin = observer.request(
+                "annotate",
+                {
+                    "kind": "begin",
+                    "name": "probe.b7.open",
+                    "key": "b7-open",
+                    "ctx": {"run": "b7", "lane": "conformance"},
+                    "outcome": None,
+                    "code": None,
+                    "attrs": {},
+                },
+            )
+            span_args = {
+                "from_real_ns": started,
+                "to_real_ns": 2**63 - 1,
+                "names": ["probe.b6.begin"],
+                "ctx": {},
+                "limit": 10,
+                "cursor": None,
+            }
+            closed = observe.request("spans", span_args)["spans"]
+            self.assertEqual(len(closed), 1)
+            self.assertEqual(closed[0]["span"], begin["span"])
+            self.assertEqual(closed[0]["name"], "probe.b6.begin")
+            self.assertEqual(closed[0]["key"], key)
+            self.assertIsInstance(closed[0]["duration_ns"], int)
+            self.assertGreaterEqual(closed[0]["duration_ns"], 0)
+            self.assertIsNotNone(closed[0]["end"])
+            self.assertEqual(closed[0]["end"]["outcome"], "ok")
+            self.assertEqual(closed[0]["ctx"], {})
+            self.assertEqual(closed[0]["attrs"], {})
+            self.assertEqual(
+                set(closed[0]),
+                {"span", "name", "key", "issuer", "peer", "ctx", "attrs", "t_mono_ns", "real_ns", "end", "duration_ns"},
+            )
+            self.assertEqual(
+                set(closed[0]["end"]),
+                {"t_mono_ns", "real_ns", "outcome", "code", "attrs", "inferred"},
+            )
+            open_args = dict(span_args, names=["probe.b7.open"])
+            open_spans = observe.request("spans", open_args)["spans"]
+            self.assertEqual(len(open_spans), 1)
+            self.assertEqual(open_spans[0]["span"], open_begin["span"])
+            self.assertIsNone(open_spans[0]["end"])
+            self.assertIsNone(open_spans[0]["duration_ns"])
+            filtered = observe.request(
+                "spans", dict(span_args, names=[], ctx={"run": "b7"})
+            )["spans"]
+            self.assertEqual([item["span"] for item in filtered], [open_begin["span"]])
             args = {
                 "from_real_ns": started,
                 "to_real_ns": 2**63 - 1,
@@ -474,9 +524,17 @@ class RealProbeSocket(unittest.TestCase):
                 pages.append(page)
                 cursor = page["next"]
             items = [item for page in pages for item in page["events"]]
+            # `spans` is narrowed by name, but `events` lists every annotated event in the
+            # window, so the open begin this test annotates for B7 is part of that page too.
             self.assertEqual(
                 {item["name"] for item in items},
-                {"probe.b6.begin", "probe.b6.point", "probe.b6.mapped", "probe.b6.end"},
+                {
+                    "probe.b6.begin",
+                    "probe.b6.point",
+                    "probe.b6.mapped",
+                    "probe.b6.end",
+                    "probe.b7.open",
+                },
             )
             by_name = {item["name"]: item for item in items}
             self.assertEqual(by_name["probe.b6.begin"]["span"], begin["span"])
@@ -500,10 +558,14 @@ class RealProbeSocket(unittest.TestCase):
                 self.assertEqual(by_name[name]["attrs"], {})
             self.assertEqual(by_name["probe.b6.mapped"]["ctx"], {"run": "b6", "lane": "conformance"})
             self.assertEqual(by_name["probe.b6.mapped"]["attrs"], {"purpose": "fix1"})
+            self.assertEqual(by_name["probe.b7.open"]["span"], open_begin["span"])
+            self.assertEqual(by_name["probe.b7.open"]["ctx"], {"run": "b7", "lane": "conformance"})
+            self.assertEqual(by_name["probe.b7.open"]["attrs"], {})
             self.assertIsNone(by_name["probe.b6.begin"]["outcome"])
             self.assertIsNone(by_name["probe.b6.point"]["outcome"])
             self.assertIsNone(by_name["probe.b6.mapped"]["outcome"])
             self.assertEqual(by_name["probe.b6.end"]["outcome"], "ok")
+            self.assertIsNone(by_name["probe.b7.open"]["outcome"])
             for item in items:
                 self.assertIsNone(item["code"])
                 self.assertEqual(item["issuer"], f"uid:{os.geteuid()}")

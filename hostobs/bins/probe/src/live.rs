@@ -1,6 +1,6 @@
 //! The production backend: answers from the turn's immutable published tick only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hostobs_model::identity::CgroupKey;
@@ -10,14 +10,17 @@ use hostobs_proto::frame::{Column, Row};
 use hostobs_serve::backend::{
     AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, AnnotateRefusal, AnnotateReply,
     Backend, BackendError, EventCtxKeyView, EventItem, EventKindView, EventOutcomeView,
-    EventPeerView, EventWindow, EventsArgs, Identity, PageRefusal, StatusInfo, TickData, TickInfo,
+    EventPeerView, EventWindow, EventsArgs, Identity, PageRefusal, SpanEnd, SpanItem, SpanWindow,
+    SpansArgs, StatusInfo, TickData, TickInfo,
 };
 use hostobs_serve::conn::{CgroupKey as PeerCgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
 use hostobs_serve::selection::{Sel, Selection};
 use hostobs_store::annotate::{AnnotateError, Annotator, Caller, EventRequest, EventSink};
 use hostobs_store::error::StoreError;
-use hostobs_store::events::{CtxKey, Event, EventCgroupKey, EventKind, EventPeer, Outcome};
+use hostobs_store::events::{
+    CtxKey, Event, EventCgroupKey, EventKind, EventPeer, EventRing, Outcome,
+};
 use hostobs_store::store::Store;
 use hostobs_store::tier::{AppendOutcome, Evicted, TierNote};
 
@@ -396,64 +399,29 @@ impl Backend for ProbeBackend {
     }
 
     fn events(&mut self, args: &EventsArgs) -> Result<EventWindow, PageRefusal> {
-        let cursor_ordinal = match args.cursor.as_deref() {
-            None => None,
-            Some(cursor) => cursor
-                .rsplit(':')
-                .next()
-                .and_then(|ordinal| ordinal.parse::<u64>().ok())
-                .map(Some)
-                .ok_or(PageRefusal::CursorInvalid)?,
-        };
         let ring = self.store.events().ring();
-        if cursor_ordinal.is_some_and(|ordinal| ordinal < ring.displaced()) {
-            return Err(PageRefusal::CursorInvalid);
-        }
-        let cursor_key = if let Some(ordinal) = cursor_ordinal {
-            let event = ring
-                .with_ordinals()
-                .find_map(|(found, event)| (found == ordinal).then_some(event))
-                .ok_or(PageRefusal::CursorInvalid)?;
-            let t_mono_ns = u64::try_from(event.t_mono_ns).map_err(|_| PageRefusal::Internal)?;
-            Some((t_mono_ns, ordinal))
-        } else {
-            None
-        };
-        let count = usize::try_from(args.limit)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1);
-        let mut retained = Vec::with_capacity(count);
-        for (ordinal, event) in ring.with_ordinals() {
-            if event.real_ns < args.from_real_ns
-                || event.real_ns >= args.to_real_ns
-                || (!args.names.is_empty() && !args.names.iter().any(|name| name == &event.name))
-            {
-                continue;
-            }
-            let key = (
-                u64::try_from(event.t_mono_ns).map_err(|_| PageRefusal::Internal)?,
-                ordinal,
-            );
-            if cursor_key.is_some_and(|cursor| key < cursor) {
-                continue;
-            }
-            let position = retained
-                .binary_search_by_key(&key, |(held_key, _): &((u64, u64), &Event)| *held_key)
-                .unwrap_or_else(|position| position);
-            if position >= count {
-                continue;
-            }
-            retained.insert(position, (key, event));
-            if retained.len() > count {
-                retained.pop();
-            }
-        }
+        let retained = ranked_events(ring, args.cursor.as_deref(), args.limit, |event| {
+            event.real_ns >= args.from_real_ns
+                && event.real_ns < args.to_real_ns
+                && (args.names.is_empty() || args.names.iter().any(|name| name == &event.name))
+        })?;
         let items = retained
             .into_iter()
             .map(|((_, ordinal), event)| event_item_view(ordinal, event))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(EventWindow {
             items,
+            oldest_real_ns: ring.oldest_real_ns(),
+            displaced: ring.displaced(),
+            started_real_ns: self.published.started_real_ns(),
+        })
+    }
+
+    fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal> {
+        let ring = self.store.events().ring();
+        let window = spans_from_ring(ring, args)?;
+        Ok(SpanWindow {
+            items: window.items,
             oldest_real_ns: ring.oldest_real_ns(),
             displaced: ring.displaced(),
             started_real_ns: self.published.started_real_ns(),
@@ -481,6 +449,190 @@ impl Backend for ProbeBackend {
             eprintln!("{line}");
         }
     }
+}
+
+struct SpanSelection {
+    items: Vec<SpanItem>,
+}
+
+fn spans_from_ring(ring: &EventRing, args: &SpansArgs) -> Result<SpanSelection, PageRefusal> {
+    spans_from_events(
+        args,
+        ring.displaced(),
+        || ring.with_ordinals(),
+        #[cfg(test)]
+        &mut 0,
+    )
+}
+
+fn spans_from_events<'a, I>(
+    args: &SpansArgs,
+    displaced: u64,
+    mut with_ordinals: impl FnMut() -> I,
+    #[cfg(test)] materialized: &mut usize,
+) -> Result<SpanSelection, PageRefusal>
+where
+    I: Iterator<Item = (u64, &'a Event)>,
+{
+    let retained = ranked_events_from_iter(
+        &mut with_ordinals,
+        displaced,
+        args.cursor.as_deref(),
+        args.limit,
+        |event| {
+            event.kind == EventKind::Begin
+                && event.real_ns >= args.from_real_ns
+                && event.real_ns < args.to_real_ns
+                && (args.names.is_empty() || args.names.iter().any(|name| name == &event.name))
+                && args.ctx.iter().all(|(key, value)| {
+                    let store_key = match key {
+                        EventCtxKeyView::Run => CtxKey::Run,
+                        EventCtxKeyView::Lane => CtxKey::Lane,
+                        EventCtxKeyView::Candidate => CtxKey::Candidate,
+                        EventCtxKeyView::Txn => CtxKey::Txn,
+                        EventCtxKeyView::Session => CtxKey::Session,
+                    };
+                    event.ctx.get(&store_key) == Some(value)
+                })
+        },
+    )?;
+    let selected_spans = retained
+        .iter()
+        .map(|(_, begin)| begin.span)
+        .collect::<BTreeSet<_>>();
+    let matching_ends = matching_span_ends(with_ordinals(), &selected_spans);
+    let mut items = Vec::with_capacity(retained.len());
+    for ((_, ordinal), begin) in retained {
+        let end = matching_ends.get(&begin.span).copied();
+        let begin_view = event_item_view(ordinal, begin)?;
+        let (end, duration_ns) = if let Some((end_ordinal, event)) = end {
+            let event = event_item_view(end_ordinal, event)?;
+            let duration_ns = span_duration_ns(begin.real_ns, event.real_ns);
+            (
+                Some(SpanEnd {
+                    t_mono_ns: event.t_mono_ns,
+                    real_ns: event.real_ns,
+                    outcome: event.outcome.ok_or(PageRefusal::Internal)?,
+                    code: event.code,
+                    attrs: event.attrs,
+                    inferred: event.inferred,
+                }),
+                duration_ns,
+            )
+        } else {
+            (None, None)
+        };
+        #[cfg(test)]
+        {
+            *materialized += 1;
+        }
+        items.push(SpanItem {
+            ordinal,
+            span: begin.span,
+            name: begin_view.name,
+            key: begin_view.key,
+            issuer: begin_view.issuer,
+            peer: begin_view.peer,
+            ctx: begin_view.ctx,
+            attrs: begin_view.attrs,
+            t_mono_ns: begin_view.t_mono_ns,
+            real_ns: begin.real_ns,
+            end,
+            duration_ns,
+        });
+    }
+    Ok(SpanSelection { items })
+}
+
+type RankedEvent<'a> = ((u64, u64), &'a Event);
+
+fn matching_span_ends<'a>(
+    events: impl Iterator<Item = (u64, &'a Event)>,
+    selected_spans: &BTreeSet<u64>,
+) -> BTreeMap<u64, (u64, &'a Event)> {
+    let mut matching = BTreeMap::new();
+    for (ordinal, event) in events {
+        if event.kind == EventKind::End && selected_spans.contains(&event.span) {
+            matching.entry(event.span).or_insert((ordinal, event));
+        }
+    }
+    matching
+}
+
+fn ranked_events<'a>(
+    ring: &'a EventRing,
+    cursor: Option<&str>,
+    limit: u32,
+    include: impl Fn(&Event) -> bool,
+) -> Result<Vec<RankedEvent<'a>>, PageRefusal> {
+    ranked_events_from_iter(
+        &mut || ring.with_ordinals(),
+        ring.displaced(),
+        cursor,
+        limit,
+        include,
+    )
+}
+
+fn ranked_events_from_iter<'a, I>(
+    with_ordinals: &mut impl FnMut() -> I,
+    displaced: u64,
+    cursor: Option<&str>,
+    limit: u32,
+    include: impl Fn(&Event) -> bool,
+) -> Result<Vec<RankedEvent<'a>>, PageRefusal>
+where
+    I: Iterator<Item = (u64, &'a Event)>,
+{
+    let cursor_ordinal = cursor
+        .map(|cursor| {
+            cursor
+                .rsplit(':')
+                .next()
+                .and_then(|ordinal| ordinal.parse::<u64>().ok())
+                .ok_or(PageRefusal::CursorInvalid)
+        })
+        .transpose()?;
+    if cursor_ordinal.is_some_and(|ordinal| ordinal < displaced) {
+        return Err(PageRefusal::CursorInvalid);
+    }
+    let cursor_key = if let Some(ordinal) = cursor_ordinal {
+        let event = with_ordinals()
+            .find_map(|(found, event)| (found == ordinal).then_some(event))
+            .ok_or(PageRefusal::CursorInvalid)?;
+        Some((
+            u64::try_from(event.t_mono_ns).map_err(|_| PageRefusal::Internal)?,
+            ordinal,
+        ))
+    } else {
+        None
+    };
+    let count = usize::try_from(limit)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    let mut retained: Vec<RankedEvent<'a>> = Vec::with_capacity(count);
+    for (ordinal, event) in with_ordinals() {
+        if !include(event) {
+            continue;
+        }
+        let key = (
+            u64::try_from(event.t_mono_ns).map_err(|_| PageRefusal::Internal)?,
+            ordinal,
+        );
+        if cursor_key.is_some_and(|cursor| key < cursor) {
+            continue;
+        }
+        let position = retained
+            .binary_search_by_key(&key, |(held_key, _): &((u64, u64), &Event)| *held_key)
+            .unwrap_or_else(|position| position);
+        if position < count {
+            retained.insert(position, (key, event));
+            if retained.len() > count {
+                retained.pop();
+            }
+        }
+    }
+    Ok(retained)
 }
 
 fn event_item_view(ordinal: u64, event: &Event) -> Result<EventItem, PageRefusal> {
@@ -547,6 +699,12 @@ fn real_at(published: &Published, now_ns: u64) -> Option<i64> {
     published.started_real_ns().checked_add(elapsed)
 }
 
+fn span_duration_ns(begin_real_ns: i64, end_real_ns: i64) -> Option<u64> {
+    end_real_ns
+        .checked_sub(begin_real_ns)
+        .and_then(|duration| u64::try_from(duration).ok())
+}
+
 fn seal_stall_line(sealed: Option<&str>, elapsed_ns: u64) -> Option<String> {
     sealed.map(|name| {
         let elapsed_ms = elapsed_ns / 1_000_000;
@@ -574,11 +732,13 @@ impl hostobs_serve::backend::Turn for ProbeBackend {
 mod tests {
     use super::{
         append_failure_line, eviction_failure_line, failed_eviction_note,
-        inferred_end_failure_line, real_at, seal_stall_line,
+        inferred_end_failure_line, real_at, seal_stall_line, span_duration_ns, spans_from_events,
     };
     use crate::sampler::Published;
     use hostobs_store::error::StoreError;
+    use hostobs_store::events::{Event, EventKind, Outcome};
     use hostobs_store::tier::{Evicted, TierNote};
+    use std::cell::Cell;
 
     #[test]
     fn real_time_is_startup_wall_time_plus_checked_monotonic_elapsed() {
@@ -586,6 +746,71 @@ mod tests {
         assert_eq!(real_at(&published, 250), Some(1_150));
         assert_eq!(real_at(&published, 99), None);
         assert_eq!(real_at(&Published::new(0, i64::MAX), 1), None);
+    }
+
+    #[test]
+    fn a_negative_span_duration_is_none_and_does_not_panic() {
+        assert_eq!(span_duration_ns(20, 10), None);
+        assert_eq!(span_duration_ns(10, 20), Some(10));
+    }
+
+    #[test]
+    fn spans_boundary_uses_two_bounded_passes_and_materializes_only_the_page_and_lookahead() {
+        let mut events = Vec::new();
+        for span in 1..=128 {
+            let mut begin = Event::new(EventKind::Begin, "span.test", None, "uid:1", 1, None)
+                .expect("valid begin");
+            begin.span = span;
+            begin.real_ns = 10 + i64::try_from(span).expect("span fits");
+            events.push(begin);
+            let mut end = Event::new(
+                EventKind::End,
+                "span.test",
+                None,
+                "uid:1",
+                1,
+                Some(Outcome::Ok),
+            )
+            .expect("valid end");
+            end.span = span;
+            end.real_ns = 20 + i64::try_from(span).expect("span fits");
+            events.push(end);
+        }
+        let passes = Cell::new(0);
+        let visits = Cell::new(0);
+        let materialized = &mut 0;
+        let selected = spans_from_events(
+            &hostobs_serve::args::SpansArgs {
+                from_real_ns: 0,
+                to_real_ns: 1_000,
+                names: Vec::new(),
+                ctx: Default::default(),
+                limit: 1,
+                cursor: None,
+            },
+            0,
+            || {
+                passes.set(passes.get() + 1);
+                events.iter().enumerate().map(|(index, event)| {
+                    visits.set(visits.get() + 1);
+                    (u64::try_from(index).expect("ordinal fits"), event)
+                })
+            },
+            materialized,
+        )
+        .expect("bounded span page");
+        assert_eq!(
+            passes.get(),
+            2,
+            "one begin selection pass and one end-map pass"
+        );
+        assert_eq!(visits.get(), events.len() * 2);
+        assert!(
+            visits.get() <= events.len() * 2,
+            "two ring passes are the bound"
+        );
+        assert_eq!(*materialized, 2);
+        assert_eq!(selected.items.len(), 2);
     }
 
     #[test]
