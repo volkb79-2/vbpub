@@ -1610,10 +1610,12 @@ def judge_sha256(
 
     Linked-directory bytes are folded when the lane declares ``link_paths``;
     a missing digest or an undeclared digest is a caller error. Three residuals
-    remain: content can change while a campaign runs; a linked directory can
-    reach content through a symlink pointing outside that directory; and a
-    linked directory that tests themselves write into makes the next resume
-    miss.
+    remain: content can change while a campaign runs, including during the
+    digest scan. That can produce a digest for a state that never existed,
+    including a prior state, so a stored kill or survivor can be reused; a
+    linked directory can reach content through a symlink pointing outside that
+    directory; and a linked directory that tests themselves write into makes
+    the next resume miss.
 
     Other known residuals, named rather than left implicit:
 

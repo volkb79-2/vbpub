@@ -513,6 +513,9 @@ infrastructure values by default; per-fact opt-out uses
 non-empty one-line reason. Linked-directory content is also hashed: changing
 content makes resume miss, symlinks leaving a linked directory are not
 followed, and tests writing into a linked directory make the next resume miss.
+The content can also change during the digest scan: the resulting digest may
+describe a state that never existed, including a prior state, so a stored kill
+or survivor can be reused.
 The digest is unkeyed and may be guessable for a
 low-entropy value; it supports comparison, not secrecy or authentication.
 

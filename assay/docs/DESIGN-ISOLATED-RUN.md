@@ -113,9 +113,13 @@ when the first mutant run of a hint passes (`not-killed`). A mutant failure
 after a cached pass is only a proposed kill and requires both fresh pairs.
 `judge_sha256` binds linked-directory contents and resolved B013 infrastructure
 values by default. Per-fact `identity = false` opt-outs remain external inputs
-and exclude the lane from this cache; the linked-directory residuals are that
-changes during a campaign are not detected and symlinks leaving the linked
-directory are not followed (`src/assay/mutation.py:1580-1595`; B617). Do not
+and exclude the lane from this cache; linked-directory changes during a campaign
+are not detected. A change during the digest scan can produce a digest of a
+state that never existed, including a prior state, so a stored kill or survivor
+can be reused. Symlinks leaving the linked directory are not followed
+(`src/assay/mutation.py:1580-1595`; B617). Run-Gate's R2 lane hashes
+`GIT_CEILING_DIRECTORIES`, its host scratch path, through `env_passthrough`;
+shard workers need the same effective value or cross-host merge refuses. Do not
 cache failures or inconclusive results. The eligible
 cache expires at campaign end. Keep the canonical passing-receipt digest with
 each replayed state record, as the v21 delta requires for later projection and
