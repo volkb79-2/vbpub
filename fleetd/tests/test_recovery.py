@@ -617,7 +617,7 @@ def test_exec_observation_for_another_lane_cannot_authorize_running_container(tm
     docker = _Docker({ident: {"Id": ident, "Name": "/persist", "State": {"Running": True}}})
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
     assert result[0]["status"] == "retained" and "running container" in result[0]["reason"]
-    assert docker.calls == [ident]
+    assert docker.calls == ["2" * 64, ident]
     assert book._record_path(request["job_id"]).exists() and checkout.exists()
 
 
