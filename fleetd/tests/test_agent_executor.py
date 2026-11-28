@@ -241,6 +241,22 @@ def test_measure_checkout_tree_counts_but_does_not_descend_to_other_device(tmp_p
         os.close(root_fd)
 
 
+def test_measure_checkout_tree_propagates_a_nested_ceiling_result(tmp_path):
+    root = tmp_path / "tree"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "written").write_bytes(b"allocated content")
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        reason, _allocated, entries = _measure_checkout_tree(
+            root_fd, max_bytes=None, max_entries=1, stop_event=threading.Event(),
+        )
+        assert reason == "entries"
+        assert entries == 2
+    finally:
+        os.close(root_fd)
+
+
 def test_checkout_limit_requests_normal_stop_and_final_measurement_binds_error(tmp_path, monkeypatch):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
     (checkout / "allocated").write_bytes(b"checkout overage")
@@ -294,7 +310,15 @@ def test_checkout_monitor_sets_error_and_requests_stop_on_live_overage(tmp_path)
 def test_checkout_monitor_maps_walk_error_to_unmeasurable(tmp_path, monkeypatch):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
-    worker.runner_process = None
+    stopped = []
+
+    class LiveProcess:
+        def poll(self):
+            return None
+
+    process = LiveProcess()
+    worker.runner_process = process
+    worker._request_worker_stop = lambda observed: stopped.append(observed)
     duplicate = os.dup(worker.checkout_fd)
     monkeypatch.setattr(
         executor_worker_module, "_measure_checkout_tree",
@@ -302,7 +326,72 @@ def test_checkout_monitor_maps_walk_error_to_unmeasurable(tmp_path, monkeypatch)
     )
     worker._checkout_monitor(duplicate)
     assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: denied"
+    assert worker.lane_error == worker._checkout_monitor_reason
+    assert stopped == [process]
     assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_start_success_and_join_close_its_duplicate(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_entries=1024)
+    calls = []
+
+    class StopAfterWait:
+        stopped = False
+
+        def clear(self):
+            self.stopped = False
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, seconds):
+            calls.append(seconds)
+            self.stopped = True
+            return True
+
+        def set(self):
+            self.stopped = True
+
+    stop = StopAfterWait()
+    worker._checkout_monitor_stop = stop
+    worker.monotonic = iter((0.0, 0.1)).__next__
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **_kwargs: (None, 0, 0),
+    )
+
+    class InlineThread:
+        def __init__(self, *, target, args, daemon):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+            self.started = False
+            self.joined = False
+
+        def start(self):
+            self.started = True
+            self.target(*self.args)
+
+        def join(self):
+            self.joined = True
+
+    monkeypatch.setattr(executor_worker_module, "_REAL_THREAD", InlineThread)
+
+    class ExitedProcess:
+        def poll(self):
+            return 0
+
+    worker._start_checkout_monitor(ExitedProcess())
+    thread = worker._checkout_monitor_thread
+    assert thread is not None and thread.started and thread.daemon
+    worker._stop_checkout_monitor(final_measurement=False)
+    assert thread.joined
+    assert calls == [30]
+    assert worker._checkout_monitor_reason is None
     os.close(worker.checkout_fd)
     worker.checkout_fd = -1
 
