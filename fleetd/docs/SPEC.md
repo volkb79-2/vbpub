@@ -225,12 +225,13 @@ group (C3c). C3b-2 implements opt-in upload object collection.
 ### Dead-worker recovery (FD-074 slice 1)
 
 Only the `fleetd-agent serve` periodic reconciliation tick attempts recovery;
-the forced-command path does not. Recovery lists readable admitted records
-without terminal records and examines at most one job on each tick. It orders
-records by `job_id`, starts after the last examined ID, and wraps at the end.
-A held job flock or a terminal record discovered during resume is skipped and
-does not advance the cursor. A job that raises counts as examined and advances
-it. One examined job has a shared query budget of three times
+the forced-command path does not. Each pass lists readable admitted records
+without terminal records and tries at most 16 records to find an examinable
+job. It orders records by `job_id`, starts after the last cursor ID, and wraps
+at the end. A held job flock or terminal record discovered during resume is
+skipped; when 16 records are skipped, the cursor advances to the last tried
+record so later jobs cannot be starved. A job that raises counts as examined
+and advances it. One examined job has a shared query budget of three times
 `query_timeout_s`: recovery checks it before the scope query and before every
 container inspect. A job that runs out of budget stays charged; the scope query
 and container queries together can block for about four query timeouts.
