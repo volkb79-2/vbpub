@@ -28,7 +28,9 @@ use std::collections::BTreeMap;
 
 use hostobs_proto::envelope::{members_up_to, EnvelopeError, Kind, Member};
 
-use crate::backend::{AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome};
+use crate::backend::{
+    AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, EventCtxKeyView,
+};
 use crate::limits::IntervalRule;
 use crate::selection::{
     Sel, Selection, SelectionError, MAX_ENTITIES, MAX_METRICS, MAX_NAME_BYTES, MAX_PATH_BYTES,
@@ -55,6 +57,23 @@ pub struct EventsArgs {
     pub to_real_ns: i64,
     /// Optional event-name filter; empty means every name.
     pub names: Vec<String>,
+    /// Maximum number of items in this page.
+    pub limit: u32,
+    /// Opaque continuation cursor.
+    pub cursor: Option<String>,
+}
+
+/// Checked arguments for the `spans` window request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpansArgs {
+    /// Inclusive lower real-time bound.
+    pub from_real_ns: i64,
+    /// Exclusive upper real-time bound.
+    pub to_real_ns: i64,
+    /// Optional begin-name filter; empty means every name.
+    pub names: Vec<String>,
+    /// Required begin-context filter; empty matches every span.
+    pub ctx: BTreeMap<EventCtxKeyView, String>,
     /// Maximum number of items in this page.
     pub limit: u32,
     /// Opaque continuation cursor.
@@ -532,10 +551,15 @@ fn is_event_name(name: &str) -> bool {
         })
 }
 
-/// Read the complete `events` page request schema.
-pub fn events(args: &[u8]) -> Result<EventsArgs, ArgError> {
-    let object = Obj::parse(args, "")?;
-    object.only(&["from_real_ns", "to_real_ns", "names", "limit", "cursor"])?;
+struct EventPageParts {
+    from_real_ns: i64,
+    to_real_ns: i64,
+    names: Vec<String>,
+    limit: u32,
+    cursor: Option<String>,
+}
+
+fn event_page_parts(object: &Obj<'_>) -> Result<EventPageParts, ArgError> {
     let from_real_ns = object.int("from_real_ns")?;
     let to_real_ns = object.int("to_real_ns")?;
     if from_real_ns > to_real_ns {
@@ -572,12 +596,72 @@ pub fn events(args: &[u8]) -> Result<EventsArgs, ArgError> {
     } else {
         return Err(fail("cursor"));
     };
-    Ok(EventsArgs {
+    Ok(EventPageParts {
         from_real_ns,
         to_real_ns,
         names,
         limit,
         cursor,
+    })
+}
+
+/// Read the complete `events` page request schema.
+pub fn events(args: &[u8]) -> Result<EventsArgs, ArgError> {
+    let object = Obj::parse(args, "")?;
+    object.only(&["from_real_ns", "to_real_ns", "names", "limit", "cursor"])?;
+    let page = event_page_parts(&object)?;
+    Ok(EventsArgs {
+        from_real_ns: page.from_real_ns,
+        to_real_ns: page.to_real_ns,
+        names: page.names,
+        limit: page.limit,
+        cursor: page.cursor,
+    })
+}
+
+fn context_key(name: &[u8]) -> Option<EventCtxKeyView> {
+    match name {
+        b"run" => Some(EventCtxKeyView::Run),
+        b"lane" => Some(EventCtxKeyView::Lane),
+        b"candidate" => Some(EventCtxKeyView::Candidate),
+        b"txn" => Some(EventCtxKeyView::Txn),
+        b"session" => Some(EventCtxKeyView::Session),
+        _ => None,
+    }
+}
+
+/// Read the complete `spans` page request schema.
+pub fn spans(args: &[u8]) -> Result<SpansArgs, ArgError> {
+    let object = Obj::parse(args, "")?;
+    object.only(&[
+        "from_real_ns",
+        "to_real_ns",
+        "names",
+        "ctx",
+        "limit",
+        "cursor",
+    ])?;
+    let page = event_page_parts(&object)?;
+    let context = object.object("ctx")?;
+    let mut ctx = BTreeMap::new();
+    for member in &context.members {
+        let raw_key = context.key_of(member);
+        let key = context_key(raw_key).ok_or_else(|| fail(&key_path("ctx", raw_key)))?;
+        if member.kind != Kind::Str {
+            return Err(fail(&join("ctx", key.name())));
+        }
+        let value = unescape(context.raw(member), 128)
+            .filter(|value| !value.is_empty() && !has_control(value))
+            .ok_or_else(|| fail(&join("ctx", key.name())))?;
+        ctx.insert(key, value);
+    }
+    Ok(SpansArgs {
+        from_real_ns: page.from_real_ns,
+        to_real_ns: page.to_real_ns,
+        names: page.names,
+        ctx,
+        limit: page.limit,
+        cursor: page.cursor,
     })
 }
 
@@ -962,11 +1046,13 @@ pub fn negotiate(client_minor: u16, server_minor: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_key, current, events, hello, negotiate, parse_int, parse_uint, split_array, status,
-        subscribe, unescape, unsubscribe, ArgError, EventsArgs, HelloArgs, Obj, MAX_ELEMENTS,
-        MAX_MEMBERS,
+        bounded_key, current, events, hello, negotiate, parse_int, parse_uint, spans, split_array,
+        status, subscribe, unescape, unsubscribe, ArgError, EventsArgs, HelloArgs, Obj,
+        MAX_ELEMENTS, MAX_MEMBERS,
     };
+    use crate::backend::EventCtxKeyView;
     use crate::limits::IntervalRule;
+    use std::collections::BTreeMap;
 
     const PROTO: &str = "{\"major\":1,\"minor\":2}";
 
@@ -1009,6 +1095,14 @@ mod tests {
     fn events_refused(raw: &str) -> String {
         let text = bs(raw);
         match events(text.as_bytes()) {
+            Ok(args) => panic!("accepted {args:?}"),
+            Err(error) => error.key,
+        }
+    }
+
+    fn spans_refused(raw: &str) -> String {
+        let text = bs(raw);
+        match spans(text.as_bytes()) {
             Ok(args) => panic!("accepted {args:?}"),
             Err(error) => error.key,
         }
@@ -1895,6 +1989,101 @@ mod tests {
             events(equal.as_bytes()).expect("empty window").from_real_ns,
             0
         );
+    }
+
+    #[test]
+    fn spans_requires_all_six_members_and_reuses_the_events_bounds() {
+        let valid =
+            r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{},"limit":1,"cursor":null}"#;
+        let parsed = spans(valid.as_bytes()).expect("empty ctx is legal");
+        assert_eq!(parsed.ctx, BTreeMap::new());
+        assert_eq!(parsed.names, Vec::<String>::new());
+        for (raw, key) in [
+            (
+                r#"{"to_real_ns":1,"names":[],"ctx":{},"limit":1,"cursor":null}"#,
+                "from_real_ns",
+            ),
+            (
+                r#"{"from_real_ns":0,"names":[],"ctx":{},"limit":1,"cursor":null}"#,
+                "to_real_ns",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"ctx":{},"limit":1,"cursor":null}"#,
+                "names",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
+                "ctx",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{}}"#,
+                "limit",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{},"limit":1}"#,
+                "cursor",
+            ),
+        ] {
+            assert_eq!(spans_refused(raw), key, "missing {key}");
+        }
+        for (raw, key) in [
+            (
+                valid.replace("\"from_real_ns\":0", "\"from_real_ns\":\"0\""),
+                "from_real_ns",
+            ),
+            (
+                valid.replace("\"to_real_ns\":1", "\"to_real_ns\":null"),
+                "to_real_ns",
+            ),
+            (
+                valid.replace("\"names\":[]", "\"names\":[\"run\",\"run\"]"),
+                "names",
+            ),
+            (valid.replace("\"ctx\":{}", "\"ctx\":null"), "ctx"),
+            (valid.replace("\"limit\":1", "\"limit\":0"), "limit"),
+            (
+                valid.replace("\"cursor\":null", "\"cursor\":true"),
+                "cursor",
+            ),
+        ] {
+            assert_eq!(spans_refused(&raw), key, "invalid {key}");
+        }
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"other\":\"x\"}")),
+            "ctx.other"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"run\":\"\"}")),
+            "ctx.run"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"run\":1}")),
+            "ctx.run"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"ctx\":{}",
+                &format!("\"ctx\":{{\"run\":\"{}\"}}", "x".repeat(129))
+            )),
+            "ctx.run"
+        );
+        for control in ["\\n", "\\u007f"] {
+            assert_eq!(
+                spans_refused(
+                    &valid.replace("\"ctx\":{}", &format!("\"ctx\":{{\"run\":\"x{control}\"}}"))
+                ),
+                "ctx.run"
+            );
+        }
+        assert_eq!(
+            spans_refused(&valid.replace("\"from_real_ns\":0", "\"from_real_ns\":2")),
+            "to_real_ns"
+        );
+        let populated = r#"{"from_real_ns":0,"to_real_ns":2,"names":["run"],"ctx":{"run":"r1","lane":"build"},"limit":5,"cursor":"next"}"#;
+        let parsed = spans(populated.as_bytes()).expect("populated context");
+        assert_eq!(parsed.ctx.len(), 2);
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Run], "r1");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Lane], "build");
     }
 
     #[test]
