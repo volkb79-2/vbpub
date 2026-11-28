@@ -563,6 +563,13 @@ mod tests {
             self.fixed.events(args)
         }
 
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            self.fixed.spans(args)
+        }
+
         fn connection_closed(&mut self, conn: crate::hub::ConnId) {
             self.fixed.connection_closed(conn);
         }
@@ -604,6 +611,13 @@ mod tests {
             args: &crate::backend::EventsArgs,
         ) -> Result<crate::backend::EventWindow, crate::backend::PageRefusal> {
             self.fixed.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            self.fixed.spans(args)
         }
 
         fn connection_closed(&mut self, conn: crate::hub::ConnId) {

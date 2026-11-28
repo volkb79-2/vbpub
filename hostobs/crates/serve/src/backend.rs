@@ -27,7 +27,7 @@ use crate::limits::Level;
 use crate::selection::Selection;
 use crate::{conn::Peer, hub::ConnId};
 
-pub use crate::args::EventsArgs;
+pub use crate::args::{EventsArgs, SpansArgs};
 
 /// Event kind crossing the serve/backend seam.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,6 +170,65 @@ pub struct EventWindow {
     /// Cumulative ring displacements.
     pub displaced: u64,
     /// The process start time also reported by `status`.
+    pub started_real_ns: i64,
+}
+
+/// The end event attached to a derived span.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpanEnd {
+    /// End event monotonic time.
+    pub t_mono_ns: u64,
+    /// End event real time.
+    pub real_ns: i64,
+    /// End outcome.
+    pub outcome: EventOutcomeView,
+    /// End code.
+    pub code: Option<String>,
+    /// End attributes.
+    pub attrs: BTreeMap<String, String>,
+    /// Whether the close was inferred.
+    pub inferred: bool,
+}
+
+/// One begin event, optionally paired with its stored-span-id end event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpanItem {
+    /// Begin event's stable ring ordinal, used only for paging.
+    pub ordinal: u64,
+    /// Stored span id.
+    pub span: u64,
+    /// Begin event name.
+    pub name: String,
+    /// Begin event key.
+    pub key: String,
+    /// Begin event issuer.
+    pub issuer: String,
+    /// Begin event peer label.
+    pub peer: EventPeerView,
+    /// Begin event context.
+    pub ctx: BTreeMap<EventCtxKeyView, String>,
+    /// Begin event attributes.
+    pub attrs: BTreeMap<String, String>,
+    /// Begin event monotonic time.
+    pub t_mono_ns: u64,
+    /// Begin event real time.
+    pub real_ns: i64,
+    /// Paired end event, or null for an open span.
+    pub end: Option<SpanEnd>,
+    /// Checked real-time duration, or null for an open/negative-difference span.
+    pub duration_ns: Option<u64>,
+}
+
+/// The bounded facts needed to serve one derived span window.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SpanWindow {
+    /// Matching begin events, ordered by `(t_mono_ns, ordinal)`.
+    pub items: Vec<SpanItem>,
+    /// Oldest real time still in the ring.
+    pub oldest_real_ns: Option<i64>,
+    /// Cumulative ring displacements.
+    pub displaced: u64,
+    /// Process start time.
     pub started_real_ns: i64,
 }
 
@@ -444,6 +503,8 @@ pub trait Backend {
     ) -> Result<AnnotateReply, AnnotateRefusal>;
     /// Read one bounded page from the process-local event view.
     fn events(&mut self, args: &EventsArgs) -> Result<EventWindow, PageRefusal>;
+    /// Read one bounded derived page from the process-local event view.
+    fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal>;
     /// Close spans owned by a connection that the server is removing.
     fn connection_closed(&mut self, conn: ConnId);
 }
@@ -465,6 +526,8 @@ pub struct FixedBackend {
     pub current: BTreeMap<Selection, Result<TickData, BackendError>>,
     /// The events returned by [`Backend::events`].
     pub event_window: EventWindow,
+    /// The spans returned by [`Backend::spans`].
+    pub span_window: SpanWindow,
     /// The test-controlled sequence number of the current published tick.
     pub seq: u64,
     /// The last sequence number announced by [`Turn::begin_turn`].
@@ -485,6 +548,7 @@ impl FixedBackend {
             status: StatusInfo::default(),
             current: BTreeMap::new(),
             event_window: EventWindow::default(),
+            span_window: SpanWindow::default(),
             seq: 0,
             seen: 0,
         }
@@ -548,6 +612,48 @@ impl Backend for FixedBackend {
             item.real_ns >= args.from_real_ns
                 && item.real_ns < args.to_real_ns
                 && (args.names.is_empty() || args.names.iter().any(|name| name == &item.name))
+        });
+        window
+            .items
+            .sort_by_key(|item| (item.t_mono_ns, item.ordinal));
+        if let Some(ordinal) = cursor_ordinal {
+            let position = window
+                .items
+                .iter()
+                .position(|item| item.ordinal == ordinal)
+                .ok_or(PageRefusal::CursorInvalid)?;
+            window.items.drain(..position);
+        }
+        window.items.truncate(
+            usize::try_from(args.limit)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1),
+        );
+        Ok(window)
+    }
+
+    fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal> {
+        let cursor_ordinal = match args.cursor.as_deref() {
+            None => None,
+            Some(cursor) => cursor
+                .rsplit(':')
+                .next()
+                .and_then(|ordinal| ordinal.parse::<u64>().ok())
+                .map(Some)
+                .ok_or(PageRefusal::CursorInvalid)?,
+        };
+        if cursor_ordinal.is_some_and(|ordinal| ordinal < self.span_window.displaced) {
+            return Err(PageRefusal::CursorInvalid);
+        }
+        let mut window = self.span_window.clone();
+        window.items.retain(|item| {
+            item.real_ns >= args.from_real_ns
+                && item.real_ns < args.to_real_ns
+                && (args.names.is_empty() || args.names.iter().any(|name| name == &item.name))
+                && args
+                    .ctx
+                    .iter()
+                    .all(|(key, value)| item.ctx.get(key) == Some(value))
         });
         window
             .items
