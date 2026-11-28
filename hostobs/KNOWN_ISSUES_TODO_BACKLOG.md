@@ -1824,7 +1824,23 @@ The §5.1 nonempty-page wording is closed: B7 commit `30ed3bba6` qualified it to
 added at the production entry point, and the measured lengths do not alone pin the production
 inferred-end code rule. The density values and nonempty-page wording are already settled.
 
-**Exit criteria.** Add a production-entry scan/allocation oracle and a production inferred-end
-shape assertion, as specified below. Keep the §5.1 wording closed.
+**Exit criteria.**
+
+(a) The production-entry scan/allocation oracle uses `cursor = None`, a corpus of at least 64
+eligible begin/end pairs, and `limit = 1`. Through `ProbeBackend::spans` → `spans_from_ring` →
+`spans_from_events`, it asserts exactly two full ring iterations (one selection pass and one
+end-map pass), at most `2N` event visits for `N` stored events, at most two retained begin
+references, two end-map entries, and two materialised `SpanItem`s (`limit + 1` lookahead). A
+`#[cfg(test)]` counting iterator factory threaded from the production entry must observe both
+`spans` and `spans_from_ring`; it is compiled out of release builds. A cursor case is a second
+criterion because it adds a separate ordinal-lookup pass (`live.rs:599-606`), and is not part of
+this bound. Re-introducing a per-begin `ring.with_ordinals().find(...)` in `spans` or
+`spans_from_ring` must make the oracle red.
+
+(b) The production inferred-end shape criterion exercises a begin carrying a code (or a begin
+request supplying one), then disconnects and reads spans. It asserts the stored/spanned end has
+`end.code == null`, `end.inferred == true`, and `end.attrs` equal to the begin's, proving the code
+was not copied. It also asserts an explicit end keeps its own code; the coded explicit production
+end is already pinned at `live_backend.rs:1249-1258`. The §5.1 wording stays closed.
 
 Source: M3 B7 reviews `.controller-state/hostobs/reviews/m3b7-sol-r2.md` (Findings H and M; Backlog candidates) and `.controller-state/hostobs/reviews/m3b7-sol-r3.md` (“Nit, not blocking”); static reading of `live.rs`, `conn.rs`, and `store/src/events.rs` at `9eea9dc84`.
