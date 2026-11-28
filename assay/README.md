@@ -268,8 +268,10 @@ assay exists to close that gap mechanically, not by policy:
   `judge_sha256`. The key is optional and native-R2-only: omission preserves the
   legacy whole-tree identity exactly, while an explicit empty list is a distinct
   filtered identity domain. `argv`, declared environment names and values,
-  infrastructure names, passthrough value fingerprints, cwd, links, project
-  prefix, and assay version remain identity inputs. See the
+  infrastructure value fingerprints by default (with a per-fact
+  `identity = false` opt-out and required reason), passthrough value
+  fingerprints, cwd, links and linked-directory content, project prefix, and
+  assay version remain identity inputs. See the
   [B092 design rationale](docs/DESIGN-GUIDE.md#filtered-native-r2-judge-identity-b092).
 - **Native pytest R2 can stop each candidate at its first failure.** Set
   `judge.mutation.candidate_fail_fast = true` (opt-in; python lanes whose argv
@@ -505,7 +507,13 @@ The previous cut has its own [v12-to-v13 migration notes](docs/CONSUMERS.md#migr
 In v15, present `env_passthrough` values appear in `env_effective` as
 `"<passthrough>"`; their full SHA-256 fingerprints are in
 `env_effective_passthrough_sha256`. Fixed `env` values and infrastructure facts
-remain recorded as before. The digest is unkeyed and may be guessable for a
+remain recorded as before. Native-R2 judge identity hashes resolved
+infrastructure values by default; per-fact opt-out uses
+`{ source = "required-env:NAME", identity = false, reason = "..." }` with a
+non-empty one-line reason. Linked-directory content is also hashed: changing
+content makes resume miss, symlinks leaving a linked directory are not
+followed, and tests writing into a linked directory make the next resume miss.
+The digest is unkeyed and may be guessable for a
 low-entropy value; it supports comparison, not secrecy or authentication.
 
 ## What assay is, and is not

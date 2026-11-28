@@ -111,10 +111,12 @@ counts toward either
 of the two fresh confirmation pairs; its only use is to spare a fresh P run
 when the first mutant run of a hint passes (`not-killed`). A mutant failure
 after a cached pass is only a proposed kill and requires both fresh pairs.
-`judge_sha256` does not bind linked-directory contents or B013 infrastructure values
-(`src/assay/mutation.py:1580-1593`; see B617); the content-change and
-infrastructure-value controls must therefore prove those lanes never reuse a
-cached P pass. Do not cache failures or inconclusive results. The eligible
+`judge_sha256` binds linked-directory contents and resolved B013 infrastructure
+values by default. Per-fact `identity = false` opt-outs remain external inputs
+and exclude the lane from this cache; the linked-directory residuals are that
+changes during a campaign are not detected and symlinks leaving the linked
+directory are not followed (`src/assay/mutation.py:1580-1595`; B617). Do not
+cache failures or inconclusive results. The eligible
 cache expires at campaign end. Keep the canonical passing-receipt digest with
 each replayed state record, as the v21 delta requires for later projection and
 verification (`docs/VERDICT-V21-DELTA.md:45-58,87-88`).
