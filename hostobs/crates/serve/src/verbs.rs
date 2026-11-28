@@ -97,7 +97,7 @@ pub static VERBS: [Verb; VERB_COUNT] = [
     row("snapshot_at", TELEMETRY, Shape::Block, 0, false),
     row("series_batch", TELEMETRY, Shape::Block, 0, false),
     row("events", TELEMETRY | CONTROL, Shape::Json, TELEMETRY, false),
-    row("spans", TELEMETRY | CONTROL, Shape::Json, 0, false),
+    row("spans", TELEMETRY | CONTROL, Shape::Json, TELEMETRY, false),
     row("procs", TELEMETRY, Shape::Json, 0, false),
     row("annotate", OBSERVER | CONTROL, Shape::Json, OBSERVER, false),
     row("export", OPERATOR, Shape::Block, 0, true),
@@ -163,7 +163,7 @@ mod tests {
             ("snapshot_at", TEL, Shape::Block, 0, false),
             ("series_batch", TEL, Shape::Block, 0, false),
             ("events", TEL | CTL, Shape::Json, TEL, false),
-            ("spans", TEL | CTL, Shape::Json, 0, false),
+            ("spans", TEL | CTL, Shape::Json, TEL, false),
             ("procs", TEL, Shape::Json, 0, false),
             ("annotate", OBR | CTL, Shape::Json, OBR, false),
             ("export", OPR, Shape::Block, 0, true),
@@ -266,6 +266,7 @@ mod tests {
                     | "unsubscribe"
                     | "annotate"
                     | "events"
+                    | "spans"
             );
             assert_eq!(verb.served != 0, served, "{}", verb.name);
             assert!(!(verb.served != 0 && verb.reserved));
@@ -275,29 +276,34 @@ mod tests {
     }
 
     #[test]
-    fn served_at_lists_the_p5b_verbs_and_events_where_known() {
+    fn served_at_lists_the_p5b_verbs_events_and_spans_where_known() {
         let block = ["hello", "status", "current", "subscribe", "unsubscribe"];
         assert_eq!(
             served_at(Level::Observe),
-            [block.as_slice(), &["events"]].concat()
+            [block.as_slice(), &["events", "spans"]].concat()
         );
         assert_eq!(
             served_at(Level::Operator),
-            [block.as_slice(), &["events"]].concat()
+            [block.as_slice(), &["events", "spans"]].concat()
         );
         assert_eq!(served_at(Level::Observer), ["hello", "annotate"]);
         assert_eq!(served_at(Level::Control), ["hello", "status"]);
     }
 
     #[test]
-    fn only_spans_remains_unserved_and_events_is_observe_operator() {
+    fn events_and_spans_are_observe_operator_only() {
         let events = find(b"events").expect("events row");
         assert_eq!(events.served, TEL);
         assert!(events.served_at(Level::Observe));
         assert!(events.served_at(Level::Operator));
         assert!(!events.served_at(Level::Observer));
         assert!(!events.served_at(Level::Control));
-        assert_eq!(find(b"spans").expect("spans row").served, 0);
+        let spans = find(b"spans").expect("spans row");
+        assert_eq!(spans.served, TEL);
+        assert!(spans.served_at(Level::Observe));
+        assert!(spans.served_at(Level::Operator));
+        assert!(!spans.served_at(Level::Observer));
+        assert!(!spans.served_at(Level::Control));
     }
 
     #[test]
