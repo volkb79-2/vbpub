@@ -359,15 +359,54 @@ The unimplemented Run-Gate plan client is tracked as
 ## Named jobs and restart recovery
 
 The host agent's `serve` loop runs dead-worker recovery on its lease-reconcile
-tick. It reclaims a job flock only when the prior owner is gone, then requires
-the confirmed-start state, matching durable request, stopped exact systemd
-scope, and (if the lane may have started) one matching Run-Gate verdict event
-plus read-only inspection of exact event-derived container IDs. Failed proof
-retains the admission charge and updates `recovery_blocked_reason` only when
-the reason changes. Recovery leaves the checkout and containers on disk;
-running exec-mode containers are reported. Forced-command requests do not run
-recovery. Slice 1 leaves ambiguous lane starts and jobs with incomplete
-terminal publication for slice 2.
+tick; forced-command requests do not run recovery. Each pass examines at most
+one admitted job in sorted `job_id` order after a persistent cursor, wrapping
+at the end. Jobs whose flock is held or whose terminal record appeared are
+skipped without advancing the cursor. A job that raises advances it. One job
+shares a proof budget of three times `query_timeout_s`, checked before the
+scope query and before each container inspect. If it runs out, the job stays
+charged; one scope query and the Docker queries can block for about four query
+timeouts together.
+
+Recovery requires a matching `fleet-host-job-state/1`, confirmed worker start,
+one of the `starting`, `running`, `lane-starting`, or `stopping` states, and a
+durable request digest and group matching admission. It proves the exact
+`fleetd-job-<job_id>.scope` stopped with one read-only `systemctl show`; the
+scope must be `inactive` or `failed`, and `ControlGroup` may be empty. A
+non-empty control-group path must be absolute, contain no `..`, end in the unit
+name, and have an absent or `populated 0` `cgroup.events` file.
+
+For a lane that may have started, recovery requires the configured repo event
+path and the worker's strict, bounded, no-follow final event reader, run as the
+configured known non-root identity. Exactly one `lane-verdict` must be the last
+event and name the request lane; verdict and process status must agree, and an
+integer recorded lane status must equal the verdict's exit code. A
+`lane-started` event for the request lane is required.
+Started lanes are recoverable only with captured `exec` or `ephemeral` mode;
+host or missing/unknown mode stays charged under FD-069. Every persisted
+observation must match a file `lane-started` event by exact ID and lane, and
+null IDs are retained. Recovery inspects only those exact IDs, once each. A
+running container is reportable only when all three conditions hold: captured
+mode is `exec`; a persisted observation for its ID is `exec` on the request
+lane; and the inspected container name without its leading slash equals the
+non-empty persisted `runner_name`. Other running or restarting containers
+retain the charge.
+
+Before the terminal record exists, finalization is restart-safe. A bounded,
+no-follow pending result belongs to recovery only when its job ID matches and
+its recorded reasons include one beginning `recovered-dead-worker:`. Recovery
+replaces that result without touching `result-superseded.json`. Any foreign or
+unreadable pending result moves to the superseded name only if that name is
+absent; a collision retains the charge and overwrites nothing. A leftover
+`terminal-pending.json` is atomically replaced. Durable terminal completion
+releases the admission charge. Recovery does not signal or remove containers
+or checkouts; checkout data and any permitted running exec container stay on
+disk. A failed proof updates `recovery_blocked_reason` only when it changes.
+
+Slice 2 covers ambiguous starts, jobs without confirmed start, dead lanes
+without a verdict event, a terminal record with unfinished result/state
+publication, remaining reboot cases, and cleanup of leftover containers and
+checkouts.
 
 Each planned batch name is
 `<campaign>.<host>.s<slot>.b<n>.<list8>`. `list8` is the first eight hex

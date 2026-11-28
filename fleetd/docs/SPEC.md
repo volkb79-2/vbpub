@@ -239,18 +239,22 @@ Recovery reacquires the job flock and accepts only matching
 `fleet-host-job-state/1` state, confirmed worker start, an allowed state of
 `starting`, `running`, `lane-starting`, or `stopping`, and a request whose digest
 and group match admission. Ambiguous lane starts remain charged for slice 2.
-The scope name must equal `fleetd-job-<job_id>.scope`. One read-only
-`systemctl show` must report `inactive` or `failed`; a non-empty control-group
-path must be absolute, contain no `..`, end in that unit, and have an absent or
-`populated 0` `cgroup.events` file.
+The scope name must equal `fleetd-job-<job_id>.scope`. One successful read-only
+`systemctl show` must include `LoadState`, `ActiveState`, and `ControlGroup`,
+with `ActiveState` equal to `inactive` or `failed`. An empty control-group path
+is accepted; a non-empty path must be absolute, contain no `..`, end in that
+unit, and have an absent or `populated 0` `cgroup.events` file.
 
 For a lane that may have started, the request repo and configured repo root
-determine the only accepted event-file path. Recovery resolves the configured
+determine the only accepted event-file path,
+`.fleetd-events/<repo>/<job_id>.jsonl`. Recovery resolves the configured
 runner identity, refuses unknown or root users, and uses the worker's strict
-bounded, no-follow event reader in final mode. The file must be complete and
+bounded, no-follow event reader in final mode. The file must be a regular,
+runner-owned private file without extra hard links, complete, and
 contain exactly one `lane-verdict` as its last event, for the request lane,
-with verdict, process status, and recorded lane status consistent; it must
-also contain a `lane-started` event for that lane. Started lanes are eligible
+with verdict and process status consistent, and any integer recorded lane
+status equal to the verdict's exit code; it must also contain a `lane-started`
+event for that lane. Started lanes are eligible
 only with captured `exec` or `ephemeral` mode. Host, missing, and unknown modes
 are retained under FD-069. Every observation must be a matching
 `lane-started` event whose exact 64-character lowercase ID and lane also occur
@@ -428,8 +432,8 @@ are closed and Run-Gate revision 78 is released and deployed. Host-mode
 submissions additionally require FD-069 to close; exec-mode submissions require
 the live persistent-runner probe in FD-070. This package does not install or
 enable host services. Host-mode started lanes stay charged until FD-069 closes:
-recovery does not release them. `runner_user` is required only while the executor is
-enabled. If present while disabled, it is checked as a safe name but is not
+recovery does not release them. `runner_user` is required only while the
+executor is enabled. If present while disabled, it is checked as a safe name but is not
 looked up. A lane's PASS is
 accepted only when the request sha, host-authored checkout line, one exact
 `lane-verdict` event, exact-lane anchored summary, Run-Gate process status, and

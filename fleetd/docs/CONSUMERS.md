@@ -94,14 +94,20 @@ other repository-content operations as the non-root `runner_user` required by
 the enabled executor policy.
 C3b-2a adds the legacy-job and Docker inspection providers. C3b-1 does not
 install or enable host services; the systemd units, socket group and mounts
-belong to C3c. FD-074 slice 1 recovers eligible dead-worker jobs only from the
-`serve` loop, not the forced-command path. It retains jobs when scope, request,
-event, or exact-container proof is incomplete and exposes the latest reason in
-state field `recovery_blocked_reason`. Recovery leaves the checkout and
-containers on disk; any still-running exec-mode containers are listed in the
-recovery state. Ambiguous lane starts and unfinished terminal publication are
-deferred to slice 2. Upload object collection is available but disabled by
-default.
+belong to C3c. FD-074 recovery runs only from the `serve` loop. Each tick
+examines at most one job in rotating `job_id` order, with a shared proof budget
+of three times `query_timeout_s`; a job that exceeds the budget stays charged.
+Recovery requires exact stopped-scope proof and, when a lane may have started,
+the strict final Run-Gate event proof and exact read-only container inspections.
+A proof refusal exposes its latest reason in state field
+`recovery_blocked_reason`, which changes only when the reason changes. Recovery
+leaves the checkout and containers on disk; any permitted running exec-mode
+container is listed in recovery state. Restart-safe finalization resumes before
+terminal completion. Slice 2 retains ambiguous starts, jobs without confirmed
+start, dead lanes without a verdict, terminal records with unfinished result
+or state publication, remaining reboot cases, and cleanup of leftover
+containers and checkouts. Upload object collection is available but disabled
+by default.
 
 The optional closed-schema `upload_collection_enabled` key accepts only a TOML
 boolean and defaults to false. Enable it only after reviewing host retention
@@ -183,7 +189,9 @@ false, `fleetd-agent` wires no executor, and submit, status and cancel preserve
 the C3a no-executor refusal before any durable request record or admission
 charge. Keep it false until FD-067 and FD-068 are closed and Run-Gate
 revision 78 is released and deployed. `mode = "host"` also requires FD-069 to close;
-`mode = "exec"` requires the live persistent-runner probe in FD-070. The
+`mode = "exec"` requires the live persistent-runner probe in FD-070.
+Host-mode started lanes stay charged until FD-069 closes: recovery does not
+release them. The
 executor uses the host worker's `CGROUP_PARENT_DEV_GATES` value for prerequisite
 containers and refuses unless it resolves to a loaded systemd slice. Deploy the
 disabled binary with the existing policy unchanged; add `runner_user` only in
@@ -299,8 +307,9 @@ A missing or refusing local socket returns 3 with no fallback transport.
 C3b-1 conditionally wires the executor when `executor_enabled = true`, while
 C3b-2a wires the legacy-job and Docker providers. Keep the key false until
 FD-067 and FD-068 are closed and Run-Gate revision 78 is released and deployed;
-host-mode submissions additionally wait for FD-069. Exec-mode submissions
-require the FD-070 live persistent-runner probe. With the key absent or false,
+host-mode submissions additionally wait for FD-069. Host-mode started lanes
+stay charged until FD-069 closes: recovery does not release them. Exec-mode
+submissions require the FD-070 live persistent-runner probe. With the key absent or false,
 submit, status and cancel retain the C3a no-executor refusal before request
 record or charge. C3b-1 does not install or enable host services; see the
 executor section below.
