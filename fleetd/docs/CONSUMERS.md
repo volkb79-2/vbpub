@@ -94,8 +94,14 @@ other repository-content operations as the non-root `runner_user` required by
 the enabled executor policy.
 C3b-2a adds the legacy-job and Docker inspection providers. C3b-1 does not
 install or enable host services; the systemd units, socket group and mounts
-belong to C3c. Executor/reboot recovery remains follow-up work. Upload object
-collection is available but disabled by default.
+belong to C3c. FD-074 slice 1 recovers eligible dead-worker jobs only from the
+`serve` loop, not the forced-command path. It retains jobs when scope, request,
+event, or exact-container proof is incomplete and exposes the latest reason in
+state field `recovery_blocked_reason`. Recovery leaves the checkout and
+containers on disk; any still-running exec-mode containers are listed in the
+recovery state. Ambiguous lane starts and unfinished terminal publication are
+deferred to slice 2. Upload object collection is available but disabled by
+default.
 
 The optional closed-schema `upload_collection_enabled` key accepts only a TOML
 boolean and defaults to false. Enable it only after reviewing host retention

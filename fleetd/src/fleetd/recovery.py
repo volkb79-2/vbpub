@@ -250,7 +250,8 @@ class JobRecovery:
             return None, "lane container id set is invalid or exceeds limit"
         running: set[str] = set()
         for ident in sorted(ids):
-            inspection = self.docker.inspect(ident)
+            inspector = getattr(self.docker, "inspect", self.docker)
+            inspection = inspector(ident)
             if inspection is None:
                 continue
             if not isinstance(inspection, Mapping) or inspection.get("Id") != ident or not isinstance(inspection.get("State"), Mapping):

@@ -358,6 +358,17 @@ The unimplemented Run-Gate plan client is tracked as
 
 ## Named jobs and restart recovery
 
+The host agent's `serve` loop runs dead-worker recovery on its lease-reconcile
+tick. It reclaims a job flock only when the prior owner is gone, then requires
+the confirmed-start state, matching durable request, stopped exact systemd
+scope, and (if the lane may have started) one matching Run-Gate verdict event
+plus read-only inspection of exact event-derived container IDs. Failed proof
+retains the admission charge and updates `recovery_blocked_reason` only when
+the reason changes. Recovery leaves the checkout and containers on disk;
+running exec-mode containers are reported. Forced-command requests do not run
+recovery. Slice 1 leaves ambiguous lane starts and jobs with incomplete
+terminal publication for slice 2.
+
 Each planned batch name is
 `<campaign>.<host>.s<slot>.b<n>.<list8>`. `list8` is the first eight hex
 characters of SHA-256 over the sorted candidate IDs, each followed by a
