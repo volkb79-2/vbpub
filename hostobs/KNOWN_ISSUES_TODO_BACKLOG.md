@@ -1797,3 +1797,19 @@ variant measures 11,291 B with no end code and `inferred=true`.
 
 Source: M3 B7 counterexample, `worst_legal_span_counterexample_exceeds_the_9800_byte_contract_ceiling`;
 ruling D-118; oracle `worst_legal_span_item_density_is_capped_at_its_measured_worst_case`.
+
+## HOB-119 — The spans scan/allocation oracle sits on a helper, not on the production entry point
+
+**Where:** `bins/probe/src/live.rs:420-430,458-462,468-531,758-814`; `crates/serve/src/conn.rs:2134-2195`; `crates/store/src/events.rs:898-916`.
+
+At `9eea9dc84`, the scan/allocation test calls `spans_from_events` with a closure over a `Vec` (`live.rs:758-814`); production enters through `ProbeBackend::spans` → `spans_from_ring` → `spans_from_events` (`live.rs:420-430,458-462,468-476`). A restored per-begin `ring.with_ordinals().find(...)` in either outer function, or extra materialization there, can leave the helper counter green. The M3 B7 r2 review identifies this production-path oracle gap in Finding M and backlog candidates; the r3 “Nit, not blocking” paragraph says the outer entry point remains uncounted. This is a static reading of the current code and those review records.
+
+The density guard already asserts the explicit fixture encodes to exactly 11,418 bytes, the inferred variant to 11,291 bytes, and that each binary and JSON reply carries exactly 40 items under the 448 KiB cap (`conn.rs:2134-2195`). What remains unpinned is the production end-shape rule: the explicit/inferred pair are the only shapes a production end path can produce. `OpenSpan::inferred_end` copies the begin identity and leaves `code` absent (`store/src/events.rs:898-916`); the current density guard sets `code = None` for its inferred variant but does not assert the pair's code rule together. The M3 B7 r2 review Finding H and first backlog candidate identify this remaining regression guard. The existing byte and item-count assertions are not alleged to be wrong.
+
+The §5.1 nonempty-page wording is closed: B7 commit `30ed3bba6` qualified it to “every nonempty page,” and WIRE §4.10 states the empty-window case. This is recorded to prevent reopening a resolved item; it is not outstanding residue.
+
+**Impact.** The current helper-level counter cannot detect a scan or materialization regression added at the production entry point, and the measured lengths do not alone pin which end shape may carry `code`. The density values and nonempty-page wording are already settled.
+
+**Exit criteria.** Add a test-only counting seam at the `ProbeBackend::spans` boundary using at least 64 eligible begins that each have an end and `limit = 1`. Assert the stated total pass/visit bound and materialization bound (at most `limit + 1` items plus bounded pairing bookkeeping), with no counter in a production hot path. Extend the shape regression guard to pin the explicit/inferred pair rule, including inferred end `code` absent and explicit end `code` permitted, alongside the existing two measured lengths and exact 40-item counts in both encoders; do not duplicate or reopen those already present measurements. Keep the §5.1 wording closed.
+
+Source: M3 B7 reviews `.controller-state/hostobs/reviews/m3b7-sol-r2.md` (Findings H and M; Backlog candidates) and `.controller-state/hostobs/reviews/m3b7-sol-r3.md` (“Nit, not blocking”); static reading of `live.rs`, `conn.rs`, and `store/src/events.rs` at `9eea9dc84`.
