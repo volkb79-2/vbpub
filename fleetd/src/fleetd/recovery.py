@@ -211,8 +211,6 @@ class JobRecovery:
                 os.close(parent_fd)
         except (OSError, AdmissionError, ValueError):
             return None, "lane event file is unavailable"
-        if len(raw) > MAX_EVENT_FILE_BYTES:
-            return None, "lane event file exceeds size limit"
         lines = raw.splitlines()
         events = []
         for index, line in enumerate(lines):
