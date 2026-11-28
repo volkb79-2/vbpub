@@ -67,18 +67,18 @@ confirmed kill:
 
 | Result | Condition | Caller action |
 |---|---|---|
-| `killed` | The pristine node run passes and the same unique node fails on the mutant with a clean test-failure receipt. | Record a current-judge kill as `replayed`; use `witness-isolated`. |
-| `not-killed` | Both runs complete cleanly and the mutant node passes. | Try the next hint or use the caller's specified full-judge/carried fallback. |
+| `killed` | Two fresh P/M pairs in alternating order (first P then M, second M then P): both pristine runs pass and both mutant runs fail at the same unique call-phase witness, with clean test-failure receipts. | Record a current-judge kill as `replayed`; use `witness-isolated`. |
+| `not-killed` | A fresh mutant run for the hint passes cleanly; a cached pristine pass may spare a fresh P run only for this outcome. | Try the next hint or use the caller's specified full-judge/carried fallback. |
 | `inconclusive` | No valid proof: missing/renamed/duplicate node, collection error, baseline failure, receipt mismatch, unsupported pytest shape, or test-level outcome not attributable to the mutant. | Never infer a kill; use full judge when the caller allows it. |
 | `error` | Snapshot, command, resource, or deadline failure prevents a trustworthy attempt. | Preserve the existing error/budget classification; do not write a kill. |
 
-An isolated P-pass/M-fail pair is evidence under the declared determinism
-assumption, not proof against flakiness. Confirm a proposed kill with a second
-fresh P/M pair in alternating order (first P then M, second M then P), with
-the same unique call-phase witness in both mutant failures. Any differing
-result falls back to the full judge. The finite confirmation still has a
-nondeterminism residual: a flaky node can produce the same two observed pairs
-without being deterministic. Before recording an isolated kill, apply the
+One P/M pair is inconclusive. A `killed` result (and so any `replayed` record)
+requires two fresh P/M pairs in alternating order (first P then M, second M
+then P): both pristine runs pass and both mutant runs fail at the same unique
+call-phase witness. Any differing result falls back as the caller allows,
+never a kill. Finite confirmation retains a nondeterminism residual: a flaky
+node can produce the same two observed pairs without being deterministic.
+Before recording an isolated kill, apply the
 same equivalence, kill-signal, resource and process-tree checks that classify
 a full mutant run (`src/assay/mutation_store.py:4929-4981`). If a required
 artifact is missing or contradicts a kill, use the existing non-kill/error
@@ -104,10 +104,13 @@ replacement API checks the expected source bytes and receives a timeout
 `inconclusive`, not a reason to widen collection silently.
 
 Cache a passing P result, scoped to one campaign and keyed by
-`(judge_sha256, node_id)`, only for lanes with no `link_paths` and no
-infrastructure names. For any lane declaring either, rerun P immediately for
-every mutant and do not let an earlier pass authorize a kill. `judge_sha256`
-does not bind linked-directory contents or B013 infrastructure values
+`(judge_sha256, node_id)`, only for lanes whose isolated-run inputs are bound
+by judge identity. Lanes declaring `link_paths` or infrastructure names run
+a fresh P for every mutant. A cached pristine pass never counts toward either
+of the two fresh confirmation pairs; its only use is to spare a fresh P run
+when the first mutant run of a hint passes (`not-killed`). A mutant failure
+after a cached pass is only a proposed kill and requires both fresh pairs.
+`judge_sha256` does not bind linked-directory contents or B013 infrastructure values
 (`src/assay/mutation.py:1580-1593`; see B617); the content-change and
 infrastructure-value controls must therefore prove those lanes never reuse a
 cached P pass. Do not cache failures or inconclusive results. The eligible
@@ -141,13 +144,15 @@ the current candidate by exact id or the advisory locus/window lookup. The
 match locates evidence; it does not establish that the candidate is still
 killed. The current carry-forward path already queues kills for a fresh
 current run and extracts their witness as a hint
-(`src/assay/mutation_store.py:3750-3787`). For P13, run P on the pristine tree
-and M on the current mutant for `T = {X}`. P passes and M cleanly fails at X:
-write the current-judge kill as `kind: replayed`, `match` from the lookup,
-`replay_node_id: X`, and `execution.mode: witness-isolated`. Every other
-validly executed outcome goes to the full judge. If execution itself errors
-or exhausts the campaign deadline, keep the existing error/budget result;
-never preserve the old kill as current evidence.
+(`src/assay/mutation_store.py:3750-3787`). For P13, run two fresh P/M pairs on
+the pristine tree and current mutant for `T = {X}`, alternating order (first
+P then M, second M then P). Both P runs must pass and both M runs must cleanly
+fail at X with the same unique call-phase witness before writing the
+current-judge kill as `kind: replayed`, `match` from the lookup,
+`replay_node_id: X`, and `execution.mode: witness-isolated`. A differing
+result is never a kill and falls back as the caller allows. If execution
+itself errors or exhausts the campaign deadline, keep the existing
+error/budget result; never preserve the old kill as current evidence.
 
 ### Pending candidate with prior witnesses
 
@@ -162,9 +167,13 @@ uses exact id, locus, window and source/relative path
 (`src/assay/mutation_store.py:3422-3432`). Replace those tie decisions for
 this hint selection with L1; do not let a tie-break select an outcome.
 
-For each hint, require the same P-pass/M-fail proof. A mutant pass advances to
-the next hint. When top-k is exhausted, or no eligible hint exists, run the
-full judge. The full judge remains the sole path for candidates without a
+For each hint, a fresh mutant pass is `not-killed` and advances to the next
+hint; a cached pristine pass may spare a fresh P run only for that outcome.
+A mutant failure after any cached pass is only a proposed kill and must be
+confirmed by two fresh alternating P/M pairs. A confirmed kill requires both
+P runs to pass and both M runs to fail at the same unique call-phase witness.
+When top-k is exhausted, a result differs, or no eligible hint exists, use
+the full judge. The full judge remains the sole path for candidates without a
 usable witness.
 
 ### Carried survivor probe
@@ -212,7 +221,7 @@ estimates, not measurements.
 
 | Slice | Files and work | Size | Oracles and gate |
 |---|---|---|---|
-| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, eligible successful-baseline cache, deadline/error results. | M | Passing P/M kill control; flaky-node control that confirms a proposed kill with a second fresh alternating P/M pair; link-content-change control proving a lane with `link_paths` reruns P for every mutant; equivalence, kill-signal, resource and process-tree artifact controls; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py`. |
+| 1. Primitive | `src/assay/mutation.py`, `src/assay/mutation_witness.py`, new `tests/core/test_mutation_isolated_run.py`: one-file P/M execution, receipt validation, eligible successful-baseline cache, deadline/error results. | M | Passing P/M kill control; flaky-node control that confirms a proposed kill with two fresh alternating P/M pairs; link-content-change control proving a lane with `link_paths` reruns P for every mutant; infrastructure-value-change control proving a lane with infrastructure names reruns P for every mutant; equivalence, kill-signal, resource and process-tree artifact controls; mutant-pass, baseline-fail, missing-node, duplicate-node, receipt-error, timeout/resource controls. Run through `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py`. |
 | 2. Callers and ranking | `src/assay/mutation.py`, `src/assay/mutation_store.py`, `src/assay/candidate_locus.py`, new `tests/core/test_mutation_isolated_callers.py`: carried-kill replay, top-k hint attempts, budgeted survivor probe, and L1 record/generation tie-break. | M-L | F1-F9, F12, F14 and F16; also shard/store-resume behavior. Test persisted per-judge manifest comparison, changed-file node collection, and skipped/refused reason with survivor left carried when the manifest or collection is unavailable. Run `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py tests/core/test_mutation_isolated_callers.py`; then `run-gate self-qualification-provisional` on the exact source head. |
 | 3. Projection and acceptance | `src/assay/mutation_store.py`, `src/assay/verdict.py`, `src/assay/verify.py`, `src/assay/schemas/verdict.schema.json`, relevant `tests/core/test_mutation_*.py` and verify tests: persist and re-project replay provenance and node-baseline receipts using the already-cut v21 contract. | S-M | F15 and verify of fresh, resumed and merged replay records; v21 schema and closed-vocabulary checks. Run `run-gate tooling-tests -- tests/core/test_mutation_isolated_run.py tests/core/test_mutation_isolated_callers.py` and exact-head self-qualification. This slice adds no v21 field or enum value. |
 
@@ -224,11 +233,9 @@ mode (`witness-isolated`), provenance kind (`replayed`), baseline receipt
 array (`judgment.r2.node_baselines`) and fallback counters
 (`judgment.r2.provenance.replay_fallbacks`); it says P13 produces those values
 but adds no v21 fields (`docs/VERDICT-V21-DELTA.md:9-10,45-58,175`). This
-checkout remains v20 (`src/assay/verdict.py:443`). Amendment A2 §8.1(c)
-settles the order: P13 produces only values the v21 schema and verifier carry,
-adds no v21 field, and does not block P17; P13's producer needs the v21
-schema/verifier cut. The older program-plan order that places P17 after P13 is
-stale (`docs/VERDICT-V21-DELTA.md:175`).
+checkout remains v20 (`src/assay/verdict.py:443`). Amendment A2 §8.1(c) drops
+P17's dependency on P13; P13's producer requires the v21 schema/verifier cut
+(`docs/VERDICT-V21-DELTA.md:175`).
 
 The per-run cache alone cannot support resume or shard merge. Persist the
 canonical passing-node receipt with each replayed mutation state record, then
@@ -256,8 +263,7 @@ measured release, not a synthetic microbenchmark.
 
 ## Open choices for the main controller
 
-- **One or two P/M pairs:** accept one pair or confirm a proposed kill with a second fresh alternating pair; recommend two. Two pairs reduce flaky-node misclassification, at the cost of additional node runs, but still leave a finite nondeterminism residual.
-- **Pristine-pass cache scope:** cache passing P results for every lane or only when there are no `link_paths` and no infrastructure names; recommend the latter, with a fresh P run for every mutant otherwise (B617). This costs repeated pristine runs for those lanes and avoids treating omitted inputs as immutable.
+- **Further cache exclusions:** decide whether externally supplied isolated-run inputs beyond `link_paths` and infrastructure names also require fresh P for every mutant; recommend excluding any such input unless judge identity binds its effective value. The cost is additional pristine runs for affected lanes.
 - **Top-k hints:** try 1, 3, or every eligible witness; recommend 3 to limit weak-hint overhead while allowing a few independent witnesses; cost: some candidates that a later hint would kill pay for the full judge.
 - **Probe cap:** use the remaining candidate budget or a fixed per-node cap; recommend `min(remaining candidate budget, 2 × measured node baseline)`; cost: long tests can fall back without being tried if that cap is too small.
 - **State-record version:** keep schema 1 with an optional validated node-baseline receipt or bump it; recommend additive optional data under schema 1, with old records remaining readable and missing receipts forcing full judge; cost: the shared shard-summary version cannot distinguish record generations by itself.
