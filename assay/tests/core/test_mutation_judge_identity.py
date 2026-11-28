@@ -483,6 +483,28 @@ def test_infrastructure_identity_digest_must_be_sha256_hex():
         )
 
 
+def test_infrastructure_digest_requires_pre_injection_environment():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        pre_injection_env_effective=None,
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="pre-injection environment is required"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_infrastructure_digest_requires_declared_value_before_injection():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "injected"},
+        pre_injection_env_effective={},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="absent from the pre-injection environment: NETWORK"):
+        mutation._infrastructure_identity_digests(plan)
+
+
 def test_infrastructure_pythonpath_identity_ignores_run_local_injections():
     lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
     first = make_plan(lane, passthrough_source={})
