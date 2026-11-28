@@ -48,6 +48,9 @@ class AgentPolicy:
     executor_enabled: bool = False
     upload_collection_enabled: bool = False
     lane_log_max_bytes: int = 268435456
+    checkout_max_bytes: int | None = None
+    checkout_max_entries: int | None = None
+    checkout_scan_interval_s: int = 30
 
     def resolve_peer(self, uid: int, gid: int) -> AgentIdentity:
         """Map Linux SO_PEERCRED's UID and primary GID to one identity."""
@@ -227,7 +230,8 @@ def load_agent_policy(path: Path = DEFAULT_AGENT_POLICY_PATH) -> AgentPolicy:
     }
     root = _object(
         parsed, "agent.toml", policy_keys,
-        {"runner_user", "executor_enabled", "upload_collection_enabled", "lane_log_max_bytes"},
+        {"runner_user", "executor_enabled", "upload_collection_enabled", "lane_log_max_bytes",
+         "checkout_max_bytes", "checkout_max_entries", "checkout_scan_interval_s"},
     )
     if type(root["schema_version"]) is not int or root["schema_version"] != 1:
         raise ContractError("agent.toml.schema_version: expected integer 1")
@@ -250,6 +254,15 @@ def load_agent_policy(path: Path = DEFAULT_AGENT_POLICY_PATH) -> AgentPolicy:
     lane_log_max_bytes = root.get("lane_log_max_bytes", 268435456)
     if type(lane_log_max_bytes) is not int or not 1048576 <= lane_log_max_bytes <= 4294967296:
         raise ContractError("agent.toml.lane_log_max_bytes: expected integer from 1048576 through 4294967296")
+    checkout_max_bytes = root.get("checkout_max_bytes")
+    if checkout_max_bytes is not None and (type(checkout_max_bytes) is not int or not 1048576 <= checkout_max_bytes <= 1099511627776):
+        raise ContractError("agent.toml.checkout_max_bytes: expected integer from 1048576 through 1099511627776")
+    checkout_max_entries = root.get("checkout_max_entries")
+    if checkout_max_entries is not None and (type(checkout_max_entries) is not int or not 1024 <= checkout_max_entries <= 16000000):
+        raise ContractError("agent.toml.checkout_max_entries: expected integer from 1024 through 16000000")
+    checkout_scan_interval_s = root.get("checkout_scan_interval_s", 30)
+    if type(checkout_scan_interval_s) is not int or not 1 <= checkout_scan_interval_s <= 3600:
+        raise ContractError("agent.toml.checkout_scan_interval_s: expected integer from 1 through 3600")
     runner_user = (
         _safe_name(root["runner_user"], "agent.toml.runner_user")
         if "runner_user" in root else None
@@ -283,4 +296,5 @@ def load_agent_policy(path: Path = DEFAULT_AGENT_POLICY_PATH) -> AgentPolicy:
         idle_connection_s, query_timeout_s, legacy_jobs_dir, lease_reconcile_interval_s, lease_bind_timeout_s,
         max_connections, runner_user, identities, repo_roots, requested_by_clients,
         extra_argv, dev_argv, env_values, executor_enabled, upload_collection_enabled, lane_log_max_bytes,
+        checkout_max_bytes, checkout_max_entries, checkout_scan_interval_s,
     )

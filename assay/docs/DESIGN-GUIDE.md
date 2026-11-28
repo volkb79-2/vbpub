@@ -85,6 +85,10 @@ parameters (`ext`, `isTestFile`, `hasCode`, `sourcePrefix`) that a
 
 ## 3. The three tiers of evidence
 
+The current rigor ladder and which levels are reachable per language are
+defined by **SPEC RIG-010**, **SPEC RIG-020** and **SPEC RIG-040**. The
+discussion here explains why those levels ask different questions.
+
 assay carries evidence in three tiers. Conflating them is how a testing tool
 grows into a policy engine or an LLM harness.
 
@@ -472,10 +476,11 @@ shows the invocation.
 
 ## 6. The verdict contract
 
-**Three channels, none duplicating another's authority.** The **exit code is
-the verdict** — a consumer checking only the exit code must never be wrong.
-The **artifact is for machines**. **stdout is for humans.** The artifact adds
-diagnosis; it never changes the outcome.
+The current outcome and exit mapping, reason vocabulary and rollup are defined
+by **SPEC VER-010**, **SPEC VER-020** and **SPEC VER-030**. A consumer applies
+the lane's enforcement policy (**SPEC VER-100**) and the dirty-path rule
+(**SPEC CON-075**). The rationale below explains why the verdict has separate
+machine-readable and human-readable channels.
 
 ### Six outcomes
 
@@ -490,9 +495,9 @@ diagnosis; it never changes the outcome.
 
 The six outcome categories were not invented—each already existed as a concept
 somewhere in the estate. V4 adds reason names only where a now-reachable fact
-would otherwise collapse into a different category. **2–5 are all not-a-pass
-and all block a merge**; the split drives diagnosis and retry policy (a CI
-system may retry 4; it must never retry 3).
+would otherwise collapse into a different category. Every non-zero outcome is
+not a pass; whether it blocks is the consumer's application of enforcement.
+The split drives diagnosis and retry policy.
 
 A required `reason_code` names the cause without proliferating exit codes. The
 enumeration is **closed** — an implementer that needs a code not listed here

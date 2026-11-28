@@ -254,6 +254,9 @@ items:
   - {id: B607, title: "B594/B606 review follow-ups: re-run command omits selection options; campaign_bounded_deadline drops expiry scope", type: bugfix, component: mutation, context_estimate: small}
   - {id: B611, title: "The campaign-nearer deadline test passes without the scope fix", type: bugfix, component: mutation, context_estimate: small}
   - {id: B610, title: "Assay merges that touch src/assay must pass self-qualification-provisional before merge", type: bugfix, component: gate, context_estimate: small}
+  - {id: B615, title: "SPEC reference validation treats linked-reference destinations as part of the token", type: bugfix, component: docs, context_estimate: small}
+  - {id: B616, title: "PUR-030 has no code citation and is exempted by the SPEC id test", type: bugfix, component: docs, context_estimate: small}
+  - {id: B617, title: "Same-judge mutation verdicts survive changed linked content and B013 infrastructure values", type: bugfix, component: mutation, context_estimate: medium}
 ---
 
 # assay — backlog
@@ -16312,7 +16315,7 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 
 ## B614 — The canary deadline-read witness compares an unresolved caller path
 
-**Status: OPEN (filed 2026-11-28 from the delta review of the B612 test witness at `a0e848141`); severity: medium (test portability, no source defect).**
+**Status: IMPLEMENTED on 2026-11-28; registered gate evidence pending; severity: medium (test portability, no source defect).**
 
 **Symptom.** `test_canary_deadline_diagnostic_reads_once_per_target_only_with_progress` (`tests/core/test_canary_multi_target.py`) compares the calling frame's raw `co_filename` with `Path(canary.__file__).resolve()`. In a checkout imported through a symlinked path the two can differ although the same file is meant. The progress half then fails with no defect in the code; the no-progress half matches nothing, so only the positive assertion keeps the test from passing vacuously. Established by reading, not reproduced.
 
@@ -16589,3 +16592,32 @@ The q361 B577 merge (`a4b4a3431`) passed `tooling-tests` and `tester-unified`, b
 **Coverage gap closed in this branch.** Commit `739c3793d` adds behavioral assertions for every uncovered B577 component-sidecar line and branch from the 12.4.1 candidate. The tests pin the documented pre-injection `PYTHONPATH` identity, mismatch names and redaction, unavailable diagnostics for missing or corrupt metadata, sidecar write cleanup on I/O errors, and the reader's size and shape bounds. The process rule above remains OPEN; this branch does not establish that merge automation enforced it.
 
 **Close when.** The merge checklist mechanically runs `self-qualification-provisional` for every `assay/src/**` change against the exact branch head, and a passing receipt is required before merge.
+
+## B615 — SPEC reference validation treats linked-reference destinations as part of the token
+
+**Status: OPEN; severity: medium.** In `tests/core/test_spec_ids.py`, the reference rule falsely rejects a linked reference such as `SPEC [RIG-010](SPEC.md#rig-010)` because the link destination is consumed as part of the token. `[SPEC RIG-010](SPEC.md)` is affected by the same parsing issue through `SPEC_REFERENCE`. This fails loudly; the three documents checked for the filing use neither form on 2026-11-28.
+
+**Close when.** Validate the whole link label without its destination, with a passing linked control and a must-fail `SPEC [RIG-010x](SPEC.md#rig-010)` control.
+
+## B616 — PUR-030 has no code citation and is exempted by the SPEC id test
+
+**Status: OPEN; severity: low. Owner: SPEC writer.** PUR-030 in `docs/SPEC.md` has no code citation, so `tests/core/test_spec_ids.py` exempts it in `SPEC_EXEMPTIONS`. Candidate code citations opened for this filing: `src/assay/config.py:196` (the declared rigor levels) and `src/assay/verdict.py:5882` (the verdict's declared-rigor validation).
+
+**Close when.** SPEC cites the implementation of every claim in PUR-030: the
+accepted ordered ladder (`src/assay/config.py:1764-1779`), R0
+(`src/assay/runner.py:2382`), R1 (`src/assay/runner.py:2813`), R2
+(`src/assay/mutation.py:5999`), and R3 (`src/assay/canary.py:1350`); then
+remove `PUR-030` from `SPEC_EXEMPTIONS`. An in-range line citation alone does
+not establish the whole claim.
+
+## B617 — Same-judge mutation verdicts survive changed linked content and B013 infrastructure values
+
+**Status: OPEN; severity: high (a stored R2 candidate verdict can be reused after an input outside judge identity changed, making the current verdict stale).** `judge_sha256` includes link path declarations but not their directory contents, and records only the names—not values—of injected B013 infrastructure facts (`src/assay/mutation.py:1554-1560,1580-1593`). The ordinary resume loader accepts the candidate's flat or same-judge generation record under the current judge (`src/assay/mutation_store.py:4505-4535,4552-4586`); `combine` uses those records as its resumed set (`src/assay/mutation_store.py:4770-4781`). Thus a candidate verdict can be reused when the linked content or infrastructure value has changed without changing `judge_sha256`.
+
+**Reproduction sketch.** The implicit same-judge reuse also occurs through `--merge-state`/shard-source copying (`src/assay/mutation_store.py:4115-4150,4770-4781`). Explicit `--carry-over` can import a prior-judge kill or survivor; `--carry-forward` instead requeues prior kills and may carry survivors (`src/assay/mutation_store.py:3718-3787,4115-4280`).
+
+**Affected lanes.** Potentially affected R2 lanes declare `link_paths` or infrastructure facts whose effective values are not otherwise included in judge identity. In this checkout, `assay-r2`, `analysis-r2`, and `run-gate-project` `r2` declare such infrastructure names (`assay/assay.toml:250-251,686-687`; `run-gate-project/assay.toml:100-105`); the ciu demo's host/port source values are also passthrough values and are identity-bound (`ciu/docs/v8-dstdns-demo/assay.toml:60-70`; `src/assay/mutation.py:1650-1675`). No TOML lane here declares `link_paths`. Consumers outside this repository and past resumes are not checked.
+
+**Already documented.** The `judge_sha256` docstring names both omissions as residuals (`src/assay/mutation.py:1580-1593`), but it does not say that a stored candidate verdict can consequently be reused.
+
+**Close when.** Add identity coverage for linked content and B013 infrastructure values, or make same-judge reuse refuse/rejudge when either can affect the lane; tests for stored kills and survivors prove changed-input controls cannot reuse a stale candidate result, including resume, merge-state and combine.

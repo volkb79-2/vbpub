@@ -139,10 +139,37 @@ closes the captured stdout pipe and duplicate log descriptor. The worker
 reports `lane-log-setup-failed` after stop proof. It records an already
 observed exit once without returning state to `running`. The summary scan reads
 raw chunks and counts every fetched byte against the ceiling; the post-exit
-pipe drain is bounded as well. No lane runtime limit is imposed. Arbitrary files
-created in the checkout remain an open aggregate storage issue (FD-077). Bundle
-submission record reads support the maximum listed job history and maximum job
-id length; records above that derived limit are invalid and keep the bundle.
+pipe drain is bounded as well. No lane runtime limit is imposed.
+
+The optional closed-schema integer `checkout_max_bytes` accepts 1048576 through
+1099511627776; `checkout_max_entries` accepts 1024 through 16000000. Both are
+opt-in and have no default. If neither is configured, checkout storage is
+unbounded and there is no monitor. With one key, only that ceiling and the
+depth bound are enforced. `checkout_scan_interval_s` defaults to 30 and accepts
+1 through 3600. After each completed walk, the monitor waits for the greater of
+that interval and nine times the walk duration, measured with a monotonic
+clock. A root supervisor repeatedly measures allocated blocks, including the
+checkout root directory, and entry names while the lane runs, then measures
+once more at exit. After each completed walk it polls that the checkout name
+still identifies the held directory without following links; rename and
+restore between scans is not detected. Exceeding a configured ceiling, a walk
+failure, or a moved/replaced directory publishes a `checkout-storage-*` reason,
+requests normal stop, and binds ERROR with the lane exit status after stop
+proof. If stop cannot be proven, the job remains stopping and charged. This is
+detection by repeated measurement, not a kernel quota.
+Writes can overshoot during a walk, its pause, and the stop interval; that
+overshoot grows with the interval and slow walks. Deleted-but-open files and
+writes outside the checkout are not counted. Ceilings are per job. Checkout
+removal is link-safe and has no entry, listing-size, or depth ceiling. After a
+replacement directory is placed at the checkout name, cleanup removes that
+directory and the moved original stays on disk. If the replacement is a
+non-directory entry, cleanup unlinks only that entry without following it; a
+symlink target is left untouched. The metadata-only walk by the root supervisor is the
+exception to the rule that every step touching checkout content drops
+privileges. FD-079 tracks the residual that a runner-user lane can write
+outside its checkout. Bundle submission record reads support the maximum
+listed job history and maximum job id length; records above that derived limit
+are invalid and keep the bundle.
 
 The optional closed-schema key `executor_enabled` accepts only a TOML boolean.
 If absent it is false; a present non-boolean refuses policy loading. While
@@ -154,7 +181,8 @@ revision 78 is released and deployed. `mode = "host"` also requires FD-069 to cl
 executor uses the host worker's `CGROUP_PARENT_DEV_GATES` value for prerequisite
 containers and refuses unless it resolves to a loaded systemd slice. Deploy the
 disabled binary with the existing policy unchanged; add `runner_user` only in
-the later enablement change, together with `executor_enabled = true`.
+the later enablement change, together with `executor_enabled = true` and both
+checkout ceilings. Without both ceilings, checkout storage remains unbounded.
 
 `/etc/fleetd/agent.toml` is a closed host-owned config. It requires
 `schema_version`, `idle_connection_s`, `query_timeout_s`, `legacy_jobs_dir`,
@@ -164,9 +192,10 @@ the later enablement change, together with `executor_enabled = true`.
 positive. `runner_user` is required only when `executor_enabled = true`. If
 present while disabled, its name is validated but it is never looked up. When
 enabled it must resolve to a known non-root host account; a missing key,
-unknown name or uid 0 refuses execution. The root
-supervisor stays root and drops privileges for every step that touches checkout
-content. `legacy_jobs_dir` is an absolute, fully-resolved path with no
+unknown name or uid 0 refuses execution. The root supervisor stays root and
+drops privileges for every step that touches checkout content except the
+opt-in metadata-only measurement. `legacy_jobs_dir` is an absolute,
+fully-resolved path with no
 default. It must point to the legacy runner user's real `$HOME/jobs`
 directory, and the resolved directory must be checked before enabling the
 agent. The provider opens every path component from `/` with descriptor-
