@@ -248,6 +248,8 @@ def test_admission_listing_exception_is_reported_without_stopping(tmp_path):
     ("bad-observation-id", "lane container id is invalid"), ("bad-observation-shape", "observations are invalid"),
     ("observation-mode-shape", "lane container id set is invalid"), ("bad-nonstring-id", "lane container id is invalid"),
     ("relative-path", "path identity"), ("dotdot-path", "path identity"),
+    ("short-path", "path identity"), ("missing-file", "file is unavailable"),
+    ("bad-event-object", "identity is invalid"),
 ])
 def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case, reason):
     worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
@@ -263,12 +265,18 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
                     "lane_process_status": 0}
     if event_case == "missing":
         state_update["event_file"] = str(event_dir / "elsewhere.jsonl")
+    elif event_case == "short-path":
+        state_update["event_file"] = "/x"
+    elif event_case == "missing-file":
+        pass
     elif event_case == "relative-path":
         state_update["event_file"] = f"events/.fleetd-events/repo/{request['job_id']}.jsonl"
     elif event_case == "dotdot-path":
         state_update["event_file"] = f"{tmp_path}/x/../.fleetd-events/repo/{request['job_id']}.jsonl"
     elif event_case == "bad-line":
         lines[0] = "not-json"
+    elif event_case == "bad-event-object":
+        lines[0] = "[]"
     elif event_case == "wrong-api":
         lines[0] = json.dumps({**started, "api": "wrong"})
     elif event_case == "wrong-job":
@@ -293,7 +301,7 @@ def test_event_proof_rejects_incomplete_or_invalid_evidence(tmp_path, event_case
         state_update["lane_event_observations"] = [{"event": {"lane": "nested", "container_id": None}, "binding": {"id": "bad-id", "mode": 7}}]
     elif event_case == "bad-nonstring-id":
         lines[0] = json.dumps({**started, "container_id": 7})
-    if event_case != "missing":
+    if event_case not in {"missing", "missing-file", "short-path"}:
         event_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     state = json.loads((job_dir / "state.json").read_text())
     state.update(state_update)
@@ -378,6 +386,7 @@ def test_recovery_tolerates_missing_pending_terminal_after_complete(tmp_path, mo
 
 
 @pytest.mark.parametrize("inspection", [
+    [],
     {"Id": "wrong", "State": {"Running": False}},
     {"Id": "a" * 64, "State": {}},
     {"Id": "a" * 64, "State": {"Running": True}},
