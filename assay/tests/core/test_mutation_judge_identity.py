@@ -469,6 +469,20 @@ def test_declared_infrastructure_fact_requires_effective_environment_name():
         )
 
 
+def test_infrastructure_identity_digest_must_be_sha256_hex():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="infrastructure identity values must be SHA-256 hex digests"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": "not-a-digest"},
+        )
+
+
 def test_infrastructure_pythonpath_identity_ignores_run_local_injections():
     lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
     first = make_plan(lane, passthrough_source={})
