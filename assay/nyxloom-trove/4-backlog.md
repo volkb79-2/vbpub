@@ -256,6 +256,7 @@ items:
   - {id: B610, title: "Assay merges that touch src/assay must pass self-qualification-provisional before merge", type: bugfix, component: gate, context_estimate: small}
   - {id: B615, title: "SPEC reference validation treats linked-reference destinations as part of the token", type: bugfix, component: docs, context_estimate: small}
   - {id: B616, title: "PUR-030 has no code citation and is exempted by the SPEC id test", type: bugfix, component: docs, context_estimate: small}
+  - {id: B617, title: "Same-judge mutation verdicts survive changed linked content and B013 infrastructure values", type: bugfix, component: mutation, context_estimate: medium}
 ---
 
 # assay — backlog
@@ -16603,3 +16604,15 @@ The q361 B577 merge (`a4b4a3431`) passed `tooling-tests` and `tester-unified`, b
 **Status: OPEN; severity: low. Owner: SPEC writer.** PUR-030 in `docs/SPEC.md` has no code citation, so `tests/core/test_spec_ids.py` exempts it in `SPEC_EXEMPTIONS`. Candidate code citations opened for this filing: `src/assay/config.py:196` (the declared rigor levels) and `src/assay/verdict.py:5882` (the verdict's declared-rigor validation).
 
 **Close when.** SPEC cites the code and the exemption is removed.
+
+## B617 — Same-judge mutation verdicts survive changed linked content and B013 infrastructure values
+
+**Status: OPEN; severity: high (a stored R2 candidate verdict can be reused after an input outside judge identity changed, making the current verdict stale).** `judge_sha256` includes link path declarations but not their directory contents, and records only the names—not values—of injected B013 infrastructure facts (`src/assay/mutation.py:1554-1560,1580-1593`). The ordinary resume loader accepts the candidate's flat or same-judge generation record under the current judge (`src/assay/mutation_store.py:4505-4535,4552-4586`); `combine` uses those records as its resumed set (`src/assay/mutation_store.py:4770-4781`). Thus a candidate verdict can be reused when the linked content or infrastructure value has changed without changing `judge_sha256`.
+
+**Reproduction sketch.** Run an affected R2 lane with `--resume` and a state directory, change content inside one of its linked directories or the value of a declared infrastructure name, then resume the same candidate. Since the omitted input does not change `judge_sha256`, the same-judge stored record remains eligible. Rejudge explicitly drops selected records before reuse and sends them back to execution (`src/assay/mutation_store.py:4594-4613`). Carry-forward across judges is not equivalent reuse: an exact-id record from the current judge is left to ordinary resume, prior-judge kills are requeued for a complete current run, and eligible survivors may be carried (`src/assay/mutation_store.py:3718-3757,4778-4835`).
+
+**Affected lanes.** R2 lanes that declare `[isolation].link_paths` or infrastructure names. In this repo, `assay/assay.toml` has `ASSAY_RESOURCE_OBSERVER_SOCKET` in `assay-r2` and `analysis-r2`; `run-gate-project/assay.toml` has `TMPDIR` and the same socket in `r2`. The ciu v8 demo has one infrastructure table (`ciu/docs/v8-dstdns-demo/assay.toml:68`). No vbpub lane declares `link_paths`; the controller found one linked-path lane, dstdns `ui_unit` (R0/R1, not R2), and no infrastructure table there. Whether any past run resumed across such a change and consumers outside these two repos are not checked.
+
+**Already documented.** The `judge_sha256` docstring names both omissions as residuals (`src/assay/mutation.py:1580-1593`), but it does not say that a stored candidate verdict can consequently be reused.
+
+**Close when.** Add identity coverage for linked content and B013 infrastructure values, or make same-judge reuse refuse/rejudge when either can affect the lane; tests prove the changed-input controls cannot reuse a stale candidate result.
