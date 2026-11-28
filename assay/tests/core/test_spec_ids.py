@@ -7,7 +7,9 @@ import re
 
 SPEC_ID_ATTEMPT = re.compile(r"^- \*\*([A-Za-z]+[-_ ]*\d+)\*\*", re.MULTILINE)
 SPEC_ID = re.compile(r"[A-Z]+-\d{3,}\Z")
-SPEC_REFERENCE = re.compile(r"\bSPEC\s+([A-Z]+-\d+)\b")
+SPEC_REFERENCE = re.compile(
+    r"\bSPEC\b\s+(?:(?:\*\*|`|\[)\s*)?([A-Za-z]+[-_ ]*\d+)\b"
+)
 CITATION = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+):"
     r"(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)"
@@ -27,16 +29,6 @@ def _chapter_prefixes(spec_text: str) -> set[str]:
         return set()
     match = re.search(r"prefix names\s+the\s+chapter\s*\(([^)]+)\)", section["body"])
     return set(re.findall(r"[A-Z]+", match[1])) if match else set()
-
-
-def _citation_numbers(value: str) -> list[int]:
-    numbers: list[int] = []
-    for item in value.split(","):
-        bounds = item.strip().split("-", 1)
-        start = int(bounds[0])
-        end = int(bounds[1]) if len(bounds) == 2 else start
-        numbers.extend((start, end))
-    return numbers
 
 
 def validate_spec(
@@ -137,6 +129,21 @@ def test_synthetic_inputs_fail_each_rule() -> None:
     assert any("unknown or malformed reference: XYZ-010" in error for error in errors)
     assert any("unknown or malformed reference: ABC-1" in error for error in errors)
 
+    wrapped_references = {
+        "README.md": "SPEC\n**ABC-010** and SPEC `ABC-010` and SPEC [ABC-010]. Ordinary SPEC prose."
+    }
+    errors, counts = validate_spec(valid, wrapped_references, {"src/a.py": "one\n"})
+    assert not errors
+    assert counts["references"] == 3
+
+    malformed_references = {
+        "docs/CONSUMERS.md": "SPEC RIG_010; SPEC RIG-1; SPEC **RIG-999**"
+    }
+    errors, _ = validate_spec(valid, malformed_references, {"src/a.py": "one\n"})
+    assert any("unknown or malformed reference: RIG_010" in error for error in errors)
+    assert any("unknown or malformed reference: RIG-1" in error for error in errors)
+    assert any("unknown or malformed reference: RIG-999" in error for error in errors)
+
     missing_citation = valid.replace(" `src/a.py:1`", "")
     errors, _ = validate_spec(missing_citation, {}, {"src/a.py": "one\n"})
     assert any("missing code citation" in error for error in errors)
@@ -152,6 +159,28 @@ def test_synthetic_inputs_fail_each_rule() -> None:
     reversed_range = valid.replace("src/a.py:1", "src/a.py:9-3")
     errors, _ = validate_spec(reversed_range, {}, {"src/a.py": "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"})
     assert any("reversed citation range" in error for error in errors)
+
+    listed_ranges = valid.replace("src/a.py:1", "src/a.py:1-2, 3")
+    errors, counts = validate_spec(
+        listed_ranges, {}, {"src/a.py": "one\ntwo\nthree\n"}
+    )
+    assert not errors
+    assert counts["citations"] == 1
+
+    status_blocks = """## 0. How to read this document
+- The prefix names the chapter (ABC).
+- **ABC-010** PLANNED. docs/plan.md:1
+- **ABC-020** WITHDRAWN (2026-01-01, reason).
+- **ABC-030** implemented but has no citation
+"""
+    errors, _ = validate_spec(
+        status_blocks,
+        {},
+        {"docs/plan.md": "plan\n"},
+    )
+    assert not any("missing code citation: ABC-010" in error for error in errors)
+    assert not any("missing code citation: ABC-020" in error for error in errors)
+    assert any("missing code citation: ABC-030" in error for error in errors)
 
     past_end = valid.replace(":1", ":2")
     errors, _ = validate_spec(past_end, {}, {"src/a.py": "one\n"})
