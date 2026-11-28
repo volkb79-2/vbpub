@@ -561,6 +561,43 @@ impl Default for FixedBackend {
     }
 }
 
+pub(crate) fn select_page<T>(
+    items: &mut Vec<T>,
+    displaced: u64,
+    cursor: Option<&str>,
+    limit: u32,
+    include: impl Fn(&T) -> bool,
+    order: impl Fn(&T) -> (u64, u64),
+) -> Result<(), PageRefusal> {
+    let cursor_ordinal = cursor
+        .map(|value| {
+            value
+                .rsplit(':')
+                .next()
+                .and_then(|ordinal| ordinal.parse::<u64>().ok())
+                .ok_or(PageRefusal::CursorInvalid)
+        })
+        .transpose()?;
+    if cursor_ordinal.is_some_and(|ordinal| ordinal < displaced) {
+        return Err(PageRefusal::CursorInvalid);
+    }
+    items.retain(include);
+    items.sort_by_key(&order);
+    if let Some(ordinal) = cursor_ordinal {
+        let position = items
+            .iter()
+            .position(|item| order(item).1 == ordinal)
+            .ok_or(PageRefusal::CursorInvalid)?;
+        items.drain(..position);
+    }
+    items.truncate(
+        usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1),
+    );
+    Ok(())
+}
+
 impl Backend for FixedBackend {
     fn identity(&self) -> Identity {
         self.identity.clone()
@@ -595,82 +632,40 @@ impl Backend for FixedBackend {
     }
 
     fn events(&mut self, args: &EventsArgs) -> Result<EventWindow, PageRefusal> {
-        let cursor_ordinal = match args.cursor.as_deref() {
-            None => None,
-            Some(cursor) => cursor
-                .rsplit(':')
-                .next()
-                .and_then(|ordinal| ordinal.parse::<u64>().ok())
-                .map(Some)
-                .ok_or(PageRefusal::CursorInvalid)?,
-        };
-        if cursor_ordinal.is_some_and(|ordinal| ordinal < self.event_window.displaced) {
-            return Err(PageRefusal::CursorInvalid);
-        }
         let mut window = self.event_window.clone();
-        window.items.retain(|item| {
-            item.real_ns >= args.from_real_ns
-                && item.real_ns < args.to_real_ns
-                && (args.names.is_empty() || args.names.iter().any(|name| name == &item.name))
-        });
-        window
-            .items
-            .sort_by_key(|item| (item.t_mono_ns, item.ordinal));
-        if let Some(ordinal) = cursor_ordinal {
-            let position = window
-                .items
-                .iter()
-                .position(|item| item.ordinal == ordinal)
-                .ok_or(PageRefusal::CursorInvalid)?;
-            window.items.drain(..position);
-        }
-        window.items.truncate(
-            usize::try_from(args.limit)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1),
-        );
+        select_page(
+            &mut window.items,
+            window.displaced,
+            args.cursor.as_deref(),
+            args.limit,
+            |item| {
+                item.real_ns >= args.from_real_ns
+                    && item.real_ns < args.to_real_ns
+                    && (args.names.is_empty() || args.names.iter().any(|name| name == &item.name))
+            },
+            |item| (item.t_mono_ns, item.ordinal),
+        )?;
         Ok(window)
     }
 
     fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal> {
-        let cursor_ordinal = match args.cursor.as_deref() {
-            None => None,
-            Some(cursor) => cursor
-                .rsplit(':')
-                .next()
-                .and_then(|ordinal| ordinal.parse::<u64>().ok())
-                .map(Some)
-                .ok_or(PageRefusal::CursorInvalid)?,
-        };
-        if cursor_ordinal.is_some_and(|ordinal| ordinal < self.span_window.displaced) {
-            return Err(PageRefusal::CursorInvalid);
-        }
         let mut window = self.span_window.clone();
-        window.items.retain(|item| {
-            item.real_ns >= args.from_real_ns
-                && item.real_ns < args.to_real_ns
-                && (args.names.is_empty() || args.names.iter().any(|name| name == &item.name))
-                && args
-                    .ctx
-                    .iter()
-                    .all(|(key, value)| item.ctx.get(key) == Some(value))
-        });
-        window
-            .items
-            .sort_by_key(|item| (item.t_mono_ns, item.ordinal));
-        if let Some(ordinal) = cursor_ordinal {
-            let position = window
-                .items
-                .iter()
-                .position(|item| item.ordinal == ordinal)
-                .ok_or(PageRefusal::CursorInvalid)?;
-            window.items.drain(..position);
-        }
-        window.items.truncate(
-            usize::try_from(args.limit)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1),
-        );
+        select_page(
+            &mut window.items,
+            window.displaced,
+            args.cursor.as_deref(),
+            args.limit,
+            |item| {
+                item.real_ns >= args.from_real_ns
+                    && item.real_ns < args.to_real_ns
+                    && (args.names.is_empty() || args.names.iter().any(|name| name == &item.name))
+                    && args
+                        .ctx
+                        .iter()
+                        .all(|(key, value)| item.ctx.get(key) == Some(value))
+            },
+            |item| (item.t_mono_ns, item.ordinal),
+        )?;
         Ok(window)
     }
 

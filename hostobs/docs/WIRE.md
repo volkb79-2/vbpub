@@ -638,10 +638,12 @@ through `real_ns` are from the begin. `end` is null or has exactly `t_mono_ns, r
 code, attrs, inferred`, from the matching end. Context and attrs are objects; absent code is
 null; peer has exactly `pid`, `comm`, and `cgroup` as defined above. Items are ordered by the
 begin's `(t_mono_ns, ordinal)`; ordinal is the ring's accepted-event ordinal and is used for
-paging, not a deque index. The span encoder's legal worst-case fixture measures 11,320 B at
-today's limits, so 448 KiB holds at least 40 such items; the density oracle
+paging, not a deque index. The span encoder's legal worst-case fixture measures 11,401 B at
+today's limits. Bare item arithmetic gives 40, and the full page encoders carry at least 39;
+the density oracle
 `worst_legal_span_item_density_is_capped_at_its_measured_worst_case` owns that measured number.
-The one-item invariant is the safety property: every legal page carries at least one item.
+The one-item invariant is the safety property: every nonempty legal page at the declared 448 KiB
+cap carries at least one item. An empty window legitimately carries zero items.
 
 The process-local RAM ring is the only source; serving `spans` reads no segment. Completeness is
 the same as `events`: a page set covers `[from_real_ns, to_real_ns)` completely iff
@@ -818,11 +820,12 @@ below the bound. Worst cases at 3× per client-supplied string (§4.2) and 6× p
   6,720 (the §4.12 bounds), two i64 + issuer + `kind` + `inferred` + 11 keys < 400: ≤ 9,800 B,
   so a page holds ≥ 46 items; a full 1,000-item page fits when items average ≤ 450 B (typical
   events have no attrs: ~250 B).
-- `spans` item (keys of §4.10): the legal worst case is **measured** at 11,320 B by
+- `spans` item (keys of §4.10): the legal worst case is **measured** at 11,401 B by
   `worst_legal_span_item_density_is_capped_at_its_measured_worst_case`; the test asserts the
-  encoded item stays within that number and 448 KiB holds ≥ 40. This is an encoder measurement at
+  encoded item equals that measured number, bare arithmetic gives 40, and binary and JSON page
+  encoders each carry ≥ 39. This is an encoder measurement at
   today's limits, not a derivation from individual field bounds, and the test owns the number.
-  Both paged verbs retain the one-item invariant: every legal page carries at least one item.
+  A nonempty legal page at 448 KiB carries at least one item; an empty window legitimately carries zero.
 - `procs` item: `cmdline` ≤ 4,096 B decoded (§4.11) × 6 = 24,576, `comm` 15 × 6 = 90, eight integer
   fields and `pid`/`start_ticks`/`inc` with keys < 500: < 25,200 B, so a page holds ≥ 18 items; without
   `cmdline` < 600 B, so a full 256-item page (< 154 KB) always fits.

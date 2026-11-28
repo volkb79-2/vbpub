@@ -273,6 +273,19 @@ fn parse_cursor(cursor: &str) -> Option<(u64, u64, u64)> {
     Some((epoch, digest, ordinal))
 }
 
+fn page_cursor_valid(cursor: &str, epoch: u64, digest: u64, displaced: u64) -> bool {
+    parse_cursor(cursor).is_some_and(|(found_epoch, found_digest, ordinal)| {
+        found_epoch == epoch && found_digest == digest && ordinal >= displaced
+    })
+}
+
+const fn page_refusal_code(refusal: PageRefusal) -> Code {
+    match refusal {
+        PageRefusal::CursorInvalid => Code::CursorInvalid,
+        PageRefusal::Internal => Code::Internal,
+    }
+}
+
 fn page_cursor(epoch: u64, digest: u64, ordinal: u64) -> String {
     format!("v1:{epoch}:{digest}:{ordinal}")
 }
@@ -1202,29 +1215,26 @@ impl Conn {
             Call::Events(args) => {
                 let identity = backend.identity();
                 let digest = events_digest(args);
-                if let Some(cursor) = args.cursor.as_deref() {
-                    let valid = parse_cursor(cursor).is_some_and(|(epoch, found_digest, _)| {
-                        epoch == identity.epoch && found_digest == digest
-                    });
-                    if !valid {
-                        let bytes =
-                            self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
-                        self.push(hub, bytes, now_ns);
-                        return;
-                    }
-                }
                 let window = match backend.events(args) {
                     Ok(window) => window,
                     Err(refusal) => {
-                        let code = match refusal {
-                            PageRefusal::CursorInvalid => Code::CursorInvalid,
-                            PageRefusal::Internal => Code::Internal,
-                        };
-                        let bytes = self.error_bytes(dispatch.corr, code, &Detail::Empty);
+                        let bytes = self.error_bytes(
+                            dispatch.corr,
+                            page_refusal_code(refusal),
+                            &Detail::Empty,
+                        );
                         self.push(hub, bytes, now_ns);
                         return;
                     }
                 };
+                if args.cursor.as_deref().is_some_and(|cursor| {
+                    !page_cursor_valid(cursor, identity.epoch, digest, window.displaced)
+                }) {
+                    let bytes =
+                        self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
+                    self.push(hub, bytes, now_ns);
+                    return;
+                }
                 let result = self.events_result(dispatch.corr, args, &window, identity.epoch);
                 let bytes = self.reply_bytes(dispatch.corr, &result);
                 self.push(hub, bytes, now_ns);
@@ -1233,29 +1243,26 @@ impl Conn {
             Call::Spans(args) => {
                 let identity = backend.identity();
                 let digest = spans_digest(args);
-                if let Some(cursor) = args.cursor.as_deref() {
-                    let valid = parse_cursor(cursor).is_some_and(|(epoch, found_digest, _)| {
-                        epoch == identity.epoch && found_digest == digest
-                    });
-                    if !valid {
-                        let bytes =
-                            self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
-                        self.push(hub, bytes, now_ns);
-                        return;
-                    }
-                }
                 let window = match backend.spans(args) {
                     Ok(window) => window,
                     Err(refusal) => {
-                        let code = match refusal {
-                            PageRefusal::CursorInvalid => Code::CursorInvalid,
-                            PageRefusal::Internal => Code::Internal,
-                        };
-                        let bytes = self.error_bytes(dispatch.corr, code, &Detail::Empty);
+                        let bytes = self.error_bytes(
+                            dispatch.corr,
+                            page_refusal_code(refusal),
+                            &Detail::Empty,
+                        );
                         self.push(hub, bytes, now_ns);
                         return;
                     }
                 };
+                if args.cursor.as_deref().is_some_and(|cursor| {
+                    !page_cursor_valid(cursor, identity.epoch, digest, window.displaced)
+                }) {
+                    let bytes =
+                        self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
+                    self.push(hub, bytes, now_ns);
+                    return;
+                }
                 let result = self.spans_result(dispatch.corr, args, &window, identity.epoch);
                 let bytes = self.reply_bytes(dispatch.corr, &result);
                 self.push(hub, bytes, now_ns);
@@ -1865,13 +1872,13 @@ mod tests {
             .collect();
         SpanItem {
             ordinal,
-            span: ordinal + 1,
+            span: u64::MAX - 1 - ordinal,
             name: "n".repeat(64),
-            key: "k".repeat(64),
+            key: "\"".repeat(64),
             issuer: "uid:4294967295".to_owned(),
             peer: EventPeerView {
                 pid: Some(u32::MAX),
-                comm: Some("c".repeat(15)),
+                comm: Some("\"".repeat(15)),
                 cgroup: Some((u64::MAX, u64::MAX)),
             },
             ctx: [
@@ -1885,17 +1892,17 @@ mod tests {
             .map(|key| (key, "\"".repeat(128)))
             .collect(),
             attrs: attrs.clone(),
-            t_mono_ns: u64::MAX,
-            real_ns: i64::MAX,
+            t_mono_ns: i64::MAX as u64 - 100,
+            real_ns: i64::MAX - 100,
             end: Some(SpanEnd {
-                t_mono_ns: u64::MAX,
+                t_mono_ns: i64::MAX as u64,
                 real_ns: i64::MAX,
-                outcome: EventOutcomeView::Timeout,
+                outcome: EventOutcomeView::Abandoned,
                 code: Some("\"".repeat(64)),
                 attrs,
                 inferred: true,
             }),
-            duration_ns: Some(u64::MAX),
+            duration_ns: Some(100),
         }
     }
 
@@ -2128,7 +2135,7 @@ mod tests {
         let item = worst_span_item(0);
         let mut encoded = String::new();
         crate::encode::push_span_item(&mut encoded, &item);
-        assert!(encoded.len() <= 11_320, "{} bytes", encoded.len());
+        assert_eq!(encoded.len(), 11_401, "measured legal worst-case fixture");
         assert!(
             encoded.len() > 10_000,
             "fixture only encoded to {} bytes",
@@ -2136,18 +2143,7 @@ mod tests {
         );
         assert!(448 * 1024 / encoded.len() >= 40);
 
-        let items = || {
-            (0..50)
-                .map(|ordinal| {
-                    let mut item = worst_span_item(ordinal);
-                    item.real_ns = 1;
-                    if let Some(end) = item.end.as_mut() {
-                        end.real_ns = 2;
-                    }
-                    item
-                })
-                .collect::<Vec<_>>()
-        };
+        let items = || (0..50).map(worst_span_item).collect::<Vec<_>>();
 
         let mut binary = ready_bin(Level::Observe);
         binary.conn.limits.level.max_reply_bytes = 448 * 1024;
@@ -2157,11 +2153,19 @@ mod tests {
             displaced: 0,
             started_real_ns: 0,
         };
-        binary.send(&spans_req(2, 0, 10, "[]", "{}", 1000, "null"));
+        binary.send(&spans_req(
+            2,
+            i64::MAX - 100,
+            i64::MAX,
+            "[]",
+            "{}",
+            1000,
+            "null",
+        ));
         let binary_reply = event_reply(&mut binary);
         let binary_count = binary_reply.matches("\"span\":").count();
         assert!(
-            binary_count >= 40,
+            binary_count >= 39,
             "{binary_count} span items: {binary_reply}"
         );
         assert!(
@@ -2190,8 +2194,8 @@ mod tests {
         json.execute(
             2,
             Call::Spans(crate::args::SpansArgs {
-                from_real_ns: 0,
-                to_real_ns: 10,
+                from_real_ns: i64::MAX - 100,
+                to_real_ns: i64::MAX,
                 names: Vec::new(),
                 ctx: BTreeMap::new(),
                 limit: 1000,
@@ -2200,7 +2204,7 @@ mod tests {
         );
         let json_reply = text(&json.finish());
         let json_count = json_reply.matches("\"span\":").count();
-        assert!(json_count >= 40, "{json_count} span items: {json_reply}");
+        assert!(json_count >= 39, "{json_count} span items: {json_reply}");
         assert!(json_reply.contains("\"next\":\"v1:1:"), "{json_reply}");
         assert!(
             !json_reply.contains("\"code\":\"internal\""),
@@ -2393,6 +2397,48 @@ mod tests {
         let reply = event_reply(&mut rig);
         assert!(reply.contains("\"code\":\"cursor-invalid\""), "{reply}");
         assert!(reply.contains("\"detail\":{}"), "{reply}");
+    }
+
+    #[test]
+    fn spans_rejects_malformed_and_displaced_cursors_like_events() {
+        let mut rig = ready_bin(Level::Observe);
+        let malformed = ["v2:1:2:3", "v1:1:2", "v1:1:2:three", "v1:1:2:3:4"];
+        for (index, cursor) in malformed.into_iter().enumerate() {
+            rig.send(&spans_req(
+                2 + u32::try_from(index).expect("case index"),
+                0,
+                20,
+                "[]",
+                "{}",
+                1,
+                &format!("\"{cursor}\""),
+            ));
+            let reply = event_reply(&mut rig);
+            assert!(reply.contains("\"code\":\"cursor-invalid\""), "{reply}");
+            assert!(reply.contains("\"detail\":{}"), "{reply}");
+        }
+        rig.backend.span_window = SpanWindow {
+            items: vec![
+                span_item(0, "first", 1, 1, "run"),
+                span_item(1, "second", 2, 2, "run"),
+            ],
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        rig.send(&spans_req(8, 0, 20, "[]", "{}", 1, "null"));
+        let cursor = page_cursor(&event_reply(&mut rig)).expect("spans cursor");
+        rig.backend.span_window.displaced = 2;
+        rig.send(&spans_req(
+            9,
+            0,
+            20,
+            "[]",
+            "{}",
+            1,
+            &format!("\"{cursor}\""),
+        ));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
     }
 
     #[test]
