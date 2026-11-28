@@ -121,6 +121,7 @@ def test_measure_checkout_tree_closes_open_directory_after_walk_error(tmp_path, 
 
 def test_checkout_limit_requests_normal_stop_and_final_measurement_binds_error(tmp_path, monkeypatch):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    (checkout / "allocated").write_bytes(b"checkout overage")
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
     worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=0)
     stopped = []
@@ -187,6 +188,7 @@ def test_checkout_monitor_maps_walk_error_to_unmeasurable(tmp_path, monkeypatch)
 def test_checkout_monitor_start_failure_is_fail_closed(tmp_path, monkeypatch):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=1048576)
     stopped = []
 
     class LiveProcess:
@@ -208,7 +210,8 @@ def test_checkout_monitor_start_failure_is_fail_closed(tmp_path, monkeypatch):
     worker.checkout_fd = -1
 
 
-def test_checkout_monitor_stops_after_a_completed_walk_wait(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("walk_duration", "expected_pause"), [(0.1, 30), (4, 36)])
+def test_checkout_monitor_pause_scales_to_interval_and_walk_duration(tmp_path, monkeypatch, walk_duration, expected_pause):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
     calls = []
@@ -219,21 +222,96 @@ def test_checkout_monitor_stops_after_a_completed_walk_wait(tmp_path, monkeypatc
         def is_set(self):
             return self.stopped
 
-        def wait(self, _seconds):
+        def wait(self, seconds):
             self.stopped = True
-            calls.append("wait")
+            calls.append(seconds)
             return True
 
     stop = StopAfterWait()
     worker._checkout_monitor_stop = stop
+    ticks = iter((0.0, walk_duration))
+    worker.monotonic = lambda: next(ticks)
     monkeypatch.setattr(
         executor_worker_module, "_measure_checkout_tree",
         lambda *_args, **kwargs: (calls.append(kwargs["stop_event"]) or None, 0, 0),
     )
     duplicate = os.dup(worker.checkout_fd)
     worker._checkout_monitor(duplicate)
-    assert calls == [stop, "wait"]
+    assert calls == [stop, expected_pause]
     assert _fd_is_closed(duplicate)
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_limits_are_opt_in_and_enforced_independently(tmp_path):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    (checkout / "allocated").write_bytes(b"payload")
+    stop = threading.Event()
+    bytes_only = __import__("dataclasses").replace(worker.policy, checkout_max_bytes=0, checkout_max_entries=None)
+    worker.policy = bytes_only
+    assert _measure_checkout_tree(
+        worker.checkout_fd, max_bytes=bytes_only.checkout_max_bytes,
+        max_entries=bytes_only.checkout_max_entries, stop_event=stop,
+    )[0] == "bytes"
+    entries_only = __import__("dataclasses").replace(
+        worker.policy, checkout_max_bytes=None, checkout_max_entries=0,
+    )
+    worker.policy = entries_only
+    assert _measure_checkout_tree(
+        worker.checkout_fd, max_bytes=entries_only.checkout_max_bytes,
+        max_entries=entries_only.checkout_max_entries, stop_event=stop,
+    )[0] == "entries"
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_checkout_monitor_thread_start_failure_is_fail_closed(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.policy = __import__("dataclasses").replace(worker.policy, checkout_max_entries=1024)
+    stopped = []
+
+    class LiveProcess:
+        def poll(self):
+            return None
+
+    class BrokenThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("start refused")
+
+    process = LiveProcess()
+    worker.runner_process = process
+    worker._request_worker_stop = lambda observed: stopped.append(observed)
+    monkeypatch.setattr(executor_worker_module, "_REAL_THREAD", BrokenThread)
+    worker._start_checkout_monitor(process)
+    assert worker._checkout_monitor_reason == "checkout-storage-unmeasurable: thread start failed: start refused"
+    assert worker.lane_error == worker._checkout_monitor_reason
+    assert stopped == [process]
+    os.close(worker.checkout_fd)
+    worker.checkout_fd = -1
+
+
+def test_no_checkout_limits_start_no_thread_and_do_no_measurement(tmp_path, monkeypatch):
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    assert worker.policy.checkout_max_bytes is None
+    assert worker.policy.checkout_max_entries is None
+    monkeypatch.setattr(
+        executor_worker_module, "_measure_checkout_tree",
+        lambda *_args, **_kwargs: pytest.fail("disabled checkout measurement must not walk"),
+    )
+
+    class ExitedProcess:
+        def poll(self):
+            return 0
+
+    worker._start_checkout_monitor(ExitedProcess())
+    assert worker._checkout_monitor_thread is None
+    worker._stop_checkout_monitor(final_measurement=True)
     os.close(worker.checkout_fd)
     worker.checkout_fd = -1
 

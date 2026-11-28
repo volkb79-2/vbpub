@@ -1435,16 +1435,19 @@ Source: P-fd-05 controller rulings FD-075 (2026-11-28).
 **State:** CLOSED; DETECTION BOUND. **Priority:** P2. **Filed:** 2026-11-28.
 
 A root supervisor measures the job checkout repeatedly while its lane runs and
-binds ERROR after stop proof if allocated bytes, entry count, or supported
-depth exceeds policy. The final synchronous measurement catches growth after
-the last pass. `checkout_max_bytes` defaults to 8589934592 (range 1048576 to
-1099511627776); `checkout_max_entries` defaults to 1000000 (range 1024 to
-16000000). A job checkout is removed by a link-safe helper without the generic
-tree entry, listing-size, or depth bounds.
+binds ERROR after stop proof if a configured allocated-byte or entry ceiling,
+or supported depth, is exceeded. Both ceilings are opt-in with no defaults:
+`checkout_max_bytes` accepts 1048576 through 1099511627776, and
+`checkout_max_entries` accepts 1024 through 16000000. The final synchronous
+measurement catches growth after the last pass. `checkout_scan_interval_s`
+defaults to 30 and accepts 1 through 3600; after each walk, the monitor waits
+for the greater of this interval and nine walk durations. A job checkout is
+removed by a link-safe helper without the generic tree entry, listing-size, or
+depth bounds.
 
 This bound is detection by repeated measurement, not a kernel-enforced quota.
 A lane can overshoot by what it writes during one walk, the scan pause, and the
-stop interval. Files deleted while still open and writes outside the checkout
+stop interval; overshoot grows with the interval and slow walks. Files deleted while still open and writes outside the checkout
 (container layers, other mounted paths, or host paths) are not counted. The
 metadata-only walk by the root supervisor is the exception to “drops privileges
 for every step that touches checkout content.” Ceilings are per job. FD-078

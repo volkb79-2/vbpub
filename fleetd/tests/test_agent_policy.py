@@ -68,8 +68,9 @@ def test_agent_policy_loads_closed_identity_and_allowlist_config(tmp_path):
     assert policy.extra_argv == frozenset({("--verbose",)})
     assert policy.dev_argv == frozenset({("status",)})
     assert policy.env_values["CI"] == frozenset({"1", "true"})
-    assert policy.checkout_max_bytes == 8589934592
-    assert policy.checkout_max_entries == 1000000
+    assert policy.checkout_max_bytes is None
+    assert policy.checkout_max_entries is None
+    assert policy.checkout_scan_interval_s == 30
     assert policy.resolve_peer(1000, 100) == policy.identities[0]
     assert policy.resolve_forced_group("worker") == policy.identities[1]
 
@@ -153,6 +154,26 @@ def test_checkout_limits_refuse_invalid_values(tmp_path, key, value):
         "query_timeout_s = 5", f"query_timeout_s = 5\n{key} = {rendered}",
     ), encoding="utf-8")
     with pytest.raises(ContractError, match=key):
+        load_agent_policy(path)
+
+
+@pytest.mark.parametrize("value", [1, 30, 3600])
+def test_checkout_scan_interval_accepts_range_values(tmp_path, value):
+    path = tmp_path / "agent.toml"
+    path.write_text(_policy_text(tmp_path / "checkouts").replace(
+        "query_timeout_s = 5", f"query_timeout_s = 5\ncheckout_scan_interval_s = {value}",
+    ), encoding="utf-8")
+    assert load_agent_policy(path).checkout_scan_interval_s == value
+
+
+@pytest.mark.parametrize("value", [0, 3601, 1.5, True])
+def test_checkout_scan_interval_refuses_invalid_values(tmp_path, value):
+    rendered = str(value).lower() if isinstance(value, bool) else str(value)
+    path = tmp_path / "agent.toml"
+    path.write_text(_policy_text(tmp_path / "checkouts").replace(
+        "query_timeout_s = 5", f"query_timeout_s = 5\ncheckout_scan_interval_s = {rendered}",
+    ), encoding="utf-8")
+    with pytest.raises(ContractError, match="checkout_scan_interval_s"):
         load_agent_policy(path)
 
 

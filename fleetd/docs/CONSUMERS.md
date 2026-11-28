@@ -141,14 +141,19 @@ observed exit once without returning state to `running`. The summary scan reads
 raw chunks and counts every fetched byte against the ceiling; the post-exit
 pipe drain is bounded as well. No lane runtime limit is imposed.
 
-The optional closed-schema integer `checkout_max_bytes` defaults to 8589934592
-and accepts 1048576 through 1099511627776. `checkout_max_entries` defaults to
-1000000 and accepts 1024 through 16000000. A root supervisor repeatedly
-measures allocated blocks and entry names in the job checkout while its lane
-runs, then measures once more at exit. Exceeding a ceiling or a walk failure
-requests the normal stop path and binds ERROR after stop proof. This is
-detection by repeated measurement, not a kernel quota. Writes can overshoot
-during a walk, its pause, and the stop interval; deleted-but-open files and
+The optional closed-schema integer `checkout_max_bytes` accepts 1048576 through
+1099511627776; `checkout_max_entries` accepts 1024 through 16000000. Both are
+opt-in and have no default. If neither is configured, checkout storage is
+unbounded and there is no monitor. With one key, only that ceiling and the
+depth bound are enforced. `checkout_scan_interval_s` defaults to 30 and accepts
+1 through 3600. After each completed walk, the monitor waits for the greater of
+that interval and nine times the walk duration, measured with a monotonic
+clock. A root supervisor repeatedly measures allocated blocks and entry names
+while the lane runs, then measures once more at exit. Exceeding a configured
+ceiling or a walk failure requests the normal stop path and binds ERROR after
+stop proof. This is detection by repeated measurement, not a kernel quota.
+Writes can overshoot during a walk, its pause, and the stop interval; that
+overshoot grows with the interval and slow walks. Deleted-but-open files and
 writes outside the checkout are not counted. Ceilings are per job. Checkout
 removal is link-safe and has no entry, listing-size, or depth ceiling. Bundle
 submission record reads support the maximum listed job history and maximum job
@@ -164,7 +169,8 @@ revision 78 is released and deployed. `mode = "host"` also requires FD-069 to cl
 executor uses the host worker's `CGROUP_PARENT_DEV_GATES` value for prerequisite
 containers and refuses unless it resolves to a loaded systemd slice. Deploy the
 disabled binary with the existing policy unchanged; add `runner_user` only in
-the later enablement change, together with `executor_enabled = true`.
+the later enablement change, together with `executor_enabled = true` and both
+checkout ceilings. Without both ceilings, checkout storage remains unbounded.
 
 `/etc/fleetd/agent.toml` is a closed host-owned config. It requires
 `schema_version`, `idle_connection_s`, `query_timeout_s`, `legacy_jobs_dir`,
@@ -174,9 +180,10 @@ the later enablement change, together with `executor_enabled = true`.
 positive. `runner_user` is required only when `executor_enabled = true`. If
 present while disabled, its name is validated but it is never looked up. When
 enabled it must resolve to a known non-root host account; a missing key,
-unknown name or uid 0 refuses execution. The root
-supervisor stays root and drops privileges for every step that touches checkout
-content. `legacy_jobs_dir` is an absolute, fully-resolved path with no
+unknown name or uid 0 refuses execution. The root supervisor stays root and
+drops privileges for every step that touches checkout content except the
+opt-in metadata-only measurement. `legacy_jobs_dir` is an absolute,
+fully-resolved path with no
 default. It must point to the legacy runner user's real `$HOME/jobs`
 directory, and the resolved directory must be checked before enabling the
 agent. The provider opens every path component from `/` with descriptor-
