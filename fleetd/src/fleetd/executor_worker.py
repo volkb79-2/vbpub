@@ -970,6 +970,7 @@ class HostJobWorker:
         self._lane_log_thread: threading.Thread | None = None
         self._lane_exit_status: int | None = None
         self._checkout_monitor_stop = threading.Event()
+        self._checkout_monitor_wakeup = threading.Event()
         self._checkout_monitor_thread: threading.Thread | None = None
         self._checkout_monitor_reason: str | None = None
 
@@ -984,27 +985,27 @@ class HostJobWorker:
                         stop_event=self._checkout_monitor_stop,
                     )
                 except Exception as exc:
-                    self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {exc}"
-                    if self.runner_process is not None:
-                        self._check_checkout_limit(self.runner_process)
+                    self._publish_checkout_monitor_reason(f"checkout-storage-unmeasurable: {exc}")
                     return
                 if reason == "stopped":
                     return
                 if reason is not None:
-                    self._checkout_monitor_reason = f"checkout-storage-limit-exceeded: {reason}"
-                    if self.runner_process is not None:
-                        self._check_checkout_limit(self.runner_process)
+                    self._publish_checkout_monitor_reason(f"checkout-storage-limit-exceeded: {reason}")
                     return
                 walk_duration = max(0.0, self.monotonic() - walk_started)
                 pause = max(self.policy.checkout_scan_interval_s, 9 * walk_duration)
                 if self._checkout_monitor_stop.wait(pause):
                     return
         except BaseException as exc:
-            self._checkout_monitor_reason = f"checkout-storage-unmeasurable: {type(exc).__name__}: {exc}"
-            if self.runner_process is not None:
-                self._check_checkout_limit(self.runner_process)
+            self._publish_checkout_monitor_reason(
+                f"checkout-storage-unmeasurable: {type(exc).__name__}: {exc}",
+            )
         finally:
             os.close(checkout_fd)
+
+    def _publish_checkout_monitor_reason(self, reason: str) -> None:
+        self._checkout_monitor_reason = self._checkout_monitor_reason or reason
+        self._checkout_monitor_wakeup.set()
 
     def _check_checkout_limit(self, process: RunnerProcess) -> None:
         reason = self._checkout_monitor_reason
@@ -1022,6 +1023,7 @@ class HostJobWorker:
 
     def _start_checkout_monitor(self, process: RunnerProcess) -> None:
         self._checkout_monitor_stop.clear()
+        self._checkout_monitor_wakeup.clear()
         self._checkout_monitor_reason = None
         self._checkout_monitor_thread = None
         if self.policy.checkout_max_bytes is None and self.policy.checkout_max_entries is None:
@@ -1034,7 +1036,7 @@ class HostJobWorker:
             self._checkout_monitor_thread = monitor
             monitor_fd = -1
         except Exception as exc:
-            self._checkout_monitor_reason = f"checkout-storage-unmeasurable: thread start failed: {exc}"
+            self._publish_checkout_monitor_reason(f"checkout-storage-unmeasurable: thread start failed: {exc}")
             _close(monitor_fd)
         self._check_checkout_limit(process)
 
@@ -1948,16 +1950,20 @@ class HostJobWorker:
         self.lane_error = self.lane_error or f"worker-post-start-error: {reason}"
         self._save_post_start_retry(reason)
         while True:
+            process = self.runner_process
+            if process is not None:
+                self._check_checkout_limit(process)
             try:
                 state = self._state()
             except Exception as exc:
                 self._save_post_start_retry(f"cannot read lane state: {exc}")
                 self.waiter(1)
+                if process is not None:
+                    self._check_checkout_limit(process)
                 continue
             status = state.get("lane_process_status")
             if type(status) is int:
                 return self._finalize_lane_with_retry(status)
-            process = self.runner_process
             if process is None:
                 # A non-OSError/ValueError interruption during start leaves no
                 # proof that a process was not created, and no owner can write
@@ -1972,7 +1978,9 @@ class HostJobWorker:
             except Exception as exc:
                 self._save_post_start_retry(f"lane status query deferred: {exc}")
                 self.waiter(1)
+                self._check_checkout_limit(process)
                 continue
+            self._check_checkout_limit(process)
             if status is not None:
                 self.runner_process = None
                 self._record_lane_exit(status)
@@ -1986,6 +1994,7 @@ class HostJobWorker:
             except Exception as exc:
                 self._save_post_start_retry(f"lane stop request deferred: {exc}")
             self.waiter(1)
+            self._check_checkout_limit(process)
 
     def _settle_worker_interruption(self, interrupted: BaseException) -> None:
         """Keep retrying safe completion until ownership can be transferred."""
@@ -2281,7 +2290,10 @@ class HostJobWorker:
         if memory_lock_fd is not None:
             try:
                 if status is None:
-                    self.waiter(_MEMORY_SETTLE_S)
+                    if self._checkout_monitor_thread is not None:
+                        self._checkout_monitor_wakeup.wait(_MEMORY_SETTLE_S)
+                    else:
+                        self.waiter(_MEMORY_SETTLE_S)
                     self._check_lane_log_limit(process)
                     self._check_checkout_limit(process)
                     try:
@@ -2326,6 +2338,7 @@ class HostJobWorker:
                 except AdmissionError:
                     pass
             self.waiter(1)
+            self._check_checkout_limit(process)
             try:
                 status = process.poll()
             except Exception:
