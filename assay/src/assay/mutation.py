@@ -151,7 +151,7 @@ from .candidate_identity import candidate_id_from_fields
 from .diff import AddedLines
 from .errors import AssayError, LaneConfigError, Outcome, ReasonCode
 from .guards import is_finite_positive, is_int_at_least, is_strict_int
-from .isolation import SnapshotRepository, netstring
+from .isolation import SnapshotRepository, linked_directory_sha256, netstring
 from .mutation_parsers import MutationFormatSpec
 from .mutation_parsers.model import IngestedMutationReport
 from .mutation_store import (
@@ -1510,6 +1510,7 @@ def judge_sha256(
     tree_sha256: str,
     plan: "CommandPlan",
     link_paths: Sequence[str] = (),
+    linked_content_sha256: Mapping[str, str] | None = None,
     tool_version: str | None = None,
     cold_witness_kills: bool = False,
     r2_transform: str | None = None,
@@ -1579,14 +1580,15 @@ def judge_sha256(
       (round-1 review finding 6). Consumers pin a released zipapp, so this
       moves on upgrade and not otherwise.
 
-    Three known residuals, named rather than left implicit:
+    Linked-directory bytes are folded when the lane declares ``link_paths``;
+    a missing digest or an undeclared digest is a caller error. Three residuals
+    remain: content can change while a campaign runs; a linked directory can
+    reach content through a symlink pointing outside that directory; and a
+    linked directory that tests themselves write into makes the next resume
+    miss.
 
-    * the CONTENT of a linked directory is outside this identity -- it is
-      untracked by construction (a `node_modules` closure, a mounted cache),
-      so there is no commit-addressed digest of it to fold in. This does not
-      widen an existing guarantee: CONSUMERS.md already states that a lane
-      declaring ``link_paths`` is only as reproducible as the linked
-      directory;
+    Other known residuals, named rather than left implicit:
+
     * the VALUES of B013 infrastructure names remain outside this identity
       under B088's existing rule. A lane whose judgment depends on one of
       those facts still needs a future explicit identity policy;
@@ -1672,8 +1674,26 @@ def judge_sha256(
         netstring("" if plan.project_prefix is None else str(plan.project_prefix))
     )
     links = sorted(link_paths)
+    linked_digests = {} if linked_content_sha256 is None else dict(linked_content_sha256)
+    if set(linked_digests) != set(links):
+        raise ValueError(
+            "linked_content_sha256 must contain exactly the declared link_paths"
+        )
+    if any(
+        not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+        for digest in linked_digests.values()
+    ):
+        raise ValueError("linked_content_sha256 values must be SHA-256 hex digests")
     parts.append(str(len(links)))
     parts.extend(netstring(path) for path in links)
+    if links:
+        parts.append(netstring("linked-content/1"))
+        parts.append(str(len(links)))
+        parts.extend(
+            field
+            for path in links
+            for field in (netstring(path), netstring(linked_digests[path]))
+        )
     parts.append(netstring("1" if cold_witness_kills else "0"))
     parts.extend(
         netstring("" if value is None else value)
@@ -1760,6 +1780,18 @@ def judge_sha256(
                     ("" if plan.project_prefix is None else str(plan.project_prefix),)
                 ),
                 "link_paths": component_digest((str(len(links)), *links)),
+                **(
+                    {
+                        "linked_content": component_digest(
+                            (
+                                str(len(links)),
+                                *(field for path in links for field in (path, linked_digests[path])),
+                            )
+                        )
+                    }
+                    if links
+                    else {}
+                ),
                 "tool_version": component_digest(
                     ("" if tool_version is None else tool_version,)
                 ),
@@ -1809,6 +1841,7 @@ def _judge_component_differences(
             "cwd",
             "project_prefix",
             "link_paths",
+            "linked_content",
             "tool_version",
             "tool_fingerprints",
             "cold_witness_kills",
@@ -3226,6 +3259,14 @@ def run_mutation(
                 ),
             )
         judge_components: dict[str, Any] = {}
+        linked_content_digests = (
+            {
+                raw: linked_directory_sha256(prepared.spec.repo_top, raw)
+                for raw in prepared.spec.snapshot_policy.link_paths
+            }
+            if state_root is not None
+            else None
+        )
         judge = (
             judge_sha256(
                 tree_sha256=(
@@ -3240,6 +3281,7 @@ def run_mutation(
                 ),
                 plan=plan,
                 link_paths=prepared.spec.snapshot_policy.link_paths,
+                linked_content_sha256=linked_content_digests,
                 tool_version=_tool_version(),
                 cold_witness_kills=cold_witness,
                 r2_transform=("assay-r2-pytest-nocov/1" if cold_witness else None),

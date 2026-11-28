@@ -1282,17 +1282,22 @@ def read_judge_components(
         "cwd",
         "project_prefix",
         "link_paths",
+        "linked_content",
         "tool_version",
         "tool_fingerprints",
         "cold_witness_kills",
         "candidate_fail_fast",
     }
-    if set(components) != digest_fields | {"passthrough_names", "passthrough_values"}:
+    expected_component_fields = digest_fields | {"passthrough_names", "passthrough_values"}
+    if set(components) not in (
+        expected_component_fields,
+        expected_component_fields - {"linked_content"},
+    ):
         return None
     if any(
         not isinstance(components.get(name), str)
         or _CANDIDATE_ID_RE.fullmatch(components[name]) is None
-        for name in digest_fields
+        for name in digest_fields & set(components)
     ):
         return None
     names = components.get("passthrough_names")
