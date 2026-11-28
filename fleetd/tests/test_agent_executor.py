@@ -5248,6 +5248,8 @@ def test_finalize_lane_unlinks_non_directory_checkout_and_publishes_terminal_res
     worker._ensure_job_containers_stopped = lambda **_kwargs: None
     worker._ensure_scope_is_only_worker = lambda: None
     worker.waiter = lambda _seconds: pytest.fail("finalization retried after checkout removal failure")
+    completed = []
+    worker._complete_admission = lambda terminal: completed.append(terminal["verdict"])
 
     def helper_boundary(verb, *_args, cwd_fd):
         assert verb == "remove-tree"
@@ -5258,6 +5260,7 @@ def test_finalize_lane_unlinks_non_directory_checkout_and_publishes_terminal_res
     try:
         assert worker._finalize_lane(0) == int(ExitCode.REFUSAL)
         assert (job_dir / "result.json").is_file()
+        assert completed == ["ERROR"]
         assert not checkout.exists()
         state = worker._state()
         assert state["state"] == "failed"
