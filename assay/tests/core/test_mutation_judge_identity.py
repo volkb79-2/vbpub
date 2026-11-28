@@ -498,19 +498,45 @@ def test_a_different_declared_cwd_is_a_different_judge():
 
 def test_declared_link_paths_are_part_of_the_judge_identity():
     """`[isolation] link_paths` (B041(b)) links directories into the snapshot
-    from the invoking checkout, so declaring, dropping or re-pointing one
-    changes what judges the mutant. Their CONTENT is a documented residual --
-    untracked by construction, and CONSUMERS.md already says a lane declaring
-    them is only as reproducible as the linked directory -- but the
-    DECLARATION is knowable and is folded in."""
+    from the invoking checkout, so declaring, dropping, re-pointing or
+    changing one changes what judges the mutant."""
     plan = _plan()
     bare = judge_sha256(tree_sha256="a" * 64, plan=plan)
     assert bare != judge_sha256(
-        tree_sha256="a" * 64, plan=plan, link_paths=("app/node_modules",)
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("app/node_modules",),
+        linked_content_sha256={"app/node_modules": "b" * 64},
     )
     assert judge_sha256(
-        tree_sha256="a" * 64, plan=plan, link_paths=("a", "b")
-    ) != judge_sha256(tree_sha256="a" * 64, plan=plan, link_paths=("a",))
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("a", "b"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    ) != judge_sha256(
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("a",),
+        linked_content_sha256={"a": "a" * 64},
+    )
+
+
+def test_linked_content_digest_is_required_and_must_match_declarations():
+    with pytest.raises(ValueError, match="exactly the declared"):
+        judge_sha256(tree_sha256="a" * 64, plan=_plan(), link_paths=("linked",))
+    with pytest.raises(ValueError, match="exactly the declared"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=_plan(),
+            linked_content_sha256={"linked": "b" * 64},
+        )
+
+
+def test_link_digest_argument_does_not_change_lanes_without_link_paths():
+    baseline = judge_sha256(tree_sha256="a" * 64, plan=_plan())
+    assert judge_sha256(
+        tree_sha256="a" * 64, plan=_plan(), linked_content_sha256={}
+    ) == baseline
 
 
 def test_link_path_declaration_order_does_not_reach_the_judge_identity():
@@ -518,8 +544,16 @@ def test_link_path_declaration_order_does_not_reach_the_judge_identity():
     agree, or the same lane digests two ways depending on how the list was
     spelled."""
     assert judge_sha256(
-        tree_sha256="a" * 64, plan=_plan(), link_paths=("b", "a")
-    ) == judge_sha256(tree_sha256="a" * 64, plan=_plan(), link_paths=("a", "b"))
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("b", "a"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("a", "b"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    )
 
 
 def test_the_judge_serialization_cannot_be_forged_by_field_injection():
@@ -1914,6 +1948,30 @@ def test_an_unchanged_suite_resumes_exactly_as_before(git_repo: GitRepo, tmp_pat
     assert _candidates(second) == [], "an unchanged suite must re-execute nothing"
 
 
+def test_resume_reexecutes_after_linked_content_changes(
+    git_repo: GitRepo, tmp_path: Path
+):
+    """Before linked bytes entered judge identity this resumed the old record:
+    the declared path name and Git tree stayed fixed, so combine accepted the
+    same-judge candidate. The changed bytes now produce a new judge identity."""
+    lane = _LANE.replace(
+        'snapshot_selection = "repository"\n',
+        'snapshot_selection = "repository"\nlink_paths = ["linked"]\n',
+    )
+    _seed(git_repo, _BLIND_JUDGE, lane=lane)
+    git_repo.write(".gitignore", "linked\n")
+    git_repo.commit_all("ignore generated linked input")
+    linked_file = git_repo.write("linked/input.txt", "version one\n")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == ["survived"]
+
+    linked_file.write_text("version two\n", encoding="utf-8")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert [event["outcome_bucket"] for event in _candidates(second)] == ["survived"]
+
+
 def test_relabelled_survivor_without_equivalence_artifact_reexecutes(
     git_repo: GitRepo,
     tmp_path: Path,
@@ -2332,6 +2390,41 @@ def _judge_components_for_sidecar(passthrough: tuple[str, ...] = ()):
         _component_digests=components,
     )
     return judge, components
+
+
+def test_linked_content_component_is_reported_and_old_sidecars_remain_readable(
+    tmp_path: Path,
+):
+    components = {}
+    judge = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("linked",),
+        linked_content_sha256={"linked": "b" * 64},
+        _component_digests=components,
+    )
+    previous = {**components, "linked_content": "c" * 64}
+    difference = mutation._judge_component_differences(
+        components, {"c" * 64: previous}
+    )
+    assert difference["components_available"] is True
+    assert difference["components"] == ["linked_content"]
+
+    state_dir = tmp_path / "state"
+    mutation_store.write_judge_components(
+        state_dir, judge=judge, components=components
+    )
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == components
+
+    # Simulate a valid pre-change components sidecar: all old required keys,
+    # with the new optional linked-content component removed.
+    sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
+    document = json.loads(sidecar.read_text(encoding="utf-8"))
+    document["components"].pop("linked_content")
+    sidecar.write_text(json.dumps(document), encoding="utf-8")
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == document[
+        "components"
+    ]
 
 
 def test_pythonpath_preinjection_snapshot_requires_valid_exact_insertions():

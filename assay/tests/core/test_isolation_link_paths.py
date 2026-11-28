@@ -42,8 +42,85 @@ from assay.isolation import (
     DEFAULT_SNAPSHOT_LIMITS,
     SnapshotSpec,
     _remove_owned_tree,
+    linked_directory_sha256,
     prepare_snapshot,
 )
+
+
+def test_linked_directory_digest_tracks_content_shape_and_mode(tmp_path: Path):
+    root = tmp_path / "linked"
+    root.mkdir()
+    first = root / "a"
+    first.write_bytes(b"same")
+    original = linked_directory_sha256(tmp_path, "linked")
+    assert linked_directory_sha256(tmp_path, "linked") == original
+    os.utime(first, (first.stat().st_atime + 10, first.stat().st_mtime + 10))
+    assert linked_directory_sha256(tmp_path, "linked") == original
+
+    first.write_bytes(b"changed")
+    changed_bytes = linked_directory_sha256(tmp_path, "linked")
+    assert changed_bytes != original
+    first.write_bytes(b"same")
+    os.chmod(first, 0o755)
+    executable = linked_directory_sha256(tmp_path, "linked")
+    assert executable != original
+    os.chmod(first, 0o644)
+    (root / "b").write_bytes(b"added")
+    added = linked_directory_sha256(tmp_path, "linked")
+    assert added != original
+    (root / "b").unlink()
+    assert linked_directory_sha256(tmp_path, "linked") == original
+    first.rename(root / "renamed")
+    renamed = linked_directory_sha256(tmp_path, "linked")
+    assert renamed != original
+    (root / "renamed").rename(first)
+    first.unlink()
+    assert linked_directory_sha256(tmp_path, "linked") != original
+
+
+def test_linked_directory_digest_tracks_symlink_target_without_following_it(
+    tmp_path: Path,
+):
+    root = tmp_path / "linked"
+    root.mkdir()
+    (root / "entry").symlink_to("target-one")
+    first = linked_directory_sha256(tmp_path, "linked")
+    (root / "entry").unlink()
+    (root / "entry").symlink_to("target-two")
+    assert linked_directory_sha256(tmp_path, "linked") != first
+    (root / "loop").symlink_to("loop")
+    assert linked_directory_sha256(tmp_path, "linked")
+
+
+def test_linked_directory_digest_handles_surrogateescaped_names(tmp_path: Path):
+    root = tmp_path / "linked"
+    root.mkdir()
+    path = os.fsencode(root) + b"/bad-\xff"
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    os.write(descriptor, b"bytes")
+    os.close(descriptor)
+    assert linked_directory_sha256(tmp_path, "linked")
+
+
+@pytest.mark.parametrize("kind", ["fifo", "unreadable"])
+def test_linked_directory_digest_fails_closed_for_unreadable_kinds(
+    tmp_path: Path, kind: str
+):
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root can read mode-000 files, so this cannot test EACCES")
+    root = tmp_path / "linked"
+    root.mkdir()
+    entry = root / "entry"
+    if kind == "fifo":
+        os.mkfifo(entry)
+    else:
+        entry.write_bytes(b"secret")
+        os.chmod(entry, 0)
+    with pytest.raises(AssayError) as raised:
+        linked_directory_sha256(tmp_path, "linked")
+    assert raised.value.outcome is Outcome.NO_MEASUREMENT
+    assert raised.value.reason_code is ReasonCode.MISSING_EXTERNAL_TOOL
+    assert "entry" in str(raised.value)
 
 TIMEOUT = 600.0
 
