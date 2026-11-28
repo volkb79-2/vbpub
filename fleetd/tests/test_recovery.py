@@ -313,10 +313,101 @@ def test_each_job_exception_is_retained_and_next_job_continues():
         (_ for _ in ()).throw(RuntimeError("first failed")) if job_id == "first" else {"status": "recovered"}
     )
     recovery._blocked = lambda *_args: None
-    outcomes = recovery.recover_jobs()
-    assert outcomes[0]["status"] == "retained" and "first failed" in outcomes[0]["reason"]
-    assert outcomes[1] == {"status": "recovered"}
+    first = recovery.recover_jobs()
+    second = recovery.recover_jobs()
+    assert first[0]["status"] == "retained" and "first failed" in first[0]["reason"]
+    assert second == ({"status": "recovered"},)
+    assert recovery._last_examined_job_id == "second"
     assert all(not handle.live for handle in handles)
+
+
+def test_recovery_cursor_skips_live_jobs_orders_and_wraps():
+    examined = []
+
+    class Handle:
+        live = True
+        def fileno(self): return 19
+        def close(self): self.live = False
+
+    class Book:
+        def admitted_job_records(self):
+            return tuple({"job_id": job_id, "group": "g"} for job_id in ("third", "live", "first"))
+        def resume_job(self, job_id, _group):
+            return SimpleNamespace(handle=None if job_id == "live" else Handle())
+
+    recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
+    def retain(job_id, _record, _handle):
+        examined.append(job_id)
+        return {"job_id": job_id, "status": "retained"}
+    recovery._recover_one = retain
+    first = recovery.recover_jobs()
+    second = recovery.recover_jobs()
+    third = recovery.recover_jobs()
+    assert first == ({"job_id": "first", "status": "retained"},)
+    assert second == (
+        {"job_id": "live", "status": "skipped", "reason": "live owner or terminal record"},
+        {"job_id": "third", "status": "retained"},
+    )
+    assert third == ({"job_id": "first", "status": "retained"},)
+    assert examined == ["first", "third", "first"]
+
+
+def test_agent_service_keeps_recovery_cursor_instance_between_calls(monkeypatch):
+    calls = []
+    class Handle:
+        live = True
+        def fileno(self): return 12
+        def close(self): self.live = False
+    class Book:
+        def admitted_job_records(self):
+            return ({"job_id": "first", "group": "g"}, {"job_id": "second", "group": "g"})
+        def resume_job(self, *_args): return SimpleNamespace(handle=Handle())
+    monkeypatch.setattr(JobRecovery, "_recover_one", lambda _self, job_id, _record, _handle:
+                        calls.append(job_id) or {"job_id": job_id, "status": "retained"})
+    service = object.__new__(AgentVerbService)
+    service.executor = object()
+    service.admission = SimpleNamespace(book=Book(), state_dir=Path("/unused"))
+    service.policy = SimpleNamespace(query_timeout_s=1)
+    first = AgentVerbService.recover_jobs(service)
+    recovery = service._job_recovery
+    second = AgentVerbService.recover_jobs(service)
+    assert first == ({"job_id": "first", "status": "retained"},)
+    assert second == ({"job_id": "second", "status": "retained"},)
+    assert calls == ["first", "second"] and service._job_recovery is recovery
+
+
+@pytest.mark.parametrize(("clock_values", "expected_scope_calls"), [
+    ([0.0, 3.0], 0),
+    ([0.0, 0.0, 3.0], 1),
+])
+def test_proof_budget_refuses_before_next_external_query(tmp_path, clock_values, expected_scope_calls):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "b" * 64
+    event_dir = tmp_path / "events" / ".fleetd-events" / request["repo"]
+    event_dir.mkdir(parents=True)
+    _event_root(worker, request, event_dir)
+    event_path = event_dir / f"{request['job_id']}.jsonl"
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": ident},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    state = json.loads((job_dir / "state.json").read_text())
+    state.update(lane_mode="ephemeral", lane_may_be_live=True, lane_pid=9, lane_process_status=0,
+                 event_file=str(event_path))
+    (job_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    clock = iter(clock_values).__next__
+    scope_calls = []
+    def command(*args):
+        scope_calls.append(args)
+        return _systemd(*args)
+    docker = _Docker()
+    result = JobRecovery(book, worker.state_dir, policy, command=command, docker=docker,
+                         monotonic=clock).recover_jobs()
+    assert result[0]["status"] == "retained" and result[0]["reason"] == "proof time budget exhausted"
+    assert len(scope_calls) == expected_scope_calls and docker.calls == []
+    assert book._record_path(request["job_id"]).exists() and checkout.exists()
 
 
 @pytest.mark.parametrize(("records", "resume_error", "expected"), [

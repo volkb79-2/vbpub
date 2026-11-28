@@ -111,11 +111,11 @@ class JobRecovery:
                     return ({"job_id": job_id, "status": "retained", "reason": "admission identity invalid"},)
                 try:
                     resumed = self.book.resume_job(job_id, group)
+                    handle = resumed.handle
                 except Exception as exc:
                     self._last_examined_job_id = job_id
                     return ({"job_id": job_id, "status": "retained",
                              "reason": f"recovery proof or finalization failed: {str(exc)[:300]}"},)
-                handle = resumed.handle
                 if handle is None:
                     outcomes.append({"job_id": job_id, "status": "skipped", "reason": "live owner or terminal record"})
                     continue
