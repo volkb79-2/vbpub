@@ -687,9 +687,14 @@ impl Turn for FixedBackend {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use hostobs_proto::dict::Entry;
 
-    use super::{Backend, BackendError, FixedBackend, TickData, Turn};
+    use super::{
+        Backend, BackendError, EventCtxKeyView, EventKindView, EventOutcomeView, EventPeerView,
+        FixedBackend, SpanItem, SpansArgs, TickData, Turn,
+    };
     use crate::selection::{Sel, Selection};
 
     fn selection() -> Selection {
@@ -750,5 +755,107 @@ mod tests {
         let column = data.columns.first().expect("column");
         let expected = u64::MAX.wrapping_mul(1_000).wrapping_add(u64::MAX);
         assert_eq!(column.values.first(), Some(&expected));
+    }
+
+    #[test]
+    fn event_view_vocabularies_are_pinned() {
+        assert_eq!(
+            [
+                EventKindView::Begin.name(),
+                EventKindView::End.name(),
+                EventKindView::Point.name(),
+            ],
+            ["begin", "end", "point"]
+        );
+        assert_eq!(
+            [
+                EventOutcomeView::Ok.name(),
+                EventOutcomeView::Fail.name(),
+                EventOutcomeView::Error.name(),
+                EventOutcomeView::Skipped.name(),
+                EventOutcomeView::Cancelled.name(),
+                EventOutcomeView::Timeout.name(),
+                EventOutcomeView::Abandoned.name(),
+            ],
+            [
+                "ok",
+                "fail",
+                "error",
+                "skipped",
+                "cancelled",
+                "timeout",
+                "abandoned"
+            ]
+        );
+        assert_eq!(
+            [
+                EventCtxKeyView::Run.name(),
+                EventCtxKeyView::Lane.name(),
+                EventCtxKeyView::Candidate.name(),
+                EventCtxKeyView::Txn.name(),
+                EventCtxKeyView::Session.name(),
+            ],
+            ["run", "lane", "candidate", "txn", "session"]
+        );
+    }
+
+    #[test]
+    fn fixed_backend_spans_filters_orders_and_keeps_one_bounded_lookahead() {
+        let mut backend = FixedBackend::new();
+        backend.span_window.displaced = 1;
+        backend.span_window.items = [(2, 2, "run"), (1, 1, "run"), (3, 3, "other")]
+            .into_iter()
+            .map(|(ordinal, t_mono_ns, run)| SpanItem {
+                ordinal,
+                span: ordinal + 10,
+                name: String::from("work"),
+                key: String::from("key"),
+                issuer: String::from("uid:1000"),
+                peer: EventPeerView::default(),
+                ctx: BTreeMap::from([(EventCtxKeyView::Run, String::from(run))]),
+                attrs: BTreeMap::new(),
+                t_mono_ns,
+                real_ns: 5,
+                end: None,
+                duration_ns: None,
+            })
+            .collect();
+        let args = SpansArgs {
+            from_real_ns: 0,
+            to_real_ns: 10,
+            names: vec![String::from("work")],
+            ctx: BTreeMap::from([(EventCtxKeyView::Run, String::from("run"))]),
+            limit: 1,
+            cursor: None,
+        };
+        let page = backend.spans(&args).expect("first span page");
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.ordinal)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let continued = backend
+            .spans(&SpansArgs {
+                cursor: Some(String::from("v1:1:0:2")),
+                ..args.clone()
+            })
+            .expect("continued span page");
+        assert_eq!(continued.items[0].ordinal, 2);
+        assert_eq!(
+            backend.spans(&SpansArgs {
+                cursor: Some(String::from("v1:1:0:0")),
+                ..args.clone()
+            }),
+            Err(super::PageRefusal::CursorInvalid)
+        );
+        assert_eq!(
+            backend.spans(&SpansArgs {
+                cursor: Some(String::from("bad")),
+                ..args
+            }),
+            Err(super::PageRefusal::CursorInvalid)
+        );
     }
 }

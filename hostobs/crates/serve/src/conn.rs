@@ -63,7 +63,7 @@ use hostobs_proto::stream::{ConnTimers, Detect, Feed, FrameReader, ModeDetect, R
 
 use crate::backend::{
     AnnotateKind, AnnotateRefusal, Backend, EventWindow, EventsArgs, Identity, PageRefusal,
-    StatusInfo,
+    SpanItem, SpanWindow, SpansArgs, StatusInfo,
 };
 use crate::classify::{
     classify_with, Call, ConnFacts, Dispatch, Mode, Phase, Prefix, Query, Refusal, SERVER_MAJOR,
@@ -71,7 +71,7 @@ use crate::classify::{
 use crate::codes::{Code, Detail, Pool};
 use crate::encode::{
     annotate_result, closing_evt, current_result, end_error, end_ok, error_line, push_event_item,
-    push_string, rep_error, rep_ok, rep_ok_line, server_prefix, subscribe_result,
+    push_span_item, push_string, rep_error, rep_ok, rep_ok_line, server_prefix, subscribe_result,
     unknown_mode_line, EndReason, UNSUBSCRIBE_RESULT,
 };
 use crate::limits::{ConnLimits, Level};
@@ -199,27 +199,67 @@ fn fnv1a_extend(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-fn events_digest(args: &EventsArgs) -> u64 {
+fn page_digest(
+    verb: &str,
+    from_real_ns: i64,
+    to_real_ns: i64,
+    names: &[String],
+    ctx: impl Iterator<Item = (crate::backend::EventCtxKeyView, String)>,
+) -> u64 {
     let mut digest = 0xcbf29ce484222325u64;
-    digest = fnv1a_extend(digest, &args.from_real_ns.to_le_bytes());
-    digest = fnv1a_extend(digest, &args.to_real_ns.to_le_bytes());
+    digest = fnv1a_extend(digest, verb.as_bytes());
+    digest = fnv1a_extend(digest, &from_real_ns.to_le_bytes());
+    digest = fnv1a_extend(digest, &to_real_ns.to_le_bytes());
     digest = fnv1a_extend(
         digest,
-        &u32::try_from(args.names.len())
-            .unwrap_or(u32::MAX)
-            .to_le_bytes(),
+        &u32::try_from(names.len()).unwrap_or(u32::MAX).to_le_bytes(),
     );
-    for name in &args.names {
+    for name in names {
         digest = fnv1a_extend(
             digest,
             &u32::try_from(name.len()).unwrap_or(u32::MAX).to_le_bytes(),
         );
         digest = fnv1a_extend(digest, name.as_bytes());
     }
+    let context = ctx.collect::<Vec<_>>();
+    digest = fnv1a_extend(
+        digest,
+        &u32::try_from(context.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    for (key, value) in context {
+        digest = fnv1a_extend(digest, key.name().as_bytes());
+        digest = fnv1a_extend(
+            digest,
+            &u32::try_from(value.len()).unwrap_or(u32::MAX).to_le_bytes(),
+        );
+        digest = fnv1a_extend(digest, value.as_bytes());
+    }
     digest
 }
 
-fn parse_events_cursor(cursor: &str) -> Option<(u64, u64, u64)> {
+fn events_digest(args: &EventsArgs) -> u64 {
+    page_digest(
+        "events",
+        args.from_real_ns,
+        args.to_real_ns,
+        &args.names,
+        core::iter::empty(),
+    )
+}
+
+fn spans_digest(args: &SpansArgs) -> u64 {
+    page_digest(
+        "spans",
+        args.from_real_ns,
+        args.to_real_ns,
+        &args.names,
+        args.ctx.iter().map(|(key, value)| (*key, value.clone())),
+    )
+}
+
+fn parse_cursor(cursor: &str) -> Option<(u64, u64, u64)> {
     let mut parts = cursor.split(':');
     if parts.next()? != "v1" {
         return None;
@@ -233,32 +273,34 @@ fn parse_events_cursor(cursor: &str) -> Option<(u64, u64, u64)> {
     Some((epoch, digest, ordinal))
 }
 
-fn events_cursor(epoch: u64, digest: u64, ordinal: u64) -> String {
+fn page_cursor(epoch: u64, digest: u64, ordinal: u64) -> String {
     format!("v1:{epoch}:{digest}:{ordinal}")
 }
 
-fn events_suffix(window: &EventWindow, next: Option<&str>) -> String {
+fn page_suffix(
+    displaced: u64,
+    oldest_real_ns: Option<i64>,
+    started_real_ns: i64,
+    next: Option<&str>,
+) -> String {
     let mut suffix = String::from("],\"next\":");
     if let Some(cursor) = next {
         push_string(&mut suffix, cursor);
     } else {
         suffix.push_str("null");
     }
-    suffix.push_str(&format!(",\"displaced\":{}", window.displaced));
+    suffix.push_str(&format!(",\"displaced\":{displaced}"));
     suffix.push_str(",\"oldest_real_ns\":");
-    if let Some(oldest) = window.oldest_real_ns {
+    if let Some(oldest) = oldest_real_ns {
         suffix.push_str(&oldest.to_string());
     } else {
         suffix.push_str("null");
     }
-    suffix.push_str(&format!(
-        ",\"started_real_ns\":{}}}",
-        window.started_real_ns
-    ));
+    suffix.push_str(&format!(",\"started_real_ns\":{}}}", started_real_ns));
     suffix
 }
 
-fn events_reply_len(result_len: usize, corr: u32, json: bool) -> usize {
+fn page_reply_len(result_len: usize, corr: u32, json: bool) -> usize {
     if json {
         "{\"ok\":true,\"corr\":"
             .len()
@@ -272,6 +314,77 @@ fn events_reply_len(result_len: usize, corr: u32, json: bool) -> usize {
             .saturating_add(result_len)
             .saturating_add(1)
     }
+}
+
+struct PageMeta<'a> {
+    key: &'a str,
+    limit: u32,
+    corr: u32,
+    json: bool,
+    max_reply_bytes: u32,
+    epoch: u64,
+    digest: u64,
+    displaced: u64,
+    oldest_real_ns: Option<i64>,
+    started_real_ns: i64,
+}
+
+fn paged_result<T>(
+    page: &PageMeta<'_>,
+    items: &[T],
+    ordinal: impl Fn(&T) -> u64,
+    encode: impl Fn(&mut String, &T),
+) -> String {
+    let count = usize::try_from(page.limit)
+        .unwrap_or(usize::MAX)
+        .min(items.len());
+    let mut encoded_items = String::new();
+    let mut next = None;
+    for index in 0..count {
+        let item = &items[index];
+        let cursor = items
+            .get(index + 1)
+            .map(|item| page_cursor(page.epoch, page.digest, ordinal(item)));
+        let mut encoded = String::new();
+        encode(&mut encoded, item);
+        let comma = usize::from(!encoded_items.is_empty());
+        let suffix = page_suffix(
+            page.displaced,
+            page.oldest_real_ns,
+            page.started_real_ns,
+            cursor.as_deref(),
+        );
+        let result_len = format!("{{\"{}\":[", page.key)
+            .len()
+            .saturating_add(encoded_items.len())
+            .saturating_add(comma)
+            .saturating_add(encoded.len())
+            .saturating_add(suffix.len());
+        if page_reply_len(result_len, page.corr, page.json)
+            > usize::try_from(page.max_reply_bytes).unwrap_or(usize::MAX)
+        {
+            next = Some(page_cursor(page.epoch, page.digest, ordinal(item)));
+            break;
+        }
+        if comma != 0 {
+            encoded_items.push(',');
+        }
+        encoded_items.push_str(&encoded);
+        next = cursor;
+    }
+    if count == 0 && items.is_empty() {
+        next = None;
+    }
+    let suffix = page_suffix(
+        page.displaced,
+        page.oldest_real_ns,
+        page.started_real_ns,
+        next.as_deref(),
+    );
+    let mut result = format!("{{\"{}\":[", page.key);
+    result.push_str(&encoded_items);
+    result.push_str(&suffix);
+    result
 }
 
 /// The `hello` result of WIRE.md section 4.4: `minor` is the negotiated N.
@@ -688,45 +801,43 @@ impl Conn {
         window: &EventWindow,
         epoch: u64,
     ) -> String {
-        let digest = events_digest(args);
-        let limit = usize::try_from(args.limit).unwrap_or(usize::MAX);
-        let count = limit.min(window.items.len());
-        let mut encoded_items = String::new();
-        let mut next = None;
-        for index in 0..count {
-            let item = &window.items[index];
-            let next_after = window.items.get(index + 1).map(|item| item.ordinal);
-            let cursor = next_after.map(|ordinal| events_cursor(epoch, digest, ordinal));
-            let mut encoded = String::new();
-            push_event_item(&mut encoded, item);
-            let comma = usize::from(!encoded_items.is_empty());
-            let suffix = events_suffix(window, cursor.as_deref());
-            let result_len = "{\"events\":["
-                .len()
-                .saturating_add(encoded_items.len())
-                .saturating_add(comma)
-                .saturating_add(encoded.len())
-                .saturating_add(suffix.len());
-            if events_reply_len(result_len, corr, self.is_json())
-                > usize::try_from(self.limits.level.max_reply_bytes).unwrap_or(usize::MAX)
-            {
-                next = Some(events_cursor(epoch, digest, item.ordinal));
-                break;
-            }
-            if comma != 0 {
-                encoded_items.push(',');
-            }
-            encoded_items.push_str(&encoded);
-            next = cursor;
-        }
-        if count == 0 && window.items.is_empty() {
-            next = None;
-        }
-        let suffix = events_suffix(window, next.as_deref());
-        let mut result = String::from("{\"events\":[");
-        result.push_str(&encoded_items);
-        result.push_str(&suffix);
-        result
+        paged_result(
+            &PageMeta {
+                key: "events",
+                limit: args.limit,
+                corr,
+                json: self.is_json(),
+                max_reply_bytes: self.limits.level.max_reply_bytes,
+                epoch,
+                digest: events_digest(args),
+                displaced: window.displaced,
+                oldest_real_ns: window.oldest_real_ns,
+                started_real_ns: window.started_real_ns,
+            },
+            &window.items,
+            |item| item.ordinal,
+            push_event_item,
+        )
+    }
+
+    fn spans_result(&self, corr: u32, args: &SpansArgs, window: &SpanWindow, epoch: u64) -> String {
+        paged_result(
+            &PageMeta {
+                key: "spans",
+                limit: args.limit,
+                corr,
+                json: self.is_json(),
+                max_reply_bytes: self.limits.level.max_reply_bytes,
+                epoch,
+                digest: spans_digest(args),
+                displaced: window.displaced,
+                oldest_real_ns: window.oldest_real_ns,
+                started_real_ns: window.started_real_ns,
+            },
+            &window.items,
+            |item: &SpanItem| item.ordinal,
+            push_span_item,
+        )
     }
 
     /// A fatal outcome that answers a request or a reader error: the final frame is the REP (or
@@ -1092,10 +1203,9 @@ impl Conn {
                 let identity = backend.identity();
                 let digest = events_digest(args);
                 if let Some(cursor) = args.cursor.as_deref() {
-                    let valid =
-                        parse_events_cursor(cursor).is_some_and(|(epoch, found_digest, _)| {
-                            epoch == identity.epoch && found_digest == digest
-                        });
+                    let valid = parse_cursor(cursor).is_some_and(|(epoch, found_digest, _)| {
+                        epoch == identity.epoch && found_digest == digest
+                    });
                     if !valid {
                         let bytes =
                             self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
@@ -1116,6 +1226,37 @@ impl Conn {
                     }
                 };
                 let result = self.events_result(dispatch.corr, args, &window, identity.epoch);
+                let bytes = self.reply_bytes(dispatch.corr, &result);
+                self.push(hub, bytes, now_ns);
+                return;
+            }
+            Call::Spans(args) => {
+                let identity = backend.identity();
+                let digest = spans_digest(args);
+                if let Some(cursor) = args.cursor.as_deref() {
+                    let valid = parse_cursor(cursor).is_some_and(|(epoch, found_digest, _)| {
+                        epoch == identity.epoch && found_digest == digest
+                    });
+                    if !valid {
+                        let bytes =
+                            self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
+                        self.push(hub, bytes, now_ns);
+                        return;
+                    }
+                }
+                let window = match backend.spans(args) {
+                    Ok(window) => window,
+                    Err(refusal) => {
+                        let code = match refusal {
+                            PageRefusal::CursorInvalid => Code::CursorInvalid,
+                            PageRefusal::Internal => Code::Internal,
+                        };
+                        let bytes = self.error_bytes(dispatch.corr, code, &Detail::Empty);
+                        self.push(hub, bytes, now_ns);
+                        return;
+                    }
+                };
+                let result = self.spans_result(dispatch.corr, args, &window, identity.epoch);
                 let bytes = self.reply_bytes(dispatch.corr, &result);
                 self.push(hub, bytes, now_ns);
                 return;
@@ -1195,12 +1336,14 @@ mod tests {
     use hostobs_proto::quality;
     use hostobs_proto::stream_dicts::StreamDicts;
 
-    use super::{events_digest, Call, Conn, Dispatch, Peer, Pools, Reader, State, SERVER_MINOR};
+    use super::{
+        events_digest, spans_digest, Call, Conn, Dispatch, Peer, Pools, Reader, State, SERVER_MINOR,
+    };
     use crate::args::SubscribeArgs;
     use crate::backend::{
         AnnotateRefusal, AnnotateReply, Backend, BackendError, EventCtxKeyView, EventItem,
         EventKindView, EventOutcomeView, EventPeerView, EventWindow, FixedBackend, Identity,
-        StatusInfo, TickData, TickInfo, TierInfo,
+        SpanEnd, SpanItem, SpanWindow, StatusInfo, TickData, TickInfo, TierInfo,
     };
     use crate::codes::{Code, Detail};
     use crate::encode::{
@@ -1336,6 +1479,7 @@ mod tests {
         /// `annotate` answers in order; the fixed backend answers once this is empty.
         annotate_script: VecDeque<Result<AnnotateReply, AnnotateRefusal>>,
         events_refusal: Option<crate::backend::PageRefusal>,
+        spans_refusal: Option<crate::backend::PageRefusal>,
     }
 
     impl CountingBackend {
@@ -1345,6 +1489,7 @@ mod tests {
                 current_calls: Cell::new(0),
                 annotate_script: VecDeque::new(),
                 events_refusal: None,
+                spans_refusal: None,
             }
         }
     }
@@ -1383,6 +1528,16 @@ mod tests {
             match self.events_refusal {
                 Some(refusal) => Err(refusal),
                 None => self.inner.events(args),
+            }
+        }
+
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            match self.spans_refusal {
+                Some(refusal) => Err(refusal),
+                None => self.inner.spans(args),
             }
         }
 
@@ -1623,8 +1778,15 @@ mod tests {
         let mut rig = Rig::new(level);
         rig.send(&line(1, "hello", HELLO_ARGS));
         rig.pump(usize::MAX);
+        assert_eq!(
+            rig.conn.state(),
+            State::Ready,
+            "out={} close={:?} final={:?}",
+            text(&rig.out),
+            rig.conn.close_code(),
+            rig.conn.take_final()
+        );
         rig.out.clear();
-        assert_eq!(rig.conn.state(), State::Ready);
         rig
     }
 
@@ -1654,6 +1816,87 @@ mod tests {
                 r#"{{"verb":"events","args":{{"from_real_ns":{from},"to_real_ns":{to},"names":[],"limit":{limit},"cursor":{cursor}}}}}"#
             ),
         )
+    }
+
+    fn spans_req(
+        corr: u32,
+        from: i64,
+        to: i64,
+        names: &str,
+        ctx: &str,
+        limit: u32,
+        cursor: &str,
+    ) -> Vec<u8> {
+        raw_req(
+            corr,
+            &format!(
+                r#"{{"verb":"spans","args":{{"from_real_ns":{from},"to_real_ns":{to},"names":{names},"ctx":{ctx},"limit":{limit},"cursor":{cursor}}}}}"#
+            ),
+        )
+    }
+
+    fn span_item(ordinal: u64, name: &str, t_mono_ns: u64, real_ns: i64, run: &str) -> SpanItem {
+        SpanItem {
+            ordinal,
+            span: ordinal + 100,
+            name: name.to_owned(),
+            key: name.to_owned(),
+            issuer: String::from("uid:1000"),
+            peer: EventPeerView::default(),
+            ctx: BTreeMap::from([(EventCtxKeyView::Run, run.to_owned())]),
+            attrs: BTreeMap::new(),
+            t_mono_ns,
+            real_ns,
+            end: Some(SpanEnd {
+                t_mono_ns: t_mono_ns + 5,
+                real_ns: real_ns + 5,
+                outcome: EventOutcomeView::Ok,
+                code: None,
+                attrs: BTreeMap::new(),
+                inferred: false,
+            }),
+            duration_ns: Some(5),
+        }
+    }
+
+    fn worst_span_item(ordinal: u64) -> SpanItem {
+        let attrs: BTreeMap<String, String> = (0..8)
+            .map(|index| (format!("a{index:02}{}", "b".repeat(61)), "\"".repeat(256)))
+            .collect();
+        SpanItem {
+            ordinal,
+            span: ordinal + 1,
+            name: "n".repeat(64),
+            key: "k".repeat(64),
+            issuer: "uid:4294967295".to_owned(),
+            peer: EventPeerView {
+                pid: Some(u32::MAX),
+                comm: Some("c".repeat(15)),
+                cgroup: Some((u64::MAX, u64::MAX)),
+            },
+            ctx: [
+                EventCtxKeyView::Run,
+                EventCtxKeyView::Lane,
+                EventCtxKeyView::Candidate,
+                EventCtxKeyView::Txn,
+                EventCtxKeyView::Session,
+            ]
+            .into_iter()
+            .map(|key| (key, "\"".repeat(128)))
+            .collect(),
+            attrs: attrs.clone(),
+            t_mono_ns: u64::MAX,
+            real_ns: i64::MAX,
+            end: Some(SpanEnd {
+                t_mono_ns: u64::MAX,
+                real_ns: i64::MAX,
+                outcome: EventOutcomeView::Timeout,
+                code: Some("\"".repeat(64)),
+                attrs,
+                inferred: true,
+            }),
+            duration_ns: Some(u64::MAX),
+        }
     }
 
     fn event_reply(rig: &mut Rig) -> String {
@@ -1720,6 +1963,281 @@ mod tests {
             "{wrong_epoch}"
         );
         assert!(wrong_epoch.contains("\"detail\":{}"), "{wrong_epoch}");
+    }
+
+    #[test]
+    fn spans_pages_filter_context_order_ties_and_bind_every_cursor_fact() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.span_window = SpanWindow {
+            items: vec![
+                span_item(3, "last", 12, 13, "wanted"),
+                span_item(1, "first", 7, 11, "wanted"),
+                span_item(2, "other", 7, 12, "else"),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&spans_req(2, 0, 20, "[]", "{}", 1, "null"));
+        let first = event_reply(&mut rig);
+        assert!(first.contains("\"spans\":[{\"span\":101"), "{first}");
+        assert_eq!(first.matches("\"span\":").count(), 1, "{first}");
+        let cursor = page_cursor(&first).expect("continuation cursor");
+        rig.send(&spans_req(
+            3,
+            0,
+            20,
+            "[]",
+            "{}",
+            2,
+            &format!("\"{cursor}\""),
+        ));
+        let second = event_reply(&mut rig);
+        assert!(second.contains("\"span\":102"), "{second}");
+        assert!(second.contains("\"span\":103"), "{second}");
+        assert!(second.contains("\"next\":null"), "{second}");
+        rig.send(&events_req(8, 0, 20, 1, &format!("\"{cursor}\"")));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+
+        for (from, names, ctx) in [
+            (1, "[]", "{}"),
+            (0, "[\"different\"]", "{}"),
+            (0, "[]", "{\"run\":\"wanted\"}"),
+        ] {
+            rig.send(&spans_req(
+                4,
+                from,
+                20,
+                names,
+                ctx,
+                2,
+                &format!("\"{cursor}\""),
+            ));
+            let reply = event_reply(&mut rig);
+            assert!(reply.contains("\"code\":\"cursor-invalid\""), "{reply}");
+        }
+        rig.backend.identity.epoch += 1;
+        rig.send(&spans_req(
+            5,
+            0,
+            20,
+            "[]",
+            "{}",
+            1,
+            &format!("\"{cursor}\""),
+        ));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+
+        rig.backend.event_window.items = vec![
+            event_item(0, "event.a", 1, 10),
+            event_item(1, "event.b", 2, 11),
+        ];
+        rig.send(&events_req(6, 0, 20, 1, "null"));
+        let event_cursor = page_cursor(&event_reply(&mut rig)).expect("events cursor");
+        rig.send(&spans_req(
+            7,
+            0,
+            20,
+            "[]",
+            "{}",
+            1,
+            &format!("\"{event_cursor}\""),
+        ));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+        let span_digest = spans_digest(&crate::args::SpansArgs {
+            from_real_ns: 0,
+            to_real_ns: 20,
+            names: Vec::new(),
+            ctx: BTreeMap::new(),
+            limit: 1,
+            cursor: None,
+        });
+        assert_ne!(
+            span_digest,
+            events_digest(&crate::args::EventsArgs {
+                from_real_ns: 0,
+                to_real_ns: 20,
+                names: Vec::new(),
+                limit: 1,
+                cursor: None,
+            })
+        );
+    }
+
+    #[test]
+    fn spans_context_filter_and_window_facts_are_returned() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.span_window = SpanWindow {
+            items: vec![
+                span_item(0, "wanted", 3, 11, "yes"),
+                span_item(1, "wanted", 4, 12, "no"),
+                span_item(2, "else", 5, 13, "yes"),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 7,
+            started_real_ns: 9,
+        };
+        rig.backend.span_window.items[0]
+            .ctx
+            .insert(EventCtxKeyView::Lane, String::from("build"));
+        rig.backend.span_window.items[1]
+            .ctx
+            .insert(EventCtxKeyView::Lane, String::from("test"));
+        rig.backend.span_window.items[2]
+            .ctx
+            .insert(EventCtxKeyView::Lane, String::from("build"));
+        rig.send(&spans_req(
+            2,
+            0,
+            20,
+            "[\"wanted\"]",
+            "{\"run\":\"yes\",\"lane\":\"build\"}",
+            5,
+            "null",
+        ));
+        let reply = event_reply(&mut rig);
+        assert_eq!(reply.matches("\"span\":").count(), 1, "{reply}");
+        assert!(reply.contains("\"span\":100"), "{reply}");
+        assert!(reply.contains("\"displaced\":7"), "{reply}");
+        assert!(reply.contains("\"oldest_real_ns\":10"), "{reply}");
+        assert!(reply.contains("\"started_real_ns\":9"), "{reply}");
+        rig.send(&spans_req(
+            3,
+            0,
+            20,
+            "[]",
+            "{\"run\":\"absent\"}",
+            5,
+            "null",
+        ));
+        assert!(event_reply(&mut rig).contains("\"spans\":[]"));
+        rig.send(&spans_req(
+            4,
+            0,
+            20,
+            "[]",
+            "{\"run\":\"yes\",\"lane\":\"wrong\"}",
+            5,
+            "null",
+        ));
+        assert!(event_reply(&mut rig).contains("\"spans\":[]"));
+    }
+
+    #[test]
+    fn worst_legal_span_item_density_is_capped_at_its_measured_worst_case() {
+        let item = worst_span_item(0);
+        let mut encoded = String::new();
+        crate::encode::push_span_item(&mut encoded, &item);
+        assert!(encoded.len() <= 11_320, "{} bytes", encoded.len());
+        assert!(
+            encoded.len() > 10_000,
+            "fixture only encoded to {} bytes",
+            encoded.len()
+        );
+        assert!(448 * 1024 / encoded.len() >= 40);
+
+        let items = || {
+            (0..50)
+                .map(|ordinal| {
+                    let mut item = worst_span_item(ordinal);
+                    item.real_ns = 1;
+                    if let Some(end) = item.end.as_mut() {
+                        end.real_ns = 2;
+                    }
+                    item
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut binary = ready_bin(Level::Observe);
+        binary.conn.limits.level.max_reply_bytes = 448 * 1024;
+        binary.backend.span_window = SpanWindow {
+            items: items(),
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        binary.send(&spans_req(2, 0, 10, "[]", "{}", 1000, "null"));
+        let binary_reply = event_reply(&mut binary);
+        let binary_count = binary_reply.matches("\"span\":").count();
+        assert!(
+            binary_count >= 40,
+            "{binary_count} span items: {binary_reply}"
+        );
+        assert!(
+            binary_reply.len() <= 448 * 1024,
+            "{} bytes",
+            binary_reply.len()
+        );
+        assert!(binary_reply.contains("\"next\":\"v1:1:"), "{binary_reply}");
+        assert!(
+            !binary_reply.contains("\"code\":\"internal\""),
+            "{binary_reply}"
+        );
+        assert_eq!(binary.conn.state(), State::Ready);
+
+        let mut json = ready_json(Level::Control);
+        // Telemetry levels require binary negotiation; this exercises the shared line encoder
+        // after negotiation so the JSON page bound is checked independently of that policy.
+        json.conn.level = Level::Observe;
+        json.conn.limits.level.max_reply_bytes = 448 * 1024;
+        json.backend.span_window = SpanWindow {
+            items: items(),
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        json.execute(
+            2,
+            Call::Spans(crate::args::SpansArgs {
+                from_real_ns: 0,
+                to_real_ns: 10,
+                names: Vec::new(),
+                ctx: BTreeMap::new(),
+                limit: 1000,
+                cursor: None,
+            }),
+        );
+        let json_reply = text(&json.finish());
+        let json_count = json_reply.matches("\"span\":").count();
+        assert!(json_count >= 40, "{json_count} span items: {json_reply}");
+        assert!(json_reply.contains("\"next\":\"v1:1:"), "{json_reply}");
+        assert!(
+            !json_reply.contains("\"code\":\"internal\""),
+            "{json_reply}"
+        );
+        assert!(json_reply.len() <= 448 * 1024, "{} bytes", json_reply.len());
+        assert_eq!(json.conn.state(), State::Ready);
+    }
+
+    #[test]
+    fn a_span_larger_than_the_reply_budget_is_left_for_the_next_page() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.conn.limits.level.max_reply_bytes = 512;
+        let mut item = worst_span_item(9);
+        item.real_ns = 9;
+        rig.backend.span_window = SpanWindow {
+            items: vec![item],
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        rig.execute(
+            2,
+            Call::Spans(crate::args::SpansArgs {
+                from_real_ns: 0,
+                to_real_ns: 10,
+                names: Vec::new(),
+                ctx: BTreeMap::new(),
+                limit: 1,
+                cursor: None,
+            }),
+        );
+        let reply = text(&rig.finish());
+        assert!(reply.contains("\"spans\":[]"), "{reply}");
+        assert!(reply.contains("\"next\":\"v1:1:"), "{reply}");
+        assert!(reply.contains(":9\",\"displaced\""), "{reply}");
+        assert_eq!(rig.conn.state(), State::Ready);
     }
 
     #[test]
@@ -1925,6 +2443,30 @@ mod tests {
             let reply = text(&rig.finish());
             assert!(reply.contains(&format!("\"code\":\"{code}\"")), "{reply}");
             assert!(reply.contains("\"detail\":{}"), "{reply}");
+        }
+    }
+
+    #[test]
+    fn spans_backend_refusals_preserve_their_wire_code_and_empty_detail() {
+        for (refusal, code) in [
+            (crate::backend::PageRefusal::Internal, "internal"),
+            (crate::backend::PageRefusal::CursorInvalid, "cursor-invalid"),
+        ] {
+            let mut rig = ready_bin(Level::Observe);
+            let mut backend = CountingBackend::new();
+            backend.spans_refusal = Some(refusal);
+            rig.conn.on_bytes(
+                &spans_req(2, 0, 20, "[]", "{}", 1, "null"),
+                rig.now,
+                &mut rig.hub,
+                &mut backend,
+                &mut rig.streams,
+            );
+            rig.pump(usize::MAX);
+            let reply = text(&rig.finish());
+            assert!(reply.contains(&format!("\"code\":\"{code}\"")), "{reply}");
+            assert!(reply.contains("\"detail\":{}"), "{reply}");
+            assert_eq!(rig.conn.state(), State::Ready);
         }
     }
 
@@ -2228,7 +2770,7 @@ mod tests {
         assert!(body.contains("\"level\":\"observe\""));
         assert!(body.contains("\"epoch\":1"));
         let verbs =
-            "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"events\"]";
+            "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"events\",\"spans\"]";
         assert!(body.contains(verbs));
         let codes = "\"quality_codes\":[{\"code\":0,\"name\":\"ok\"}";
         assert!(body.contains(codes));
@@ -3464,7 +4006,7 @@ mod tests {
             ("features", r#"["peak_reset","damon"]"#),
             (
                 "verbs",
-                r#"["hello","status","current","subscribe","unsubscribe","events"]"#,
+                r#"["hello","status","current","subscribe","unsubscribe","events","spans"]"#,
             ),
             ("quality_codes", codes.as_str()),
         ];
