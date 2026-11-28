@@ -111,6 +111,12 @@ class AgentServer:
                     now = self._monotonic()
                     if now >= next_reconcile:
                         self.service.reconcile_leases()
+                        recover = getattr(self.service, "recover_jobs", None)
+                        if callable(recover):
+                            try:
+                                recover()
+                            except Exception:
+                                pass
                         next_reconcile = now + self.policy.lease_reconcile_interval_s
                     continue
                 connection, _address = self.listener.accept()
