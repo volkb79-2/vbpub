@@ -13,6 +13,7 @@ from fleetd.admission import AdmissionBook
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_server import AgentServer
 from fleetd.agent_verbs import AgentVerbService
+import fleetd.recovery as recovery_module
 from fleetd.recovery import JobRecovery
 from test_agent_executor import _ready_worker
 from test_agent_protocol import _submit
@@ -32,7 +33,7 @@ def _booked_job(tmp_path, *, state_updates=None, request_updates=None):
     state.update(state_updates or {})
     worker._save_state(**state)
     record = {"schema": "fleet-admission-job/1", "job_id": request["job_id"], "group": "controller",
-              "digest": digest, "priority": "normal", "footprint": "small", "state": "admitted",
+              "digest": digest, "priority": "dev", "footprint": "small", "state": "admitted",
               "charged_bytes": 1, "current_warm_bytes": 0, "planned_cores": 1.0, "created_at": 1.0}
     book = AdmissionBook(worker.state_dir, clock=lambda: 1.0, waiter=lambda _s: None)
     book._record_path(request["job_id"]).write_text(json.dumps(record), encoding="utf-8")
@@ -63,6 +64,8 @@ def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     worker, book, policy, request, job_dir, checkout = _booked_job(
         tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
     )
+    pending_payload = b"older pending result stays preserved"
+    (job_dir / "result-pending.json").write_bytes(pending_payload)
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
     assert result[0]["status"] == "recovered"
     assert (job_dir / "result.json").is_file()
@@ -76,6 +79,7 @@ def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     assert not book._record_path(request["job_id"]).exists()
     assert checkout.exists()
     assert (job_dir / "recovery_blocked_reason").exists() is False
+    assert (job_dir / "result-superseded.json").read_bytes() == pending_payload
 
 
 @pytest.mark.parametrize(("updates", "reason"), [
@@ -95,6 +99,10 @@ def test_recovery_retains_unproven_jobs(tmp_path, updates, reason):
     state = json.loads((job_dir / "state.json").read_text())
     assert state["recovery_blocked_reason"] == result[0]["reason"]
     assert not (job_dir / "result.json").exists()
+    first_log = (job_dir / "job.log").read_bytes()
+    result_again = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=_Docker()).recover_jobs()
+    assert result_again[0]["reason"] == result[0]["reason"]
+    assert (job_dir / "job.log").read_bytes() == first_log
 
 
 def test_recovery_live_lock_is_skipped_without_writes(tmp_path):
@@ -171,6 +179,39 @@ def test_scope_proof_accepts_populated_zero_and_catches_command_shape_error(tmp_
     worker, book, policy, request, _job_dir, checkout = _booked_job(other)
     result = JobRecovery(book, worker.state_dir, policy, command=lambda *_args: object(), docker=_Docker()).recover_jobs()
     assert result[0]["status"] == "retained" and checkout.exists()
+
+
+def test_default_systemctl_and_cgroup_readers_are_injectable(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(recovery_module.subprocess, "run", lambda *args, **kwargs:
+                        calls.append((args, kwargs)) or SimpleNamespace(returncode=0, stdout=b"ok", stderr=b""))
+    result = recovery_module._systemctl(["systemctl", "show"], 2.0)
+    cgroup_file = tmp_path / "events"
+    cgroup_file.write_text("populated 0\n", encoding="ascii")
+    assert result.stdout == b"ok" and calls[0][1]["timeout"] == 2.0
+    assert recovery_module._read_cgroup(cgroup_file) == "populated 0\n"
+
+
+def test_each_job_exception_is_retained_and_next_job_continues():
+    class Handle:
+        live = True
+        def fileno(self): return 15
+        def close(self): self.live = False
+    handles = [Handle(), Handle()]
+    class Book:
+        def admitted_job_records(self):
+            return ({"job_id": "first", "group": "g"}, {"job_id": "second", "group": "g"})
+        def resume_job(self, job_id, _group):
+            return SimpleNamespace(handle=handles[0 if job_id == "first" else 1])
+    recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
+    recovery._recover_one = lambda job_id, _record, _handle: (
+        (_ for _ in ()).throw(RuntimeError("first failed")) if job_id == "first" else {"status": "recovered"}
+    )
+    recovery._blocked = lambda *_args: None
+    outcomes = recovery.recover_jobs()
+    assert outcomes[0]["status"] == "retained" and "first failed" in outcomes[0]["reason"]
+    assert outcomes[1] == {"status": "recovered"}
+    assert all(not handle.live for handle in handles)
 
 
 @pytest.mark.parametrize("event_case, reason", [
