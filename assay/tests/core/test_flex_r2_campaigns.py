@@ -711,6 +711,34 @@ def test_merge_state_copies_this_judges_records_and_ignores_others(
     assert sorted(_executed(again)) == ["killed", "killed"]
 
 
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND, "survived"), (_STRICT_A, "killed")])
+def test_merge_state_refuses_records_after_hashed_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    judge: str, bucket: str,
+):
+    """Before B617, equal trees and fact names let combine import stale results."""
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = "required-env:NETWORK_FOR_JUDGE"
+'''
+    _seed(git_repo, judge, lane=lane)
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    _code, first = _run(git_repo, source, tmp_path / "first.jsonl")
+    assert _executed(first) == [bucket]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    _code, second = _run(
+        git_repo, target, tmp_path / "second.jsonl", "--merge-state", str(source)
+    )
+    carry = _event(second, "carry_over")
+    assert carry["copied_total"] == 0
+    assert carry["refused_total"] == 1
+    assert _executed(second) == [bucket]
+
+
 def test_merge_state_needs_resume(git_repo: GitRepo, tmp_path: Path):
     _seed(git_repo, _BLIND)
     state = tmp_path / "state"
