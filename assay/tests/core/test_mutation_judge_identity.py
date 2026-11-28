@@ -1984,8 +1984,9 @@ def test_an_unchanged_suite_resumes_exactly_as_before(git_repo: GitRepo, tmp_pat
     assert _candidates(second) == [], "an unchanged suite must re-execute nothing"
 
 
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND_JUDGE, "survived"), (_STRICT_JUDGE, "killed")])
 def test_resume_reexecutes_after_linked_content_changes(
-    git_repo: GitRepo, tmp_path: Path
+    git_repo: GitRepo, tmp_path: Path, judge: str, bucket: str
 ):
     """Before linked bytes entered judge identity this resumed the old record:
     the declared path name and Git tree stayed fixed, so combine accepted the
@@ -1994,18 +1995,60 @@ def test_resume_reexecutes_after_linked_content_changes(
         'snapshot_selection = "repository"\n',
         'snapshot_selection = "repository"\nlink_paths = ["linked"]\n',
     )
-    _seed(git_repo, _BLIND_JUDGE, lane=lane)
+    _seed(git_repo, judge, lane=lane)
     git_repo.write(".gitignore", "linked\n")
     git_repo.commit_all("ignore generated linked input")
     linked_file = git_repo.write("linked/input.txt", "version one\n")
     state_dir = tmp_path / "state"
     first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
-    assert [event["outcome_bucket"] for event in _candidates(first)] == ["survived"]
+    assert [event["outcome_bucket"] for event in _candidates(first)] == [bucket]
 
     linked_file.write_text("version two\n", encoding="utf-8")
     second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
     assert _resumed(second) == 0
-    assert [event["outcome_bucket"] for event in _candidates(second)] == ["survived"]
+    assert [event["outcome_bucket"] for event in _candidates(second)] == [bucket]
+
+
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND_JUDGE, "survived"), (_STRICT_JUDGE, "killed")])
+def test_resume_reexecutes_after_hashed_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    judge: str, bucket: str,
+):
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = "required-env:NETWORK_FOR_JUDGE"
+'''
+    _seed(git_repo, judge, lane=lane)
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == [bucket]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert [event["outcome_bucket"] for event in _candidates(second)] == [bucket]
+
+
+def test_resume_reuses_record_when_only_opted_out_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = { source = "required-env:NETWORK_FOR_JUDGE", identity = false, reason = "external network transport" }
+'''
+    _seed(git_repo, _STRICT_JUDGE, lane=lane)
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == ["killed"]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 1
+    assert _candidates(second) == []
 
 
 def test_relabelled_survivor_without_equivalence_artifact_reexecutes(
