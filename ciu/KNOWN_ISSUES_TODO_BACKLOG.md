@@ -711,6 +711,7 @@ entries.
 | CIU-236 | Restricted-mode enrollment lacks a real-sshd acceptance test; `TestEnrollAgainstRealSystem` covers only ordinary enrollment | Minor | OPEN 2026-11-28 |
 | CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | OPEN 2026-11-28 |
 | CIU-239 | `ciu worktree create` fails at env generation with `DOCKER_GID not found` where the Docker socket is hidden (pi controller sandbox) | Minor | OPEN 2026-11-28 |
+| CIU-240 | `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone | Minor | OPEN 2026-11-29 |
 
 
 The approved milestone decisions and serial package order are in
@@ -7635,3 +7636,34 @@ both together.
 
 **Close when.** A test with no candidate socket and no `docker` group shows the
 chosen behaviour for `create`.
+
+## CIU-240 — `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone
+
+**Status:** OPEN (filed 2026-11-29). Related: CIU-151. Severity: Minor.
+
+**Observed** (reported by the assay controller 2026-11-29, ciu 7.28.0).
+`ciu worktree rm b571 --dry-run` failed with "shared worktree record does not
+match the exact checkout path, Git family, or branch". The instance's record
+`.git/.workspace-instances/g4l4h4.json` has `source_git_root`
+`/workspaces/vbpub/.worktrees/assay-20261129_142736-b597`, a linked worktree
+that no longer exists, and `worktree_path`
+`/workspaces/vbpub/.worktrees/assay-20261129_161050-b571`.
+
+**Cause (source read, not reproduced).** `ciu/src/ciu/worktree.py` (the
+`shared_record.source_git_root != family_root` condition, near line 8500)
+compares the recorded source root with the toplevel of the INVOKING checkout:
+`family_root` comes from `shared.discover_git_context(repo_root)` (near line
+8471), and `libraries/worktree/src/worktree/core.py:539`
+`discover_git_context` returns `discover_git_root`'s `top`, which is
+`git rev-parse --show-toplevel` run in `canonical_path(path)` (or its parent when
+that is not a directory; `discover_git_root`, near line 530). **Inference:** once the creating checkout
+is removed, no other invocation can match that recorded root, so the refusal
+becomes permanent for that instance.
+
+**Wanted.** `rm` verifies identity by checkout path, Git common directory and
+branch, and accepts a recorded source root that is a removed linked worktree of
+the same repository, or refuses naming a supported remedy. Never by hand-editing
+the record.
+
+**Close when.** A temporary Git fixture creates an instance from inside a linked
+worktree, removes that worktree, and `rm` shows the chosen behaviour.
