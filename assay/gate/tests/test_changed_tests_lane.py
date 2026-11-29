@@ -1,0 +1,199 @@
+"""B573: the `changed-tests` non-host lane and its selection script.
+
+`tooling-tests` runs a hand-maintained file list plus ``"$@"``; a test file the
+branch ADDS is in no registration except the host full-suite qualification lane
+(B573: `tests/core/test_mutation_carry_forward.py` passed every tooling-tests run
+and failed 8 tests on its first self-qualification). `changed-tests` closes that
+gap by asking git which test files this branch added or changed and running
+exactly those.
+
+These tests drive the REAL script (``tools/changed-tests-select.sh``) against a
+throwaway git repository materialised under ``tmp_path`` — a real ``git`` binary
+is the only honest oracle for a git-derived selection, and a committed nested
+repository is the worse alternative (assay/tests/conftest.py states the same
+rule for its own GitRepo fixture).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tomllib
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = PROJECT_ROOT / "tools" / "changed-tests-select.sh"
+
+#: Child-environment keys that would redirect git away from the fixture
+#: repository (the same isolation assay/tests/conftest.py applies).
+GIT_INJECTION_KEYS = {
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+    "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+}
+
+TEST_ROOTS = ("assay/tests/core", "assay/gate/tests", "assay/analysis/tests")
+
+
+def _git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in GIT_INJECTION_KEYS}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo),
+         "-c", "user.name=assay tests", "-c", "user.email=assay-tests@example.com",
+         *args],
+        capture_output=True, text=True, env=_git_env(), check=False,
+    )
+    assert proc.returncode == 0, (
+        f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr}"
+    )
+    return proc.stdout
+
+
+def _write(repo: Path, rel: str, text: str = "x = 1\n") -> None:
+    target = repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").strip()
+
+
+def _run_script(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(SCRIPT), *args],
+        capture_output=True, text=True, env=_git_env(), check=False,
+    )
+
+
+def _selected(repo_top: Path | str, base: str) -> list[str]:
+    proc = _run_script(str(repo_top), base)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.splitlines()
+
+
+def _fork(tmp_path: Path) -> tuple[Path, str]:
+    """A repository with a ``base`` branch holding a seed commit.
+
+    Returns the repository path and the base ref. The fixture carries one
+    pre-existing changed-able test file plus a fixture file, so a test can tell
+    "unchanged" from "changed" without inventing a second repository.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    for root in TEST_ROOTS:
+        _write(repo, f"{root}/test_existing.py")
+    _write(repo, "assay/tests/core/helper.py")
+    _write(repo, "assay/tests/fixtures/test_fixture_input.py")
+    _write(repo, "assay/src/module.py")
+    _commit(repo, "seed")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    return repo, "main"
+
+
+def test_added_modified_renamed_and_deleted_files(tmp_path: Path) -> None:
+    """The whole diff vocabulary at once: what is in, and what is out."""
+    repo, base = _fork(tmp_path)
+
+    # added, in each of the three test roots
+    for root in TEST_ROOTS:
+        _write(repo, f"{root}/test_added.py")
+    # modified (already on the base branch)
+    _write(repo, "assay/tests/core/test_existing.py", "y = 2\n")
+    # renamed: old path deleted, new path added, listed under the NEW path only
+    (repo / "assay/gate/tests/test_existing.py").rename(
+        repo / "assay/gate/tests/test_renamed.py"
+    )
+    # deleted: never listed
+    (repo / "assay/analysis/tests/test_existing.py").unlink()
+    # not a test file by name
+    _write(repo, "assay/tests/core/conftest.py")
+    # fixture input, which lives under the test tree but is not a test
+    _write(repo, "assay/tests/fixtures/test_fixture_added.py")
+    # outside the three test roots
+    _write(repo, "assay/src/test_outside.py")
+    _commit(repo, "change everything")
+
+    assert _selected(repo, base) == [
+        "assay/analysis/tests/test_added.py",
+        "assay/gate/tests/test_added.py",
+        "assay/gate/tests/test_renamed.py",
+        "assay/tests/core/test_added.py",
+        "assay/tests/core/test_existing.py",
+    ]
+
+
+def test_the_three_test_roots_are_covered(tmp_path: Path) -> None:
+    repo, base = _fork(tmp_path)
+    _write(repo, "assay/tests/test_root_tests.py")
+    _write(repo, "assay/gate/tests/test_root_gate.py")
+    _write(repo, "assay/analysis/tests/test_root_analysis.py")
+    _commit(repo, "one file per root")
+
+    assert _selected(repo, base) == [
+        "assay/analysis/tests/test_root_analysis.py",
+        "assay/gate/tests/test_root_gate.py",
+        "assay/tests/test_root_tests.py",
+    ]
+
+
+def test_base_branch_change_after_the_fork_is_not_selected(tmp_path: Path) -> None:
+    """``...`` semantics: ``<base>`` itself moving does not widen the selection."""
+    repo, base = _fork(tmp_path)
+    _write(repo, "assay/tests/core/test_on_topic.py")
+    _commit(repo, "topic work")
+
+    _git(repo, "checkout", "-q", "main")
+    _write(repo, "assay/tests/core/test_on_base.py")
+    _commit(repo, "main work after the fork")
+    _git(repo, "checkout", "-q", "topic")
+
+    assert _selected(repo, base) == ["assay/tests/core/test_on_topic.py"]
+
+
+def test_no_change_is_a_empty_selection_at_exit_zero(tmp_path: Path) -> None:
+    repo, base = _fork(tmp_path)
+
+    proc = _run_script(str(repo), base)
+    assert proc.returncode == 0
+    assert proc.stdout == ""
+
+
+def test_unknown_base_fails_closed_with_no_list(tmp_path: Path) -> None:
+    repo, base = _fork(tmp_path)
+    _write(repo, "assay/tests/core/test_added.py")
+    _commit(repo, "work")
+
+    proc = _run_script(str(repo), "no-such-ref")
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+    assert "merge-base" in proc.stderr
+
+
+def test_not_a_repository_fails_closed_with_no_list(tmp_path: Path) -> None:
+    not_a_repo = tmp_path / "plain"
+    not_a_repo.mkdir()
+
+    proc = _run_script(str(not_a_repo), "HEAD")
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+
+
+def test_wrong_argument_count_is_a_usage_error(tmp_path: Path) -> None:
+    repo, base = _fork(tmp_path)
+    for args in ((), (str(repo),), (str(repo), base, "extra"), ("", base), (str(repo), "")):
+        proc = _run_script(*args)
+        assert proc.returncode == 2, args
+        assert proc.stdout == ""
+        assert "usage" in proc.stderr
