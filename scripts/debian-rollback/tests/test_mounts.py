@@ -197,14 +197,16 @@ class VerbEntryTest(_support.TemporaryRootTest):
         )
         self.storage = BtrfsStorage(self.paths, self.runner)
 
-    def context(self, *, runner: MountingRunner | None = None) -> Context:
+    def context(
+        self, *, runner: MountingRunner | None = None, env: dict[str, str] | None = None
+    ) -> Context:
         runner = runner or self.runner
         return Context(
             paths=self.paths,
             storage=self.storage,
             runner=runner,
             clock=lambda: datetime(2026, 11, 29, 7, 10, tzinfo=UTC),
-            env={},
+            env={} if env is None else env,
             mounts=SystemMounts(runner, device=self.devices),
             stdout=io.StringIO(),
             stderr=io.StringIO(),
@@ -293,6 +295,27 @@ class VerbEntryTest(_support.TemporaryRootTest):
             execute(self.context(), ("install-grub",))
         # ``install-grub`` never reads a state, so it mounts nothing (shell parity).
         self.assertEqual(self.runner.mounts, [])
+
+    def test_prune_refuses_an_unmounted_top_before_it_reads_the_boot_state(self) -> None:
+        """The mount error, not a boot-selector refusal, and nothing is deleted."""
+
+        add_state(self.paths.top)
+        self.paths.esp_dir.mkdir(parents=True)
+        # A systemd-boot marker and no loader.conf: on the unfixed order the selector reader refuses
+        # first (here, efivarfs is unavailable) and the mount is never looked at, which is the refusal
+        # this test rules out.
+        self.paths.esp_marker.write_text("systemd-boot\n", encoding="utf-8")
+        runner = MountingRunner(self.devices, mount_status=32)
+        with self.assertRaises(StorageError) as raised:
+            execute(
+                self.context(runner=runner, env={"DR_STATE": INSTALL}),
+                ("prune", "--keep", "0"),
+            )
+        message = str(raised.exception)
+        self.assertIn(str(self.paths.top), message)
+        self.assertIn("simulated failure", message)
+        self.assertEqual(exit_code(raised.exception), 1)
+        self.assertTrue((self.paths.top / INSTALL).is_dir())
 
     def test_the_boundary_is_derived_from_the_resolved_sysroot(self) -> None:
         assembled = make_context(
