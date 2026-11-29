@@ -1631,22 +1631,6 @@ class AdmissionBook:
                         _unlock_close(waiter_fd)
                         waiter_fd = None
                         raise AdmissionError(ExitCode.CANCELLED, "queued request was cancelled and withdrawn")
-                    existing = self._existing_request_locked(
-                        request.job_id, group, digest, is_lease=is_lease
-                    )
-                    if existing is not None:
-                        try:
-                            self._remove_waiter_locked(request.job_id, digest, group)
-                        except AdmissionError:
-                            # The record is already durable and charged, exactly as
-                            # after a successful admission; a leftover WAITING file
-                            # is dead once this waiter flock is released.
-                            _unlock_close(waiter_fd)
-                            waiter_fd = None
-                            return existing
-                        _unlock_close(waiter_fd)
-                        waiter_fd = None
-                        return existing
                     capacity = self._host_capacity(capacity_provider)
                     current_priority = _clamp_priority(capacity, group, request.priority)
                     legacy_ids = self._legacy_job_ids(legacy_jobs_provider)

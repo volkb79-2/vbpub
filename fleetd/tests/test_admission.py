@@ -3498,3 +3498,25 @@ def test_a_record_with_a_different_digest_refuses_and_withdraws_the_waiter(tmp_p
     assert raised.value.exit_code == ExitCode.REFUSAL
     assert list(book.waiting_dir.glob("*.json")) == []
     assert book._record_path(request.job_id).exists()
+
+
+def test_a_waiter_admits_again_over_its_own_record_left_by_an_unconfirmed_rollback(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    book = _book(tmp_path / "own-stray-state", clock=clock, waiter=clock.wait)
+    real_write = admission_module._atomic_new_json
+    writes: list[object] = []
+
+    def leave_the_first_record_behind(path, value):
+        real_write(path, value)
+        writes.append(path)
+        if len(writes) == 1:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "injected unconfirmed rollback")
+
+    monkeypatch.setattr(admission_module, "_atomic_new_json", leave_the_first_record_behind)
+    result = book.submit(_request(job_id="ops-own-stray"), authenticated_group="ops",
+                         capacity_provider=lambda: _capacity(), legacy_jobs_provider=lambda: (), wait_s=10)
+    assert result.existing is False
+    assert result.handle is not None
+    assert len(writes) == 2
+    assert list(book.waiting_dir.glob("*.json")) == []
+    result.handle.complete()
