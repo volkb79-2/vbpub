@@ -752,6 +752,15 @@ an external compaction is then the worse choice.
 A spawned session never keeps working past 200k at a boundary. The 200k mark is the point
 from which the note tells it to stop, not a target to reach.
 
+**Pi implementers are the exception: the wrapper states their yield rule.** A
+`deepseek-pi` implementer launched through `scripts/controller/pi-impl.sh` follows the
+E-021 yield block that wrapper appends to every implementer prompt (soft 120000 tokens,
+hard 250000, set with `E021_SOFT`/`E021_HARD`), not the 200k sentence above: it yields at
+a subtask boundary from the soft threshold, and writes the priming brief the block
+defines. Review mode carries no block and keeps its own rules. How a controller briefs
+the run, reads the YIELD line and starts a successor is in
+`scripts/controller/BRIEF-TEMPLATE.md` section 9.
+
 ### Context pressure ladder
 
 A note, not a checkpoint: it arrives with a tool result, so it costs no extra model

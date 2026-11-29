@@ -83,6 +83,7 @@ together.
 | CTL-82 | An IDE selection chip in an empty Claude Code prompt row is read as typed input | Medium | OPEN 2026-11-28 (main smoke evidence) |
 | CTL-85 | `controller.local.env` and launcher-specific route/environment precedence | Known limit | BY DESIGN 2026-11-28 (main decision) |
 | CTL-86 | `start_job` prints `job-check.sh` with the requested Codex route, not the effective configured route | Medium | OPEN |
+| CTL-87 | pi implementers got no yield block unless the controller pasted an untracked file, so a run auto-compacted instead of yielding | Medium | FIXED 2026-11-29 (P-plat-CTX item 1) |
 
 ---
 
@@ -2147,3 +2148,55 @@ the wrong route-specific completion expectation for the launched run.
 
 **Where:** `scripts/controller/pi-ctl/core.mjs` (`start_job` response) and
 `scripts/controller/codex-impl.sh` (`controller_init` route precedence).
+
+## CTL-87 — pi implementers got no yield block unless the controller pasted one
+
+**Status:** FIXED 2026-11-29 (P-plat-CTX item 1). Found by the platform
+controller. Severity: Medium.
+
+The voluntary-yield rule for a `deepseek-pi` implementer (experiment E-021)
+lived in an UNTRACKED controller file (`$CONTROLLER_HOME/.controller-state/...`
+blocks), and the controller pasted it into the brief by hand. A launch whose
+controller forgot it therefore had no yield contract at all. Observed
+2026-11-29: an implementer ran 538 turns with no yield block, auto-compacted at
+302k of a 328k window and spent a third of its reads re-reading the compacted
+context. `pi-impl.sh` already appended the mode's rule paragraph to every
+prompt, so the same mechanism was available and was not used.
+
+**Resolution.** `implementer-yield-block.md` is tracked beside the wrapper and
+`pi-impl.sh` appends it, rendered for this run name, to the first prompt AND to
+the EMPTY-COMPLETION continuation prompt of every implementer launch. Review
+mode never carries it. Rendered placeholders: the run name, its priming-brief
+path `<runs-dir>/<name>.prime.md`, its gauge `<runs-dir>/<name>.live`, and the
+two thresholds `E021_SOFT` (default 120000) and `E021_HARD` (default 250000).
+Both must be positive integers, soft must not exceed hard, and the block file
+must be readable: each is refused with exit 2 before the run name is claimed,
+so a refusal leaves no evidence behind. Every pattern replacement is quoted
+(`${var//pattern/"$value"}`): bash 5.2 expands an unquoted `&` in a replacement
+to the matched text, and a run name or runs directory may contain one.
+A prompt that already renders THIS run's block is not appended twice (the
+wrapper says so); a block naming another run is left visible and this run's is
+appended, so the mismatch cannot hide. `<run>.prime.md` joins
+`controller_run_record_extensions`: a new-mode launch of a name with an old
+priming brief refuses it and `CONTROLLER_RUN_FORCE=1` retires it into
+`retired/`. `implementer-successor-block.md` is the tracked successor template
+(section 2 of block v3, adjusted for the block now arriving at the END of the
+prompt), and `BRIEF-TEMPLATE.md` section 9 states the controller procedure:
+brief shape, no turn cap, the thresholds, the yield line, the successor command
+and the STALL-only stop backstop.
+
+**Where:** `scripts/controller/pi-impl.sh` (block preflight and prompt
+assembly), `scripts/controller/lib.sh` (`controller_run_record_extensions`),
+`scripts/controller/implementer-yield-block.md`,
+`scripts/controller/implementer-successor-block.md`,
+`scripts/controller/BRIEF-TEMPLATE.md` section 9,
+`scripts/controller/tests/test-pi-impl.sh` and
+`scripts/controller/tests/mutate-sources.py`.
+
+**Closed when.** The rendered block is present on both prompts of an
+implementer launch and absent from a review, the own-run dedupe holds, each
+refusal exits 2 before the name is claimed, an old priming brief is a run
+record, and every added mutant (append dropped, appended in review mode,
+continuation dropped, file refusal dropped, threshold guard dropped, soft/hard
+order dropped, own-run dedupe dropped or keyed on the wrong run) is killed by
+the focused case that covers it.
