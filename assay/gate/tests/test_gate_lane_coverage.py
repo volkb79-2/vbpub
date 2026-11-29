@@ -12,7 +12,6 @@ collects the whole suite and this lane does not repeat it.
 from __future__ import annotations
 
 import tomllib
-from pathlib import Path
 
 from gate.tests.support import PROJECT_ROOT
 
