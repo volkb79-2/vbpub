@@ -1516,3 +1516,111 @@ def test_procio_is_importable_as_a_submodule_without_touching_the_contract_versi
 
     assert cli_extended.procio is procio
     assert cli_extended.CONTRACT_VERSION == 1
+
+
+# ------------------- 9. a caller's own SIGTERM/SIGHUP handler is kept (CLI-EXT-51)
+
+
+@pytest.mark.parametrize("function", ["stream", "capture"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_a_callers_recording_handler_survives_the_child_that_signals_the_caller(
+    tmp_path, default_signals, function, signum,
+):
+    """A handler the caller installed runs, the call goes on and the handler stays installed."""
+    recorded: list[int] = []
+
+    def handler(received, _frame):
+        recorded.append(received)
+
+    signal.signal(signum, handler)
+    script = "import os,sys; os.kill(os.getppid(), int(sys.argv[1])); print('done')"
+    argv = [sys.executable, "-c", script, str(int(signum))]
+    if function == "stream":
+        result, lines = _stream(argv, tmp_path)
+        assert lines == ["done\n"]
+    else:
+        result = _capture(argv, tmp_path)
+        assert result.stdout == "done\n"
+    assert result.returncode == 0 and not result.abandoned
+    assert recorded == [signum], "the caller's own handler runs, and the call still returns"
+    assert signal.getsignal(signum) is handler
+
+
+def test_terminate_as_exit_keeps_the_callers_sigterm_handler(default_signals):
+    def handler(_signum, _frame):
+        raise AssertionError("the caller's SIGTERM handler must not run in this test")
+
+    signal.signal(signal.SIGTERM, handler)
+    with procio.terminate_as_exit():
+        assert signal.getsignal(signal.SIGTERM) is handler, "a caller's handler stays"
+        replaced = signal.getsignal(signal.SIGHUP)
+        assert callable(replaced) and replaced is not signal.SIG_DFL, "a default one is taken over"
+    assert signal.getsignal(signal.SIGTERM) is handler
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_DFL
+
+
+def test_a_nested_call_takes_over_an_enclosing_scope_handler(tmp_path, default_signals):
+    """An enclosing scope's handler counts as the default, so a nested call still defers spawns."""
+    seen: dict[int, object] = {}
+    with procio.terminate_as_exit():
+        outer = signal.getsignal(signal.SIGTERM)
+        assert callable(outer), "the enclosing scope installed its own handler"
+        procio.run_streaming(
+            ["echo", "hi"], cwd=tmp_path, env=None, on_line=lambda _l: seen.update(_handlers()),
+            no_progress_seconds=600,
+        )
+        assert callable(seen[signal.SIGTERM]) and seen[signal.SIGTERM] is not outer
+        assert signal.getsignal(signal.SIGTERM) is outer, "the enclosed scope restored the outer one"
+
+
+def test_a_signal_during_a_nested_spawn_is_deferred_and_the_child_is_reaped(
+    tmp_path, monkeypatch, default_signals,
+):
+    started = _signalling_popen(monkeypatch, signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as raised:
+            with procio.terminate_as_exit():
+                _stream(["sleep", "600"], tmp_path)
+        assert raised.value.code == 128 + signal.SIGTERM
+        assert started and not _alive(started[0]), "the child was left running after the signal"
+    finally:
+        for pid in started:
+            _kill_quietly(pid)
+
+
+def test_a_handler_that_python_cannot_name_is_not_taken_over(monkeypatch):
+    """``getsignal`` returns ``None`` for a handler not installed from Python: leave it alone."""
+    calls: list[tuple[int, object]] = []
+    monkeypatch.setattr(signal, "getsignal", lambda _signum: None)
+    monkeypatch.setattr(signal, "signal", lambda signum, handler: calls.append((signum, handler)))
+    with procio.terminate_as_exit():
+        pass
+    assert calls == []
+
+
+def test_a_callers_handler_that_compares_equal_to_everything_is_kept(default_signals):
+    """Only the default disposition is unowned: never take over a caller object by ``==``."""
+
+    class _CallerHandler:
+        __hash__ = object.__hash__
+
+        def __call__(self, _signum: int, _frame: object) -> None:
+            raise AssertionError("procio must not have installed its own handler")
+
+        def __eq__(self, _other: object) -> bool:
+            return True
+
+    handler = _CallerHandler()
+    signal.signal(signal.SIGTERM, handler)
+    with procio.terminate_as_exit():
+        assert signal.getsignal(signal.SIGTERM) is handler
+
+
+def test_a_nested_scope_takes_over_an_enclosing_sigint_handler(default_signals):
+    """An enclosing scope's SIGINT handler counts as the default, so a nested scope is installed."""
+    with procio._SignalScope((signal.SIGINT,)) as outer:
+        assert signal.getsignal(signal.SIGINT) is outer
+        with procio._SignalScope((signal.SIGINT,)) as inner:
+            assert signal.getsignal(signal.SIGINT) is inner
+        assert signal.getsignal(signal.SIGINT) is outer, "the inner scope restored the outer one"
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
