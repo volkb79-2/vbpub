@@ -702,11 +702,13 @@ the exact mounts and measured namespace limits are in the
 
 See the [design guide](docs/DESIGN-GUIDE.md#pi-open-design-route) for the
 reason Pi runs are classified from the event stream and how its session id
-joins the shared account map, and
+joins the shared account map,
 [why the signal guard is mechanical](docs/DESIGN-GUIDE.md#why-the-pi-signal-guard-is-mechanical-not-advisory)
-for the decisions behind it. The
+for the decisions behind it, and
+[why the yield rule is appended by the wrapper](docs/DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller)
+for the yield block. The
 [consumer guide](docs/CONSUMERS.md#run-pi-on-open-design) has a copyable launch,
-the two launch refusals and how to fix each.
+the two launch refusals and how to fix each, and how to yield a run to a successor.
 
 Check a completed Pi run with its route name, and watch an active one from
 its liveness sidecar while it runs:

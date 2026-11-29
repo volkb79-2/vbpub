@@ -279,6 +279,43 @@ even it leaves `read` unconfined. The namespace also leaves filesystem writes,
 network traffic, and other Unix sockets available; only the tmux socket
 directory, `/run/docker-api`, and the identified Docker socket paths are hidden.
 
+### Why the yield rule is appended by the wrapper, not pasted by the controller
+
+A long implementer used to be told when to stop by a block that the controller
+pasted into its brief by hand, from a controller file that was not tracked with
+the tool. That is the same shape as the rule paragraph above, one step worse: a
+controller that forgot the paste (or read an older copy) launched a run with NO
+yield contract, so the run kept working into the context window instead of
+handing the rest to a successor. The 2026-11-29 observation is the cost: 538
+turns with no block, auto-compaction at 302k of 328k, and a third of the reads
+spent re-reading a compacted context.
+
+The wrapper already owned the mechanism (a tracked file, appended to every
+prompt, refused when unreadable), so the yield block became a second tracked
+text on that mechanism: `implementer-yield-block.md`, appended after the rule
+paragraph, rendered with this run's name, priming-brief path, gauge and the two
+thresholds. Three decisions follow from it:
+
+- **Rendered, not pasted.** The block names paths the wrapper knows and the
+  controller does not have to guess, so its placeholders are filled by the
+  wrapper and an unrendered one would be visible in the launched prompt. The
+  replacements are quoted (`${var//pattern/"$value"}`) because bash 5.2 expands
+  an unquoted `&` in a replacement to the matched text.
+- **Refused, not best-effort.** A missing block file or an unusable threshold
+  pair (non-positive, non-numeric, or soft above hard) refuses the launch
+  before the run name is claimed, like the rule paragraph. A prompt that states
+  a nonsensical threshold is worse than a refused launch, because the agent
+  would act on it.
+- **One copy.** A controller that still renders this run's block by hand (the
+  experiment's own chain procedure) gets no second copy, and a prompt naming a
+  DIFFERENT run is left alone so the mismatch stays visible rather than being
+  masked. The experiment keeps its arm discipline either way: a successor is a
+  NEW name in new mode, never a resumed thread, because continuing the same
+  session is the comparison arm.
+
+Review mode never carries the block: a review is read and bounded, and its
+budget is its turn cap rather than a context gauge.
+
 ### Why a run name is owned by one live wrapper
 
 Everything a run owns is keyed by its NAME: `<run>.done`, `.jsonl`, `.err`,
