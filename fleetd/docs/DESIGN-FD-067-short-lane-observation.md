@@ -129,12 +129,14 @@ brief forbids and forgeable by a same-uid host lane while FD-069 is open.
 ### 3.1 Contract
 
 1. **`lane-started` gains one optional field `retain` (bool, never null)**,
-   written only under the new flag. `retain` means: this container is a
+   written only under the new flag, in exactly **four** accepted key sets:
+   `{required}`, `{required}+reason`, `{required}+retain`,
+   `{required}+reason+retain`. `retain` means: this container is a
    Run-Gate-started, per-invocation ephemeral container that Run-Gate will NOT
    remove, and whose removal duty passes to the consumer that holds its
    `run-gate.job` label. The line keeps today's shape when the field is absent,
    so both `{required}` and `{required}` (+ `reason` + `retain`) must parse
-   (`executor_worker.py:2858-2874` is the shape check to widen).
+   (`executor_worker.py:2858-2874` is the shape check to widen to all four).
 2. **A field, not a second event:** the line is already closed and an extra
    event would need ordering against `lane-verdict`.
 3. **`--retain-lane-container`** — lane-run-only, paired with
@@ -232,10 +234,11 @@ job's evidence: fleetd recovery that later reads an absent container gets
 
 ### 3.3 fleetd change
 
-- **Read tolerance first:** `_read_events` accepts `lane-started` with or
-  without `retain` and validates it when present (`:2858-2874`); unknown
-  extra keys stay refused. This is the FIRST slice, before any emitter writes
-  the field (§3.6).
+- **Read tolerance first:** `_read_events` accepts exactly the **four**
+  `lane-started` key sets of §3.1 — `{required}`, `+reason`, `+retain`,
+  `+reason+retain` — and validates `retain` when present (`:2858-2874`); any
+  other key set stays refused. This is the FIRST slice, before any emitter
+  writes the field (§3.6).
 - `_run_lane_started` adds the flag after the existing pair (`:2238`).
 - **Refusal of an older Run-Gate, mechanically and before any work:**
   `_select_run_gate` (`:1719-1750`) keeps rejecting below the floor, but
@@ -296,10 +299,13 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
 
 ### 3.6 Tests (fake boundaries, deterministic; fake Docker asserts call sequences)
 
-- **T1 (both shapes parse, ships first):** a `lane-started` line with `retain`
-  and one without both parse; an unknown extra key is still refused
-  (`:2858-2874`). Red-first: the pre-change reader refuses the new shape
-  (documents why T1's slice precedes any emitter).
+- **T1 (four shapes parse, ships first):** each of the **four** accepted
+  `lane-started` key sets parses — `{required}`, `{required}+reason`,
+  `{required}+retain`, `{required}+reason+retain` (the last is what the failed-run
+  path produces, `run_gate.py:19494-19505` with `retain: false`) — while any
+  other key set is still refused (`executor_worker.py:2858-2874` currently allows
+  exactly two). Red-first: the pre-change reader refuses the new shapes,
+  which is why T1's slice precedes any emitter.
 - **T2 (Run-Gate, positive):** both flag sets, a lane that exits immediately
   → the event order **`lane-started` fsync, then `lane-verdict`** (assert
   order, not presence), no `rm -f` for that id, the record kept with its
@@ -308,11 +314,17 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
   records today's exact sequence including `rm -f` at `:18573`, and the event
   key set is exactly the pre-change one; `--retain-lane-container` without
   `--event-file` is refused at parse time.
-- **T4 (Run-Gate, reconciliation):** a retained record whose container is
-  present → a second invocation refuses by exit 2 and removes nothing;
-  `--fresh` against it refuses (no `rm -f`); once the container is absent the
-  gone branch clears the record and runs fresh. Amended-R-39c test: a
-  non-retained run still clears the record in the same `finally` as `rm -f`.
+- **T4 (Run-Gate, reconciliation and escape):** a retained record whose
+  container is present → a second invocation refuses by exit 2 and removes
+  nothing; `--fresh` against it refuses while the owner may be live; with
+  owner provably dead + same full id + `Running == false`, `--fresh` removes
+  **by that exact id only**, prints name/id/job/record path, clears the
+  record and runs fresh; with the owner unknown, or the id mismatched, or the
+  container still running, it still refuses and removes nothing. `promote_follower`
+  (`:18698`/`:18699`) keeps the record when it retains and clears it when it
+  removes. Amended-R-39c test: a non-retained run still clears the record in
+  the same `finally` as `rm -f`. Schema test: `INFLIGHT_SCHEMA` stays 2 and a
+  record without `retained` behaves exactly as today.
 - **T5 (Run-Gate, emitter contract):** each emitter class writes the `retain`
   value in §3.1's table, and every exec emitter writes `false`.
 - **T6 (Run-Gate, composite):** a sequence whose member starts and exits
@@ -329,11 +341,14 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
   one above it whose `--help` lacks the flag: both refuse
   `PREREQUISITE_MISSING` naming the binary, **before** any checkout helper
   call (assert the helper fake was never invoked).
-- **T9 (fleetd recovery):** durable state with complete events, a
-  `expected_container_ids` id, and a stopped container: removal by exact id
-  after every clause of §3.4; a container failing one clause stays, is
-  reported, and the job stays blocked with its charge; a job with no
-  `retain: true` event recovers exactly as today (byte-identical).
+- **T9 (fleetd recovery):** durable state with complete events and a stopped
+  container whose id came from the `lane-started` event file: it is removed by
+  exact id after every clause of §3.4, and the conjunction used is
+  `_verify_container_observation` (called or factored, not re-implemented); a
+  container failing one clause stays, is reported and the job stays blocked
+  with its charge; an **absent** container is absence, not proof (it completes
+  as today's ERROR and never PASS); a job with no `retain: true` event
+  recovers exactly as today (byte-identical).
 - **T10 (fleetd exec invariant):** an exec-mode job performs no removal request
   and its result is unchanged (`:3215-3216`, `:2458-2466`, `:3747-3753`).
 
@@ -356,9 +371,11 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    refusal moved before `_create_checkout` (`:3916-3921`); T8.
 5. **FD-s3 — closure proof and release duty:** T7, and the live-worker sweep
    before `_publish_terminal`; T10.
-6. **FD-s4 — recovery removal:** `expected_container_ids` written at event-read
-   time (`:2540-2542`) and the exact-id removal proof in `recovery.py`
-   (§3.4); T9; fleetd CHANGES/SPEC/CONSUMERS.
+6. **FD-s4 — recovery removal:** derive the retained ids from the event file
+   recovery already reads (`recovery.py:314-325`), report a stopped one in `left_running_container_ids`
+   instead of silently skipping it (`:344`), and remove it by exact id only
+   after calling `_verify_container_observation` (§3.4); T9; fleetd
+   CHANGES/SPEC/CONSUMERS.
 7. **Enablement (not this note's work):** `executor_enabled = true` plus
    `runner_user`, only after FD-068 is resolved, FD-067 closed, and the release
    carrying FD-s1..FD-s4 is deployed on every host
@@ -462,9 +479,16 @@ gate with FD-070.
 - **Q3 — field or separate `lane-retained` event?** *Recommend:* the field.
 - **Q4 — retain always, or only under the flag?** *Recommend:* only under the
   flag, so every existing lane keeps today's byte-identical behaviour.
-- **Q5 — the `retained` record marker and the exit-2 refusal on a second start:**
-  *Recommend:* yes; a second container for one lane is the one-gate rule
-  broken by the tool, and the alternative leaves an orphan nobody can name.
+- **Q5 — the `retained` record marker, the exit-2 refusal and the escape:**
+  *Recommend:* keep the marker and the refusal (a second container for one lane
+  is the one-gate rule broken by the tool), **with** the §3.2 operator escape
+  as the only way out, so no record can block a lane for ever. The alternative
+  considered and rejected is an automatic `run-gate` reap: it would take a
+  decision that needs an operator's judgement (owner dead, container stopped)
+  and could release something today's rules keep. If the controller instead
+  prefers a dedicated verb over `--fresh`, the same three preconditions and
+  the same exact-id removal apply; `--fresh`'s existing semantics stay
+  untouched for non-retained records either way.
 - **Q6 — FD-068-s1/s2 accepted?** *Recommend:* a controller decision; declining
   keeps FD-068 a common blocker. Nothing here assumes acceptance.
 
