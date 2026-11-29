@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mechanical run/worktree evidence check. Read-only; exits nonzero on red flags.
 #
-# Completed pi runs carry their terminal class in `.done` and in the stream. Two
+# Completed pi runs carry their terminal class in `.done` and in the stream. Three
 # classes of that vocabulary are named here so the controller cannot miss them:
 #   CONTEXT-FULL       the assistant stopReason is `length` (the context window
 #                      filled). A real end state: start a FRESH successor from
@@ -10,7 +10,11 @@
 #   TOOL-CALL-NO-TEXT  a settled `stop` whose final message is a tool call with
 #                      no text: the run ended mid-work. Inspect the worktree and
 #                      the last tool output, then resume or restart.
-# Both are red flags here; neither is `SUCCESS` and neither is `EMPTY-RUN`.
+#   CONTEXT-BLOCKED    the context guard ended the run past the hard limit. Only
+#                      `.done` shows it: the stream ends on a tool result and the
+#                      last message can read like a finished one. Check
+#                      <run>.prime.md and the worktree, then start a successor.
+# All three are red flags here; none is `SUCCESS` and none is `EMPTY-RUN`.
 # Usage: job-check.sh <run-name> <worktree-path> <luna|sol|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|any|none> [absolute-report-path ...]
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -95,6 +99,10 @@ if [[ -e $done_file ]]; then
   done_status=$(head -n 1 "$done_file")
   printf 'done: %s\n' "$done_status"
   if [[ ! $done_status =~ ^EXIT=0([[:space:]]|$) ]]; then echo "CHILD EXIT IS NOT ZERO: $done_status"; red=1; fi
+  if [[ $done_status =~ OUTCOME=CONTEXT-BLOCKED([[:space:]]|$) ]]; then
+    echo 'CONTEXT-BLOCKED (the context guard ended the run: it kept calling blocked tools past the hard limit; check <run>.prime.md and the worktree, then start a successor)'
+    red=1
+  fi
   # pi-review.sh appends REVIEW-MODIFIED-TREE AFTER pi-impl.sh's own marker, and
   # that marker can read `EXIT=0 OUTCOME=SUCCESS` (a reviewer commit leaves a
   # clean tree and a present report). The flag is the run's verdict, so it is

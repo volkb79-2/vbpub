@@ -19,6 +19,9 @@
 #                    from the run's forward-oriented state file. The wrapper
 #                    never continues it (continuing a full context is the one
 #                    continuation that cannot succeed).
+#   CONTEXT-BLOCKED  the context guard (CTL-88) ended a run that kept calling
+#                    blocked tools: no assistant message follows the block. The
+#                    work is unfinished; check the worktree and the priming brief.
 #   EMPTY-COMPLETION the final assistant message carried no text (empty or
 #                    thinking-only) and no tool call. This is a provider/model
 #                    anomaly, not a limit: the wrapper continues the same
@@ -1013,6 +1016,8 @@ done
 # and installs a custom createLocalBashOperations({shellPath}) backend.
 pidns_wrapper=$SCRIPT_DIR/pi-pidns-bash
 pidns_extension=$SCRIPT_DIR/pi-pidns-extension.js
+ctx_extension=$SCRIPT_DIR/pi-ctx-extension.js
+ctx_policy=$SCRIPT_DIR/context-policy.json
 if [[ $run_mode == implementer ]]; then
   if [[ ! -x $pidns_wrapper ]]; then
     echo "pi PID namespace wrapper is missing or not executable: $pidns_wrapper" >&2
@@ -1020,6 +1025,10 @@ if [[ $run_mode == implementer ]]; then
   fi
   if [[ ! -r $pidns_extension ]]; then
     echo "pi PID namespace extension is missing or unreadable: $pidns_extension" >&2
+    exit 2
+  fi
+  if [[ ! -r $ctx_extension || ! -r $ctx_policy ]]; then
+    echo "pi context extension or its policy is missing or unreadable: $ctx_extension $ctx_policy" >&2
     exit 2
   fi
   sanitize_bash_child_environment
@@ -1042,9 +1051,9 @@ retire_existing=0
 
 if [[ $mode == new ]]; then
   existing=()
-  for extension in 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log'; do
-    [[ -e $out/$name.$extension ]] && existing+=("$out/$name.$extension")
-  done
+  while IFS= read -r extension; do
+    if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
+  done < <(controller_run_record_extensions)
   if (( ${#existing[@]} > 0 )); then
     if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2
@@ -1180,6 +1189,9 @@ base_pi_args=(-p --mode json --model "$provider/$model" --thinking "$thinking" -
 # excludes project/user extension discovery but keeps the explicit `-e` path.
 if [[ $run_mode == implementer ]]; then
   base_pi_args+=(--no-extensions -e "$pidns_extension")
+  # Context size and the forced yield reach the agent inside the harness (CTL-88).
+  export PI_CTX_RUN=$name PI_CTX_PRIME=$out/$name.prime.md
+  base_pi_args+=(-e "$ctx_extension")
 fi
 # A review's read-only set comes from its one definition (pi-review-argv) and is
 # part of the wrapper's OWN argv, so every path below -- the first run, a resume
@@ -1263,7 +1275,9 @@ invoke_pi() {
 
 # Classify the last assistant message of the (possibly appended) run stream.
 # Fields, tab separated: session id, stop reason, usage-limited flag, settled
-# flag, aborted flag, has-text flag, has-tool-call flag. The turn count, tool
+# flag, aborted flag, has-text flag, has-tool-call flag, context-guard flag (the
+# last tool results include a CTL-88 block and no assistant message follows).
+# The turn count, tool
 # call count and token total are the live sidecar's job (pi-live.py).
 inspect_run() {
   python3 -I - "$out/$name.jsonl" "$out/$name.last.txt" <<'PY'
@@ -1279,6 +1293,7 @@ usage_limited = False
 settled = False
 aborted = False
 has_tool_call = False
+guard_ended = False
 
 def coding_plan(value):
     pending = [value]
@@ -1326,7 +1341,12 @@ with stream.open(encoding="utf-8", errors="replace") as source:
                 session_id = value
         if event.get("type") == "message_end":
             message = event.get("message")
+            if (isinstance(message, dict) and message.get("role") == "toolResult"
+                    and message.get("isError") is True
+                    and message_text(message).startswith("[context] Blocked")):
+                guard_ended = True
             if isinstance(message, dict) and message.get("role") == "assistant":
+                guard_ended = False
                 stop_reason = str(message.get("stopReason") or "")
                 last_text = message_text(message)
                 has_tool_call = has_tool_calls(message)
@@ -1347,6 +1367,7 @@ print("\t".join((
     session_id, stop_reason, "1" if usage_limited else "0",
     "1" if settled else "0", "1" if aborted else "0",
     "1" if last_text.strip() else "0", "1" if has_tool_call else "0",
+    "1" if guard_ended else "0",
 )))
 PY
 }
@@ -1368,6 +1389,10 @@ classify_run() {
     # remedy from an unattributable stream. Decided before the generic
     # not-a-stop branch, and never continued.
     echo CONTEXT-FULL
+  elif [[ $guard_ended == 1 ]]; then
+    # The context guard ended a run that kept calling blocked tools (CTL-88):
+    # unfinished work, whatever the stop reason or the last message says.
+    echo CONTEXT-BLOCKED
   elif [[ $stop_reason != stop ]]; then
     echo INCOMPLETE
   elif [[ $has_text != 1 && $has_tool_call == 1 ]]; then
@@ -1422,7 +1447,7 @@ fi
 
 inspection=$(inspect_run)
 IFS=$'\t' read -r stream_session stop_reason usage_limited settled aborted \
-  has_text has_tool_call <<< "$inspection"
+  has_text has_tool_call guard_ended <<< "$inspection"
 stream_session_mismatch=0
 if [[ $mode == resume && -n $stream_session && $stream_session != "$session_id" ]]; then
   printf 'pi-impl: resumed session %s produced stream session %s; refusing the mismatched run\n' \
@@ -1476,7 +1501,7 @@ while (( attempt < retry_limit )) && [[ $outcome == EMPTY-COMPLETION ]]; do
   rc=$attempt_rc
   inspection=$(inspect_run)
   IFS=$'\t' read -r stream_session stop_reason usage_limited settled aborted \
-    has_text has_tool_call <<< "$inspection"
+    has_text has_tool_call guard_ended <<< "$inspection"
   thread_id=${stream_session:-$thread_id}
   if [[ -n $thread_id ]]; then
     if ! write_session_mode "$thread_id"; then
