@@ -3021,6 +3021,80 @@ check_yield_block_threshold_override() {
     wait_launch_sequence yield-block-equal deepseek-pi-volker pi-success
   argv_elements
   assert_yield_block yield-block-equal "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 70000 70000
+
+  # M4: with NEITHER variable set the thresholds are the POLICY FILE's, not a
+  # literal in the wrapper. A copy of the script directory with other numbers
+  # renders those numbers into the prompt and announces them.
+  local policy_dir=$ROOT/policy-thresholds soft=88000 hard=99000
+  rm -rf "$policy_dir"; mkdir -p "$policy_dir"
+  cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+  sed -e "s/\"soft_tokens\": [0-9]*/\"soft_tokens\": $soft/" \
+    -e "s/\"hard_tokens\": [0-9]*/\"hard_tokens\": $hard/" \
+    "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new"
+  mv -- "$policy_dir/context-policy.json.new" "$policy_dir/context-policy.json"
+  contains "$policy_dir/context-policy.json" "\"soft_tokens\": $soft" 'the copied policy carries the injected soft threshold'
+  contains "$policy_dir/context-policy.json" "\"hard_tokens\": $hard" 'the copied policy carries the injected hard threshold'
+  clean_worktree
+  argv_reset
+  local real_src=$SRC
+  SRC=$policy_dir/pi-impl.sh
+  PI_LIVE=0 wait_launch_sequence yield-block-policy deepseek-pi-volker pi-success
+  SRC=$real_src
+  argv_elements
+  assert_yield_block yield-block-policy "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" "$soft" "$hard"
+  contains "$ROOT/yield-block-policy.launch.log" "soft $soft, hard $hard" \
+    'the unset variables take the policy file values'
+
+  # An env value still WINS over the policy file.
+  clean_worktree
+  argv_reset
+  SRC=$policy_dir/pi-impl.sh
+  E021_SOFT=60000 E021_HARD=65000 PI_LIVE=0 \
+    wait_launch_sequence yield-block-policy-env deepseek-pi-volker pi-success
+  SRC=$real_src
+  argv_elements
+  assert_yield_block yield-block-policy-env "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 60000 65000
+
+  # Bad thresholds: a policy value that is not positive, and a huge env value
+  # that would wrap in shell arithmetic (L6). Both refuse before the claim.
+  local name before
+  local -a threshold_env
+  for name in yield-block-policy-zero yield-block-policy-text yield-block-huge yield-block-wrap; do
+    policy_dir=$ROOT/policy-$name
+    rm -rf "$policy_dir"; mkdir -p "$policy_dir"
+    cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+    case $name in
+      yield-block-policy-zero)
+        sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": 0/' \
+          "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new";;
+      yield-block-policy-text)
+        sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": "soon"/' \
+          "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new";;
+      *) cp -- "$policy_dir/context-policy.json" "$policy_dir/context-policy.json.new" ;;
+    esac
+    mv -- "$policy_dir/context-policy.json.new" "$policy_dir/context-policy.json"
+    before=$(pi_invocations)
+    case $name in
+      yield-block-huge) threshold_env=(E021_SOFT=18446744073709551617 E021_HARD=250000) ;;
+      yield-block-wrap) threshold_env=(E021_SOFT=99999999999999999999 E021_HARD=250000) ;;
+      *) threshold_env=(E021_HARD=250000) ;;
+    esac
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      "${threshold_env[@]}" FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID="$name-session" FAKE_PI_RC=0 \
+      "$policy_dir/pi-impl.sh" "$WORKTREE" "$PROMPT" "$name"
+    case $name in
+      yield-block-policy-zero | yield-block-policy-text)
+        contains "$ROOT/focused-command.out" 'does not state a usable soft_tokens' \
+          "a $name policy value is refused by the wrapper preflight";;
+      *)
+        contains "$ROOT/focused-command.out" 'positive integers of at most 9 digits' \
+          "a $name threshold is refused by the wrapper preflight";;
+    esac
+    [[ $(pi_invocations) == "$before" ]] || fail "a $name policy launched pi"
+    [[ ! -e $CONTROLLER_ROOT/runs/$name.lock ]] || fail "a $name policy claimed the run name"
+  done
 }
 
 # A controller that rendered the block by hand for THIS run leaves exactly one

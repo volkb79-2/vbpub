@@ -156,12 +156,16 @@ Use this order for each implementation task.
    recorded itself; no shell experiments in the shared devcontainer — and, after
    it, the voluntary-yield block `implementer-yield-block.md`, rendered for this
    run. The block tells the agent to yield at a subtask boundary once the
-   harness's own `[context]` note reaches `E021_SOFT` (default 120000 tokens), at
-   the latest at `E021_HARD` (default 250000), and how to write the priming brief
-   a successor reads. It never hands the agent a gauge file to read: `gauge=` in
-   the YIELD line is the last figure such a note gave it. Both thresholds must be
-   positive integers and soft must not exceed hard; a bad value, or a missing
-   block file, refuses the launch with exit 2
+   harness's own `[context]` note reaches `E021_SOFT`, at the latest at
+   `E021_HARD`, and how to write the priming brief a successor reads. Neither
+   threshold is a literal in the wrapper: both default to `soft_tokens` and
+   `hard_tokens` in `context-policy.json`, the file the context extension reads,
+   and an `E021_SOFT`/`E021_HARD` exported for the launch wins over it. It never
+   hands the agent a gauge file to read: `gauge=` in the YIELD line is the last
+   figure such a note gave it. Every value must be a positive integer of at most
+   9 digits and soft must not exceed hard; a bad value, a policy file that is
+   missing, unparsable or states an unusable threshold, or a missing block file,
+   refuses the launch with exit 2
    before the run name is claimed. The block is not appended when the caller's
    prompt already renders this run's own block. The rule paragraph and the block
    go to the first prompt and to the automatic EMPTY-COMPLETION continuation

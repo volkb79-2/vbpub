@@ -172,9 +172,11 @@ command (CTL-65).
 
 The prompt of every `deepseek-pi` implementer already carries the voluntary-yield
 rule: `pi-impl.sh` appends the tracked `implementer-yield-block.md` (experiment
-E-021), rendered for that run, and applies the two thresholds `E021_SOFT`
-(default 120000) and `E021_HARD` (default 250000). Nothing needs to be pasted,
-and a launch with a missing block file or an unusable threshold pair is refused
+E-021), rendered for that run, and applies the two thresholds `E021_SOFT` and
+`E021_HARD`, whose default is `soft_tokens`/`hard_tokens` in
+`context-policy.json` (an exported variable wins). Nothing needs to be pasted,
+and a launch with a missing block file, an unusable policy file or an unusable
+threshold pair is refused
 with exit 2. When a run yields, `.done` reads `OUTCOME=NO-REPORT` or
 `UNCOMMITTED` and the last line of `<run>.last.txt` starts `YIELD run=`: that is
 the expected shape, not a failure. The successor command, the priming-brief
