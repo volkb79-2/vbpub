@@ -116,13 +116,20 @@ or state publication (FD-081), remaining reboot cases, and cleanup of checkouts
 and of containers no event line names. Upload object collection is available
 but disabled by default.
 
-When a job stays charged, read its state field `recovery_blocked_reason`; it
-names the full container id and the three commands of the clearing hint
-(`docker inspect`, `docker stop` if it is running, `docker rm`). Run them as
-the host operator, then let a later `serve` tick run: with the container gone
-the proof passes and the tick completes the job as ERROR. Recovery never does
-that itself, and a removal it proved is reported in state
-`recovery.removed_container_ids`. A container that the job's label names but
+When a retained container keeps a job charged, the state field
+`recovery_blocked_reason` carries the clearing hint with the full container id.
+The id comes from the job's event file and may not have passed any proof, so as
+the host operator first run `docker inspect <id>`. Stop it if it is running
+(`docker stop <id>`) and remove it (`docker rm <id>`) only when its
+`run-gate.job` label is this job's id and it mounts this job's checkout.
+Otherwise leave it alone and treat the event line as suspect; the job then stays
+charged. With the container gone, a later `serve` tick passes the proof and
+completes the job as ERROR. Recovery itself never stops a container and never
+removes one that fails the proof. The tick that completes the job reports the
+ids that tick removed in state `recovery.removed_container_ids`; a tick that
+removes a container and then keeps the job charged records no such field, only
+the job log line `recovery removed retained container <id>` (FD-087).
+A container that the job's label names but
 no `lane-started` event does stays on disk; a person finds it with
 `docker ps -a --filter label=run-gate.job=<job_id>`, which recovery never runs.
 

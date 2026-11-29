@@ -282,19 +282,20 @@ on disk, and any permitted running exec container is reported.
 A retained container is removed only when the job's own event file names it.
 The only ids recovery may remove are those carried by `lane-started` events
 whose `retain` is true; recovery uses no label, ancestor, name or pattern
-query, and never calls the job-container query or `docker ps`. An absent id is
-absence, not proof: the job then completes as the ERROR it completes today.
+query, and never calls the job-container query or `docker ps`. An id the daemon
+reports as absent is absence, not proof: the job then completes as the ERROR it completes today.
 Every such id must first pass, for each of its event lanes, the same container
 observation conjunction the live worker uses, with an `ephemeral` mode, the
 request commit as the expected sha, and a stopped container; a lane of another
 mode, a running or restarting container, an unprovable checkout, or a failed
-observation retains the charge and prints the clearing commands. Only after
+observation retains the charge and prints the clearing hint, which tells the operator to confirm the container's `run-gate.job` label and checkout mount before stopping or removing it. Only after
 all named ids pass is each removed by its full 64-hex id with a plain, unforced
 `docker rm` (never a stop or a kill), and its absence from the following
 inspection is proven before the charge is released. A removal that fails or
-leaves the container present retains the charge. A successful recovery records
-the removed ids as `recovery.removed_container_ids` in state and in the
-outcome; `left_running_container_ids` and the ERROR verdict are unchanged. A
+leaves the container present retains the charge. The tick that completes the job
+records the ids that tick removed as `recovery.removed_container_ids` in state
+and in the outcome (a tick that refuses after a removal records no such field,
+FD-087); `left_running_container_ids` and the ERROR verdict are unchanged. A
 container carrying the job's label that no `lane-started` event names stays on
 disk: `docker ps -a --filter label=run-gate.job=<job_id>` finds it, which a
 person runs and recovery never does.

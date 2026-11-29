@@ -87,6 +87,7 @@
 | FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | OPEN | 2026-11-29 |
 | FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
+| FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1651,3 +1652,19 @@ Source: FD-s2 review (2026-11-29).
   descriptors and has no cleanup of its own.
 
 Source: FD-s3 review (2026-11-29).
+
+## FD-087 — FD-s4 review lows: partial-removal record, checkout path source, untested proof arms
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+- S4-L1: a recovery tick that removes a retained container and then refuses
+  records no `removed_container_ids`; the job log line is the only trace, and a
+  removal whose following budget check or inspection fails is not logged either.
+- S4-L3: recovery derives the checkout path from the job id instead of reading
+  `checkout.json`; a changed checkout placement would block every retained job.
+- Untested: a non-string or relative mount `Destination`, a retained id whose
+  `State` has no `Running` key or is not a mapping, a shard-form member lane,
+  two retained lanes that both pass, and a completing tick after a partial removal.
+
+Source: FD-s4 review (2026-11-29).
+
