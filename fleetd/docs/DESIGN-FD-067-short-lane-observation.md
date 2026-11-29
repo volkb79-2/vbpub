@@ -397,7 +397,8 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    after calling `_verify_container_observation` (§3.4); T9; fleetd
    CHANGES/SPEC/CONSUMERS.
 7. **Enablement (not this note's work):** `executor_enabled = true` plus
-   `runner_user`, only after FD-068 is resolved, FD-067 closed, and the release
+   `runner_user`, only after FD-067 is closed (FD-068 blocks only exec mode
+   since the 2026-11-29 ruling), and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
 
@@ -461,6 +462,11 @@ requirement in prose; nothing compares a fact to it.
   are not missing verdicts.
 
 ### 4.3 Classification
+
+**Superseded 2026-11-29 (main controller ruling):** fleetd refuses exec- and
+host-mode lanes, composite members included, before runner start, so FD-068
+blocks only those modes. The text below records the state at design time;
+FD-068-s1..s3 are not implemented.
 
 **FD-068 stays a common blocker** for FD-067: (i) is unmet — nothing refuses an
 exec-mode submission mechanically, only the global `executor_enabled` switch

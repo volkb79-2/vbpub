@@ -450,14 +450,19 @@ legacy-job and Docker inspection providers only when the optional boolean
 `executor_enabled` key in `agent.toml` is exactly `true`. If the key is absent,
 the value is `false`; a present non-boolean refuses policy loading. When false,
 no executor is wired and submit, status and cancel retain the C3a refusal before
-writing a request or charging admission. Keep it false until FD-067 and FD-068
-are closed and Run-Gate revision 78 is released and deployed.
-Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
-and a fleetd that includes the FD-s4 slice of FD-067. Host-mode
-submissions additionally require FD-069 to close; exec-mode submissions require
-the live persistent-runner probe in FD-070. This package does not install or
-enable host services. Host-mode started lanes stay charged until FD-069 closes:
-recovery does not release them. `runner_user` is required only while the
+writing a request or charging admission. Keep it false until FD-067 is closed
+and run-gate 25.11.0 or later (revision 78) is released and deployed on the
+host, with a fleetd that includes the FD-s4 slice of FD-067 and the lane mode
+refusal described here. The worker runs `ephemeral` lanes only. Before any lane
+runner starts it refuses a lane that resolves to `exec` or `host` mode, a lane
+whose mode cannot be determined (a `sequence` lane included), and a lane whose
+`argv` or `assay_command` invokes run-gate itself, because its member modes
+cannot be determined; the job ends `failed` with verdict `ERROR` and its charge
+is released. FD-068, FD-069 and FD-070 therefore block only `exec` and `host`
+modes. An ephemeral lane whose script calls run-gate indirectly cannot be
+detected before start. This package does not install or enable host services.
+Recovery does not release a started host-mode lane (FD-069). `runner_user` is
+required only while the
 executor is enabled. If present while disabled, it is checked as a safe name but is not
 looked up. A lane's PASS is
 accepted only when the request sha, host-authored checkout line, one exact
