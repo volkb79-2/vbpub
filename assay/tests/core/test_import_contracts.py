@@ -147,8 +147,15 @@ def test_real_tree_has_no_boundary_violation():
     assert not violations, "component boundary violations:\n" + "\n".join(violations)
 
 
-def test_mutation_store_imports_mutation_only_for_annotations():
-    tree = ast.parse((PACKAGE_DIR / "mutation_store.py").read_text(encoding="utf-8"))
+_MUTATION_MODULES = {"mutation", "assay.mutation"}
+
+
+def _runtime_mutation_imports(tree: ast.Module) -> list[str]:
+    """Return every runtime (non-``TYPE_CHECKING``) reference to ``assay.mutation``.
+
+    Covers ``import assay.mutation``, ``from assay import mutation``,
+    ``from . import mutation`` and ``importlib.import_module("assay.mutation")``.
+    """
     annotation_nodes: set[ast.AST] = set()
     for node in ast.walk(tree):
         if (
@@ -165,19 +172,56 @@ def test_mutation_store_imports_mutation_only_for_annotations():
             continue
         if isinstance(node, ast.Import):
             mutation_imports.extend(
-                alias.name
-                for alias in node.names
-                if alias.name in {"mutation", "assay.mutation"}
+                alias.name for alias in node.names if alias.name in _MUTATION_MODULES
             )
         elif isinstance(node, ast.ImportFrom):
-            if node.module in {"mutation", "assay.mutation"}:
+            if node.module in _MUTATION_MODULES:
                 mutation_imports.append(node.module)
-            elif node.level == 1 and node.module is None and any(
-                alias.name == "mutation" for alias in node.names
-            ):
-                mutation_imports.append("from . import mutation")
+            elif any(alias.name == "mutation" for alias in node.names):
+                if node.level and node.module is None:
+                    mutation_imports.append("from . import mutation")
+                else:
+                    mutation_imports.append(f"from {node.module} import mutation")
+        elif isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else None
+            if isinstance(node.func, ast.Name):
+                name = node.func.id
+            if name == "import_module" and node.args:
+                argument = node.args[0]
+                if isinstance(argument, ast.Constant) and argument.value in _MUTATION_MODULES:
+                    mutation_imports.append(f"import_module({argument.value!r})")
 
-    assert mutation_imports == []
+    return mutation_imports
+
+
+def test_mutation_store_imports_mutation_only_for_annotations():
+    tree = ast.parse((PACKAGE_DIR / "mutation_store.py").read_text(encoding="utf-8"))
+    assert _runtime_mutation_imports(tree) == []
+
+
+def test_mutation_store_import_contract_catches_every_import_form():
+    reported_forms = {
+        "from assay import mutation": "from assay import mutation\n",
+        "importlib.import_module": (
+            "import importlib\n"
+            "MUTATION = importlib.import_module(\"assay.mutation\")\n"
+        ),
+        "import assay.mutation": "import assay.mutation\n",
+        "from assay.mutation import MutationStore": "from assay.mutation import X\n",
+        "from . import mutation": "from . import mutation\n",
+    }
+    for label, source in reported_forms.items():
+        found = _runtime_mutation_imports(ast.parse(source))
+        assert found, f"helper missed the {label} import form"
+
+    annotation_only = (
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from assay import mutation\n"
+        "    import importlib\n"
+        "    M = importlib.import_module(\"assay.mutation\")\n"
+    )
+    assert _runtime_mutation_imports(ast.parse(annotation_only)) == []
 
 
 def test_allowed_refuses_and_accepts_the_documented_edges():
