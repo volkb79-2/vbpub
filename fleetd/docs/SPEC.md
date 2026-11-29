@@ -464,9 +464,11 @@ Before it creates a checkout, the worker selects a Run-Gate binary: its version
 must be 25.11.0 or later, and the bare call `--retain-lane-container` must exit
 2 with `--retain-lane-container requires --event-file and --job-id` on stderr
 within `query_timeout_s`. Anything else is PREREQUISITE_MISSING naming the
-binary. The lane command carries `--retain-lane-container` before the event-file
-pair. Removal of a retained container by the owning worker and by recovery is
-FD-s3 and FD-s4.
+binary, and the published verdict is NOT_RUN. The lane command carries
+`--retain-lane-container` before the event-file pair. A retained container has no
+retention-specific handling yet: the owning worker's generic cleanup removes
+stopped job-labelled containers by exact id, and recovery removes none.
+Retention-specific release and recovery are FD-s3 and FD-s4.
 A container already gone at observation is an ERROR. The final binding uses the
 saved observation; each Run-Gate container must carry matching job, repo,
 project, lane and commit labels and mount this job's checkout. A short-lane race
