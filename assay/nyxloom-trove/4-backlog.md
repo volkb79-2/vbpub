@@ -262,6 +262,8 @@ items:
   - {id: B620, title: "No test runs the infrastructure digest helper and judge_sha256 together for the effective-environment refusal", type: bugfix, component: mutation, context_estimate: small}
   - {id: B621, title: "The real-pytest test for first_failing_test has no child timeout and inherits PYTEST_* settings", type: bugfix, component: mutation, context_estimate: small}
   - {id: B622, title: "No test for a relayed xdist setup failure in a stream without a test record", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B623, title: "No test pins the provenance match order against the provenance match vocabulary", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B624, title: "No test takes a stored hint kill through the real validation to a hint", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16302,9 +16304,11 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 
 ## B611 — the campaign-nearer deadline test passes without the scope fix
 
-**Status: OPEN (filed 2026-11-28 from the narrow review of `3b004c7d8`); severity: medium (test strength, no runtime defect).** The campaign-nearer and tie test (`tests/core/test_campaign_deadline.py:137`) expects the lane-wide scope, which the old constructor already supplied by default, so it stays green if the `expiry_scope` carry is removed. Only the input-nearer test is red against the base.
+**Status: FIXED 2026-11-29 in `6d3e0ec76`; registered gate evidence pending; severity: medium (test strength, no runtime defect).** The campaign-nearer and tie test (`tests/core/test_campaign_deadline.py:137`) expects the lane-wide scope, which the old constructor already supplied by default, so it stays green if the `expiry_scope` carry is removed. Only the input-nearer test is red against the base.
 
 **Wanted.** A control for the campaign-nearer case that fails on a wrong implementation, for example one that always keeps the input scope paired with an input-nearer assertion in the same test.
+
+**Implementation.** One test now asserts both directions: the campaign-nearer and tied cases keep `expiry_scope == "lane"` with "the lane-wide deadline expired", and a paired input-nearer control keeps `"attempt"` with "the per-attempt canary budget expired". Measured on the dev host: with the `expiry_scope` argument deleted, both scope tests failed; with it replaced by an unconditional `lane_deadline.expiry_scope`, only the new test failed.
 
 **Close when.** Each of the two scope tests fails against at least one wrong implementation of the carry (base behaviour, or an unconditional copy of the input scope), and both run in a registered lane.
 
@@ -16608,9 +16612,11 @@ The q361 B577 merge (`a4b4a3431`) passed `tooling-tests` and `tester-unified`, b
 
 ## B615 — SPEC reference validation treats linked-reference destinations as part of the token
 
-**Status: OPEN; severity: medium.** In `tests/core/test_spec_ids.py`, the reference rule falsely rejects a linked reference such as `SPEC [RIG-010](SPEC.md#rig-010)` because the link destination is consumed as part of the token. `[SPEC RIG-010](SPEC.md)` is affected by the same parsing issue through `SPEC_REFERENCE`. This fails loudly; the three documents checked for the filing use neither form on 2026-11-28.
+**Status: FIXED 2026-11-29 in `2d0079d54`; registered gate evidence pending; severity: medium.** In `tests/core/test_spec_ids.py`, the reference rule falsely rejects a linked reference such as `SPEC [RIG-010](SPEC.md#rig-010)` because the link destination is consumed as part of the token. `[SPEC RIG-010](SPEC.md)` is affected by the same parsing issue through `SPEC_REFERENCE`. This fails loudly; the three documents checked for the filing use neither form on 2026-11-28.
 
 **Close when.** Validate the whole link label without its destination, with a passing linked control and a must-fail `SPEC [RIG-010x](SPEC.md#rig-010)` control.
+
+**Implementation.** `validate_spec` cuts the captured token at the first `](` or `][` before its existing `rstrip`; the attempt rule itself is unchanged. Synthetic controls pass for `SPEC [ID](SPEC.md#anchor)`, `[SPEC ID](SPEC.md)` and `SPEC [ID][ref]` (no errors, all three counted as references), and `SPEC [IDx](SPEC.md#anchor)` and `[SPEC IDx](SPEC.md)` fail with "unknown or malformed reference".
 
 ## B616 — PUR-030 has no code citation and is exempted by the SPEC id test
 
@@ -16645,9 +16651,11 @@ The CLI combine path consumes state records and admits same-judge records only a
 
 ## B620 — No test runs the infrastructure digest helper and judge_sha256 together for the effective-environment refusal
 
-**Status: OPEN (filed 2026-11-29); severity: low (test gap).** The effective-environment refusal has two halves, tested separately. `judge_sha256` refuses a required infrastructure identity name that has a SHA-256 digest but is absent from `env_effective` (`src/assay/mutation.py:1716-1721`), and `_infrastructure_identity_digests` (`src/assay/mutation.py:1539`, hashing the pre-injection values) is how the lane supplies the digests to that call (`src/assay/mutation.py:3370`). The helper half is tested by `test_infrastructure_digest_requires_declared_value_before_injection` (`tests/core/test_mutation_judge_identity.py`, near line 497) and the refusal half by `test_declared_infrastructure_fact_requires_effective_environment_name` (same file, near line 458), but no test calls the helper first and passes its result to `judge_sha256` with that mismatch, so the composition the lane actually performs -- digest a pre-injection value, then judge the plan whose `env_effective` lacks that name -- is untested.
+**Status: FIXED 2026-11-29 in `a8d7ab9be`; registered gate evidence pending; severity: low (test gap).** The effective-environment refusal has two halves, tested separately. `judge_sha256` refuses a required infrastructure identity name that has a SHA-256 digest but is absent from `env_effective` (`src/assay/mutation.py:1716-1721`), and `_infrastructure_identity_digests` (`src/assay/mutation.py:1539`, hashing the pre-injection values) is how the lane supplies the digests to that call (`src/assay/mutation.py:3370`). The helper half is tested by `test_infrastructure_digest_requires_declared_value_before_injection` (`tests/core/test_mutation_judge_identity.py`, near line 497) and the refusal half by `test_declared_infrastructure_fact_requires_effective_environment_name` (same file, near line 458), but no test calls the helper first and passes its result to `judge_sha256` with that mismatch, so the composition the lane actually performs -- digest a pre-injection value, then judge the plan whose `env_effective` lacks that name -- is untested.
 
 **Close when.** One test calls `_infrastructure_identity_digests` and passes its result to `judge_sha256` for the case where a hashed infrastructure name is absent from `env_effective`, and asserts the refusal names the fact and not its value. Component mutation, small.
+
+**Implementation.** `test_infrastructure_digest_of_a_pre_injection_value_reaches_the_effective_refusal` digests the pre-injection `NETWORK` value, asserts the helper returned exactly that digest, then passes it to `judge_sha256` and asserts "absent from the effective environment: NETWORK" while neither the value nor the digest appears in the message.
 
 ## B621 — The real-pytest test for first_failing_test has no child timeout and inherits PYTEST_* settings
 
@@ -16656,3 +16664,15 @@ The CLI combine path consumes state records and admits same-judge records only a
 ## B622 — No test for a relayed xdist setup failure in a stream without a test record
 
 **Status: OPEN (filed 2026-11-29); severity: medium (test gap).** When no `test` record exists, `liveness.first_failing_test` ignores a record whose pid differs from the session owner; the parallel shape (owner `session_start` pid 9, failed `setup` phase record written by worker pid 8, the controller's relayed twin stamped pid 9) is untested. By reading, the relayed record is the one named. **Close when.** A test with that file order asserts the name. Source: pi review assay-b578-review1, finding 2.
+
+## B623 — No test pins the provenance match order against the provenance match vocabulary
+
+**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** `_PROVENANCE_MATCHES` and `_PROVENANCE_MATCH_ORDER` (`src/assay/mutation_store.py:643-647`) are two hand-maintained literals: a frozenset of the match values and an ordered tuple that ranks a chained carry. A value added to the first only would again rank through the tuple that omits it and raise `ValueError` in carry-forward -- the B574 failure -- and no test would go red, because nothing compares the two.
+
+**Close when.** A test asserts that both literals hold the same values, that the order has no duplicate, and that `hint` is last. Component mutation, small. Source: pi review assay-b574-review1, finding 1.
+
+## B624 — No test takes a stored hint kill through the real validation to a hint
+
+**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** `test_stored_hint_kill_with_a_witness_produces_a_hint_match` stubs `_carry_forward_match_candidates` and `_validate_carry_forward_match`, so it pins the ranking arithmetic and not the path a lane takes: the unstubbed full-run kill test has no witness (shell judge) and never reaches the ranking at all.
+
+**Close when.** A test with a witness reaches `Hint.match == "hint"` through the real matcher and the real validation, with no stub of either. Component mutation, small. Source: pi review assay-b574-review1, finding 2.
