@@ -44,5 +44,5 @@ commands = [
 [steps.push]
 quiet = true
 commands = [
-  { label = "hostobs: publish wheel and attach source tarball", argv = ["cmru", "handler", "wheel-publish", "--prefix", "hostobs", "--cwd", ".", "--notes-env", "HOSTOBS_RELEASE_NOTES", "--extra-asset", "dist/hostobs-v*.tar.gz", "--extra-asset", "dist/hostobs-v*.tar.gz.sha256"], cwd = "." },
+  { label = "hostobs: publish wheel and attach source tarball", argv = ["cmru", "handler", "wheel-publish", "--prefix", "hostobs", "--cwd", ".", "--glob", "hostobs_client-*.whl", "--notes-env", "HOSTOBS_RELEASE_NOTES", "--extra-asset", "hostobs-v*.tar.gz", "--extra-asset", "hostobs-v*.tar.gz.sha256"], cwd = "." },
 ]
