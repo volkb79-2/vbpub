@@ -141,8 +141,12 @@ SP-2 calls `model::derive_rate`.
 ## Python client
 
 The `hostobs-client` distribution contains the standard-library `hostobs_client`
-package and the `hostobs-mark` command. No release exists yet, and this branch
-does not build a release wheel. See [packaging](docs/PACKAGING.md) and [consumer
+package and the `hostobs-mark` command. The CMRU release contract is present and
+parses, but no tag has been cut. After A3, the planned first release is
+`hostobs-v0.1.0` (M3 ruling A). Its artifacts are a wheel and a source tarball
+with a computed `_pins.json`; CMRU's `wheel-build` handler builds the wheel and
+[`tools/build-tarball.py`](tools/build-tarball.py) builds the tarball. See
+[packaging](docs/PACKAGING.md) for the format rationale and [consumer
 instructions](docs/CONSUMERS.md).
 
 The probe serves `annotate` on the observer socket. `deploy/` installs the
