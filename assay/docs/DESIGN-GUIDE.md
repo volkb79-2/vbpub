@@ -1844,6 +1844,16 @@ both its absence (a pre-B088 record) and a mismatch are cache misses, checked
 A new Assay build re-executes resumed campaign state because the Assay version
 is part of the judge identity. Each `candidate` progress event also carries
 `resource_limit_changes`, including an empty list when unchanged.
+
+The judge-component sidecar at `.diagnostics/judge-components/<judge>.json`
+only explains a judge mismatch; a missing, unreadable or malformed sidecar
+never decides record acceptance, and only degrades that explanation. Schema
+`/3` binds the stored components to the judge with a checksum, so damage or a
+sidecar copied from another judge cannot name a false cause. It is a checksum,
+not a recomputation of the judge identity, because that would need the
+environment values the sidecar deliberately never stores (B602, B603).
+Older sidecars -- a `/2` document, or a `/1` file at the legacy
+`judges/<judge>/judge-components.json` path -- are read as absent.
 The decoded JSON root is validated before required fields are read: only an
 object can be a state record. A present `null`, scalar, or array is an
 `ERROR`/`UNREADABLE_ARTIFACT`, preserving a structured refusal instead of
