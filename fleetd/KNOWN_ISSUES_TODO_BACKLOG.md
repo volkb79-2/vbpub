@@ -1303,6 +1303,12 @@ relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item and FD-068 are closed and Run-Gate revision 78 is
 released and deployed.
 
+Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
+accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
+`+reason+retain`), validates `retain` as a real boolean when present, and still
+refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
+the remaining slices (Run-Gate emission, retained removal, and the close-out).
+
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
 ## FD-068 Persistent exec cancellation cannot prove the in-runner process stopped
@@ -1390,7 +1396,7 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 
 Slice 1 recovers at most one eligible dead-worker job per `serve`
 reconciliation tick. A pass lists the admitted and completed record names,
-reads each admitted record that has no terminal record, and sorts and rotates
+reads each readable admitted record that has no terminal record, and sorts and rotates
 that list by `job_id`; only `resume_job` attempts are capped at 16 per pass.
 Listing and reading still grow with job history. A
 null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
@@ -1438,7 +1444,7 @@ cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
 so such a record is not listed.
 
 Each pass lists admitted and completed record names, reads each listed
-admitted record that has no terminal record, and sorts and rotates that list.
+readable admitted record that has no terminal record, and sorts and rotates that list.
 Only the `resume_job` attempts are capped at 16; listing and admitted-record
 reads grow with job history. This is the accepted FD-080 cost.
 

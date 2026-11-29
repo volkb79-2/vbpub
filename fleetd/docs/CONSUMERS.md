@@ -95,7 +95,7 @@ the enabled executor policy.
 C3b-2a adds the legacy-job and Docker inspection providers. C3b-1 does not
 install or enable host services; the systemd units, socket group and mounts
 belong to C3c. FD-074 recovery runs only from the `serve` loop. Each tick
-lists admitted and completed record names, reads admitted records without
+lists admitted and completed record names, reads readable admitted records without
 terminal records, and sorts and rotates the list by `job_id`; only
 `resume_job` attempts are limited to 16. Listing and reads grow with history.
 The selected job has a shared proof budget

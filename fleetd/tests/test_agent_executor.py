@@ -7738,6 +7738,87 @@ def test_event_reader_refuses_unreadable_or_oversized_lines(tmp_path, contents, 
         os.close(worker.repo_root_fd)
 
 
+_BASE_LANE_STARTED = {
+    "api": "fleet-host-agent/1", "job_id": "controller-run-1", "event": "lane-started",
+    "lane": "r0-r1", "container_id": None, "image_id": None, "adopted": False,
+}
+
+
+@pytest.mark.parametrize("extra, retain", [
+    ({}, None),
+    ({"reason": "lane reported"}, None),
+    ({"retain": True}, True),
+    ({"retain": False}, False),
+    ({"reason": "lane reported", "retain": True}, True),
+    ({"reason": "lane reported", "retain": False}, False),
+])
+def test_event_reader_accepts_four_lane_started_shapes_with_retain(tmp_path, extra, retain):
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    event_dir = tmp_path / ".fleetd-events" / "vbpub"
+    event_dir.mkdir(parents=True)
+    path = event_dir / "controller-run-1.jsonl"
+    path.write_text(json.dumps(dict(_BASE_LANE_STARTED, **extra)) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    worker.repo_root = repo
+    worker.event_rel = ".fleetd-events/vbpub/controller-run-1.jsonl"
+    try:
+        events = worker._read_events()
+    finally:
+        os.close(worker.repo_root_fd)
+    assert len(events) == 1
+    if retain is None:
+        assert "retain" not in events[0]
+    else:
+        assert events[0]["retain"] is retain
+
+
+@pytest.mark.parametrize("retain", [None, 0, 1, "true", "false", [], {}])
+def test_event_reader_refuses_invalid_lane_started_retain(tmp_path, retain):
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    event_dir = tmp_path / ".fleetd-events" / "vbpub"
+    event_dir.mkdir(parents=True)
+    path = event_dir / "controller-run-1.jsonl"
+    path.write_text(json.dumps(dict(_BASE_LANE_STARTED, retain=retain)) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    worker.repo_root = repo
+    worker.event_rel = ".fleetd-events/vbpub/controller-run-1.jsonl"
+    try:
+        with pytest.raises(AdmissionError, match="invalid lane-started fields"):
+            worker._read_events()
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+@pytest.mark.parametrize("extra", [
+    {"retain": True, "unreviewed": True},
+    {"retain": False, "reason": "lane reported", "unreviewed": True},
+    {"retain_extra": True},
+])
+def test_event_reader_refuses_unknown_lane_started_key(tmp_path, extra):
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    event_dir = tmp_path / ".fleetd-events" / "vbpub"
+    event_dir.mkdir(parents=True)
+    path = event_dir / "controller-run-1.jsonl"
+    path.write_text(json.dumps(dict(_BASE_LANE_STARTED, **extra)) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    worker.repo_root = repo
+    worker.event_rel = ".fleetd-events/vbpub/controller-run-1.jsonl"
+    try:
+        with pytest.raises(AdmissionError, match="unexpected lane-started shape"):
+            worker._read_events()
+    finally:
+        os.close(worker.repo_root_fd)
+
+
 @pytest.mark.parametrize("summary, message", [
     ("", "summary is missing"),
     ("run-gate: lane 'other' verdict PASS; exit_code 0\n", "summary is missing"),
