@@ -8,7 +8,10 @@ branch into the shared main checkout.
 ## 1. Goal and non-goals
 
 State one concrete outcome and name the changes that are out of scope. State
-the target size (changed lines, files) and the explicit launch effort.
+the target size (changed lines, files) and the explicit launch effort. For a
+`deepseek-pi` implementer, the shape this section and section 3 take is in
+[section 9](#9-pi-implementer-briefs-deepseek-pi): a goal and why, numbered
+subtasks that are the agent's yield boundaries, and a start priming list.
 
 ## 2. Checkout and files
 
@@ -79,6 +82,9 @@ any survivor.
   gate rerun.
 - Put every report at its named absolute path. Do not leave a skeleton or
   promise to write it later.
+- For a `deepseek-pi` implementer: never paste the E-021 voluntary-yield block
+  into the brief. `pi-impl.sh` appends it to every implementer prompt, rendered
+  for that run name ([section 9](#9-pi-implementer-briefs-deepseek-pi)).
 
 ## 7. Definition of done
 
@@ -94,3 +100,120 @@ a behavior not defined by the contract or an ambiguous specification, tests
 that disagree with the contract, or a change that grows beyond the listed
 files. Stop and report instead of improvising. Product decisions should be
 recorded as explicit decisions with consequences, not vague escalation.
+
+## 9. Pi implementer briefs (deepseek-pi)
+
+This section applies to a `PI_ROUTE=deepseek-pi*` implementer launched through
+`scripts/controller/pi-impl.sh`. It does not replace sections 1-8; it states
+what a pi brief adds, and what its controller does when the agent yields.
+
+### 9a. Shape
+
+1. **Goal and why**, in 2-4 sentences: what the package achieves, and why it
+   matters (who uses it, what breaks today). The agent cannot recover this from
+   the files.
+2. **Subtasks**, numbered. Each is a coherent unit that ends in a checkable
+   state (a commit, a passing test file, an answered question) and each is a
+   yield boundary.
+3. **Start priming**: `file:line` pointers for every place the work touches or
+   must imitate (the function to change, the test file and the neighbour test
+   to copy, the wiring point, the doc sentence), what the first edit is, and
+   the facts you already verified. Aim for the agent's first edit within about
+   10 tool calls: a successor primed from such a brief was ready in 7 tools at
+   30k tokens, while a brief without one produced first edits at tool 41-142.
+
+The six house rules of section 6 are pasted as usual, and section 3 stays as it
+is: the priming list makes it shorter, not optional.
+
+### 9b. No turn cap for an implementer
+
+An implementer brief gets no turn or tool-call budget. The agent cannot count
+its turns, so a number it cannot check reads as an invitation to stop early or
+to keep going. The budget is the context gauge (9d) and the subtask boundaries.
+A **review** keeps its turn cap: reviews are read, bounded critiques.
+
+Write "Commit per item": one commit per subtask in the brief, so a yield or a
+rework always lands on a checkable state.
+
+### 9c. Thinking level
+
+Launch with `PI_THINKING=high` unless the brief states a reason for another
+value (a mechanical rename, a doc-only edit). State it in the brief: the caller
+selects the route and effort and records the evidence (section 3 of
+[`rules.md`](rules.md), house rule 4).
+
+### 9d. The yield block is appended by the wrapper
+
+Do **not** paste the E-021 yield block into the brief. `pi-impl.sh` appends
+`implementer-yield-block.md`, rendered for this run, to the first prompt and to
+the EMPTY-COMPLETION continuation prompt of every implementer launch, and
+review mode never carries it. The block names the run's priming-brief path
+`<runs-dir>/<name>.prime.md`, its gauge `<runs-dir>/<name>.live` and its two
+thresholds.
+
+`E021_SOFT` (default 120000) is the subtask-boundary yield point; `E021_HARD`
+(default 250000) is the unconditional cap. Both must be positive integers and
+soft must not exceed hard, or the launch is refused (exit 2) before the run
+name is claimed. A controller that renders a block by hand for the same run
+leaves exactly one copy: the wrapper appends nothing when the prompt already
+says `Your run name is <name>, your priming-brief path is <runs-dir>/<name>.prime.md`.
+
+### 9e. Yield procedure
+
+A run has yielded when `<run>.done` exists and the LAST line of
+`<run>.last.txt` starts `YIELD run=`:
+
+```bash
+[[ -e $RUNS/<run>.done ]] && tail -n 1 "$RUNS/<run>.last.txt" | grep -q '^YIELD run='
+```
+
+A yield writes no report and no reply line, so `.done` reads `OUTCOME=NO-REPORT`
+or `OUTCOME=UNCOMMITTED`. That is expected: the YIELD line wins, and the
+untracked work is the point.
+
+1. **Check the priming brief for secrets** before re-sending any of it:
+   `python3 -I /workspaces/vbpub/.controller-state/platform/briefs/e021-pi-measure.py check-prime "$RUNS/<run>.prime.md"`.
+   It prints `PRIME OK` or `PRIME REJECT <reasons>` (names and counts only, never
+   a match). On a secret hit the file is quarantined 0600: never open it and
+   never paste a hit; tell the operator to rotate each key it names (the value
+   is also in the pi session JSONL), and start the successor cold from the
+   chain's template alone.
+2. **Start the successor** in the SAME worktree, under a NEW run name
+   `<chain>-y<k>`, in `new` mode. Never `resume <thread>`: continuing the same
+   session is the measurement's comparison arm, not the recovery path. The
+   prompt is the successor block, then the chain's ORIGINAL brief, then the
+   priming brief; `pi-impl.sh` appends your successor's own yield block at the
+   end:
+
+```bash
+# from the repository root; BR is your briefs directory
+RUNS=$(CONTROLLER_INIT_READONLY=1 bash -c '. /workspaces/vbpub/scripts/controller/lib.sh; controller_init; printf %s "$CONTROLLER_RUNS_DIR"')
+N=<chain>-y1; P=<predecessor run>; T=$BR/<chain>.tmpl.md
+sed -e "s|@E021_RUN@|$N|g" -e "s|@E021_PRED@|$P|g" \
+    -e "s|@E021_PRED_PRIME@|$RUNS/$P.prime.md|g" \
+    scripts/controller/implementer-successor-block.md > "$BR/$N.head.md"
+{ cat "$BR/$N.head.md"; cat "$T"; printf '\n## PRIMING BRIEF (written by %s)\n\n' "$P"; cat "$RUNS/$P.prime.md"; } > "$BR/$N.prompt.md"
+! grep -q '@E021_' "$BR/$N.prompt.md" || { echo 'unrendered placeholder'; return 1; }
+scripts/controller/pi-impl.sh <wt> "$BR/$N.prompt.md" "$N" --report <same abs report>
+```
+
+3. **Chain cap**: at most 3 yields per chain. A successor that yields with no
+   productive edit stops the chain; decide by hand.
+4. **A run ceiling counts a chain as one run** and reports its length: N runs
+   and M commits for one package, never "N runs".
+5. **`readback=MISMATCH`**: read the successor's list of disagreements, fix the
+   worktree, or relaunch it cold from the template. Do that once only.
+
+### 9f. The controller's stop backstop is for a STALL only
+
+A growing turn count is no reason to stop an implementer. A yield, not a
+controller decision, is what ends a healthy run. The backstop is for a stall,
+and only these conditions qualify:
+
+- no productive edit by about 60 turns;
+- no commit and no visible progress for about 1 hour;
+- the gauge reads at or above `E021_HARD` and there is no YIELD line at the next
+  check (a missed yield, which is recorded as such).
+
+Signalling stays under the exact-PID rule of [`rules.md`](rules.md) and
+`AGENTS.md`: the controller names the PID it started, and never a pattern.
