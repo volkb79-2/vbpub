@@ -6146,9 +6146,12 @@ def _run_prepared_lane(
                     # (P4/S2) `jobs > 1` runs the suite distributed, where
                     # "exactly one test in flight" is false by construction.
                     per_test_xdist=lane.judge.mutation.jobs > 1,
-                    # (P4/S3) The budget is advisory while CPU is readable
-                    # and the event stream intact (one WARN on first overrun),
-                    # binding if either becomes unreadable or breaks.
+                    # (P4/S3) The budget is advisory while candidate CPU has
+                    # been read and the event stream is intact (one WARN on
+                    # first overrun). It binds when candidate CPU was never
+                    # readable, or when a previously observed event stream
+                    # breaks; a later CPU read failure with an intact stream
+                    # leaves it advisory.
                     # CPU/per-test/no-progress bounds stop an intact watched
                     # run; a stream break disarms those bounds.
                     advisory_budget_s=(

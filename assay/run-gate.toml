@@ -63,8 +63,9 @@ stall_timeout = "5h"
 # (assay 12.2.0 release attempt cd77603bb, B533). The test-layout rule
 # (tests/core/test_import_contracts.py) is included too: the Rust R-1 branch
 # added a parser test whose name the rule places in tests/core, and only the
-# host R1 lane noticed (merged-branch qualification, 2026-11-15). A healthy gate
-# run of the whole selection took about 560 s on 2026-11-26.
+# host R1 lane noticed (merged-branch qualification, 2026-11-15). The last
+# recorded wall time (about 560 s on 2026-11-26) predates the files B601
+# added.
 [lanes.tooling-tests]
 kind = "command"
 environment = "tester-unified"

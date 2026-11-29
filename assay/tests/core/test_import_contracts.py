@@ -207,7 +207,7 @@ def test_mutation_store_import_contract_catches_every_import_form():
             "MUTATION = importlib.import_module(\"assay.mutation\")\n"
         ),
         "import assay.mutation": "import assay.mutation\n",
-        "from assay.mutation import MutationStore": "from assay.mutation import X\n",
+        "from assay.mutation import X": "from assay.mutation import X\n",
         "from . import mutation": "from . import mutation\n",
     }
     for label, source in reported_forms.items():
