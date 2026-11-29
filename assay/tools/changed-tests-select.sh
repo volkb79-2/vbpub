@@ -3,9 +3,11 @@
 #
 #   bash assay/tools/changed-tests-select.sh <repo-top> <base>
 #
-# One path per line, relative to <repo-top>/assay, sorted and de-duplicated:
-# every file added or changed between the merge base of <base> and HEAD
-# (<base>...HEAD) whose basename matches `test_*.py` and which lives under
+# One path per line, relative to <repo-top>/assay (`assay/` dropped, so a caller
+# that `cd`s into assay can hand every line straight to pytest), sorted and
+# de-duplicated: every file added or changed between the merge base of <base>
+# and HEAD (<base>...HEAD) whose basename matches `test_*.py` and which lives
+# under
 # `assay/tests/`, `assay/gate/tests/` or `assay/analysis/tests/`, excluding
 # `assay/tests/fixtures/` (fixture files are test INPUT, not tests).
 # Deletions are never listed, and a rename appears under its new path only
@@ -75,7 +77,7 @@ while IFS= read -r path; do
     assay/tests/*|assay/gate/tests/*|assay/analysis/tests/*) ;;
     *) continue ;;
   esac
-  files+=("$path")
+  files+=("${path#assay/}")
 done <<<"$changed"
 
 if [ "${#files[@]}" -eq 0 ]; then

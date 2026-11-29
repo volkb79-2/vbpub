@@ -121,6 +121,68 @@ stall_timeout = "30m"
 [lanes.tooling-tests.resources]
 memory = "1g"
 
+# B573: the test FILE this branch adds or changes, selected from git. The
+# tooling-tests list above is maintained by hand, so a NEW test file is in no
+# non-host lane at all -- only the host full-suite qualification lane (about
+# 11.4k tests) -- and P-assay-06 paid four fix rounds for exactly that:
+# tests/core/test_mutation_carry_forward.py passed every tooling-tests run and
+# failed 8 tests on its first self-qualification. This lane runs what the branch
+# CHANGED and nothing else. It is diagnostic pre-merge evidence, never a
+# qualification or release receipt, and it does not replace tooling-tests.
+#
+# LIMITS, stated because they are real: it selects by FILE, so a change to a
+# conftest, helper, fixture or source file selects nothing; an empty selection
+# passes having run nothing; and it runs in tester-unified, where a test that
+# needs the host qualification environment can behave differently.
+#
+# clean_tree is left at the DEFAULT (true): the selection is read from committed
+# state (HEAD against the merge base), so an uncommitted edit would not be in the
+# tested bytes at all.
+[lanes.changed-tests]
+kind = "command"
+environment = "tester-unified"
+argv = [
+  "bash", "-c",
+  '''set -eu
+cd {worktree}/assay
+export PYTHONDONTWRITEBYTECODE=1
+changed_tmp="$(mktemp -d /tmp/assay-changed-tests.XXXXXXXX)"
+trap 'rm -rf "$changed_tmp"' EXIT
+/opt/tester-venv/bin/python3 -m venv "$changed_tmp/venv"
+tester_site="$(/opt/tester-venv/bin/python3 -c 'import site; print(site.getsitepackages()[0])')"
+venv_site="$("$changed_tmp/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')"
+printf '%s\n' "$tester_site" >"$venv_site/tester-site.pth"
+PYTHONPATH="$tester_site" \
+  "$changed_tmp/venv/bin/python" -m pip install \
+  --quiet --no-build-isolation --no-deps -e {worktree}/assay
+export PYTHONPATH="analysis/src:{worktree}/libraries/cowtree/src"
+# Captured, not fed through a process substitution: the redirection reports
+# its READER's status, so a failed selection would silently read as an empty one.
+selected="$(bash tools/changed-tests-select.sh {worktree} '{base}')"
+if [ -z "$selected" ]; then
+    echo "changed-tests: no test file added or changed since {base}; nothing was run"
+    exit 0
+fi
+printf '%s\n' "$selected"
+files=()
+while IFS= read -r file; do
+    files+=("$file")
+done <<<"$selected"
+"$changed_tmp/venv/bin/python" -m pytest -q -p no:cacheprovider \
+  "${files[@]}" "$@"''',
+]
+accepts_args = true
+budget = "30m"
+# RG-320/H1, the reason tooling-tests already carries: `pytest -q` ends an
+# output line only about every 72 tests and the watch reads whole lines, so a
+# healthy run on a loaded host can stay silent for more than 300 s. The slowest
+# line is not measured, so the bound equals the budget; RG-326 tracks a real
+# progress signal.
+stall_timeout = "30m"
+
+[lanes.changed-tests.resources]
+memory = "2g"
+
 # B243: exercise nextest, libtest and cargo-llvm-cov in the offline Rust image.
 # The lane captures real producer output under .assay/rust-r1-real; committed
 # failure-line fixtures are checked by the tester-unified unit lane above.
