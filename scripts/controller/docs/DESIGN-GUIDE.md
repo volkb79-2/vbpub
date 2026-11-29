@@ -293,7 +293,7 @@ spent re-reading a compacted context.
 The wrapper already owned the mechanism (a tracked file, appended to every
 prompt, refused when unreadable), so the yield block became a second tracked
 text on that mechanism: `implementer-yield-block.md`, appended after the rule
-paragraph, rendered with this run's name, priming-brief path, gauge and the two
+paragraph, rendered with this run's name, priming-brief path and the two
 thresholds. Three decisions follow from it:
 
 - **Rendered, not pasted.** The block names paths the wrapper knows and the

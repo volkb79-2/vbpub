@@ -155,11 +155,13 @@ Use this order for each implementation task.
    TERM-trap tests run only inside a capped container against exact PIDs the test
    recorded itself; no shell experiments in the shared devcontainer — and, after
    it, the voluntary-yield block `implementer-yield-block.md`, rendered for this
-   run. The block tells the agent to yield at a subtask boundary once its context
-   gauge reaches `E021_SOFT` (default 120000 tokens), at the latest at
-   `E021_HARD` (default 250000), and how to write the priming brief a successor
-   reads. Both thresholds must be positive integers and soft must not exceed
-   hard; a bad value, or a missing block file, refuses the launch with exit 2
+   run. The block tells the agent to yield at a subtask boundary once the
+   harness's own `[context]` note reaches `E021_SOFT` (default 120000 tokens), at
+   the latest at `E021_HARD` (default 250000), and how to write the priming brief
+   a successor reads. It never hands the agent a gauge file to read: `gauge=` in
+   the YIELD line is the last figure such a note gave it. Both thresholds must be
+   positive integers and soft must not exceed hard; a bad value, or a missing
+   block file, refuses the launch with exit 2
    before the run name is claimed. The block is not appended when the caller's
    prompt already renders this run's own block. The rule paragraph and the block
    go to the first prompt and to the automatic EMPTY-COMPLETION continuation
@@ -575,8 +577,9 @@ what the tree looked like. Stop a review through the owner pid in `<run>.lock`
 and, if killed, orphans the guarded launch.
 
 The outcome vocabulary and the run records are `pi-impl.sh`'s; `PI_MODEL` and
-`PI_THINKING` keep working, and the defaults are the eco model at `max`
-thinking. Exit codes: 2 for the refusals (usage, unreadable worktree, report
+`PI_THINKING` keep working, and the defaults are the eco model at `high`
+thinking (`max` only when a caller or `controller.local.env` names it). Exit
+codes: 2 for the refusals (usage, unreadable worktree, report
 inside the worktree, an existing report, an unresolvable report path, an earlier
 review of this name's own before-state, unknown account, account records that
 name none, an invalid budget value) and for `REVIEW-NO-REPORT` or a report that
@@ -609,7 +612,7 @@ are not serialised; each sees the other's writes and both flag.
 `PI_ROUTE=deepseek-pi` selects between the same two Open Design accounts using
 the shared account state and alternation logic. Use
 `PI_ROUTE=deepseek-pi-volker` or `PI_ROUTE=deepseek-pi-github2` to pin an
-account. The default model is `deepseek-v4.1-flash-eco` at `max` thinking;
+account. The default model is `deepseek-v4.1-flash-eco` at `high` thinking;
 override these with `PI_MODEL` and `PI_THINKING`. Pi receives the selected
 provider/model pair (`opendesign_volker/<model>` or
 `opendesign_github2/<model>`).

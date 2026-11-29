@@ -247,7 +247,7 @@ check_other_account_for_volker() {
   [[ $(cat "$RUNS/rev-from-volker.route") == deepseek-pi-github2 ]] \
     || fail 'a Volker implementation was not reviewed on github2'
   argv_has '--model opendesign_github2/' 'the reviewer model comes from the other account provider'
-  argv_has '--thinking max' 'the reviewer runs at the catalog maximum thinking level'
+  argv_has '--thinking max' 'the reviewer keeps the thinking level its local environment file names'
   [[ $(done_line rev-from-volker) == 'EXIT=0 OUTCOME=SUCCESS' ]] \
     || fail 'a clean review with its report is not SUCCESS'
   contains "$REPORTS/rev-from-volker.md" 'Completed the fixture task.' \

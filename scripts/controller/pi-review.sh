@@ -79,7 +79,7 @@
 # The rest is pi-impl.sh's, unchanged: its outcome vocabulary and its run
 # records (--report is NOT passed to it, because the reviewer cannot write the
 # file; the wrapper persists the final message instead). The model and thinking
-# level are pi-impl.sh's defaults (the eco model at `max`) unless the caller
+# level are pi-impl.sh's defaults (the eco model at `high`) unless the caller
 # already set PI_MODEL / PI_THINKING, which pi-impl.sh preserves. The run's mode
 # record (<run>.mode) is review for a name this launcher starts, and pi-impl.sh
 # also records the learned session id. A manual `pi-impl.sh ... resume

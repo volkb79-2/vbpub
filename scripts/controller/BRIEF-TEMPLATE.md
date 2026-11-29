@@ -148,8 +148,9 @@ Do **not** paste the E-021 yield block into the brief. `pi-impl.sh` appends
 `implementer-yield-block.md`, rendered for this run, to the first prompt and to
 the EMPTY-COMPLETION continuation prompt of every implementer launch, and
 review mode never carries it. The block names the run's priming-brief path
-`<runs-dir>/<name>.prime.md`, its gauge `<runs-dir>/<name>.live` and its two
-thresholds.
+`<runs-dir>/<name>.prime.md` and its two thresholds. It deliberately does NOT
+name `<runs-dir>/<name>.live`: the agent reads its context size from the
+harness's `[context]` notes appended to its tool results, never from a run file.
 
 `E021_SOFT` (default 120000) is the subtask-boundary yield point; `E021_HARD`
 (default 250000) is the unconditional cap. Both must be positive integers and
