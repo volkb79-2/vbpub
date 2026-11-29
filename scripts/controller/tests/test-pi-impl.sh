@@ -2961,6 +2961,7 @@ check_yield_block_prompt() {
   clean_worktree
   argv_reset
   PI_LIVE=0 wait_launch_sequence yield-block-first deepseek-pi-volker pi-success
+  argv_elements
   assert_yield_block yield-block-first "${ARGV[${#ARGV[@]}-1]}"
   contains "$ROOT/yield-block-first.launch.log" \
     'carries the E-021 yield block for yield-block-first (soft 120000, hard 250000)' \
@@ -2989,7 +2990,8 @@ check_yield_block_threshold_override() {
   argv_reset
   E021_SOFT=90000 E021_HARD=110000 PI_LIVE=0 \
     wait_launch_sequence yield-block-override deepseek-pi-volker pi-success
-  assert_yield_block yield-block-override "${ARGV[${#ARGV[@]}-1]}" "$CONTROLLER_ROOT/runs" 90000 110000
+  argv_elements
+  assert_yield_block yield-block-override "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 90000 110000
   contains "$ROOT/yield-block-override.launch.log" 'soft 90000, hard 110000' \
     'the override is what the launch announces'
   # Equal thresholds are a legitimate policy: soft must not EXCEED hard.
@@ -2997,7 +2999,8 @@ check_yield_block_threshold_override() {
   argv_reset
   E021_SOFT=70000 E021_HARD=70000 PI_LIVE=0 \
     wait_launch_sequence yield-block-equal deepseek-pi-volker pi-success
-  assert_yield_block yield-block-equal "${ARGV[${#ARGV[@]}-1]}" "$CONTROLLER_ROOT/runs" 70000 70000
+  argv_elements
+  assert_yield_block yield-block-equal "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 70000 70000
 }
 
 # A controller that rendered the block by hand for THIS run leaves exactly one
@@ -3030,6 +3033,7 @@ check_yield_block_own_run_dedupe() {
     "$SRC" "$WORKTREE" "$hand" yield-block-hand \
     > "$ROOT/yield-block-hand.launch.log" 2>&1 < /dev/null \
     || fail 'a launch whose prompt already carries this run yield block was refused'
+  argv_elements
   # The hand-rendered block stays where the caller put it; the wrapper appends
   # only its rule paragraph, so exactly ONE copy reaches pi.
   prompt_starts_with "$hand" 'the hand-rendered brief is launched unchanged at the front'
@@ -3051,6 +3055,7 @@ check_yield_block_own_run_dedupe() {
     "$SRC" "$WORKTREE" "$other" yield-block-other \
     > "$ROOT/yield-block-other.launch.log" 2>&1 < /dev/null \
     || fail 'a launch whose prompt names another run was refused'
+  argv_elements
   assert_yield_block yield-block-other "${ARGV[${#ARGV[@]}-1]}"
   [[ ${ARGV[${#ARGV[@]}-1]} == *'Your run name is some-other-run'* ]] \
     || fail 'the caller prompt naming another run was rewritten'
