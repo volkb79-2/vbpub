@@ -48,12 +48,16 @@ def test_explicit_helper_directory_is_yielded_without_staging(tmp_path: Path):
 
 def test_package_resources_are_staged_into_a_real_helper_directory():
     from assay.adapters.go_stmtpos import _staged_helper
+    from assay.scratch_dirs import MARKER_NAME  # B571
 
     with _staged_helper(None) as staged:
         assert staged.is_dir()
-        assert {name for name in go_stmtpos.HELPER_RESOURCES} == {
-            path.name for path in staged.iterdir()
-        }
+        # (B571) The staged helper directory is now an owned scratch
+        # directory, so the locked owner marker sits beside the staged
+        # resources. The staged resource set itself is unchanged.
+        assert {path.name for path in staged.iterdir()} == set(
+            go_stmtpos.HELPER_RESOURCES
+        ) | {MARKER_NAME}
         assert (staged / "stmtpos.go").read_bytes()
         assert (staged / "go.mod").read_bytes()
 
