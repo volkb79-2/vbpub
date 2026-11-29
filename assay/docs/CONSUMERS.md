@@ -221,6 +221,46 @@ That lane runs the hung-client test 20 times with a parallel CPU burner inside
 the same tester-unified container. It does not qualify Assay or create a
 release receipt.
 
+### Changed test files B573
+
+A test file the branch adds is in no `tooling-tests` selection at all: that lane
+runs a fixed list, and the only other lane covering the whole suite is the host
+qualification lane. Run the selected files instead of guessing at a list:
+
+```sh
+run-gate changed-tests --base origin/main
+run-gate changed-tests --base origin/main -- -k test_cancel
+```
+
+The lane asks git for every file added or changed between the merge base of
+`--base` and `HEAD` (`<base>...HEAD`) whose name matches `test_*.py` under
+`assay/tests/`, `assay/gate/tests/` or `assay/analysis/tests/`, excluding
+`assay/tests/fixtures/`, and runs those files in `tester-unified`. Deletions are
+never selected and a rename is selected under its new path. The current head is
+what gets tested, so commit first; the lane keeps run-gate's default clean-tree
+check. Selectors after `--` are passed to pytest as well.
+
+An empty selection is a pass that ran nothing, and the lane says so
+(`changed-tests: no test file added or changed since <base>; nothing was run`).
+A git failure — an unknown `--base`, an unrelated history, a tree that is not a
+repository — fails the lane with no selection rather than reporting an empty one.
+Like `tooling-tests`, this is diagnostic pre-merge evidence: it creates no Assay
+verdict, coverage claim, or registered-gate receipt.
+
+Its limits are worth knowing before you rely on it:
+
+- It selects test FILES by name, so a change to a `conftest.py`, a helper module,
+a fixture, or any `src/assay` file selects nothing. Those stay with
+`tooling-tests` and the registered release lanes.
+- An empty selection passes having run nothing: a green `changed-tests` run on a
+branch that added no test file proves nothing about that branch.
+- It runs in `tester-unified`. A test that needs the host qualification
+environment (the real host filesystem, its slices, or its Docker socket) can
+behave differently there; the host qualification lanes remain the authority.
+- It does not replace `tooling-tests`: a branch that only edits a fixed-list test
+still needs that lane, and a branch edit can break a contract test in another
+file.
+
 ### Provisional release qualification B169 B170
 
 For any release, CMRU's isolated `run-tests` step runs `tester-unified` first and then

@@ -3115,6 +3115,59 @@ and presenting a partial suite as qualification. The
 a sibling CPU burner in the same container; the readiness handshake makes the
 fixture independent of elapsed host time.
 
+### The changed-tests lane (B573)
+
+`tooling-tests` runs a hand-maintained file list plus the caller's selectors.
+That covers the contract tests a harness edit can break, and it deliberately
+stays a fixed list. What it cannot cover is a file that did not exist when the
+list was written: the file `tests/core/test_mutation_carry_forward.py` (added in
+P-assay-06/WP3a) passed every `tooling-tests` run and failed 8 tests the first
+time the host full-suite qualification lane ran it. Every subsequent fix round
+paid a lane round trip to learn the same thing. No non-host lane selected new
+test files at all; the only one that did was the host
+`self-qualification-provisional` lane, which runs the whole suite.
+
+The `changed-tests` lane closes that gap by asking git rather than a list. Its
+`argv` runs `tools/changed-tests-select.sh {worktree} {base}` and feeds the
+result to pytest, which is why the pin test asserts that a `{base}` token is
+present and that no fixed test-file list is: the selection is the lane's whole
+content.
+
+Why the selection is a script and not three lines of lane text:
+
+- **The merge-base, not the base.** `<base>...HEAD` is the question "what did
+  THIS branch change". A commit that landed on the base branch after the fork is
+  not this branch's change, and must not drag its test files into the run.
+- **Deletions and renames.** A deleted test file is not run (it does not exist),
+  and a renamed one is run under its new path: `--no-renames --diff-filter=d`.
+- **Fixtures are input, not tests.** `tests/fixtures/` holds test INPUT; naming a
+  fixture `test_*.py` is legal there and must not make the lane run it.
+- **Failing closed is the whole point.** The lane exists because a selection
+  failure must not read as "nothing to run". The script captures each git call
+  into a variable and checks its status; the lane captures the script's stdout
+  the same way (`selected="$(bash ...)"`) rather than through a process
+  substitution, whose reader's status is what `set -e` would see. An unknown
+  base, an unrelated history, or a tree that is not a repository exits non-zero
+  with NO list, which fails the lane. Only a genuine empty diff is exit 0 with
+  empty output, and the lane prints that it ran nothing.
+- **Path quoting is pinned, not inherited.** `-c core.quotePath=false` keeps a
+  non-ASCII filename as itself instead of git's octal-escaped quoted form, which
+  pytest would then be handed as a filename that does not exist.
+
+Why a `command` lane and not an Assay lane: there is no verdict to judge and
+nothing to mutate. The lane runs files and reports pytest's status. A green run
+creates no verdict, no coverage claim, and no registered-gate receipt, which is
+why it is diagnostic pre-merge evidence rather than a qualification.
+
+Limits, stated rather than papered over. The lane selects FILE PATHS, so a change
+to a `conftest.py`, a shared helper, a fixture, or `src/assay` selects nothing
+and the lane passes having run nothing; those remain `tooling-tests`' and the
+release lanes' job. It runs in `tester-unified`, so a test that depends on the
+host qualification environment can behave differently there. And it does not
+replace `tooling-tests`: a branch that only edits a test already on the fixed
+list still needs that lane, and an edit in one file can break a contract test in
+another.
+
 ### Unprivileged host-slice preflight for tester-unified
 
 The registered outer driver verifies that `CGROUP_PARENT_DEV_GATES` names a
