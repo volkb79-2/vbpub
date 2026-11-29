@@ -221,6 +221,8 @@ SPEC §9.
 | RG-332 | the retained-container slice in this branch (RG-s1): retained marker, reconcile, `--fresh` escape, and the docs that state them | Enhancement | DONE IN THIS BRANCH (RG-s1 run 5 docs); see body |
 | RG-333 | a failed `docker run` removes a container-name conflict by `docker rm -f <name>`, which can destroy another client's container | Minor | OPEN 2026-11-29 |
 | RG-334 | argparse accepts abbreviations of `--event-file`/`--job-id` that `strip_job_event_options` does not strip, so an internal worker dispatch inherits them | Minor | OPEN 2026-11-29 |
+| RG-335 | `--retain-lane-container` is accepted with no effect and no message on exec, host and bare-host lanes, which the design lets it be passed to | Minor | OPEN 2026-11-29 (RG-s1 review) |
+| RG-336 | `resolve_inflight`'s adopt/collect path does not hand its record to `run_record["_inflight"]`, so `recorded: true` would not be stamped if a marked record ever reached it | Minor | OPEN 2026-11-29 (RG-s1 review; unreachable today) |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -10457,3 +10459,54 @@ unambiguous prefix), with a test per prefix. No tracked caller uses an
 abbreviated event flag today.
 
 Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-335 — `--retain-lane-container` is accepted and ignored on exec, host and bare-host lanes
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-329, RG-332
+
+`--retain-lane-container` reaches `run_container_lane` only (the
+`run_container_lane` dispatch in `main()`; `run_gate.py`'s own comment there
+says sequence members and the exec/bare-host runners start no container of
+run-gate's own and are not forwarded the flag in this slice). The flag is
+accepted alongside `--event-file`/`--job-id` on exec, host and bare-host lanes
+too, where nothing says so: no line names the flag and the lane runs exactly
+as without it. Those runners keep no container of their own, so this is not a
+removal hazard, but it is a request silently dropped.
+
+**Wanted.** A DISCLOSURE line, not a refusal: the design lets the flag be
+passed on those lanes, so the lane must run and the line must say the flag
+has no effect there. Take it with the slice that writes `retain` on the other
+emitters (RG-s2), where each emitter's own truth about retention lands. Oracle:
+an exec, a host and a bare-host lane invoked with the full event pair plus the
+flag each print one line naming the flag and why it does not apply, and no
+existing lane behaviour changes.
+
+Source: core-rgs1 (RG-s1 review, 2026-11-29).
+
+## RG-336 — the adopt/collect path keeps no in-flight record for a `recorded` stamp
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+`mark_retained_recorded` stamps `recorded: true` from
+`run_record["_inflight"]` after the run's history entry was written. Exactly
+two paths assign that key: the fresh `docker run -d` write and the owner-alive
+FOLLOW in `resolve_inflight`. The ADOPT/COLLECT path — dead owner, container
+still present — populates the run record through `adopt_inflight_start`
+(duration, image selection, judge, start epoch) but never `_inflight`, so a
+RETAINED record reaching it would finish without the `recorded` stamp
+(`mark_retained_recorded` returns without writing when the payload carries no
+readable marker) and leave a marker claiming a result that was recorded.
+Unreachable today: a retained record with no live owner refuses (exit 2)
+rather than adopting, so only an ordinary (unmarked) record is adopted, and
+unmarked records are never stamped.
+
+**Wanted.** Assign the record to `run_record["_inflight"]` on the adopt/collect
+path as the follow path does, so the stamp rests on the same fact. It must not
+add record rewrites for runs without the flag: the stamp function already
+returns without writing when `record_retained_container` finds no marker, so
+no unmarked run gains a write. Oracle: a fake-docker adopt of a `retained`
+record (built directly, since the live guard refuses that state) yields one
+history entry and a record whose marker carries `recorded: true`; an adopt of
+an ordinary record issues no in-flight rewrite.
+
+Source: core-rgs1 (RG-s1 review, 2026-11-29).
