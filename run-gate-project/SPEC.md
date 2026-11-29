@@ -380,6 +380,10 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   once, after `docker run -d` returned, from that flag plus a recognised
   container id plus the `run-gate.job` label (`R-39c` "Retained lane
   containers"), so no other flag, config key or event field can imply it.
+  With the flag a `lane-started` event also carries the boolean `retain`
+  (`R-39c` "Retained lane containers"), and the key is absent without it. A
+  native sequence forwards the flag to its members without the
+  `--event-file`/`--job-id` pair.
 
   The consumer supplies a fresh event path for each Run-Gate invocation; the
   file is append-only, and a refusal after it opens can leave it empty. Each
@@ -2310,10 +2314,16 @@ disagree, §8 amendments win, then README, then CONSUMERS.
       a promoted follower of a marked record keeps it too.
       A FAILED `docker run` still removes (`docker rm -f <name>`) and its
       `lane-started` events say `retain: false` — there is no container to
-      hand on. Exec, host and bare-host lanes never retain. **No run writes
-      `retain: true` on a `lane-started` event yet** (a later slice, RG-s2):
-      the field appears only in those failed-run shapes, so a consumer must
-      not read its absence as "not retained" and must not rely on it.
+      hand on. **`retain` on `lane-started` (RG-s2).** With
+      `--retain-lane-container` every `lane-started` event carries
+      `retain`; without the flag the key is absent. It is `true` only on a
+      fresh ephemeral start whose container is retained — the flag plus a
+      full 64-hex id plus the `run-gate.job` label — and `false` on a fresh
+      start that cannot retain, on the failed-`docker run` shapes, on an
+      adopted in-flight container, on every exec-lane shape, on a sequence's
+      own start, and on a host or bare-host lane. A native sequence appends
+      the flag to each member's argv (the member needs no `--event-file`
+      or `--job-id` of its own; its start events reach the parent's file).
       Reconciliation of a marked record is decided from the RECORD, never
       from this invocation's flag. A LIVE owner is followed, as rule 1
       (`R-39e`), and nothing is removed. A container present under the
@@ -3441,7 +3451,13 @@ disagree, §8 amendments win, then README, then CONSUMERS.
     1 and `PYTEST_ADDOPTS=--lf` (no recheck during measurement steps). If the
     serial run passes, the result is verdict `FAIL`, reason `XDIST_ISOLATION`
     (printed `INCONCLUSIVE/XDIST_ISOLATION`), history outcome `inconclusive`,
-    excluded from history; otherwise the original FAIL stands.
+    excluded from history; otherwise the original FAIL stands. When this run's
+    container is retained (`R-39c`), the serial recheck is SKIPPED with one
+    line (`run-gate: xdist recheck SKIPPED: this run's container is KEPT for
+    the owning job, ...`) and the verdict stands; an unretained run rechecks
+    as before. The serial recheck and the `--xdist-parity`/`--scaling` steps
+    run without `--retain-lane-container`, so their events carry no `retain`
+    and their containers are removed.
   - `--xdist-parity [--workers k]` and `--scaling N,N,.. [--repeat N:R,*:R]`
     re-dispatch the invocation per worker count with a junit report in
     `PYTEST_ADDOPTS`. Parity stores `.run-gate/xdist-parity/<lane>.json` (config
