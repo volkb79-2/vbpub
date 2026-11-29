@@ -1396,7 +1396,7 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 
 Slice 1 recovers at most one eligible dead-worker job per `serve`
 reconciliation tick. A pass lists the admitted and completed record names,
-reads each admitted record that has no terminal record, and sorts and rotates
+reads each readable admitted record that has no terminal record, and sorts and rotates
 that list by `job_id`; only `resume_job` attempts are capped at 16 per pass.
 Listing and reading still grow with job history. A
 null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
@@ -1444,7 +1444,7 @@ cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
 so such a record is not listed.
 
 Each pass lists admitted and completed record names, reads each listed
-admitted record that has no terminal record, and sorts and rotates that list.
+readable admitted record that has no terminal record, and sorts and rotates that list.
 Only the `resume_job` attempts are capped at 16; listing and admitted-record
 reads grow with job history. This is the accepted FD-080 cost.
 
