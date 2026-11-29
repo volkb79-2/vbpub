@@ -536,18 +536,22 @@ def finish(result: LaneResult) -> int:
 
 def validate_job_event_options(event_file: str | None,
                                job_id: str | None,
-                               retain_lane_container: bool = False) -> None:
+                               retain_lane_container: bool = False,
+                               forwarded_member: bool = False) -> None:
     """Validate the paired opt-in flags without consulting the environment.
 
     `--retain-lane-container` (RG-s1) is a fact about the job event pair, so
     it is refused on its own rather than defaulted to something. It is a
     REQUEST: whether a container is actually kept is decided later, once, from
     this flag plus the recognised container id and the `run-gate.job` label
-    (`lane_retain_fact`).
+    (`lane_retain_fact`). An in-process sequence member carries the flag
+    without the pair, because its start events reach the parent's sink
+    (`suppress_job_events(forward_starts=True)`).
     """
     if (event_file is None) != (job_id is None):
         fail("--event-file and --job-id must be supplied together")
-    if retain_lane_container and (event_file is None or job_id is None):
+    if (retain_lane_container and not forwarded_member
+            and (event_file is None or job_id is None)):
         fail("--retain-lane-container requires --event-file and --job-id")
     if job_id is None:
         return
@@ -14378,6 +14382,11 @@ def xdist_isolation_recheck(result: "LaneResult", lane: dict,
             or options.get("no_recheck") or result.verdict != "FAIL"
             or result.exit_code != 1):
         return result
+    if options.get("retained_record"):
+        print("run-gate: xdist recheck SKIPPED: this run's container is "
+              "KEPT for the owning job, so a second run of the lane cannot "
+              "start beside it; the verdict stands", flush=True)
+        return result
     failed = failed_tests_from_log(record.get("log_path"))
     print(f"run-gate: xdist recheck: {len(failed) or 'some'} test(s) failed "
           f"at N={selection['workers']}; re-running once with 1 worker and "
@@ -22780,6 +22789,8 @@ def _dispatch_sequence(name: str, lane: dict, args: argparse.Namespace,
                 member_argv.append("--allow-dirty")
             if args.dry_run:
                 member_argv.append("--dry-run")
+            if args.retain_lane_container:
+                member_argv.append(RETAIN_LANE_CONTAINER_OPTION)
             if args.io_sync is not None:
                 member_argv += ["--io-sync", args.io_sync]
             if args.cow is not None:
@@ -23045,8 +23056,10 @@ def _dispatch(argv: list[str] | None = None, *,
         args.lane_args = lane_args
         args.jobs_request = parse_r2_jobs_cli(args.jobs)
         args.workers_request = parse_workers_cli(args.workers)
-        validate_job_event_options(args.event_file, args.job_id,
-                                   args.retain_lane_container)
+        validate_job_event_options(
+            args.event_file, args.job_id, args.retain_lane_container,
+            forwarded_member=(_ACTIVE_JOB_EVENT_WRITER is None
+                              and _NESTED_JOB_EVENT_WRITER is not None))
         job_events_requested = args.event_file is not None
         if job_events_requested:
             validate_job_event_destination(args.event_file)
@@ -24082,9 +24095,14 @@ def _dispatch(argv: list[str] | None = None, *,
                         _workers_options={**workers_options, "workers": 1,
                                           "lf": True, "no_recheck": True})
 
+            first_run_retained = bool(args.retain_lane_container) and \
+                "retained" in (
+                    load_inflight_record(inflight_path(eff_proj, args.lane)) or
+                    {})
             result = xdist_isolation_recheck(
                 command_lane_result(code, lane), lane, record,
-                workers_options,
+                {**workers_options, "retained_record": True}
+                if first_run_retained else workers_options,
                 recheck_without_parent_events)
         if (lane["kind"] == "assay" and not args.dry_run
                 and result.verdict != "PASS"):
