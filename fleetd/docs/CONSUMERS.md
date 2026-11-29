@@ -103,14 +103,35 @@ of three times `query_timeout_s`; a job that exceeds the budget stays charged.
 Recovery requires exact stopped-scope proof and, when a lane may have started,
 the strict final Run-Gate event proof and exact read-only container inspections.
 A proof refusal exposes its latest reason in state field
-`recovery_blocked_reason`, which changes only when the reason changes. Recovery
-leaves the checkout and containers on disk; any permitted running exec-mode
-container is listed in recovery state. Restart-safe finalization resumes before
+`recovery_blocked_reason`, which changes only when the reason changes. Only a
+`lane-started` event with `retain: true` names a container recovery may remove,
+and recovery removes nothing until every named container passes the same
+proof the live worker applies (exact id, this job's checkout mount, complete
+run-gate labels for the event lane, an `ephemeral` lane mode, the request
+commit, and a stopped container). The checkout stays on disk; containers no
+event line names are not touched. Restart-safe finalization resumes before
 terminal completion. Slice 2 retains ambiguous starts, jobs without confirmed
 start, dead lanes without a verdict, terminal records with unfinished result
-or state publication (FD-081), remaining reboot cases, and cleanup of leftover
-containers and checkouts. Upload object collection is available but disabled
-by default.
+or state publication (FD-081), remaining reboot cases, and cleanup of checkouts
+and of containers no event line names. Upload object collection is available
+but disabled by default.
+
+When a retained container keeps a job charged, the state field
+`recovery_blocked_reason` carries the clearing hint with the full container id.
+The id comes from the job's event file and may not have passed any proof, so as
+the host operator first run `docker inspect <id>`. Stop it if it is running
+(`docker stop <id>`) and remove it (`docker rm <id>`) only when its
+`run-gate.job` label is this job's id and it mounts this job's checkout.
+Otherwise leave it alone and treat the event line as suspect; the job then stays
+charged. With the container gone, a later `serve` tick passes the proof and
+completes the job as ERROR. Recovery itself never stops a container and never
+removes one that fails the proof. The tick that completes the job reports the
+ids that tick removed in state `recovery.removed_container_ids`; a tick that
+removes a container and then keeps the job charged records no such field, only
+the job log line `recovery removed retained container <id>` (FD-087).
+A container that the job's label names but
+no `lane-started` event does stays on disk; a person finds it with
+`docker ps -a --filter label=run-gate.job=<job_id>`, which recovery never runs.
 
 The optional closed-schema `upload_collection_enabled` key accepts only a TOML
 boolean and defaults to false. Enable it only after reviewing host retention
@@ -193,7 +214,7 @@ the C3a no-executor refusal before any durable request record or admission
 charge. Keep it false until FD-067 and FD-068 are closed and Run-Gate
 revision 78 is released and deployed.
 Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
-and the FD-s4 slice of FD-067. The worker refuses an older or
+and a fleetd that includes the FD-s4 slice of FD-067. The worker refuses an older or
 unsupporting run-gate before checkout (PREREQUISITE_MISSING).
 `mode = "host"` also requires FD-069 to close;
 `mode = "exec"` requires the live persistent-runner probe in FD-070.
