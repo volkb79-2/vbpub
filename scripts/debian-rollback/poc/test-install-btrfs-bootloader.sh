@@ -338,6 +338,7 @@ grep -qx '  unmount_targets' "$WORK/cleanup-body.sh" \
   || bad "the EXIT trap cleanup does not unmount through the shared helper"
 # The range is the top-level dry-run branch through the `trap - EXIT` line that disarms the trap: it carries the
 # dry-run trace, the real call and the refusal, and an empty extract cannot make a case below pass on nothing.
+# shellcheck disable=SC2016  # the single-quoted expression is the literal range sed is asked for, never an expansion
 sed -n '/^if \[ "\$DRY" = 1 \]; then$/,/^trap - EXIT$/p' "$INSTALL" >"$WORK/finish-body.sh"
 cases=$((cases + 1))
 grep -qx '  unmount_targets' "$WORK/finish-body.sh" \
