@@ -42,9 +42,30 @@ def run_probe(
     inspect_stderr_warning: str = "",
     inspect_failures: list[list[object]] | None = None,
     failing_nul_translator: bool = False,
+    remove_failure: bool = False,
 ):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
+    rm_argv_log = tmp_path / "rm.argv"
+    if remove_failure:
+        # Fails only the first capture-file removal: nothing else calls rm, and
+        # the EXIT trap's own capture-file removal (if it reaches one) succeeds.
+        remover = fake_bin / "rm"
+        remover.write_text(
+            '#!/bin/sh\n'
+            'printf \'%s\\n\' "$*" >> "$RM_ARGV_LOG"\n'
+            'if [ -e "$RM_FAIL_ONCE" ]; then exit 0; fi\n'
+            ': > "$RM_FAIL_ONCE"\nexit 1\n',
+            encoding="utf-8",
+        )
+        remover.chmod(0o755)
+        # The capture file must exist as a real file, as mktemp makes it.
+        mktemp = fake_bin / "mktemp"
+        mktemp.write_text(
+            '#!/bin/sh\nprintf \'%s\\n\' "$TMPDIR/capture"\n: > "$TMPDIR/capture"\n',
+            encoding="utf-8",
+        )
+        mktemp.chmod(0o755)
     if failing_nul_translator:
         # Forwards its input like the real tool, then fails, for one call shape.
         translator = fake_bin / "tr"
@@ -269,6 +290,9 @@ raise SystemExit(2)
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "DOCKER_ARGV_LOG": str(argv_log),
         "CALL_ORDER": str(call_order),
+        "RM_ARGV_LOG": str(rm_argv_log),
+        "RM_FAIL_ONCE": str(tmp_path / "rm-failed-once"),
+        "TMPDIR": str(tmp_path),
         "UNIT_PROBE_STATE": str(tmp_path / "unit-probe-state.json"),
         "UNIT_PROBE_RUN_MODE": unit_probe_run_mode,
         "ABSENT_INSPECT_STDERR": absent_inspect_stderr,
@@ -1027,6 +1051,39 @@ def test_mount_failure_with_absent_container_retries_without_removal(
     )
     state = json.loads((tmp_path / "unit-probe-state.json").read_text(encoding="utf-8"))
     assert state["containers"] == {}
+
+
+def test_failed_capture_file_removal_refuses_the_unmounted_retry(
+    tmp_path: Path,
+):
+    """B608: only the capture-file removal fails."""
+    proc, argv_log = run_probe(
+        tmp_path,
+        "OK",
+        slice_name="dev-gates.slice",
+        cgroup_values={"memory.current": "5368709120"},
+        memory_reserve_bytes=2147483648,
+        unit_probe_run_mode="mount-failure-absent",
+        remove_failure=True,
+    )
+
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+    assert "refusing fallback" in proc.stderr
+    calls = [json.loads(line) for line in argv_log.read_text(encoding="utf-8").splitlines()]
+    # No second (unmounted) probe: the failed removal ended the mount path.
+    assert len([call for call in calls if call[0] == "run"]) == 1
+    assert not any(call[0] == "rm" for call in calls)
+    capture_removals = [
+        line
+        for line in (tmp_path / "rm.argv").read_text(encoding="utf-8").splitlines()
+        if line.startswith("-f -- ")
+    ]
+    # The helper's removal failed, so the identity stayed set and the EXIT trap
+    # inspected the created probe name again and removed the capture file again.
+    assert len(capture_removals) == 2, capture_removals
+    assert all(line.endswith("/capture") for line in capture_removals)
+    assert "could not verify probe ownership; no container was removed" in proc.stderr
 
 
 @pytest.mark.parametrize(
