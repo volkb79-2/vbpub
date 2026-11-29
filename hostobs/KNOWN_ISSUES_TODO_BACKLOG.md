@@ -791,8 +791,14 @@ normalises to `budget_exceeded` in `assay/src/assay/mutation_parsers/cargo_mutan
 of the two hang mutants costs at most 25 s of test-run timeout (plus its own build), not 120 s. The
 expected `assay-r2` result for `hostobs/crates/client` stays 0 MISSED and 2 TIMEOUT. The
 timed rerun B560 owed has been run (2026-11-29, v1001, `rgw-assay-r2-20261129T153419-v1001`,
-head `749780997` = the 2026-11-18 tree with only the two floor tokens changed, base
-`0dd7230b1`, judged scope unchanged at 20 files `+6384`): `345 mutants tested in 8m: 21 missed,
+head `749780997`, which is the 2026-11-18 tree with **two** changes: the two floor tokens (120 → 25) in
+`assay.toml`, and an added `stall_timeout = "5h"` with its RG-326 rationale comment in `run-gate.toml`
+(base `0dd7230b1`, judged scope unchanged at 20 files `+6384`). The second change is not cosmetic: the
+first attempt (`rgw-assay-r2-20261129T152401-v1001`, head `2acf879b9`, the same tree with the floor tokens
+only) ended **ERROR** at the default **300 s silence bound** — `lane 'assay-r2' STALLED`, last line seen
+`(no output yet)` — because the 2026-11-18 lane declaration predates RG-326 and `assay run` writes its
+candidate progress to a file this command lane never reads. Only the run below measured anything.
+`345 mutants tested in 8m: 21 missed,
 271 caught, 47 unviable, 6 timeouts` against the first run's `17m` and the identical counts.
 The assay command window fell from 1031 s to 466.5 s, a saving of 564.5 s against the 570 s the
 arithmetic predicted (`6 × (120 − 25)`), so the floor lowered exactly the six timed-out mutants
@@ -1891,9 +1897,13 @@ baseline.
 **Impact.** A prose ceiling that silently tracks a moving baseline. No behaviour is wrong today (the measured
 baseline is 2 s), which is exactly why no test can catch the moment it stops holding.
 
-**Exit criteria.** Either (a) HOB-61 states the derivation (`max(25 s, 10 × baseline)`) instead of a bare ceiling,
-so the sentence stays true at any baseline; or (b) the lane's timeout follows the measured baseline — option (b)
-that assay B560 itself describes and deliberately did not build, which is assay's call, not hostobs'.
+**Exit criteria.** HOB-61 states the derivation (`max(25 s, 10 × baseline)`) instead of a bare ceiling, so the
+sentence stays true at any baseline. What is already derived and what is not, stated exactly: the per-mutant
+**limit** already follows the baseline, because `--timeout-multiplier 10` makes cargo-mutants compute `10 × the
+measured baseline` itself; the **floor literal** 25 s does not, and is correct today only by coincidence
+(10 × 2 s = 20 s < 25 s). The stronger form — assay computing the floor from the baseline into the lane's
+`argv` — is what assay deliberately did **not** build, so it is recorded here as the reason the criterion stops
+where it does, not as an available exit path.
 
 Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`);
 `assay/docs/CONSUMERS.md:3336-3341` for the `10 x baseline, at least 25 s` rule.
