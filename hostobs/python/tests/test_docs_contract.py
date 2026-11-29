@@ -100,9 +100,14 @@ class BoundariesRule(unittest.TestCase):
     def test_rule_2a_paragraph_is_verbatim(self):
         text = read(CONSUMERS)
         self.assertIn(RULE_2_SENTENCE, text, "rule 2's own sentence was removed")
-        found = any(collapse(RULE_2A) in paragraph for paragraph in paragraphs(text))
-        self.assertTrue(found, "rule 2a is not present byte for byte in CONSUMERS.md")
-        self.assertEqual(collapse(RULE_2A), RULE_2A, "the expected paragraph literal reflows")
+        # The drift check is the DOCUMENT side: a paraphrase, a softened amendment or a
+        # dropped sentence in CONSUMERS.md must fail here. Comparing the literal to itself
+        # would only detect a change in the literal's own formatting, never in the document.
+        found = any(collapse(RULE_2A) == paragraph for paragraph in paragraphs(text))
+        self.assertTrue(found, "rule 2a's paragraph in CONSUMERS.md is not byte for byte RULE_2A")
+        self.assertEqual(collapse(RULE_2A).replace(" ", ""),
+                         RULE_2A.replace(" ", "").replace("\n", ""),
+                         "RULE_2A literal gained or lost characters (a formatting guard, not a drift check)")
 
 
 class DocumentLinks(unittest.TestCase):
