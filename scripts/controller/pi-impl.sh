@@ -1239,6 +1239,15 @@ printf -v continue_prompt '%s\n%s' "$continue_prompt" "$rules_text"
 # caller's prompt does not already name THIS run together with its own
 # priming-brief path. A block naming any OTHER run is the caller's mistake and
 # is left alone, so it stays visible instead of being masked by a second copy.
+# A resume that is narrowed to REVIEW after the claim (`recheck_claimed_resume_mode`
+# can set run_mode=review once this wrapper owns the name) must not carry the
+# implementer block: the decision above was taken from the pre-claim mode, so it
+# is re-checked against the CURRENT mode here, immediately before the append.
+if (( yield_block_enabled == 1 )) && [[ $run_mode != implementer ]]; then
+  yield_block_enabled=0
+  printf 'pi-impl: run %s is %s after the claim; not appending the implementer yield block\n' \
+    "$name" "$run_mode" >&2
+fi
 if (( yield_block_enabled == 1 )) && \
   [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then
   yield_block_enabled=0

@@ -282,6 +282,7 @@ for pi_case in \
   pi-yield-block-soft-hard-order-dropped:yield-block-refused \
   pi-yield-block-own-run-dedupe-dropped:yield-block-dedupe \
   pi-yield-block-own-run-dedupe-wrong-run:yield-block-dedupe \
+  pi-yield-block-post-claim-mode-dropped:mode-claimed-name-reread \
   pi-mode-session-thread-ignored:mode-session-thread \
   pi-mode-thread-evidence-dropped:mode-session-thread \
   pi-mode-stream-review-ignored:mode-stream-review \
