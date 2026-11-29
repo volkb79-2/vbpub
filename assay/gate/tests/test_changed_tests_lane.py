@@ -126,11 +126,11 @@ def test_added_modified_renamed_and_deleted_files(tmp_path: Path) -> None:
     _commit(repo, "change everything")
 
     assert _selected(repo, base) == [
-        "assay/analysis/tests/test_added.py",
-        "assay/gate/tests/test_added.py",
-        "assay/gate/tests/test_renamed.py",
-        "assay/tests/core/test_added.py",
-        "assay/tests/core/test_existing.py",
+        "analysis/tests/test_added.py",
+        "gate/tests/test_added.py",
+        "gate/tests/test_renamed.py",
+        "tests/core/test_added.py",
+        "tests/core/test_existing.py",
     ]
 
 
@@ -142,9 +142,9 @@ def test_the_three_test_roots_are_covered(tmp_path: Path) -> None:
     _commit(repo, "one file per root")
 
     assert _selected(repo, base) == [
-        "assay/analysis/tests/test_root_analysis.py",
-        "assay/gate/tests/test_root_gate.py",
-        "assay/tests/test_root_tests.py",
+        "analysis/tests/test_root_analysis.py",
+        "gate/tests/test_root_gate.py",
+        "tests/test_root_tests.py",
     ]
 
 
@@ -159,10 +159,10 @@ def test_base_branch_change_after_the_fork_is_not_selected(tmp_path: Path) -> No
     _commit(repo, "main work after the fork")
     _git(repo, "checkout", "-q", "topic")
 
-    assert _selected(repo, base) == ["assay/tests/core/test_on_topic.py"]
+    assert _selected(repo, base) == ["tests/core/test_on_topic.py"]
 
 
-def test_no_change_is_a_empty_selection_at_exit_zero(tmp_path: Path) -> None:
+def test_no_change_is_an_empty_selection_at_exit_zero(tmp_path: Path) -> None:
     repo, base = _fork(tmp_path)
 
     proc = _run_script(str(repo), base)
@@ -197,3 +197,50 @@ def test_wrong_argument_count_is_a_usage_error(tmp_path: Path) -> None:
         assert proc.returncode == 2, args
         assert proc.stdout == ""
         assert "usage" in proc.stderr
+
+
+# --- the lane registration ---------------------------------------------------
+
+def _lane() -> dict:
+    config = tomllib.loads(
+        (PROJECT_ROOT / "run-gate.toml").read_text(encoding="utf-8")
+    )
+    return config["lanes"]["changed-tests"]
+
+
+def test_the_lane_is_registered_with_the_selection_script() -> None:
+    lane = _lane()
+    script = "\n".join(lane["argv"])
+
+    assert lane["kind"] == "command"
+    assert lane["environment"] == "tester-unified"
+    assert lane["accepts_args"] is True
+    # The default requires a clean tree, and the selection is read from
+    # COMMITTED state (HEAD vs the merge base): an uncommitted edit would be
+    # invisible beside the bytes pytest runs.
+    assert "clean_tree" not in lane
+    assert lane["budget"] == "30m"
+    assert lane["stall_timeout"] == "30m"
+    assert lane["resources"]["memory"] == "2g"
+
+    assert "tools/changed-tests-select.sh" in script
+    assert "{worktree}" in script
+    assert "{base}" in script
+
+
+def test_the_lane_runs_no_fixed_test_file_list() -> None:
+    """A literal list would rot exactly the way tooling-tests' does (B573)."""
+    script = "\n".join(_lane()["argv"])
+    assert ".py" not in script
+
+
+def test_the_lane_selects_before_pytest_and_has_the_empty_selection_branch() -> None:
+    script = "\n".join(_lane()["argv"])
+
+    assert script.index("changed-tests-select.sh") < script.index("-m pytest")
+    # Captured into a variable, never into an array through a process
+    # substitution: the redirection reports its READER's status, so a failed
+    # selection would read as an empty one.
+    assert 'selected="$(bash' in script
+    assert "mapfile" not in script
+    assert "no test file added or changed since" in script
