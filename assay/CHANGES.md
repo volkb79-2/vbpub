@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Fixed
+- B576/B601/B608 (test- and tooling-only; no `assay/src` change): the import-contract walk of `mutation_store` now also reports `from assay import mutation` and `import_module("assay.mutation")`, each with a negative fixture; a new `gate/tests/test_gate_lane_coverage.py` fails when a `gate/tests` file is in neither the `tooling-tests` lane nor its exclusion table (with a per-file reason), and the lane now also runs `test_cgroup_parent.py`, `test_changed_tests_lane.py` and the new file; and `tools/cgroup-parent.sh` returns 3 when `rm -f -- "$stderr_file"` fails, so a failed capture-file removal no longer passes for an absent query container: there is no unmounted retry and the probe identity stays for the EXIT trap.
 - The changelog fold preflight test (`gate/tests/test_changes_fold_preflight.py`) now copies every `wheel_pyprojects` file a copied project config declares (resolved against that config's directory, as cmru does), so cmru's dependency preflight sees the repository's declared wheel pyprojects instead of reporting them missing (test-only).
 
 ### Added

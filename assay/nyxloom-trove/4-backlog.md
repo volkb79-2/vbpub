@@ -267,6 +267,9 @@ items:
   - {id: B625, title: "The B620 test stays green when judge_sha256 is given no infrastructure digests", type: bugfix, component: mutation, context_estimate: small}
   - {id: B626, title: "No test or statement pins that a linked SPEC reference's destination is ignored", type: bugfix, component: docs, context_estimate: small}
   - {id: B627, title: "The paired-control comment in the campaign-deadline test sits above the wrong block", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B628, title: "The real-path B624 test rewrites the stored record in a shape the store writer does not produce", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B629, title: "No test pins the strength order of the first three provenance matches", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B630, title: "The real-pytest child of the B578 test still sees ambient pytest channels", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16016,9 +16019,11 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B576 — mutation_store contract-test gaps (P-assay-11 review)
 
-**Status: OPEN (filed 2026-11-24 from the P-assay-11 Opus r1 review, merged as q248 ba15e8dda); severity: low.** Two findings outside the P-assay-11 contract, neither with any effect today:
+**Status: FIXED 2026-11-29 in `a699928b9`; registered gate evidence pending, filed 2026-11-24 from the P-assay-11 Opus r1 review, merged as q248 ba15e8dda; severity: low.** Two findings outside the P-assay-11 contract, neither with any effect today:
 1. **The store import contract misses two import forms.** `tests/core/test_import_contracts.py:150-180` enforces "`mutation_store` never imports `mutation` at runtime". It catches the relative forms and `import assay.mutation`. It misses `from assay import mutation` and `importlib.import_module("assay.mutation")`. Extend the AST walk to both, with one negative fixture each.
 2. **One contract key is misplaced.** In `dataclass-contract.json:802` the key `assay.mutation_store.FlexOptions` sits among the `assay.mutation.*` keys. The lookup is dict-based, so this is cosmetic. Move it into sorted position when the file is next regenerated.
+
+**Implementation.** The runtime-import walk is now the helper `_runtime_mutation_imports(tree)`, which also reports `from assay import mutation` and any `import_module("assay.mutation")` call, with one negative fixture per new form and a `TYPE_CHECKING` fixture that stays clean. Item 2 is closed as cosmetic; `dataclass-contract.json` was not edited.
 
 **Close when.** Item 1 is fixed with its two fixtures, and item 2 is sorted or closed as cosmetic in that package's hand-over. Source: `.controller-state/assay/reviews/p11-opus-review.md` (items 2 and 3).
 
@@ -16514,7 +16519,7 @@ changes to bind on a later loss and a test pins that behaviour.
 
 ## B601 — the `tooling-tests` lane runs only part of `gate/tests`
 
-**Status: OPEN, filed 2026-11-27 (found while gating B599); severity:
+**Status: FIXED 2026-11-29 in `9f7c05c9e`; registered gate evidence pending, filed 2026-11-27 (found while gating B599); severity:
 medium.**
 
 The `tooling-tests` lane in `assay/run-gate.toml` names its test files one by
@@ -16526,6 +16531,8 @@ there, `test_cgroup_parent.py` among them, are collected only by the
 `tooling-tests` PASS therefore says nothing about a change to
 `assay/tools/cgroup-parent.sh`: the B599 PASS
 `rgw-tooling-tests-20261127T141630-v1001` did not run its new tests.
+
+**Implementation.** `gate/tests/test_gate_lane_coverage.py` parses the lane's argv and fails when a `gate/tests/**/test_*.py` file is in neither the lane nor the exclusion table (and when an exclusion is stale or also listed in the lane); the lane now also runs `test_cgroup_parent.py`, `test_changed_tests_lane.py` and the new file itself. Fifteen of the eighteen excluded files are marked "not yet evaluated for this lane"; the other three name what they need and the lane lacks.
 
 **Close when.** The lane collects every `gate/tests` file it can run, with each
 exclusion named and explained, or a check fails when a `gate/tests` file is in
@@ -16564,7 +16571,7 @@ a test proving the diagnostic cannot name a false cause.
 
 ## B608 — a failed removal of the probe's capture file is ignored
 
-**Status: OPEN, filed 2026-11-27 (final B599 review, accepted as a follow-up);
+**Status: FIXED 2026-11-29 in `b5c82d319`; registered gate evidence pending, filed 2026-11-27 (final B599 review, accepted as a follow-up);
 severity: low.**
 
 `inspect_owned_unit_probe` (`assay/tools/cgroup-parent.sh:155`) runs
@@ -16573,6 +16580,8 @@ from `if` and `||` contexts, where `errexit` does not apply. If the removal
 fails, an exact absent-object answer still returns 1,
 `discard_failed_unit_probe` clears the probe identity, the unmounted retry
 runs, and the file stays behind.
+
+**Implementation.** The removal is now `rm -f -- "$stderr_file" || return 3`, and the new `tester-unified` case fails only the first capture-file removal: it sees one probe run, no `docker rm`, a second (EXIT-trap) capture-file removal and the "could not verify probe ownership; no container was removed" notice.
 
 **Close when.** A failed removal returns 3 (`rm -f -- "$stderr_file" || return
 3`), so there is no unmounted retry and the identity stays for the EXIT trap,
@@ -16697,3 +16706,46 @@ The CLI combine path consumes state records and admits same-judge records only a
 **Status: OPEN (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
 
 **Close when.** The comment stands above that block. Component mutation, small, severity low (comment). Source: pi review assay-b611-review1, finding 3.
+
+## B628 — The real-path B624 test rewrites the stored record in a shape the store writer does not produce
+
+**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** In
+`tests/core/test_mutation_carry_forward.py` the B624 test replaces the real run's
+`execution` block with only `mode` and `witness`, so the record validates but no
+longer has the shape the store writer produces. `_stamp_hint_provenance` sets
+`carry_over.into_judge_sha256` to `"f"*64` and to a source path that never
+existed, so the record is rewritten non-canonically, and the current lookup kind
+(`exact-id`) is never asserted (finding 3), so a run whose lookup reported
+another kind would still pass.
+
+**Close when.** The test keeps the real execution block and only adds the
+witness, the carry block matches what `_carry_forward_records` writes, and the
+`exact_id`/`locus`/`window` counts are asserted. Component mutation, small,
+severity medium (test gap). Source: pi review assay-b621-review1, finding 3.
+
+## B629 — No test pins the strength order of the first three provenance matches
+
+**Status: OPEN (filed 2026-11-29); severity: low (test gap).**
+`_PROVENANCE_MATCH_ORDER` is documented strongest to weakest (`exact-id`,
+`locus`, `window`, `hint`) and both carry sites rank through it with
+`max(..., key=index)`. The B623 test compares the constant's values with
+`_PROVENANCE_MATCHES` only, so the test would stay green if `exact-id` and
+`locus` were swapped, and the wrong stored match would win.
+
+**Close when.** A test pins the full order, not only its value set. Component
+mutation, small, severity low (test gap). Source: pi review assay-b621-review1.
+
+## B630 — The real-pytest child of the B578 test still sees ambient pytest channels
+
+**Status: OPEN (filed 2026-11-29); severity: low (test gap).** In the B578 real-behaviour test the pytest child is built from the ambient environment:
+entry-point plugin autoload stays on (`PYTEST_DISABLE_PLUGIN_AUTOLOAD` is never
+set), the inherited `PYTHONPATH` is kept, and only the four named `PYTEST_*`
+values are dropped (every other `PYTEST_*` name still passes through), so a
+host setting can change the child's behaviour. The timeout message prints the
+child's output as bytes or `None` and names no argv, so a timeout does not say
+what ran.
+
+**Close when.** The child drops every `PYTEST_*` name, disables plugin autoload
+with the needed plugins named explicitly, and its timeout message prints the
+argv and readable output. Component mutation, small, severity low (test gap).
+Source: pi review assay-b621-review1.
