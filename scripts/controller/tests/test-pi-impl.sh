@@ -4407,6 +4407,24 @@ PY
       RULES_SOURCE=${RULES_SOURCE:-$SCRIPT_DIR/../rules.md}
       ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../controller.local.env.example}
       contains "$README_SOURCE" "\`deepseek-pi\` | \`pi-impl.sh\` | Favored Open Design route" 'README names the favored Pi route'
+      contains "$README_SOURCE" 'implementer-yield-block.md' \
+        'README names the yield block every implementer prompt carries'
+      contains "$README_SOURCE" 'E021_SOFT' 'README names the soft yield threshold'
+      contains "$README_SOURCE" 'E021_HARD' 'README names the hard yield threshold'
+      contains "$README_SOURCE" 'BRIEF-TEMPLATE.md' 'README points a briefer at the pi brief procedure'
+      contains "$DESIGN_SOURCE" 'Why every pi prompt carries a rule paragraph, and where enforcement applies' \
+        'design guide explains the appended rule paragraphs'
+      contains "$DESIGN_SOURCE" '### Why the yield rule is appended by the wrapper, not pasted by the controller' \
+        'design guide has the yield-rule heading the README links to'
+      contains "$DESIGN_SOURCE" 'Refused, not best-effort.' \
+        'design guide states why a bad threshold refuses the launch'
+      contains "$CONSUMER_SOURCE" '### Yielding a pi implementer to a successor' \
+        'consumer guide has the yielding section'
+      contains "$CONSUMER_SOURCE" 'DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller' \
+        'consumer guide links the yield rationale by the same anchor'
+      contains "$README_SOURCE" \
+        'docs/DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller' \
+        'README links the yield rationale by the same anchor'
       contains "$DESIGN_SOURCE" 'Pi 1.5.0 can report a provider 402' 'design guide documents Pi 402 handling'
       contains "$CONSUMER_SOURCE" "\`deepseek-pi\` is the favored Pi route" 'consumer guide names the favored Pi route'
       contains "$CONSUMER_SOURCE" 'PI_ROUTE=deepseek-pi' 'consumer guide gives a Pi launch example'
