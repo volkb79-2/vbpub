@@ -1051,9 +1051,9 @@ retire_existing=0
 
 if [[ $mode == new ]]; then
   existing=()
-  for extension in 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md'; do
-    [[ -e $out/$name.$extension ]] && existing+=("$out/$name.$extension")
-  done
+  while IFS= read -r extension; do
+    if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
+  done < <(controller_run_record_extensions)
   if (( ${#existing[@]} > 0 )); then
     if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2

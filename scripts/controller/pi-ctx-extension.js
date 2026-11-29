@@ -29,12 +29,15 @@ export function loadPolicy(path, env) {
   }
   if (policy.step_tokens === 0) throw new Error("context policy: step_tokens must be positive");
   if (policy.hard_tokens === 0) throw new Error("context policy: hard_tokens must be positive");
+  if (policy.soft_tokens === 0) throw new Error("context policy: soft_tokens must be positive");
   if (policy.soft_tokens > policy.hard_tokens) throw new Error("context policy: soft_tokens must not exceed hard_tokens");
   for (const key of TEXTS) {
     const text = policy.texts?.[key];
     if (typeof text !== "string" || text === "") throw new Error(`context policy: texts.${key} is missing`);
     for (const [, field] of text.matchAll(/\{([a-z]+)\}/g)) {
       if (!FIELDS.includes(field)) throw new Error(`context policy: texts.${key} names unknown field {${field}}`);
+      // {how} is filled from texts.how, so that text cannot contain itself.
+      if (key === "how" && field === "how") throw new Error("context policy: texts.how may not name {how}");
     }
   }
   for (const key of ["blocked", "blocked_repeat"]) {
@@ -61,7 +64,7 @@ export function createContextSignals(pi, { policy, run, prime }) {
   let lastStep = -1;
   let softSaid = false;
   let forced = null; // "hard" | "compacted"
-  let forcedSaid = false;
+  let forcedSaid = false; // the instruction reached the agent in a tool result
   let callsSinceForced = 0;
   let blockedCalls = 0;
 

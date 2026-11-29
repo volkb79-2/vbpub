@@ -388,7 +388,8 @@ YIELD run=impl-a gauge=214k boundary="item 2 committed" brief=<runs-dir>/impl-a.
 Check that line before treating a run as finished. If it is there, start a fresh
 successor under a NEW run name whose prompt holds the original task and says to
 read the brief first. The brief is per run name (the last writer wins), so
-reusing a name retires it with the other records. The wrapper starts no
+reusing a name retires it with the other records (with `CONTROLLER_RUN_FORCE=1`
+it moves to `<runs-dir>/retired/<name>/<utc-stamp>/`). The wrapper starts no
 successor, and review runs get no notes. To move the thresholds for one launch:
 
 ```bash

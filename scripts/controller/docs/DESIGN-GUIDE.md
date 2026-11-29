@@ -378,7 +378,11 @@ leave room to finish a subtask and write the priming brief.
 After the forced yield and a short grace, only the brief and a few read-only git
 commands run. That is a guard against losing work, not a security boundary. A
 run that keeps calling blocked tools is ended and classified
-`CONTEXT-BLOCKED`, because its last message can look like a finished one.
+`CONTEXT-BLOCKED`, because its last message can look like a finished one. The
+wrapper recognises it by the text prefix of a failed tool result, so a failing
+command whose output starts with that prefix, as the very last event, would be
+read the same way. If the last message was also cut off at the window's end, the
+run is `CONTEXT-FULL`, which names the harder limit.
 
 Threshold compaction is cancelled only once the agent has been told to yield, so
 that the brief is written from the full context. Before that pi compacts as

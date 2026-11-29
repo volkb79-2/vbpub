@@ -196,6 +196,8 @@ test("a broken policy is refused", () => {
     refuse({ ...good, soft_tokens: 0, hard_tokens: 0 }, /hard_tokens must be positive/);
     refuse({ ...good, texts: { ...good.texts, blocked_repeat: "stop" } }, /blocked_repeat must start with/);
     refuse({ ...good, soft_tokens: 300000 }, /soft_tokens/);
+    refuse({ ...good, soft_tokens: 0 }, /soft_tokens must be positive/);
+    refuse({ ...good, texts: { ...good.texts, how: "{how}" } }, /texts\.how may not name/);
     refuse({ ...good, texts: { ...good.texts, soft: "" } }, /texts\.soft/);
     refuse({ ...good, texts: { ...good.texts, status: "{nope}" } }, /unknown field/);
     assert.throws(() => loadPolicy(POLICY_PATH, { E021_SOFT: "abc" }), /soft_tokens/);
