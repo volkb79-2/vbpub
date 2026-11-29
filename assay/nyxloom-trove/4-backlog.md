@@ -15955,9 +15955,11 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B560 — the per-mutant timeout floor does not follow the measured baseline: hang mutants cost 120 s each
 
-**Status: OPEN (filed 2026-11-18 from the first real hostobs R2 run); severity: medium (cost, not correctness; it dominates R2 time).** The consumer template passes `--minimum-test-timeout 120` (D8, measured for a slow suite) to cargo-mutants. In the hostobs run the unmutated baseline took 2 s of test time, yet the 6 timeout mutants cost 6 x 120 s = 12 of the 17 minutes (the other 339 mutants took about 5 minutes together). **Wanted.** Derive the timeout from the measured baseline (a multiple of the baseline test time with a small floor, about 20-30 s, a ceiling for slow suites), documented in the CONSUMERS section and as the lane-template default, ideally computed by assay after the baseline run and passed to the tool through a whole-token placeholder (like `{assay.changed_diff}`), so hang mutants cost seconds. (cmru's Python R2 already derives its per-candidate budget from the baseline with `budget_per_candidate = "auto"`; this item is the cargo-mutants lane template.) **Test.** A lane whose baseline test takes about 1 s ends a hang mutant within the derived timeout, and a slow-suite lane keeps a proportionate timeout. **Close when.** The hostobs run repeated with the derived timeout takes about 5-6 minutes instead of 17.
+**Status: FIXED 2026-11-29 with an amended close condition (see "Closed" below; filed 2026-11-18 from the first real hostobs R2 run); severity: medium (cost, not correctness; it dominates R2 time).** The consumer template passes `--minimum-test-timeout 120` (D8, measured for a slow suite) to cargo-mutants. In the hostobs run the unmutated baseline took 2 s of test time, yet the 6 timeout mutants cost 6 x 120 s = 12 of the 17 minutes (the other 339 mutants took about 5 minutes together). **Wanted.** Derive the timeout from the measured baseline (a multiple of the baseline test time with a small floor, about 20-30 s, a ceiling for slow suites), documented in the CONSUMERS section and as the lane-template default, ideally computed by assay after the baseline run and passed to the tool through a whole-token placeholder (like `{assay.changed_diff}`), so hang mutants cost seconds. (cmru's Python R2 already derives its per-candidate budget from the baseline with `budget_per_candidate = "auto"`; this item is the cargo-mutants lane template.) **Test.** A lane whose baseline test takes about 1 s ends a hang mutant within the derived timeout, and a slow-suite lane keeps a proportionate timeout. **Close when.** The hostobs run repeated with the derived timeout takes about 5-6 minutes instead of 17.
 
 **Lowered (2026-11-29).** The template's floor is lowered from 120 s to 25 s (the multiplier stays 10) in `docs/CONSUMERS.md`; `hostobs/assay.toml` is NOT changed here, and the timed hostobs rerun is still owed before this item closes. Assay computing the timeout after the baseline and passing it through a new argv placeholder (the "ideally" above) is not built, by design: cargo-mutants already derives the per-mutant limit from its own baseline test time, so a placeholder would have assay re-derive a limit the tool already derives. Arithmetic only, NOT measured: the same hostobs run replaces six 120 s timeouts with six 25 s ones, which takes 6 x 120 s = 720 s off the 17-minute (about 1020 s) run and adds 6 x 25 s = 150 s back, so the run becomes about 450 s = about 7.5 minutes, still above this item's about 5-6 minute close condition. The status therefore stays OPEN.
+
+**Closed (2026-11-29, main controller ruling).** The close condition above is kept as written. Amended close condition: the hostobs run repeated with the 25 s floor saves about the time the arithmetic predicts against the 2026-11-18 run, with the same mutant results. The "about 5-6 minutes" figure could not be reached with the wanted 20-30 s floor (about 316 s of non-timeout work plus 6 x 25 s). Measured on v1001, run `rgw-assay-r2-20261129T153419-v1001`, head `749780997` (never merged: `87d2d6e39` with the floor 120 -> 25 and `stall_timeout = "5h"`), base `0dd7230b1`: the assay command took 466.5 s (7.8 minutes) against 1031 s, a saving of 564.5 s (arithmetic 6 x 95 s = 570 s); 345 mutants, 271 caught, 21 missed, 47 unviable, 6 timeouts, counts identical to 2026-11-18. The lane verdict is FAIL, R2 `BUDGET_EXCEEDED`/`LANE_TIMEOUT`, because cargo-mutants exits 4 when any mutant times out; no lane-level timeout occurred. A first attempt ended in ERROR at the 300 s stall bound and measured nothing. `hostobs/assay.toml` on main declares the 25 s floor.
 
 ## B558 — a request-base lane diffs the WHOLE repository: `git diff --unified=0 <base> <head>` is refused above 64 MiB, so `assay plan`/`run` cannot use a base older than the previous release in a monorepo
 
@@ -17010,6 +17012,9 @@ line 135 mentions the 120 s test timeout of a past measurement.
 
 **Close when.** Current statements say 25 s and dated or measured statements are
 marked as historical.
+This includes `docs/RUST-R3A-SPIKES.md` lines 241-244: its "D8 Flags (DECIDED)"
+paragraph still names `--minimum-test-timeout 120`, while `docs/CONSUMERS.md`
+line 3297 names 25 (checked at `29b916dd8`).
 Component docs, small, severity low. Source: B560 follow-up.
 
 ## B643 — No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window
@@ -17033,7 +17038,7 @@ assay-b634-review1, finding 3.
 
 ## B644 — Two B630 changes and the B636 package keyword have no oracle
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** In
+**Status: FIXED 2026-11-29 in `6677133b6`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** In
 `tests/core/test_mutation_resource_evidence.py` the real child's environment
 (every `PYTEST_*` name dropped, plugin autoload disabled) is only input to the
 child, so restoring the old five-name drop loop passes in an image that exports
@@ -17050,6 +17055,11 @@ new assertion is shown to fail against the removed behaviour.
 Source: pi review assay-b625-review1, findings 1, 2, 4 and 7.
 B630 stays marked FIXED (main controller, 2026-11-29), but its close condition
 has no test oracle: the change meets it in code only.
+
+**Done (2026-11-29).** The child environment is built by `_real_child_env`, the
+child is run by `_run_real_child`, and `PYTHONPATH` is now set to the plugin
+directory only. `import_module(".mutation", package="other")` is listed as not
+reported. Each new assertion was shown to fail against the removed behaviour.
 
 ## B645 — SPEC line citations into mutation.py point at unrelated lines
 
@@ -17082,3 +17092,20 @@ or have `verify` accept `FORMAT_MISMATCH` as an R2 terminal.
 **Close when.** Each of the three report shapes produces a verdict that passes
 `verify_document`, with a test per shape.
 Source: pi review assay-b555-review1, finding 1.
+
+## B647 — Three review observations on mutation record loading and campaign analysis (unverified)
+
+**Status: OPEN (filed 2026-11-29); severity: low (unverified review observations).**
+Reported by review as older than the B186/B555 change. None was reproduced or
+checked against the code.
+
+1. A huge integer is accepted in the integer fields of a mutation-state record's
+   `resources` value.
+2. A record that is rejected from the flat store but accepted from a generation
+   is not counted in `rejected_total`.
+3. `analyze campaign` treats a payload-free ingested R2 claim as
+   `not_supported`.
+
+**Close when.** Each of the three is reproduced by a test and then fixed, or
+recorded as by design with a reason.
+Source: pi review assay-b555-review1.
