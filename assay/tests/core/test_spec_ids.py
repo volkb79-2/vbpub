@@ -61,7 +61,12 @@ def validate_spec(
 
     for name, document in documents.items():
         for match in SPEC_REFERENCE.finditer(document):
-            requirement_id = match[1].rstrip("*`_])}.,;:!?")
+            # (B615) A linked reference carries its Markdown destination in the
+            # same capture: `SPEC [ABC-010](SPEC.md#x)` and `[SPEC ABC-010](SPEC.md)`
+            # both put `](...)` after the id, and `SPEC [ABC-010][ref]` puts `][`.
+            # The rule is about the label, so cut the token before the existing
+            # right-strip rather than changing which names count as attempts.
+            requirement_id = re.split(r"\]\(|\]\[", match[1], maxsplit=1)[0].rstrip("*`_])}.,;:!?")
             is_attempt = bool(re.match(r"^[A-Za-z]+(?:[-_]\d|\d)", requirement_id)) or any(
                 requirement_id.startswith(prefix + separator)
                 for prefix in prefixes
@@ -161,6 +166,23 @@ def test_synthetic_inputs_fail_each_rule() -> None:
     errors, counts = validate_spec(valid, wrapped_references, {"src/a.py": "one\n"})
     assert not errors
     assert counts["references"] == 3
+
+    linked_references = {
+        "README.md": (
+            "SPEC [ABC-010](SPEC.md#abc-010) and [SPEC ABC-010](SPEC.md) "
+            "and SPEC [ABC-010][ref]."
+        )
+    }
+    errors, counts = validate_spec(valid, linked_references, {"src/a.py": "one\n"})
+    assert not errors
+    assert counts["references"] == 3
+
+    linked_must_fail = {
+        "README.md": "SPEC [ABC-010x](SPEC.md#abc-010) and [SPEC ABC-010x](SPEC.md)"
+    }
+    errors, counts = validate_spec(valid, linked_must_fail, {"src/a.py": "one\n"})
+    assert counts["references"] == 2
+    assert any("unknown or malformed reference: ABC-010x" in error for error in errors)
 
     malformed_references = {
         "docs/CONSUMERS.md": "SPEC RIG_010; SPEC RIG-1; SPEC **RIG-999**"
