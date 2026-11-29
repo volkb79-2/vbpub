@@ -309,18 +309,37 @@ Kinds are `begin`, `end` and `point`; `outcome` is only valid on `end`, and is o
 may not be the reserved `uid`, `gid`, `pid`, `comm`, `peer` or `issuer`.
 
 ```python
-ctx = context_from_environment(os.environ)
-attrs = {"cgroup": cg_name, "cgroup_id": cgid}   # CgroupKey {dev, inode}: see "Select a published cgroup"
+# `cgroup_id` is ONE text form: "dev:inode" from stat(2) on the cgroup directory
+# (`st_dev`:`st_ino`). The emitter and every reader compare that same text, and `dev`
+# is not a mount id. See "Select a published cgroup" for the selector, which wants the
+# pair, not this text.
+CGROUP = "/sys/fs/cgroup/run.slice/candidate-7"   # the cgroup directory this run publishes
+CAND = "candidate-7"                              # this run's candidate id
+STEP = "step-1"                                   # this run's step id
+TXN = "txn-1"                                     # the transaction id, if you have one
+SESSION = "session-1"                             # the run-session id, if you have one
+BOOT_ID = open("/proc/sys/kernel/random/boot_id", encoding="utf-8").read().strip()
+SEQ = 1                                           # your own per-run counter, monotonic
 
-send_mark(SOCKET, build_args("begin", "candidate.run", key=f"cand-{cand}", ctx=ctx, attrs=attrs))
+st = os.stat(CGROUP)
+CGID = f"{st.st_dev}:{st.st_ino}"                 # the text both sides of the stream use
+
+ctx = context_from_environment(os.environ)
+attrs = {"cgroup_id": CGID}
+
+send_mark(SOCKET, build_args("begin", "candidate.run", key=f"cand-{CAND}", ctx=ctx, attrs=attrs))
 # ... the candidate runs ...
-send_mark(SOCKET, build_args("end", "candidate.run", key=f"cand-{cand}", outcome="ok", code=None,
+send_mark(SOCKET, build_args("end", "candidate.run", key=f"cand-{CAND}", outcome="ok", code=None,
                              ctx=ctx, attrs=attrs))
 
-send_mark(SOCKET, build_args("point", "txn.step",
-                             ctx=dict(ctx, txn=txn, session=session),
-                             attrs={"cgroup_id": cgid, "boot_id": boot_id, "seq": str(seq)}))
+# A `point`: `key` names the step; `boot_id` and `seq` must be sent together (WIRE §4.12 idempotency).
+send_mark(SOCKET, build_args("point", "txn.step", key=STEP,
+                             ctx=dict(ctx, txn=TXN, session=SESSION),
+                             attrs={"cgroup_id": CGID, "boot_id": BOOT_ID, "seq": str(SEQ)}))
 ```
+
+Both sides of the stream use this same `dev:inode` text: the emitter formats it, and a reader that
+compares events to a cgroup (the freeze-state reader below) compares the identical string.
 
 **`send_mark` opens its own short connection for each call.** So a `begin`/`end` pair sent as two
 `send_mark` calls is two connections: the `begin` connection closes first, the probe records its open span
@@ -705,11 +724,14 @@ follow them.
    `hostobs-mark` (WIRE §8.5) serve importers such as cmru, iobench and `cgprofile mark`:
    programs and scripts that would rather call a helper than speak the wire.
 
-   **Rule 2a.** assay and run-gate may import `hostobs_client` for read verbs (`current`, `subscribe`, `events`) behind an
+   **Rule 2a.**
+
+   assay and run-gate may import `hostobs_client` for read verbs (`current`, `subscribe`, `events`) behind an
    optional resource source whose default is off. The import is lazy and its absence changes no verdict. Spans
-   are still written as raw lines (rule 2). Rule 2 still holds for `annotate` itself: a judge writes its span
-   line itself, and `hostobs_client` is an optional import for a consumer that would rather call a helper — never
-   a new dependency of assay or run-gate.
+   are still written as raw lines (rule 2).
+
+   Rule 2 still holds for `annotate` itself: a judge writes its span line itself, and `hostobs_client` is an
+   optional import for a consumer that would rather call a helper — never a new dependency of assay or run-gate.
 
    The server takes `t_mono_ns` from the current turn's monotonic clock. It derives `real_ns` from
    the startup wall-clock and monotonic-clock pair, so a wall-clock step after startup does not move
