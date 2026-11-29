@@ -57,7 +57,7 @@
 | FD-052 | An inspector ERROR at a fitting lease waiter blocks every later waiter until expiry | P2 | OPEN (known limit) | 2026-11-26 |
 | FD-053 | Prevent overlapping authenticated group prefixes in package C policy | P2 | FIXED IN THIS BRANCH (C3a) | 2026-11-26 |
 | FD-054 | Package C must bound every provider and inspector call made under the queue lock | P1 | FIXED IN THIS BRANCH (C3a) | 2026-11-26 |
-| FD-055 | A stray record after an unconfirmed rollback can leave a charge the waiter never claims | P2 | FIXED | 2026-11-26 |
+| FD-055 | A stray record after an unconfirmed rollback can leave a charge the waiter never claims | P2 | OPEN | 2026-11-26 |
 | FD-056 | The wait deadline is not rechecked after the queue lock is taken | P3 | OPEN | 2026-11-26 |
 | FD-057 | Admission subprocess tests have no timeout, and the two-process test is weak | P3 | OPEN | 2026-11-26 |
 | FD-058 | Aged-holder scan can skip queue-ordered merge-gate waiters | P1 | FIXED IN THIS BRANCH (C3a) | 2026-11-27 |
@@ -89,6 +89,8 @@
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 | FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
 | FD-088 | A cancel that lands during a prerequisite refusal reads ERROR; an allow-listed "--" in extra_argv would swallow the event flags | P3 | OPEN | 2026-11-29 |
+| FD-089 | Agent status and cancel refuse every admitted job | P1 | OPEN | 2026-11-29 |
+| FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1079,7 +1081,7 @@ Source: P-fd-05 C2 review r2 M-2.
 
 ## FD-055 Stray charged record after an unconfirmed rollback
 
-**State:** FIXED. **Priority:** P2. **Filed:** 2026-11-26.
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-26.
 
 `_atomic_new_json` unlinks the path even when the write failed before the rename,
 and the wait loop does not look for an existing record before admitting. If a
@@ -1087,12 +1089,17 @@ rollback cannot be confirmed, the waiter counts the stray record against itself
 and expires with "never started" while the record stays charged. Unlink only
 after a successful rename, and check for the record inside the loop.
 
-Done: `_atomic_json` marks a failure that positively precedes the rename and
-`_atomic_new_json` re-raises it without unlinking or fsyncing, so an existing
-file is unchanged; every unmarked failure keeps its rollback. The wait loop and
-`_expire_waiter` look for an admission or lease record of the same request and
-return it as existing, reporting "never started" only when there is none; no
-record is released, completed or rewritten.
+**Partly done (2026-11-29):** a write failure positively before the rename leaves
+the target untouched, and at expiry a waiter returns a record for its own request
+instead of reporting "never started". **Still open:** the wait loop counts the
+request's own leftover record against it, so when the capacity fits the charge
+once but not twice the waiter expires, a job caller gets 70 ("executor has no
+state") and nothing in the product releases the charge. Returning the record from
+the loop was rejected in review: it removes the recovery that admits again over
+that record. Wanted: leave the request's own unlocked record out of the fit and
+admit over it. Also open: a BaseException before the rename, or a failed removal
+of the temporary file, still takes the rollback. Close when: a test with that
+capacity admits with a handle.
 
 Source: P-fd-05 C2 review r2 L-5.
 
@@ -1705,4 +1712,36 @@ Source: FD-s4 review (2026-11-29).
   arguments. Not a mode change; the allow-list is host-owned.
 
 Source: FD-068 review (2026-11-29).
+
+## FD-089 — Agent status and cancel refuse every admitted job
+
+**State:** OPEN. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-067.
+
+`AdmissionBook._admit_locked` writes schema `fleet-admission/1`
+(`admission.py:1224`), but `AgentAdmission.status` and `.cancel` accept only
+`fleet-admission-job/1` (`agent_admission.py:436` and `agent_admission.py:467`)
+and answer "is not an admitted job" for every record the book actually writes.
+The tests build fake records under the second name (`tests/test_agent_admission.py`,
+`tests/test_recovery.py:74`), so none of them sees the mismatch. Source read,
+not reproduced. Fix before `executor_enabled` is ever set.
+
+Close when: a test admits a job through `AdmissionBook` and `status` and `cancel`
+accept it.
+
+Source: FD-055 fix review (2026-11-29).
+
+## FD-090 — Run-Gate selection leftovers
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-084.
+
+- In `_prerequisites` (`executor_worker.py:1893`) the `admission show` query
+  catches only `OSError` and `subprocess.SubprocessError`, so the real runner's
+  `AdmissionError` (`executor_worker.py:261`) exits 75 instead of
+  `PREREQUISITE_MISSING`.
+- A candidate whose retain probe fails does not try the next candidate
+  (`executor_worker.py:1778`).
+- A runner failure on every candidate reads as `PREREQUISITE_MISSING`
+  (`executor_worker.py:1782`).
+
+Source: FD-084 review (2026-11-29).
 
