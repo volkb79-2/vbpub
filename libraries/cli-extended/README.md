@@ -644,8 +644,7 @@ the write end, so a grandchild that inherited the pipe can hang a finished
 child's caller forever. `run_streaming` and `run_capture` stop `drain_seconds`
 after the child exits, keep its exit code, and return the pids still holding
 the pipe plus the WARN text; every child runs in its own process group, which
-SIGINT, SIGTERM and SIGHUP to the caller reap (unless the caller installed its
-own handler for that signal: [SPEC section 16](SPEC.md#16-child-process-supervision-cli_extendedprocio)).
+SIGINT, SIGTERM and SIGHUP to the caller reap (unless the signal already had a caller's handler or was ignored: [SPEC section 16](SPEC.md#16-child-process-supervision-cli_extendedprocio)).
 `run_streaming` also ends a child that makes no progress for
 `no_progress_seconds` (required, positive, no default and no "off") and returns
 the live process tree taken before the kill. Streamed lines are for logs
