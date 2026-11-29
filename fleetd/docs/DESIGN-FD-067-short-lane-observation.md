@@ -297,3 +297,107 @@ combined change as the next minor after 25.10.0 and set the fleetd floor to
 that exact version; fleetd refuses anything below it with
 `PREREQUISITE_MISSING` (`:1750`) before a checkout exists. (The exact version
 number is a controller decision — open question Q2.)
+
+## 4. FD-068 and the exec-mode gate
+
+The ruling, verbatim:
+
+> "FD-068: ruled into the exec-mode gate with FD-070 ONLY if the design note
+> shows exec submissions are refused mechanically while it is open and a
+> no-verdict end stays retained in every mode; otherwise it stays a common
+> blocker. Write that into the note."
+
+### 4.1 (i) Does anything today refuse an exec-mode submission mechanically?
+
+**No.** The only mechanical refusal found is the host-wide switch, and it is a
+global operator flag, not a per-mode decision:
+
+- `agent_policy.py:248-250` reads `executor_enabled` (boolean, default false);
+  `:233-236` is the closed key set — it contains `runner_user`,
+  `executor_enabled`, `upload_collection_enabled`, the three checkout keys and
+  `lane_log_max_bytes`, and **no per-mode key**. `:270-271` requires
+  `runner_user` only when the executor is enabled.
+- The executor refuses when the global switch is off:
+  `executor.py:376` (`executor-disabled-by-agent-policy`) and
+  `executor_worker.py:4426` (same string in the worker entry point).
+- Nothing in `fleetd/src/fleetd/` refuses *mode* `exec`. A grep for `"exec"`
+  over `executor_worker.py` finds mode handling only: `:840` (config validation
+  accepts `host|exec|ephemeral`), `:1810-1820` (the exec prerequisite), `:2458`
+  (cancel), `:3073/:3084-3090` (mode resolution), `:3215` (teardown skip),
+  `:3376` (event requirement), `:3712/:3747` (retention). The
+  `:1810-1817` check refuses when the persistent runner is **not running**
+  (`PREREQUISITE_MISSING`) — a runtime prerequisite, not a refusal of exec
+  mode, and it passes as soon as a runner exists.
+- Documentation only, no code: `fleetd/docs/SPEC.md:433-434` and
+  `fleetd/docs/CONSUMERS.md:193-194` say `mode = "exec"` "requires the live
+  persistent-runner probe in FD-070". That is prose; nothing compares a fact
+  to that requirement.
+
+So the "refused mechanically while it is open" condition is **unmet**.
+
+### 4.2 (ii) Does an end without a verdict proof retain checkout, containers and charge, in every mode?
+
+**No — only `exec` retains; `ephemeral` and `host` release.**
+
+- **exec — retained.** A cancel is refused (`executor_worker.py:2458-2466`,
+  `exec-cancel-cannot-prove-runner-process-stopped`), and an end without
+  exactly one correct `lane-verdict` is refused
+  (`:3747-3753`, `exec-end-without-run-gate-verdict-cannot-prove-runner-process-stopped`);
+  both write `state = "stopping"`, `retry_required = True` and loop
+  (`:3751-3753`), so the checkout, the (running) runner and the charge are
+  kept. An agent restart keeps it: `recovery.py:247` admits only
+  `exec`/`ephemeral`, and `:270-273` demands exactly one verdict that is the
+  last event, so an exec event file without it cannot be proved and stays
+  retained. (FD-069's host-mode rule is the *other* reason recovery refuses,
+  `:248`, `:306`.)
+- **ephemeral — released.** With no verdict, `_bind_verdict` records
+  `expected exactly one lane-verdict event, got N` (`:3379-3381`), the verdict
+  becomes `ERROR` (`:3418-3422`), and `_finalize_lane` then runs
+  `_teardown_containers` + `_ensure_job_containers_stopped(remove=True)`
+  (`:3787-3788`), `_remove_checkout` (`:3790`) and `_publish_terminal`
+  (`:3804`) — checkout removed, containers removed, charge released, with an
+  ERROR result. That is the correct outcome for a verdict that is *wrong*, and
+  it is exactly why it is not the *retention* FD-068 asks for.
+- **host** — same path as ephemeral (`_remove_checkout` `:3790`,
+  `_publish_terminal` `:3804`): released. Recovery cannot prove a host-mode
+  observation at all (`recovery.py:306`, FD-069), so a *dead* worker's host
+  job is retained — but that is the recovery path, not "an end without a
+  verdict proof" in the live worker.
+
+Only cancellation in `host`/`ephemeral` mode retains for one specific cause:
+guard presence true with no callable `deregister`
+(`:2477-2490` region, `thrashguard-deregister-unavailable`), and a failed TERM
+(`:3723-3727`). Those are guard failures, not missing verdicts.
+
+### 4.3 Classification
+
+**FD-068 stays a common blocker** for FD-067: neither of its two conditions
+holds today — nothing refuses an exec-mode submission mechanically (only the
+global `executor_enabled` switch does), and a no-verdict end is released in
+`ephemeral` and `host` while being retained only in `exec`, so "retained in
+every mode" is false.
+
+What would change that, as a proposal for the controller to decide (not
+undertaken here):
+
+- **FD-068-s1 (mechanical exec gate):** a closed key in `agent.toml`
+  (for example `exec_mode_probe_ok`) that `agent_policy.py:233-236`,
+  `:248-271` validates, and `executor.py:376`/`executor_worker.py:4426` require
+  to be `true` before an exec-mode request is accepted — refused
+  `PREREQUISITE_MISSING` naming FD-070, before a request record or an admission
+  charge exists. This makes "refused while it is open" a comparison of facts
+  rather than prose. A host-wide flag alone does not satisfy it.
+- **FD-068-s2 (retention in every mode):** make the missing-verdict case
+  retain in `ephemeral` and `host` as well, by separating the two causes
+  `_bind_verdict` currently merges at `:3418-3422`: (a) verdict *contradicts* the
+  anchored summary / process status → ERROR and release, as today; (b) no
+  verdict event at all → `state = "stopping"`, `retry_required = True`, keep
+  checkout/containers/charge, with the retained container available for the
+  observations FD-067 needs. This is a fleetd behaviour change with its own
+  review, and it interacts with FD-068's stop proof.
+- **FD-068-s3:** the recovery proof (`recovery.py:242-345`) must then be
+  extended to the same split, or recovery and the live worker disagree about
+  the same state.
+
+Deciding against s1/s2 keeps FD-068 a common blocker for both FD-067 and the
+exec-mode gate with FD-070.
