@@ -15118,7 +15118,7 @@ def test_run_gate_selection_reraises_an_admission_error_without_a_query_cause(tm
             worker._select_run_gate()
         assert raised.value is failure
         assert raised.value.exit_code == ExitCode.REFUSAL
-        assert runner.calls == []
+        assert runner.calls == [["/usr/bin/run-gate", "--version"]]
     finally:
         os.close(worker.repo_root_fd)
 
