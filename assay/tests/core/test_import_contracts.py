@@ -52,6 +52,7 @@ ADAPTER_DEPS = {
     "assay.errors",
     "assay.mutation",
     "assay.safeio",
+    "assay.scratch_dirs",
     "assay.statement_attribution",
     "assay.records",
     "assay.guards",

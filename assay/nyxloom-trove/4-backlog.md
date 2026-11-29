@@ -13704,7 +13704,7 @@ raised on) is proven for every bucket.
 
 ## B186 — malformed diagnostic resources make R2 state resume fatal
 
-**Status: OPEN.** In `mutation.py:2428-2484`, malformed diagnostic-only
+**Status: FIXED on branch assay-20261129_175258-b555, gate evidence pending.** Was: in the record loader (now `mutation_store._load_validated_state_record`), malformed diagnostic-only
 `resources` fields raise `MutationStateError` before judge-identity
 revalidation. Treat these fields as a cache miss so the candidate is re-run.
 
@@ -15919,7 +15919,7 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B555 — a file-kind ingested mutation lane whose command writes no report and exits 0 yields a payload-free R2 claim that `assay verify` rejects
 
-**Status: OPEN (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence: `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` in `tests/core/test_runner_ingested_r2.py` asserts the claim but never round-trips the verdict through `verify_document`. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
+**Status: FIXED on branch assay-20261129_175258-b555, gate evidence pending (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence at filing: the test then named `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` asserted the claim but never round-tripped the verdict through `verify_document`; it is now `test_a_command_that_writes_no_report_is_an_unreadable_artifact_not_a_pass` in `tests/core/test_runner_ingested_r2.py` and does. The fix covers the ABSENT report only; an empty, `{}` or wrong-format report is B646. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
 
 ## B556 — a non-git `OSError` during snapshot preparation or cleanup is reported as `ERROR/GIT_FAILED` without the failing call or path
 
@@ -16005,7 +16005,9 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B571 — Judge temp directories leak into the run-gate scratch
 
-**Status: OPEN (filed 2026-11-24 by vbpub-assay on a main-controller request); severity: medium (disk).** Assay creates its scratch with `tempfile.TemporaryDirectory(prefix="assay-…")`; under run-gate that lands in the repo scratch whenever the judged worktree is not the repo itself (`TMPDIR=<repo>/.run-gate`, `run_gate.py:15049`; RG-98 withholds TMPDIR when the state root lies inside the judged tree). A judge that ends without unwinding (lane deadline kill, container stop, host restart) leaves the directory behind, and no tool removes it: run-gate's `doctor --prune` knows only its own names (`SCRATCH_LEGACY_PREFIXES`/`SCRATCH_TEMP_PREFIX`, `run_gate.py:227-228`; `_scratch_prune_category`, `:11245`). Measured on the cockpit 2026-11-24: 39 `assay-liveness-*` (`runner.py:7474`, 2026-10-19..11-18, 3.0 GB, removed by exact name, inventory `.controller-state/assay/liveness-cleanup-20261124.txt`), 39 `assay-p23-*` (`runner.py:396`, 5.4 GB, still present), 12 `assay-mutation-witness-*` (`mutation.py:6529`). Same class: `assay-witness-*` (`runner.py:7478`), `assay-ff-preflight-*` (`runner.py:1542`), `assay-plan-seed-*` (`cli.py:4144`), `assay-stmtpos-*` (`adapters/go_stmtpos.py:168`). **Wanted.** One owned scratch helper for every assay temp dir: it writes an owner marker (pid, boot id, start time, lane budget) and, at judge start, removes its own prefixed directories whose owner is gone and that are older than the lane budget. Alternative: register the assay prefixes with run-gate's prune (a T2 contract: run-gate's `.owner.json` schema 1). Prefer the assay-side sweep: it also covers runs outside run-gate. **Close when.** A test kills a judge mid-run (in a lane container), and the next judge start removes the leftover directory but keeps the directory of a live concurrent judge; no judge temp directory (the prefixes listed above: `assay-p23-*`, `assay-liveness-*`, `assay-witness-*`, `assay-mutation-witness-*`, `assay-ff-preflight-*`, `assay-plan-seed-*`, `assay-stmtpos-*`) older than its lane budget remains under `.run-gate` after a gate wave; the durable `assay-state*` roots are out of scope. Source: main-controller housekeeping request 2026-11-24; `.controller-state/core/STATE.md` (P-core-01 prune measurement).
+**Status: OPEN (filed 2026-11-24 by vbpub-assay on a main-controller request; assay-side sweep implemented 2026-11-29, registered gate evidence pending); severity: medium (disk).** Assay creates its scratch with `tempfile.TemporaryDirectory(prefix="assay-…")`; under run-gate that lands in the repo scratch whenever the judged worktree is not the repo itself (`TMPDIR=<repo>/.run-gate`, `run_gate.py:15049`; RG-98 withholds TMPDIR when the state root lies inside the judged tree). A judge that ends without unwinding (lane deadline kill, container stop, host restart) leaves the directory behind, and no tool removes it: run-gate's `doctor --prune` knows only its own names (`SCRATCH_LEGACY_PREFIXES`/`SCRATCH_TEMP_PREFIX`, `run_gate.py:227-228`; `_scratch_prune_category`, `:11245`). Measured on the cockpit 2026-11-24: 39 `assay-liveness-*` (`runner.py:7474`, 2026-10-19..11-18, 3.0 GB, removed by exact name, inventory `.controller-state/assay/liveness-cleanup-20261124.txt`), 39 `assay-p23-*` (`runner.py:396`, 5.4 GB, still present), 12 `assay-mutation-witness-*` (`mutation.py:6529`). Same class: `assay-witness-*` (`runner.py:7478`), `assay-ff-preflight-*` (`runner.py:1542`), `assay-plan-seed-*` (`cli.py:4144`), `assay-stmtpos-*` (`adapters/go_stmtpos.py:168`). **Wanted.** One owned scratch helper for every assay temp dir: it writes an owner marker (pid, boot id, start time, lane budget) and, at judge start, removes its own prefixed directories whose owner is gone and that are older than the lane budget. Alternative: register the assay prefixes with run-gate's prune (a T2 contract: run-gate's `.owner.json` schema 1). Prefer the assay-side sweep: it also covers runs outside run-gate. **Close when.** A test kills a judge mid-run (in a lane container), and the next judge start removes the leftover directory but keeps the directory of a live concurrent judge; no judge temp directory (the prefixes listed above: `assay-p23-*`, `assay-liveness-*`, `assay-witness-*`, `assay-mutation-witness-*`, `assay-ff-preflight-*`, `assay-plan-seed-*`, `assay-stmtpos-*`) older than its lane budget remains under `.run-gate` after a gate wave; the durable `assay-state*` roots are out of scope. Source: main-controller housekeeping request 2026-11-24; `.controller-state/core/STATE.md` (P-core-01 prune measurement).
+
+**Implemented 2026-11-29.** The seven prefixes are created through assay.scratch_dirs.OwnedTemporaryDirectory, which writes .assay-owner.json (pid, boot id, start time, lane budget) and holds an exclusive flock on it. At the start of a run and of a plan the judge removes directories directly under its temporary root that carry an owned prefix and a readable marker, are not locked, and are older than the recorded budget; symbolic links are not followed. **Why this stays OPEN.** Code never removes a directory without a marker (every leftover of an earlier release, including those measured above), and keeps a directory of a lane without a budget; a one-off cleanup of the existing leftovers and a check after a gate wave are still needed before the close condition holds. The kill test ends a process that owns a scratch directory through the helper, not a complete assay run.
 
 ## B572 — Source-backed judges record no judge provenance
 
@@ -16434,7 +16436,7 @@ it is never recorded killed or survived. Both halves are pinned by
 
 ## B597 — an armed no-progress wall stop ends the sweep and can repeat on resume
 
-**Status: OPEN (filed 2026-11-27 from the P-assay-4f final review); severity: medium.**
+**Status: FIXED 2026-11-29 in `88fcfa61f`; registered gate evidence pending (filed 2026-11-27 from the P-assay-4f final review); severity: medium.**
 
 **Symptom.** The no-progress wall stop is an unclassified fatal lane timeout. It
 leaves no candidate result, so resume retries the missing candidate in normal
@@ -16478,6 +16480,20 @@ semantics and making resume safe for the candidate's retry.
 serial and parallel jobs, including a repeated stall, without turning the
 attempt into `hung` or `budget_exceeded` and without persisting a candidate
 result for the stopped attempt.
+
+**Decision (2026-11-29).** The sweep still ends at the stop: ending only the
+stopped candidate and continuing was not taken, so the stop keeps its
+unclassified `BUDGET_EXCEEDED/LANE_TIMEOUT` shape, its exception and its
+no-result/no-bucket rule. Instead, a NON-RESULT marker (`.wall-stops.v1` in
+the state directory) remembers which candidate was wall-stopped, and the next
+resume dispatches those candidates after every other pending one, fewest
+recorded stops first, so one repeated stall no longer keeps later candidates
+from running. The marker is ordering advice only: never a result, never
+counted in any total, summary or verdict, never cleared, and ignored by a run
+without resume. Limits: one resume per stall (each further stall needs
+another resume, and an unreadable marker is ignored with an advisory while a
+missing one is silent), and no deferral at all if the marker cannot be written --
+the next resume then uses the normal order.
 
 ## B598 — P-assay-4f final-review follow-ups M1, M3 and L4-L7
 
@@ -17050,3 +17066,19 @@ Other citations were not surveyed.
 replaced by symbol names, and either a check covers future drift or the
 decision not to add one is recorded.
 Source: pi review assay-b637-review1, finding 2.
+
+## B646 — an empty, `{}` or wrong-format ingested mutation report yields a verdict `assay verify` rejects
+
+**Status: OPEN (filed 2026-11-29); severity: medium (a defect, not by design: the runner emits a verdict its own verifier refuses; red, never a silent green).**
+For a file-kind ingested mutation lane, a report that exists but is empty, is
+`{}` or does not match the declared format gives `ERROR`/`FORMAT_MISMATCH`.
+`src/assay/verify.py` lists `FORMAT_MISMATCH` in neither R2 terminal set, so
+`verify_document` rejects the document. Older than the B555 fix, which covers
+the absent report only. Reported by review; no test reproduces it yet.
+
+**Open decision.** Fail closed in the runner as `ERROR`/`UNREADABLE_ARTIFACT`,
+or have `verify` accept `FORMAT_MISMATCH` as an R2 terminal.
+
+**Close when.** Each of the three report shapes produces a verdict that passes
+`verify_document`, with a test per shape.
+Source: pi review assay-b555-review1, finding 1.

@@ -1007,7 +1007,7 @@ Source: P-core-04b Opus review NIT 4, 2026-11-24.
 
 ## CLI-EXT-50 — `tools/canary-run.sh` counts any pytest failure as a canary rejection
 
-**Status:** OPEN. **Type:** Bug (gate evidence). **Area:** R3 canary.
+**Status:** Fixed (unreleased). **Type:** Bug (gate evidence). **Area:** R3 canary.
 
 `tools/canary-run.sh` sends pytest's output to `/dev/null` and reports any
 non-zero pytest exit as "canary rejected". A test-policy setup error, a
@@ -1016,12 +1016,18 @@ Wanted: tell the expected oracle failure apart from infrastructure failure,
 for example by pytest's exit code (1 = test failures, 2+ = interrupted or
 usage/internal error) plus a check that the canary test itself failed. Same
 class as run-gate RG-292.
+Done: `tools/canary-run.sh` now runs the oracle test on the unchanged copy
+first and requires it to pass, then counts a rejection only for pytest exit 1
+with a `FAILED` line naming that test and no `ERROR` line; anything else exits
+2. The control run must report `1 passed`; a skipped or expected-failure oracle
+exits 2. The old text's "sends pytest's output to `/dev/null`" no longer matched the
+script (its output was shown, but any non-zero exit still counted).
 
 Source: P-core-04b Opus review NIT 6 (outside the contract), 2026-11-24.
 
 ## CLI-EXT-51 — `procio._SignalScope` replaces a caller's own SIGTERM/SIGHUP handler
 
-**Status:** OPEN. **Type:** Bug. **Area:** `procio` signal scope.
+**Status:** Fixed (unreleased). **Type:** Bug. **Area:** `procio` signal scope.
 
 `procio._SignalScope` (`src/cli_extended/procio.py:249-300`) installs its
 `SystemExit(128 + signum)` handler over any SIGTERM or SIGHUP disposition that
@@ -1035,6 +1041,11 @@ Wanted: leave a handler that is not `SIG_DFL` alone for SIGTERM and SIGHUP too
 (as SIGINT already is), or offer an explicit opt-out. Test: install a recording
 SIGTERM handler, run a child that SIGTERMs its parent; the handler records and
 the call returns normally.
+Done: `_SignalScope` now takes over only a default disposition (`SIG_DFL`, or
+Python's default SIGINT handler) or an enclosing scope's handler; a caller's
+own SIGTERM/SIGHUP handler and `SIG_IGN` stay, and the SPEC, README and CHANGES
+record the consequence (no automatic reap on that signal while a caller handler
+is installed).
 
 Source: P-core-10 Opus review round 2, 2026-11-24.
 
@@ -1081,3 +1092,14 @@ to assay lanes. Decide what bounds a stalled campaign (assay liveness or a
 measured stall bound) before removing either wall bound.
 
 Source: CLI-EXT-52, 2026-11-28.
+
+## CLI-EXT-54 — the canary does not verify which copy of `cli_extended` was imported
+
+**Status:** Open.
+**Type:** Test and gate configuration. **Area:** R3 canary.
+
+`tools/canary-run.sh` relies on `PYTHONPATH` putting the copied `src` ahead of any installed `cli_extended`. A shadowing
+install would make the mutated run test the unmutated code. The result is "canary survived" (exit 1), never a false
+rejection. Wanted: check the imported module's path lies in the copy before the control run.
+
+Source: CLI-EXT-50 review, 2026-11-29.
