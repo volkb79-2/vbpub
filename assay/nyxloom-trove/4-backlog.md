@@ -279,6 +279,9 @@ items:
   - {id: B637, title: "The lane cut-off message promises a retry on resume that a cut-off tail retry does not get", type: bugfix, component: mutation, context_estimate: small}
   - {id: B638, title: "Decide whether an armed lane cut-off should leave a budget_exceeded record for resume", type: bugfix, component: mutation, context_estimate: small}
   - {id: B639, title: "Evaluate the 15 gate/tests files excluded from tooling-tests", type: bugfix, component: gate, context_estimate: medium}
+  - {id: B640, title: "A self-qualification container teardown helper fails when a process exits while it is read", type: bugfix, component: gate, context_estimate: small}
+  - {id: B641, title: "The lane coverage check cannot prove which files pytest collects", type: bugfix, component: gate, context_estimate: small}
+  - {id: B642, title: "Rust adapter design documents still state the 120 s timeout floor", type: bugfix, component: docs, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16249,7 +16252,7 @@ without changing ordinary pytest event behavior.
 
 ## B581 — release-gate.sh's controller read loses a field on a newline, and one default spelling falls through
 
-**Status: OPEN (filed 2026-11-25 by the P14 round-2 review, finding nit 1); severity: low (edge cases, deliberate in one half).**
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-25 by the P14 round-2 review, finding nit 1); severity: low (edge cases, deliberate in one half).**
 
 **Symptom.** `tools/release-gate.sh:112-118` returns the four controller values as ONE `printf "%s\n%s\n%s\n%s\n"` and reads them back with `mapfile`, so a configured value that contains a newline shifts every field AFTER it: a newline in `CONTROLLER_HOME`, `CONTROLLER_HOSTS_FILE` or `CONTROLLER_REMOTE_HOSTS_FILE` pushes the later fields one line down (`CONTROLLER_REMOTE_OUT` then reads whatever line its own source moved to, or nothing), while the last field's own newline merely truncates itself. The controller file is operator-owned and a path with a newline is legal on Linux.
 
@@ -16258,6 +16261,14 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 **Wanted.** Return the four values through something a newline cannot corrupt (one line per value with the newline rejected, a temp file, or a delimiter that is refused if present), and either keep the default-spelling rule with a test that pins the explicit-set case as accepted behaviour, or make an explicit `CONTROLLER_HOSTS_FILE` a stated fact like `REMOTE_GATE_HOSTS` is.
 
 **Close when.** A controller file with a newline inside `CONTROLLER_REMOTE_HOSTS_FILE` still resolves `CONTROLLER_REMOTE_OUT` correctly (the field a mapfile reader shifts), and a test pins the chosen disposition of the default-spelling fall-through. Source: P14 round-2 review (`assay/tools/release-gate.sh` finding nit 1), 2026-11-25.
+
+**Decision.** The four controller values travel NUL-separated through a temporary
+file (`mapfile -d ''`), so a newline inside one, or output printed by the controller
+file, cannot shift another. The default-spelling fall-through is kept: a
+`CONTROLLER_HOSTS_FILE` spelled exactly `$CONTROLLER_HOME/hosts.local.json` that does
+not exist still means "this controller configures no host table", documented in
+`docs/CONSUMERS.md` and pinned by a test, because a controller that never set the
+variable and one that stated the same string cannot be told apart.
 
 ## B590 — release-gate.sh can signal a reaped pid when TERM or INT arrives after the remote child's `wait`
 
@@ -16284,13 +16295,19 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 
 ## B592 — release-gate.sh can signal a reaped heartbeat pid during heartbeat shutdown
 
-**Status: OPEN (filed 2026-11-26 from the P-assay-14c round 1 review, finding 6); severity: low.**
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-26 from the P-assay-14c round 1 review, finding 6); severity: low.**
 
 **Symptom.** `stop_heartbeat` sends a signal to `heartbeat_pid`, waits for that process, and only then clears the variable. A signal handled after the wait has reaped the heartbeat but before the assignment can re-enter `stop_heartbeat` and signal the stale pid; if the kernel has reused it, an unrelated process could receive the signal. This is pre-existing and narrower than B590.
 
 **Wanted.** Make heartbeat shutdown safe when the signal handler re-enters after the heartbeat has been reaped, while still stopping and waiting for a live heartbeat.
 
 **Close when.** A gate-lane test pins the post-wait, pre-clear window and proves the handler does not signal the reaped heartbeat pid, while the live-heartbeat cancellation test still proves shutdown completes.
+
+**Decision.** Both pids are signalled only while `jobs -pr` still lists them (one
+helper, `is_running_job`), which also closes the same window for the remote client
+(found by the P14b final review); the remote cancellation request stays, because a
+failed client does not prove the host job ended. Known limit: the check and the
+signal are two steps, so a child that exits between them is still signalled.
 
 ## B593 — R3 canary control failures omit the first failing test and bounded output tail
 
@@ -16829,7 +16846,7 @@ assay-b601-review1.
 
 ## B634 — A failed removal of the probe capture file is reported as an ownership failure
 
-**Status: OPEN (filed 2026-11-29); severity: medium (misleading diagnostic).**
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-29); severity: medium (misleading diagnostic).**
 Since B608, `assay/tools/cgroup-parent.sh` returns 3 when
 `rm -f -- "$stderr_file"` fails, but the callers print "could not verify probe
 ownership; no container was removed" for that status, and neither the `rm` stderr nor the
@@ -16842,9 +16859,14 @@ test asserts that message.
 Component gate, small, severity medium (misleading diagnostic). Source: pi
 review assay-b601-review1.
 
+**Decision.** A failed capture-file removal is exit status 4, reported at the point of
+failure with a message naming the file and the captured inspect stderr
+(`could not remove the probe capture file <path> ...`); the cleanup helper says
+ownership was not established because of that removal, never that ownership failed.
+
 ## B635 — A persistently undeletable probe capture file leaves a second temporary file
 
-**Status: OPEN (filed 2026-11-29); severity: low (leak).** When the capture file
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-29); severity: low (leak).** When the capture file
 cannot be removed at all, the EXIT trap runs the same inspect path again, which
 creates a second `mktemp` capture file and fails to remove that one too, so a
 failed run leaks temporary files instead of cleaning up or naming them.
@@ -16852,6 +16874,10 @@ failed run leaks temporary files instead of cleaning up or naming them.
 **Close when.** The leftover paths are removed or reported.
 Component gate, small, severity low (leak). Source: pi review
 assay-b601-review1.
+
+**Decision.** Each leftover path is reported with its own message (the helper and then
+the EXIT trap, so a persistent failure names both files); nothing retries the removal,
+because a `rm` that keeps failing will not start succeeding.
 
 ## B636 — The mutation_store import walk over-reports and misses two import forms
 
@@ -16914,3 +16940,42 @@ The 15 files, all under `gate/tests/`: `test_analysis_r2_pilot.py`,
 **Close when.** Each of the 15 files is either listed in the lane or excluded
 with a specific reason kind. The coverage check fails if this entry is closed
 while a file still names it.
+
+## B640 — A self-qualification container teardown helper fails when a process exits while it is read
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed
+2026-11-29); severity: low (flaky test).** `_process_starttime` in
+`gate/tests/test_self_qualification_container.py` caught only `FileNotFoundError`,
+but reading `/proc/<pid>/stat` can raise `ProcessLookupError` when the process exits
+while it is being read, so a teardown helper failed on a correct run. Seen once in
+`tooling-tests` on 2026-11-29 (1 failed of 1084); the rerun passed.
+
+**Close when.** The helper accepts both errors (done: it returns `None`, which the
+caller's identity comparison already reads as "the process is gone").
+Component gate, small, severity low. Source: `tooling-tests` run 2026-11-29.
+
+## B641 — The lane coverage check cannot prove which files pytest collects
+
+**Status: OPEN (filed 2026-11-29); severity: low (check strength).**
+`gate/tests/test_gate_lane_coverage.py` parses the lane script and the pytest
+configuration statically (positional arguments, `--ignore`/`--deselect`, addopts,
+collection hooks), and a static parse cannot be complete: a conftest, an option the
+parser does not know or a future pytest feature can change what is collected
+without the check seeing it.
+
+**Close when.** The lane compares the check against `pytest --collect-only` for its
+own arguments, or the static limit is recorded as accepted.
+Component gate, small, severity low. Source: pi review of B631/B632/B633.
+
+## B642 — Rust adapter design documents still state the 120 s timeout floor
+
+**Status: OPEN (filed 2026-11-29); severity: low (stale docs).** B560 lowered the
+cargo-mutants lane template floor to 25 s (`docs/CONSUMERS.md`), but
+`docs/DESIGN-RUST-ADAPTER.md` lines 199 and 207 and the dated
+`docs/DESIGN-RUST-ADAPTER-2026-11-08.md` lines 146 and 152 still state
+`--minimum-test-timeout 120` or a 120 s floor, and `docs/DESIGN-RUST-ADAPTER.md`
+line 135 mentions the 120 s test timeout of a past measurement.
+
+**Close when.** Current statements say 25 s and dated or measured statements are
+marked as historical.
+Component docs, small, severity low. Source: B560 follow-up.
