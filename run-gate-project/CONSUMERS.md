@@ -3237,9 +3237,20 @@ those facts, then reduce the container to nothing yourself:
 Run-Gate does not write `recorded: true` until the run's history entry exists, so
 a marker without it means this run's result may not have been recorded; Run-Gate
 still lets a later invocation record the run `aborted` when the container is
-gone without that flag. **No run writes `retain: true` on a `lane-started` event
-yet** (a later slice), so the event stream cannot tell you a container was
-retained; use the record and the log line, not an absent event field.
+gone without that flag. With `--retain-lane-container` every `lane-started`
+event carries a boolean `retain` (`R-39c`); without the flag the key is absent.
+`retain: true` means this run's ephemeral container was kept for the owning job
+(flag, full 64-hex id and `run-gate.job` label); `retain: false` means a start
+that did not retain — a fresh start that cannot retain, a failed `docker run`,
+an adopted in-flight container, any exec-lane form, a sequence's own start, or
+a host or bare-host lane. An absent key means the flag was not given, never
+that a container was not retained. Either way the in-flight record and the log
+line remain the facts to act on: the container name, the full id and the
+owning job.
+
+**Retries.** A retained run is not rechecked serially, so a failure that the
+serial recheck might have explained keeps its plain FAIL reason instead of
+`XDIST_ISOLATION`.
 
 **The escape.** If a retained container must be cleared without the consumer,
 stop it (`docker stop <container_id>`) and run the same lane with `--fresh`.

@@ -227,12 +227,12 @@ group (C3c). C3b-2 implements opt-in upload object collection.
 Only the `fleetd-agent serve` periodic reconciliation tick attempts recovery;
 the forced-command path does not. Each pass lists admitted and completed
 record names, reads readable admitted records without terminal records, and
-sorts and rotates the list by `job_id`. Only `resume_job` attempts are capped at 16; the
-listing and reads grow with job history. The cursor starts after its last ID and wraps
-at the end. A held job flock or terminal record discovered during resume is
-skipped; when 16 records are skipped, the cursor advances to the last tried
-record so later jobs cannot be starved. A job that raises counts as examined
-and advances it. One examined job has a shared query budget of three times
+sorts and rotates the list by `job_id`. Only `resume_job` attempts are capped at
+16; the listing and reads grow with job history. The cursor starts after its last
+ID and wraps at the end. A held job flock or terminal record discovered during
+resume is skipped; when 16 records are skipped, the cursor advances to the last
+tried record so later jobs cannot be starved. A job that raises counts as
+examined and advances it. One examined job has a shared query budget of three times
 `query_timeout_s`: recovery checks it before the scope query and before every
 container inspect. A job that runs out of budget stays charged; the scope query
 and container queries together can block for about four query timeouts.

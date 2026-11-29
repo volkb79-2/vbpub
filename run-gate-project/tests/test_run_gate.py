@@ -44968,10 +44968,12 @@ class TestJobEventContainerEvents:
         events_after = [json.loads(line) for line in
                         (with_retain / "events.jsonl").read_text().splitlines()]
         assert code_after == code_before
-        # The event stream is byte-identical: no `retain` field, no order
-        # change, and today's `rm -f` still happens (it is in the argv).
-        assert events_after == events_before
-        assert "retain" not in events_after[0]
+        # The event stream carries `retain: false` and is otherwise
+        # identical: no other key change, no order change, and today's `rm -f`
+        # still happens (it is in the argv).
+        assert events_after[0]["retain"] is False
+        assert [{k: v for k, v in event.items() if k != "retain"} for event in events_after] == events_before
+        assert "retain" not in events_before[0]
         assert [event["event"] for event in events_after] == [
             "lane-started", "lane-verdict"]
         # The docker argv sequence is the same shape call for call (the two
@@ -45041,7 +45043,7 @@ class TestJobEventContainerEvents:
         the `retained` marker (schema stays 2), and one line discloses the
         name, the full id, the owning job and the record path. The event
         order stays `lane-started` before `lane-verdict`, and the fresh-start
-        event publishes no `retain` field (RG-s2)."""
+        event says `retain: true`."""
         container_id = "a" * 64
         code, calls, payloads, cleared = self._run_retain_lane(
             tmp_path / "retained", monkeypatch, retain=True)
@@ -45050,7 +45052,7 @@ class TestJobEventContainerEvents:
         events = self._event_lines(tmp_path / "retained" / "events.jsonl")
         assert [event["event"] for event in events] == [
             "lane-started", "lane-verdict"]
-        assert "retain" not in events[0]
+        assert events[0]["retain"] is True
         assert events[0]["container_id"] == container_id
         assert payloads, "the fresh start wrote no re-attach record"
         record = payloads[0]
@@ -46850,6 +46852,60 @@ class TestJobEventContainerEvents:
                 if argv[0] in ("rm", "logs", "wait", "run")] == [], \
             docker_calls
 
+    @pytest.mark.parametrize("retain", [True, None],
+                             ids=["flag-on", "flag-off"])
+    def test_emit_lane_started_writes_retain_only_with_the_flag(
+            self, tmp_path, retain):
+        """T5.1 (RG-s2): `emit_lane_started` itself, in exec mode -- the
+        flag publishes `retain: false` (a persistent runner is never
+        retained), and without the flag the key is absent, byte for byte
+        today's key set."""
+        event_file = tmp_path / f"emit-exec-{retain}.jsonl"
+        writer = run_gate.open_job_event_writer(
+            str(event_file), f"job-emit-{retain}", "suite")
+        previous = run_gate._ACTIVE_JOB_EVENT_WRITER
+        run_gate._ACTIVE_JOB_EVENT_WRITER = writer
+        try:
+            run_gate.emit_lane_started(
+                "a" * 64, "sha256:" + "b" * 64, False, lane="suite",
+                retain=retain, exec_mode=True)
+        finally:
+            run_gate._ACTIVE_JOB_EVENT_WRITER = previous
+            writer.close()
+        [event] = self._event_lines(event_file)
+        assert event["event"] == "lane-started"
+        assert event["container_id"] == "a" * 64
+        if retain is None:
+            assert "retain" not in event
+        else:
+            assert event["retain"] is False
+
+    @pytest.mark.parametrize("retain", [True, False],
+                             ids=["flag-on", "flag-off"])
+    def test_a_fresh_start_with_an_unrecognised_id_publishes_the_flag_fact(
+            self, tmp_path, monkeypatch, capsys, retain):
+        """T5.5 (RG-s2): a fresh ephemeral start whose stdout and inspect
+        gave no full 64-hex id -- the flag was passed, so the emitter says
+        `retain: false` rather than claiming a container it cannot name; off
+        the flag, it says nothing (today's key set)."""
+        root = tmp_path / f"fresh-unrecognised-{retain}"
+        code, _calls, payloads, _cleared = self._run_retain_lane(
+            root, monkeypatch, retain=retain, lane_stdout_id=False,
+            inspect_id=False)
+        capsys.readouterr()
+        assert code == 0
+        events = self._event_lines(root / "events.jsonl")
+        assert [event["event"] for event in events] == [
+            "lane-started", "lane-verdict"]
+        assert events[0]["container_id"] is None
+        assert events[0]["reason"] == \
+            "docker-run-succeeded-without-container-id"
+        if retain:
+            assert events[0]["retain"] is False
+            assert not payloads or "retained" not in payloads[0]
+        else:
+            assert "retain" not in events[0]
+
 
 class TestRetiredInertReasonHelper:
     """RG-320 (P1): `host_mode_stall_timeout_inert_reason` is retained only as
@@ -48104,7 +48160,7 @@ class TestRetainedRecordReconcile:
         result, seen = self._reconcile(
             tmp_path, monkeypatch, self._pending(),
             state=self._state(container_id=container_id),
-            dry_run=True, seen=seen)
+            dry_run=True, seen=seen, rm_exit=0)
         out = capsys.readouterr().out
         assert result is None
         assert "DRY RUN" in out and "would REFUSE (exit 2)" in out, out
@@ -48404,3 +48460,412 @@ def test_retained_owner_reading_reads_a_live_owner_as_live(monkeypatch):
                            "container_id": "a" * 64, "job": "job-retain"},
               **live_owner_fields()}
     assert run_gate._retained_owner_reading(record) == "live"
+
+
+def _merge_docker(tmp_path, monkeypatch, container_id, image_id, **kwargs):
+    return TestJobEventContainerEvents._fake_event_docker(
+        tmp_path, monkeypatch, container_id, image_id, **kwargs)
+
+
+@pytest.mark.parametrize("retain", [True, False], ids=["flag-on", "flag-off"])
+@pytest.mark.parametrize("identity_available", [True, False],
+                         ids=["inspected-id", "unidentifiable"])
+def test_exec_lane_event_retain_is_absent_without_the_flag(
+        tmp_path, monkeypatch, retain, identity_available):
+    """T5.2 (RG-s2): the exec lane's start event carries `retain: false`
+    when the caller passed the flag -- a persistent runner is adopted, never
+    retained -- and no `retain` key when it did not, for both identity
+    shapes (inspected and unidentifiable)."""
+    repo = make_repo(tmp_path)
+    (repo / ".gitignore").write_text(".run-gate/\n")
+    event_file = tmp_path / f"exec-retain-{retain}-{identity_available}.jsonl"
+    container_id = "c" * 64
+    image_id = "sha256:" + "d" * 64
+    calls = _merge_docker(tmp_path, monkeypatch, container_id, image_id,
+                          running_names="runner")
+    inspected = {"id": container_id} if identity_available else None
+    monkeypatch.setattr(run_gate, "container_state", lambda *_: inspected)
+    monkeypatch.setattr(
+        run_gate, "inspect_container_id_best_effort_with_status",
+        lambda *_: ((container_id, False) if identity_available
+                    else (None, False)))
+    monkeypatch.setattr(run_gate, "inspect_container_mount_sources",
+                        lambda *_: [])
+    monkeypatch.setattr(run_gate, "inspect_container_image_id",
+                        lambda *_: (image_id, None))
+    writer = run_gate.open_job_event_writer(
+        str(event_file), f"job-exec-{retain}-{identity_available}", "suite")
+    previous_active = run_gate._ACTIVE_JOB_EVENT_WRITER
+    previous_nested = run_gate._NESTED_JOB_EVENT_WRITER
+    run_gate._ACTIVE_JOB_EVENT_WRITER = writer
+    run_gate._NESTED_JOB_EVENT_WRITER = None
+    try:
+        result = run_gate.run_exec_lane(
+            {"kind": "command", "argv": ["true"]}, "suite",
+            repo, repo, repo,
+            {"mode": "exec", "forward_env": []}, "fixture",
+            "runner", "configured runner", "start runner", None,
+            "no slice", dry_run=False, run_record={},
+            retain_lane_container=retain,
+            profile_plan={"enabled": False, "disabled_reason": "test",
+                          "source": "fixture"})
+    finally:
+        run_gate._ACTIVE_JOB_EVENT_WRITER = previous_active
+        run_gate._NESTED_JOB_EVENT_WRITER = previous_nested
+        writer.close()
+    assert result == 0
+    [event] = [json.loads(line)
+               for line in event_file.read_text().splitlines()
+               if '"event":"lane-started"' in line]
+    assert event["adopted"] is True
+    if retain:
+        assert event["retain"] is False
+    else:
+        assert "retain" not in event
+    if not identity_available:
+        assert event["reason"] == \
+            "exec-runner-inspect-returned-no-container-id"
+    assert container_id in calls.read_text() or not identity_available
+
+
+@pytest.mark.parametrize("retain", [True, False], ids=["flag-on", "flag-off"])
+def test_exec_lane_not_running_event_retain_is_absent_without_the_flag(
+        tmp_path, monkeypatch, retain):
+    """T5.2 (RG-s2): the exec lane's environment-down start event, with a
+    writer: the flag says `retain: false`, no flag keeps today's key set."""
+    event_file = tmp_path / f"exec-down-{retain}.jsonl"
+    _merge_docker(tmp_path, monkeypatch, "a" * 64, "sha256:" + "b" * 64,
+                  running_names="")
+    writer = run_gate.open_job_event_writer(
+        str(event_file), f"job-exec-down-{retain}", "suite")
+    previous_active = run_gate._ACTIVE_JOB_EVENT_WRITER
+    previous_nested = run_gate._NESTED_JOB_EVENT_WRITER
+    run_gate._ACTIVE_JOB_EVENT_WRITER = writer
+    run_gate._NESTED_JOB_EVENT_WRITER = None
+    try:
+        with pytest.raises(run_gate.GateNotRunError):
+            run_gate.run_exec_lane(
+                {"kind": "command", "argv": ["true"]}, "suite",
+                tmp_path, tmp_path, tmp_path,
+                {"mode": "exec", "forward_env": []}, "fixture",
+                "runner", "configured runner", "start runner", None,
+                "no slice", dry_run=False,
+                retain_lane_container=retain,
+                profile_plan={"enabled": False, "disabled_reason": "test",
+                              "source": "fixture"})
+    finally:
+        run_gate._ACTIVE_JOB_EVENT_WRITER = previous_active
+        run_gate._NESTED_JOB_EVENT_WRITER = previous_nested
+        writer.close()
+    [event] = [json.loads(line)
+               for line in event_file.read_text().splitlines()]
+    assert event["event"] == "lane-started"
+    assert event["reason"] == "exec-environment-not-running"
+    assert event["container_id"] is None
+    if retain:
+        assert event["retain"] is False
+    else:
+        assert "retain" not in event
+
+
+@pytest.mark.parametrize("retain", [True, False], ids=["flag-on", "flag-off"])
+@pytest.mark.parametrize("identity_verified", [True, False],
+                         ids=["verified", "unverified"])
+def test_adopted_inflight_event_retain_is_absent_without_the_flag(
+        tmp_path, monkeypatch, capsys, retain, identity_verified):
+    """T5.3 (RG-s2): an ADOPTED in-flight container is never retained, so
+    the adopt start event says `retain: false` when the request was passed
+    and nothing without it -- for the verified identity and for the
+    unverified one (the record carries no id)."""
+    event_file = tmp_path.parent / \
+        f"{tmp_path.name}-adopt-retain-{retain}-{identity_verified}.jsonl"
+    container_id = "d" * 64
+    image_id = "sha256:" + "e" * 64
+    writer = run_gate.open_job_event_writer(
+        str(event_file), f"job-adopt-{retain}-{identity_verified}", "suite")
+    previous = run_gate._ACTIVE_JOB_EVENT_WRITER
+    run_gate._ACTIVE_JOB_EVENT_WRITER = writer
+    state_id = "d" * 64
+    pending = {
+        "runner": "container", "container": "lane-container",
+        "commit": "head-sha",
+        "started_at": "2026-01-01T00:00:00Z",
+        "started_epoch": 1767225600.0,
+    }
+    if identity_verified:
+        pending["container_id"] = state_id
+    state = {"id": state_id, "status": "running", "exit_code": 0,
+             "finished_at": "", "started_at": "2026-01-01T00:00:00Z"}
+    monkeypatch.setattr(run_gate, "load_inflight_record",
+                        lambda *_args, **_kwargs: dict(pending))
+    monkeypatch.setattr(run_gate, "validate_inflight_assay_contract",
+                        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(run_gate, "live_owner_pid", lambda *_: None)
+    monkeypatch.setattr(run_gate, "container_state", lambda *_: dict(state))
+    monkeypatch.setattr(run_gate, "head_commit", lambda *_: "head-sha")
+    monkeypatch.setattr(run_gate, "inspect_container_mount_sources",
+                        lambda *_: [])
+    monkeypatch.setattr(run_gate, "inspect_container_image_id",
+                        lambda *_: (image_id, None))
+    monkeypatch.setattr(run_gate, "adopt_inflight_ksm",
+                        lambda _record, _pending, monitor: monitor)
+    monkeypatch.setattr(run_gate, "await_container",
+                        lambda *_args, **_kwargs: 0)
+    try:
+        assert run_gate.resolve_inflight(
+            "docker", {"kind": "command"}, "suite", tmp_path,
+            tmp_path, tmp_path, False, False, {},
+            retain_requested=retain) == 0
+    finally:
+        run_gate._ACTIVE_JOB_EVENT_WRITER = previous
+        writer.close()
+    capsys.readouterr()
+    [event] = [json.loads(line)
+               for line in event_file.read_text().splitlines()]
+    assert event["event"] == "lane-started"
+    assert event["adopted"] is True
+    if identity_verified:
+        assert event["container_id"] == container_id
+        assert event["image_id"] == image_id
+    else:
+        assert event["container_id"] is None
+        assert event["reason"] == \
+            "inflight-container-identity-unverified"
+    if retain:
+        assert event["retain"] is False
+    else:
+        assert "retain" not in event
+
+
+@pytest.mark.parametrize("retain", [True, False], ids=["flag-on", "flag-off"])
+def test_sequence_and_bare_host_starts_publish_retain_false_with_the_flag(
+        tmp_path, monkeypatch, capsys, retain):
+    """T5.4 (RG-s2): a native sequence's top start and its bare-host member
+    start both say `retain: false` with the flag -- neither has a container
+    of run-gate's own to keep -- and neither says anything without it. The
+    member's argv carries the flag (a member is allowed to carry the
+    request) but no `--event-file`/`--job-id`, and the sequence ends PASS."""
+    repo = make_repo(tmp_path)
+    config = f"""\
+        schema_version = 1
+
+        [lanes.outer]
+        kind = "sequence"
+        lanes = ["member"]
+
+        [lanes.member]
+        kind = "command"
+        environment = "bare-host"
+        argv = {json.dumps(["bash", "-c", "printf member-output"])}
+        clean_tree = false
+    """
+    project = make_project(repo, config)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("RUN_GATE_PROFILE", "off")
+    event_file = tmp_path.parent / \
+        f"{tmp_path.name}-sequence-retain-{retain}.jsonl"
+    seen_argv = []
+    real_dispatch = run_gate._dispatch
+
+    def dispatch_spy(argv=None, **kwargs):
+        seen_argv.append(list(argv or []))
+        return real_dispatch(argv, **kwargs)
+
+    monkeypatch.setattr(run_gate, "_dispatch", dispatch_spy)
+    argv = ["outer"]
+    if retain:
+        argv.insert(1, "--retain-lane-container")
+    argv += ["--event-file", str(event_file), "--job-id", "job-sequence"]
+    code = run_gate.main(argv)
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert len(seen_argv) == 2
+    assert "--event-file" in seen_argv[0] and "--job-id" in seen_argv[0]
+    member_argv = seen_argv[1]
+    assert all("--event-file" not in item and "--job-id" not in item
+               for item in member_argv), member_argv
+    if retain:
+        assert "--retain-lane-container" in member_argv, member_argv
+    else:
+        assert "--retain-lane-container" not in member_argv, member_argv
+    events = [json.loads(line) for line in event_file.read_text().splitlines()]
+    assert [(event["event"], event["lane"]) for event in events] == [
+        ("lane-started", "outer"), ("lane-started", "member"),
+        ("lane-verdict", "outer")]
+    [outer_start, member_start, _verdict] = events
+    assert outer_start["reason"] == "composite-sequence-has-no-container"
+    assert member_start["reason"] == "bare-host-lane-has-no-container"
+    for start in (outer_start, member_start):
+        if retain:
+            assert start["retain"] is False
+        else:
+            assert "retain" not in start
+
+
+@pytest.mark.parametrize(
+    "retain,job",
+    [(True, "job-retain"), (True, None), (False, "job-retain")],
+    ids=["retained", "flag-without-label", "no-flag"])
+def test_a_retained_run_skips_the_xdist_recheck_and_an_unretained_one_rechecks(
+        tmp_path, monkeypatch, capsys, retain, job):
+    """RG-s2: a retained run's container stays, so the serial xdist recheck
+    cannot start beside it -- no second run, one disclosure line, verdict
+    unchanged. Every unretained run still rechecks."""
+    if job is None:
+        monkeypatch.delenv("RUN_GATE_JOB", raising=False)
+    else:
+        monkeypatch.setenv("RUN_GATE_JOB", job)
+    # The record write FAILS: nothing is on disk, and the decision must still
+    # come from the run's own record.
+    monkeypatch.setattr(run_gate, "write_inflight_record", lambda *_a: False)
+    monkeypatch.setattr(run_gate, "clear_inflight_record", lambda *_a: None)
+    real = run_gate.xdist_isolation_recheck
+    reruns = []
+
+    def fake_rerun():
+        reruns.append(1)
+        return run_gate.LaneResult("FAIL", 1)
+
+    def spy(result, lane, record, options, rerun):
+        return real(result, {**lane, "_workers_selection": {"workers": 2}},
+                    record, options, fake_rerun)
+
+    monkeypatch.setattr(run_gate, "xdist_isolation_recheck", spy)
+    root = tmp_path / "recheck"
+    root.mkdir()
+    code, _calls = TestJobEventContainerEvents._run_ephemeral_event_lane(
+        root, monkeypatch, root / "events.jsonl", container_id="a" * 64,
+        image_id="sha256:" + "b" * 64, lane_exit_code=1, retain=retain)
+    out = capsys.readouterr().out
+    assert code == 1, out
+    if retain and job is not None:
+        assert reruns == []
+        assert ("xdist recheck SKIPPED: this run's container is KEPT"
+                in out), out
+    else:
+        assert reruns == [1]
+        assert "xdist recheck SKIPPED" not in out, out
+        assert "re-running once with 1 worker" in out, out
+
+
+def test_a_retaining_sequence_member_publishes_retain_true_and_removes_nothing(
+        tmp_path, monkeypatch, capsys):
+    """FD-067 T6: a sequence whose member starts and exits immediately -- the
+    member argv carries the flag, the forwarded event says `retain: true`,
+    and the member removes nothing."""
+    monkeypatch.setenv("RUN_GATE_JOB", "job-retain")
+    calls = TestJobEventContainerEvents._fake_event_docker(
+        tmp_path, monkeypatch, "a" * 64, "sha256:" + "b" * 64)
+    repo = make_repo(tmp_path)
+    config = """\
+        schema_version = 1
+
+        [environments.ci]
+        mode = "ephemeral"
+        image = "test-image:local"
+
+        [lanes.outer]
+        kind = "sequence"
+        lanes = ["suite"]
+
+        [lanes.suite]
+        kind = "command"
+        environment = "ci"
+        argv = ["bash", "-c", "true"]
+        clean_tree = false
+    """
+    make_project(repo, config)
+    worktree = make_worktree(repo, tmp_path)
+    monkeypatch.chdir(worktree / "proj")
+    monkeypatch.setenv("RUN_GATE_PROFILE", "off")
+    monkeypatch.setattr(run_gate, "physical_path",
+                        lambda _path, **_kwargs: Path("/phys"))
+    monkeypatch.setattr(run_gate, "verify_slice_loaded", lambda *_: None)
+    monkeypatch.setattr(run_gate, "preflight_lane_uid_ownership",
+                        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        run_gate, "run_lane_with_cgroup_event_guard",
+        lambda _lane, runner, enabled=True: runner())
+    monkeypatch.setattr(run_gate, "write_inflight_record",
+                        lambda *_a: True)
+    monkeypatch.setattr(run_gate, "clear_inflight_record", lambda *_a: None)
+    seen_argv = []
+    real_dispatch = run_gate._dispatch
+
+    def dispatch_spy(argv=None, **kwargs):
+        seen_argv.append(list(argv or []))
+        return real_dispatch(argv, **kwargs)
+
+    monkeypatch.setattr(run_gate, "_dispatch", dispatch_spy)
+    event_file = tmp_path / "events.jsonl"
+    code = run_gate.main([
+        "outer", "--retain-lane-container",
+        "--event-file", str(event_file), "--job-id", "job-start"])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "--retain-lane-container" in seen_argv[1], seen_argv
+    starts = [event for event in
+              TestJobEventContainerEvents._event_lines(event_file)
+              if event["event"] == "lane-started"]
+    assert [(event["lane"], event["retain"]) for event in starts] == [
+        ("outer", False), ("suite", True)]
+    assert starts[1]["container_id"] == "a" * 64
+    assert [argv for argv in TestJobEventContainerEvents._argv_lines(calls)
+            if argv[:1] == ["rm"]] == [], out
+
+
+@pytest.mark.parametrize("on_disk", [True, False],
+                         ids=["marked-on-disk", "marked-in-snapshot"])
+def test_a_promoted_followers_keep_wording_follows_the_promotion_not_the_snapshot(
+        tmp_path, monkeypatch, capsys, on_disk):
+    """RG-s2 L1: the record on disk and the follower's pre-wait snapshot can
+    differ (another client rewrote it during the wait). The failure line
+    follows what the promotion decided from disk."""
+    helper = TestOwnerLivenessAndFollowEdges()
+    path = helper._dead_owner_record(tmp_path)
+    unmarked = json.loads(path.read_text())
+    unmarked["container_id"] = "a" * 64
+    marked = {**unmarked,
+              "retained": {"container": "run-gate-x",
+                           "container_id": "a" * 64,
+                           "job": "job-retain"}}
+    path.write_text(json.dumps(marked if on_disk else unmarked))
+    code = helper._follow(
+        tmp_path, monkeypatch,
+        "#!/bin/sh\ncase $1 in wait) echo 7;; logs) exit 1;; esac\nexit 0\n",
+        recorded=unmarked if on_disk else marked)
+    assert code == 7
+    out = capsys.readouterr().out
+    if on_disk:
+        assert "the container was KEPT for the owning job" in out, out
+        assert path.exists()
+    else:
+        assert "container logs could NOT be captured before removal" in out, out
+        assert "KEPT" not in out, out
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "unmarked"])
+def test_a_promotion_publishes_the_disk_record_into_the_run_record(
+        tmp_path, monkeypatch, marked):
+    """RG-s2: the xdist-recheck skip reads the run record, so a promoted
+    follower carries the record the promotion decided from, not its pre-wait
+    snapshot."""
+    path = TestOwnerLivenessAndFollowEdges()._dead_owner_record(tmp_path)
+    on_disk = json.loads(path.read_text())
+    on_disk["container_id"] = "a" * 64
+    if marked:
+        on_disk["retained"] = {"container": "run-gate-x",
+                               "container_id": "a" * 64,
+                               "job": "job-retain"}
+    path.write_text(json.dumps(on_disk))
+    fake_docker(tmp_path, monkeypatch)
+    shim = shim_dir_of(monkeypatch) / "docker"
+    shim.write_text("#!/bin/sh\nexit 0\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    run_record = {"_inflight": {} if marked else {"retained": {}}}
+    promoted, _saved = run_gate.promote_follower(
+        str(shim), "run-gate-x", "suite", tmp_path, 0, run_record)
+    assert promoted is True
+    assert run_record["_inflight"] == on_disk
+    assert ("retained" in run_record["_inflight"]) is marked
