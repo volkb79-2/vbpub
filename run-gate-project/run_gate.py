@@ -19443,7 +19443,9 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                           f"REFUSE (exit 2)", flush=True)
                     return None
                 fail(message)
-            if state is None:
+            # Every present-container path above returned or raised, so only
+            # the absent case arrives here.
+            if state is None:  # pragma: no branch
                 # Case 3: no container with the recorded id and the recorded
                 # name free. `recorded: true` means the owner recorded this
                 # run's result BEFORE its container went away, so there is
