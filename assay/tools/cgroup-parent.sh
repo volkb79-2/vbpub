@@ -152,7 +152,7 @@ inspect_owned_unit_probe() {
     if IFS= read -r -d '' message <"$stderr_file"; then
       nul_found=1
     fi
-    rm -f -- "$stderr_file"
+    rm -f -- "$stderr_file" || return 3
     message="${message%$'\n'}"
     absent="no such object: $target"
     [[ "$inspect_status" == 1 && "$nul_found" == 0 \
