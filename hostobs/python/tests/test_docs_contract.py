@@ -111,10 +111,17 @@ class BoundariesRule(unittest.TestCase):
 
     def test_rule_2a_paragraph_is_verbatim(self):
         text = read(CONSUMERS)
-        rule_2 = [p for p in paragraphs(text) if p.startswith("2. **A span is one JSON line")]
-        self.assertTrue(rule_2, "rule 2's numbered item is missing from CONSUMERS.md")
-        self.assertIn(RULE_2_SENTENCE, rule_2[0],
+        # Rules 1, 2 and 3 of the Boundaries section are consecutive lines in ONE
+        # blank-line-delimited block, so `paragraphs()` never yields a paragraph that
+        # starts with rule 2. Scope the assertion to rule 2's own numbered item by
+        # slicing the text: from its heading to the next numbered item at the same level.
+        after = text.split("2. **A span is one JSON line", 1)
+        self.assertEqual(len(after), 2, "rule 2's numbered item is missing from CONSUMERS.md")
+        rule_2_body = after[1].split("\n3. **", 1)[0]
+        self.assertIn(RULE_2_SENTENCE, " ".join(rule_2_body.split()),
                       "rule 2's own sentence is not in rule 2's numbered item")
+        self.assertGreater(len(rule_2_body), 200,
+                           "rule 2's slice is too short to be its numbered item")
         # The drift check is the DOCUMENT side: a paraphrase, a softened amendment or a
         # dropped sentence in CONSUMERS.md must fail here. Comparing the literal to itself
         # would only detect a change in the literal's own formatting, never in the document.
