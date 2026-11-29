@@ -58,7 +58,10 @@ _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{64}\Z")
 _RG_VERSION_RE = re.compile(
     r"(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?(?:\+[A-Za-z0-9.]+)?\Z",
 )
-_RG_VERSION_FLOOR = "25.0.1"
+_RG_VERSION_FLOOR = "25.11.0"
+_RG_RETAIN_FLAG = "--retain-lane-container"
+# Run-Gate's parse-time answer to the bare flag: it needs no project config and starts nothing.
+_RG_RETAIN_PROBE_SENTENCE = b"--retain-lane-container requires --event-file and --job-id"
 _RG_FALLBACK = "/home/vscode/.venvs/gate-tools2502/bin/run-gate"
 _STORE_PATH_RE = re.compile(r"[A-Za-z0-9._@+=,:-]+(?:/[A-Za-z0-9._@+=,:-]+)*\Z")
 _IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,254}\Z")
@@ -934,6 +937,7 @@ class HostJobWorker:
         self.monotonic = monotonic
         self.clock = clock or _utc_now
         self.run_gate_finder = run_gate_finder
+        self.run_gate_selection: tuple[str, str] | None = None
         self.process_signals = process_signals or SystemProcessSignals()
         self.scope_process_reader = scope_process_reader or _scope_processes
         self.thrashguard_client = thrashguard_client
@@ -1377,7 +1381,9 @@ class HostJobWorker:
                 finally:
                     os.close(gate_fd)
 
-    def _create_checkout(self) -> None:
+    def _open_repo_root(self) -> tuple[str, str]:
+        """Validate the request's repo and commit id, then open the repository root."""
+
         repo = self.request.get("repo")
         sha = self.request.get("sha")
         if not isinstance(repo, str) or repo not in self.policy.repo_roots:
@@ -1385,7 +1391,18 @@ class HostJobWorker:
         if not isinstance(sha, str) or _COMMIT_RE.fullmatch(sha) is None:
             raise AdmissionError(ExitCode.REFUSAL, "job request sha is not a full commit id")
         self.repo_root = self.policy.repo_roots[repo]
-        self.repo_root_fd = _open_absolute_directory(self.repo_root)
+        previous, self.repo_root_fd = self.repo_root_fd, _open_absolute_directory(self.repo_root)
+        _close(previous)
+        return repo, sha
+
+    def _check_run_gate(self) -> None:
+        """Refuse an unusable Run-Gate before any checkout work (FD-067 slice 2)."""
+
+        self._open_repo_root()
+        self.run_gate_selection = self._select_run_gate()
+
+    def _create_checkout(self) -> None:
+        repo, sha = self._open_repo_root()
         self.checkout_rel = f".fleetd-worktrees/{self.job_id}"
         self._helper("prepare", "--relative", ".fleetd-worktrees")
         checkout_record = {"schema": "fleet-host-checkout/1", "repo": repo, "relative": self.checkout_rel}
@@ -1744,14 +1761,36 @@ class HostJobWorker:
             except ValueError:
                 supported = False
             if supported:
+                self._require_retain_probe(binary)
                 return binary, version
             rejected.append(f"{binary}: version {version} is below {_RG_VERSION_FLOOR}")
         detail = "; ".join(rejected) if rejected else "no run-gate executable was found"
         raise AdmissionError(ExitCode.PREREQUISITE_MISSING, f"no usable run-gate >= {_RG_VERSION_FLOOR}: {detail}")
 
+    def _require_retain_probe(self, binary: str) -> None:
+        """A version string alone is not proof: the bare flag must draw Run-Gate's own parse-time refusal."""
+
+        assert self.runner is not None
+        try:
+            answer = self.runner.run(
+                [binary, _RG_RETAIN_FLAG], cwd_fd=self.repo_root_fd, env=self._environment(),
+                timeout=self.policy.query_timeout_s,
+            )
+        except (AdmissionError, OSError, subprocess.SubprocessError) as exc:
+            detail = exc.reason if isinstance(exc, AdmissionError) else str(exc)
+            raise AdmissionError(
+                ExitCode.PREREQUISITE_MISSING, f"run-gate {binary}: {_RG_RETAIN_FLAG} probe failed: {detail}",
+            ) from exc
+        if answer.returncode != 2 or _RG_RETAIN_PROBE_SENTENCE not in answer.stderr:
+            raise AdmissionError(
+                ExitCode.PREREQUISITE_MISSING,
+                f"run-gate {binary} does not support {_RG_RETAIN_FLAG}: probe exit {answer.returncode}, "
+                "expected 2 with its parse-time refusal on stderr",
+            )
+
     def _prerequisites(self) -> tuple[str, str, Mapping[str, object]]:
         assert self.runner is not None and self.checkout_fd >= 0
-        binary, version = self._select_run_gate()
+        binary, version = self.run_gate_selection or self._select_run_gate()
         project = self.request.get("project")
         lane_name = self.request.get("lane")
         if not isinstance(project, str) or not isinstance(lane_name, str):
@@ -2235,7 +2274,7 @@ class HostJobWorker:
         base = self.request.get("base")
         if isinstance(base, str):
             argv.extend(("--base", base))
-        argv.extend(("--event-file", str(self.event_path), "--job-id", self.job_id))
+        argv.extend((_RG_RETAIN_FLAG, "--event-file", str(self.event_path), "--job-id", self.job_id))
         env = self._lane_runner_environment(mode, facts)
         log_fd = os.open(self.job_dir / "lane.log", os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         try:
@@ -3917,6 +3956,7 @@ class HostJobWorker:
             self.runner = self.runner_factory(self.runner_identity)
             self._save_state(state="running", api="fleet-host-agent/1", lane=self.request.get("lane"))
             self._log("executor worker started")
+            self._check_run_gate()
             self._create_checkout()
             self._cancel_checkpoint()
             if self.request.get("kind") != "lane":
