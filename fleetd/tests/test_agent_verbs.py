@@ -7,12 +7,13 @@ import io
 import socket
 import struct
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from fleetd.admission import AdmissionError, ExitCode
+from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, Fact
 from fleetd.admission import InspectorAnswer
 from fleetd.agent_verbs import AgentVerbService, MAX_ASSAY_PROGRESS_COUNT_BYTES
 from fleetd import agent_verbs
@@ -20,6 +21,7 @@ from fleetd.agent_protocol import MAX_FETCH_BYTES, FrameError, read_frame, write
 from fleetd.agent_server import serve_connection
 from fleetd.contracts import HostFacts, validate_host_facts
 from fleetd.facts import collect_host_facts
+from test_admission import _capacity
 from test_agent_protocol import _policy, _submit
 
 
@@ -3741,3 +3743,83 @@ def test_put_closes_temporary_descriptor_when_setup_fails(tmp_path, monkeypatch)
     with pytest.raises(OSError):
         os.fstat(descriptors[0][0])
     assert not Path(descriptors[0][1]).exists()
+
+
+# The initial state HostJobExecutor.start writes (executor.py:408-421), as a fake executor
+# returns it: the real document carries its own "schema" key.
+_EXECUTOR_STATE = {
+    "schema": "fleet-host-job-state/1",
+    "job_id": "controller-run-1",
+    "state": "running",
+    "start_confirmed": True,
+    "scope": "fleetd-job-controller-run-1.scope",
+    "started_utc": "2026-11-27T00:00:00Z",
+    "ended_utc": None,
+    "exit_code": None,
+    "reason": None,
+    "checkout": None,
+    "container": {"id": None, "name": None, "image": None},
+    "guard": {"present": None, "reason": "not-collected"},
+}
+
+
+def _admit_real_controller_job(service, identity):
+    """Admit one durable record for the default identity's group, as test_agent_admission does."""
+
+    model = service.admission.request_model(_submit())
+    base = _capacity()
+    capacity = replace(
+        base,
+        policy=replace(
+            base.policy,
+            priority_classes_by_principal=Fact.known(
+                {"controller": ("merge-gate", "dev", "gate", "campaign")},
+            ),
+        ),
+    )
+    result = service.admission.book.submit(
+        model,
+        authenticated_group=identity.group,
+        capacity_provider=lambda: capacity,
+        legacy_jobs_provider=lambda: (),
+        wait_s=0,
+    )
+    assert result.handle is not None
+    assert result.record["schema"] == "fleet-admission/1"
+    return result
+
+
+@pytest.mark.parametrize("verb", ["submit", "status", "cancel"])
+def test_executor_state_reply_keeps_the_agent_envelope_schema(tmp_path, verb):
+    service, identity, _checkout = _service(tmp_path)
+    job_id = _submit()["job_id"]
+    state = dict(_EXECUTOR_STATE)
+    state["job_id"] = job_id
+    service.executor = SimpleNamespace(
+        read_state=lambda asked: dict(state) if asked == job_id else None,
+        request_stop=lambda _job_id, _reason: dict(state),
+    )
+
+    held = None
+    if verb == "submit":
+        # The idempotent path (AgentAdmission._submit_locked), so the reply comes from read_state.
+        service.admission.book.submit = lambda *_args, **_kwargs: AdmissionResult(
+            {"schema": "fleet-admission/1", "job_id": job_id}, None, True,
+        )
+        request = _submit()
+    else:
+        held = _admit_real_controller_job(service, identity)
+        request = {"verb": verb, "job_id": job_id}
+        if verb == "cancel":
+            request["reason"] = "operator request"
+
+    try:
+        reply = service.handle(request, identity)
+    finally:
+        if held is not None:
+            held.handle.close()
+
+    assert reply.document["schema"] == "fleet-host-agent/1"
+    assert reply.document["agent_version"] == "1.0.0"
+    assert reply.document["job_id"] == job_id
+    assert reply.document["state"] == "running"
