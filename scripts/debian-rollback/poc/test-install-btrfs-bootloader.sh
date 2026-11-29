@@ -299,22 +299,77 @@ findmnt() {  # shadows the program the sourced helper names
   printf '%s\n' /mnt/drtop /mnt/drtarget /mnt/drtarget/boot/efi /mnt/drtarget/home \
     /mnt/drtarget2 /mnt/drtopx /var/tmp/mnt/drtarget
 }
-left=$(mounts_left)
+# The status is captured in its own statement, never chained through `&& ... || ...`: the question here is what
+# `mounts_left` returned, and an empty answer is a different fact from a status.
+left=$(mounts_left); left_rc=$?
+cases=$((cases + 1))
+[ "$left_rc" = 0 ] || bad "mounts_left failed with status $left_rc on a readable mount table"
 cases=$((cases + 1))
 [ "$left" = "$(printf '/mnt/drtop\n/mnt/drtarget\n/mnt/drtarget/boot/efi\n/mnt/drtarget/home')" ] \
   || bad "mounts_left selected '$left'"
+# No match is an empty answer to a question that was answered: still a success, so a caller can tell it apart
+# from a mount table that could not be read at all.
+# shellcheck disable=SC2329  # the sourced helper calls it by name
+findmnt() { printf '%s\n' /var/tmp/elsewhere /mnt/drtarget-lookalike ; }  # no such mount point
+left=$(mounts_left); left_rc=$?
+cases=$((cases + 1))
+[ "$left_rc" = 0 ] || bad "mounts_left failed with status $left_rc when nothing matched"
+cases=$((cases + 1))
+[ -z "$left" ] || bad "mounts_left reported a look-alike path as leftover: '$left'"
+# A mount table that cannot be read must never look like "nothing is mounted": that would report a finished install
+# as verified while nothing was checked.
+# shellcheck disable=SC2329  # the sourced helper calls it by name
+findmnt() { return 1 ; }  # the program fails, as it would with an unreadable table
+left=$(mounts_left); left_rc=$?
+cases=$((cases + 1))
+[ "$left_rc" != 0 ] || bad "mounts_left reported success when findmnt failed, so nothing was verified"
+cases=$((cases + 1))
+[ -z "$left" ] || bad "mounts_left printed '$left' from a mount table it could not read"
 cases=$((cases + 1))
 grep -Fq "T=$T ; TOP=$TOP" "$INSTALL" \
   || bad "the installer no longer uses T=$T and TOP=$TOP, which this file's helpers assume"
+
+# Both paths must unmount through the helper itself: the finished install refuses a leftover, and the EXIT trap
+# reports one. Each call site is checked on its own body, so the case proves what its message says; searching the
+# whole file for the helper's name would keep matching the dry-run trace after a real call had been removed.
+sed -n '/^cleanup() {/,/^}$/p' "$INSTALL" >"$WORK/cleanup-body.sh"
 cases=$((cases + 1))
-grep -Fq 'run unmount_targets' "$INSTALL" \
-  || bad "the installer does not unmount through the shared helper"
+grep -qx '  unmount_targets' "$WORK/cleanup-body.sh" \
+  || bad "the EXIT trap cleanup does not unmount through the shared helper"
+# The range runs from the comment (two-space indented, inside the `else`) to the unindented `trap - EXIT` line that
+# disarms the trap, so the extract carries the real calls and an empty extract cannot make a case below pass on
+# nothing.
+sed -n '/^  # A finished install must leave nothing mounted/,/^trap - EXIT$/p' "$INSTALL" >"$WORK/finish-body.sh"
+cases=$((cases + 1))
+grep -q '^  unmount_targets$' "$WORK/finish-body.sh" \
+  || bad "a finished install does not unmount through the shared helper"
+# Neither path may go back to inlining `umount`: the helper is then the only place that unmounts, so both paths
+# always reach the verification that follows it.
+cases=$((cases + 1))
+grep -qxF '  umount -R "$T" 2>/dev/null || true' "$WORK/unmount-helpers.sh" \
+  || bad "the shared helper no longer unmounts the target"
+cases=$((cases + 1))
+grep -qxF '  umount "$TOP" 2>/dev/null || true' "$WORK/unmount-helpers.sh" \
+  || bad "the shared helper no longer unmounts the top level"
+# The dry-run branch prints both unmounts because it may not run either of them; the real branch calls the helper.
+cases=$((cases + 1))
+grep -qxF '  run umount -R "$T"' "$WORK/finish-body.sh" \
+  || bad "the dry-run trace no longer unmounts the target"
+cases=$((cases + 1))
+grep -qxF '  run umount "$TOP"' "$WORK/finish-body.sh" \
+  || bad "the dry-run trace no longer unmounts the top level"
 cases=$((cases + 1))
 grep -Fq 'still mounted after unmounting the target' "$INSTALL" \
   || bad "a finished install does not refuse a leftover mount"
 cases=$((cases + 1))
 grep -Fq 'still mounted after cleanup' "$INSTALL" \
   || bad "a failed install does not report a leftover mount"
+cases=$((cases + 1))
+grep -Fq 'could not read the mount table; the unmount could not be verified' "$INSTALL" \
+  || bad "a failed install does not report that its unmount could not be verified"
+cases=$((cases + 1))
+grep -Fq 'cannot read the mount table; refusing to report a finished install as successful' "$INSTALL" \
+  || bad "a finished install reports success without having read the mount table"
 
 # A missing target program must be named before dr-state fails inside the chroot: the backend's programs are a
 # derived list, and the check looks at the target's own PATH directories.

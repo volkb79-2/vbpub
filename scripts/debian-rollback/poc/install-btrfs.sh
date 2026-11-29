@@ -70,8 +70,17 @@ ESP=$(part 1) ; ROOT=$(part 2)
 T=/mnt/drtarget ; TOP=/mnt/drtop
 PAYLOAD_ARCHIVE=""
 # BEGIN unmount helpers
-mounts_left() { # mount points that are $TOP or lie beneath $T, one per line
-  findmnt -rn -o TARGET 2>/dev/null | grep -E -- "^(${TOP}|${T})(/|$)" || true
+mounts_left() { # mount points that are $TOP or lie beneath $T, one per line; nonzero when the table cannot be read
+  local table line
+  # "No match" is an empty answer to a successful question. A mount table that could not be read is a different
+  # fact, so the read is checked first and a failure returns nonzero: no caller may report a finished install as
+  # verified when nothing was actually looked at.
+  table=$(findmnt -rn -o TARGET) || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "$TOP"|"$TOP"/*|"$T"|"$T"/*) printf '%s\n' "$line" ;;
+    esac
+  done <<<"$table"
 }
 unmount_targets() { # unmount the target and the top level; the caller decides what a leftover means
   umount -R "$T" 2>/dev/null || true
@@ -87,8 +96,11 @@ cleanup() { # a failed run must not leave the target mounted (the next run's gua
     tail -n 60 "$T/debootstrap/debootstrap.log" >&2 || true
   fi
   unmount_targets
-  left=$(mounts_left)
-  [ -z "$left" ] || printf 'install-btrfs: still mounted after cleanup: %s\n' "$left" >&2
+  if left=$(mounts_left); then
+    [ -z "$left" ] || printf 'install-btrfs: still mounted after cleanup: %s\n' "$left" >&2
+  else
+    printf 'install-btrfs: could not read the mount table; the unmount could not be verified\n' >&2
+  fi
 }
 trap cleanup EXIT
 DATA_SUBVOLS="@home:/home @root:/root @srv:/srv @www:/var/www @log:/var/log @docker:/var/lib/docker @containers:/var/lib/containers @postgresql:/var/lib/postgresql @mysql:/var/lib/mysql @usr-local:/usr/local"
@@ -349,8 +361,11 @@ else
   # A finished install must leave nothing mounted: a leftover would trip the next run's guard, and the
   # target disk is about to be booted alone.
   unmount_targets
-  left=$(mounts_left)
-  [ -z "$left" ] || die "still mounted after unmounting the target: $left"
+  if left=$(mounts_left); then
+    [ -z "$left" ] || die "still mounted after unmounting the target: $left"
+  else
+    die "cannot read the mount table; refusing to report a finished install as successful"
+  fi
 fi
 trap - EXIT
 echo "install-btrfs: done. Shut the guest down and boot from $DEVICE alone."
