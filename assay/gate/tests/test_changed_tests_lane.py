@@ -226,6 +226,35 @@ def test_the_lane_is_registered_with_the_selection_script() -> None:
     assert "tools/changed-tests-select.sh" in script
     assert "{worktree}" in script
     assert "{base}" in script
+    # The selectors after `--` must reach pytest as arguments, not be swallowed
+    # by bash's `$0`: the lane script forwards "$@" to the pytest command.
+    assert '"$@"' in script
+
+    # The FOURTH element is bash's `$0` for the appended caller arguments. A
+    # three-element argv loses the first selector: `bash -c script -k name`
+    # binds `-k` to `$0` and runs `$@` as just `name`.
+    argv = lane["argv"]
+    assert len(argv) == 4
+    assert argv[:2] == ["bash", "-c"]
+    assert argv[3] == "changed-tests"
+
+
+def test_the_first_selector_after_the_double_dash_survives() -> None:
+    """Behaviour, not shape: run the lane's own argv with a selector appended.
+
+    The lane's real argv supplies the `bash`, `-c` and `$0` elements; only the
+    SCRIPT body (element 2) is replaced with a printer, so this exercises
+    exactly what run-gate appends. Without element 3, bash binds `-k` to `$0`
+    and stdout would be `name` alone; with it, both arguments reach `$@`.
+    """
+    argv = _lane()["argv"]
+    assert len(argv) == 4, "the lane argv must carry its `$0` element"
+    runner = [argv[0], argv[1], 'printf \'%s\\n\' "$@"', argv[3]]
+    proc = subprocess.run(
+        [*runner, "-k", "name"], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == ["-k", "name"]
 
 
 def test_the_lane_runs_no_fixed_test_file_list() -> None:
