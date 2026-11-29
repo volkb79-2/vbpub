@@ -16,13 +16,12 @@ exit behavior. The test also pins the build backend, build requirements,
 image `tester-unified-rust` has no pip or ensurepip (HOB-44), so the lane does
 not build or install a wheel.
 
-The conformance zipapp is lane evidence; it is not a release wheel. No release
-process builds this wheel yet: `hostobs/cmru.toml` is not present yet. A CMRU
-wheel-build contract is planned for package A1. Only a future A1 wheel build can
-prove the contents and metadata of the actual wheel artifact.
+The conformance zipapp is lane evidence; it is not a release wheel. The A1
+contract is present: `steps.build` builds the wheel with CMRU's `wheel-build`
+handler, while `steps.run-tests` runs the `lint`, `selftest`, `conformance` and
+`assay-r1` lanes. No tag has been cut yet, so no release wheel has been built.
 
 `pyproject.toml` declares the version as dynamic and configures
-`setuptools-scm` to recognize matching `hostobs-v*` Git tags. No current release
-process invokes this configuration to build a wheel, and there is no literal or
-fallback version. The future A1 contract still needs to define the wheel build
-and version handoff. No release exists yet.
+`setuptools-scm` to recognize matching `hostobs-v*` Git tags. The release wheel
+build uses the version from the matching tag; there is no literal or fallback
+version. No `hostobs-v*` tag or release exists yet.
