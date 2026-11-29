@@ -14889,7 +14889,12 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
             "assay",
             "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\n\n"
             "[environments.eph]\nmode = 'ephemeral'\n",
-            {"run-gate.root.toml": "[assay]\ncommand = [\"run-gate\", \"x\"]\n"},
+            {
+                "run-gate.root.toml": "[assay]\ncommand = [\"run-gate\", \"x\"]\n",
+                "a/b/run-gate.toml":
+                    "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\n\n"
+                    "[environments.eph]\nmode = 'ephemeral'\n",
+            },
             {"project": "a/b"},
             "inherits an [assay] command that invokes run-gate",
         ),
@@ -14905,7 +14910,8 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
     ],
     ids=[
         "worktree", "worktree-abbreviated", "project-flag", "ld-preload", "git-dir", "pythonpath", "home",
-        "intermediate-root-config", "project-dot-lane-in-root", "project-dot-environment-in-root",
+        "intermediate-root-config", "project-dot-lane-in-root",
+        "project-dot-lane-declared-environment-in-root-too", "project-dot-environment-in-root",
         "project-dot-lanes-in-root", "project-dot-lane-environment-not-declared",
         "project-dot-lanes-not-mapping", "project-dot-environments-not-mapping",
         "inherited-assay-command", "inherited-root-assay-command", "inherited-assay-string-command",
