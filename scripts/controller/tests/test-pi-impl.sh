@@ -491,9 +491,15 @@ assert_review_argv() {
 # and the two thresholds, and no `@E021_` may survive: an unrendered placeholder
 # is text the agent would read literally. `$1` is the run name, `$2` the prompt
 # pi received; `$3`, `$4` and `$5` override the runs dir and the two thresholds.
+# The runs directory the WRAPPER resolved (controller_init runs `cd -P` on it),
+# so an expected path is compared with the same spelling the wrapper renders.
+resolved_runs() {
+  (cd -- "$CONTROLLER_ROOT/runs" && pwd -P)
+}
 assert_yield_block() {
-  local run=$1 text=$2 runs=${3:-$CONTROLLER_ROOT/runs} soft=${4:-120000} hard=${5:-250000}
+  local run=$1 text=$2 runs=${3:-} soft=${4:-120000} hard=${5:-250000}
   local line rendered=''
+  [[ -n $runs ]] || runs=$(resolved_runs)
   [[ -r $YIELD_BLOCK ]] || fail 'the implementer yield block file is missing'
   while IFS= read -r line; do
     line=${line//@E021_RUN@/"$run"}
