@@ -417,8 +417,12 @@ A headless pi agent cannot see its context size. Reading a gauge file cost tool
 calls (about one in 25), some runs never read it, and a run briefed without the
 instruction heard nothing. An extension that appends notes to tool results
 costs no call, needs nothing in the brief and no controller watching. Its
-defaults (yield from 120k, forced at 250k, and 40k below a smaller window)
-leave room to finish a subtask and write the priming brief.
+defaults come from `context-policy.json` (`soft_tokens`, `hard_tokens` and the
+window reserve that keeps a small model's limits below its end) and leave room
+to finish a subtask and write the priming brief. That file is also where
+`pi-impl.sh` takes the two thresholds it renders into the yield block when
+`E021_SOFT`/`E021_HARD` are unset, so one policy file describes what the agent
+is told and what the harness enforces.
 
 After the forced yield and a short grace, only the brief and a few read-only git
 commands run. That is a guard against losing work, not a security boundary. A

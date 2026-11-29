@@ -1096,8 +1096,13 @@ mutant("scripts/controller/pi-impl.sh", "pi-yield-block-file-refusal-dropped.sh"
        '  fi',
        '  : # the yield block file is assumed present')
 mutant("scripts/controller/pi-impl.sh", "pi-yield-block-threshold-guard-dropped.sh",
-       "    if [[ ! $e021_threshold =~ ^[0-9]+$ ]] || (( 10#$e021_threshold <= 0 )); then",
+       "    if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then",
        '    if false; then')
+# M4: the two thresholds the prompt renders come from context-policy.json when
+# E021_SOFT/E021_HARD are unset, so a launch must not fall back to a literal.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-policy-ignored.sh",
+       '      if ! e021_value=$(policy_threshold "$e021_key"); then',
+       '      if ! e021_value=120000; then')
 mutant("scripts/controller/pi-impl.sh", "pi-yield-block-soft-hard-order-dropped.sh",
        '  if (( 10#$e021_soft > 10#$e021_hard )); then',
        '  if false; then')

@@ -95,14 +95,17 @@ Useful settings:
 
 Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
 reads it at every implementer launch. A missing or unreadable file refuses the
-launch. An invalid file or variable fails it inside pi: the run ends `ERROR`, the
+launch. `pi-impl.sh` validates the two THRESHOLDS (`soft_tokens`/`hard_tokens`
+when `E021_SOFT`/`E021_HARD` are unset) before the claim, and its rendered
+block uses those values; the rest of the policy is checked only inside pi: an
+invalid other field or a bad variable fails the run there, it ends `ERROR`, the
 reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
 retires its records). No text in `texts.how` may name `{how}`.
 
 | Field or variable | Meaning |
 |---|---|
-| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; default `120000`; positive. The variable, set on the launch, wins. |
-| `hard_tokens` / `E021_HARD` | At this size the yield is forced; default `250000`; positive and not below the soft value. The variable, set on the launch, wins. |
+| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; `120000` here; a positive integer of at most 9 digits. `pi-impl.sh` renders it into the yield block, so it is validated before the run name is claimed. The variable, set on the launch, wins. |
+| `hard_tokens` / `E021_HARD` | At this size the yield is forced; `250000` here; a positive integer of at most 9 digits and not below the soft value. Same pre-claim validation. The variable, set on the launch, wins. |
 | `step_tokens` | Growth between two status notes; default `20000`. |
 | `window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); default `40000`. |
 | `hard_grace_calls` | Tool calls that still run after the forced yield begins; default `8`. |

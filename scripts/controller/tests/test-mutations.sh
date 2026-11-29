@@ -279,6 +279,7 @@ for pi_case in \
   pi-yield-block-continuation-dropped:yield-block-prompt \
   pi-yield-block-file-refusal-dropped:yield-block-refused \
   pi-yield-block-threshold-guard-dropped:yield-block-refused \
+  pi-yield-block-policy-ignored:yield-block-threshold \
   pi-yield-block-soft-hard-order-dropped:yield-block-refused \
   pi-yield-block-own-run-dedupe-dropped:yield-block-dedupe \
   pi-yield-block-own-run-dedupe-wrong-run:yield-block-dedupe \

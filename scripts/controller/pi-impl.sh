@@ -42,11 +42,15 @@
 # report check. Every active run also gets <run>.live (liveness/progress,
 # read by job-status.sh) and <run>.events (JSON lines, one per continue).
 #
-# E021_SOFT and E021_HARD set the two thresholds of that block (defaults
-# 120000 and 250000 context tokens): soft is the subtask-boundary yield point,
-# hard the unconditional cap. Both must be positive integers and soft must not
-# exceed hard; anything else refuses the launch before the run name is claimed.
-# An EMPTY-COMPLETION continuation carries the same two paragraphs.
+# E021_SOFT and E021_HARD set the two thresholds of that block. Their DEFAULT is
+# not a literal in this wrapper: it is `soft_tokens`/`hard_tokens` from
+# `context-policy.json` beside this script, the same file the pi context
+# extension reads, so one policy file describes what the agent is told and what
+# the harness enforces. soft is the subtask-boundary yield point, hard the
+# unconditional cap. Each value -- the variable or the policy's -- must be a
+# positive integer of at most 9 digits and soft must not exceed hard; anything
+# else refuses the launch before the run name is claimed. An EMPTY-COMPLETION
+# continuation carries the same two paragraphs.
 #
 # `PI_EXTRA_ARGS` adds pi arguments to this launch: ONE ARGV ELEMENT PER LINE
 # (newline separated, so a value may itself contain spaces; no word splitting
@@ -814,8 +818,41 @@ yield_block_enabled=0
 # `-` and not `:-` on both: a set-but-EMPTY E021_SOFT (`E021_SOFT=`) must be
 # refused by the validation below instead of silently becoming the default,
 # which is the masking shape that cannot fail loudly.
-e021_soft=${E021_SOFT-120000}
-e021_hard=${E021_HARD-250000}
+# The threshold a UNSET variable takes is not a literal here: it is
+# `soft_tokens`/`hard_tokens` from context-policy.json beside this script, the
+# one file pi-ctx-extension.js also reads, so what the agent is told and what
+# the harness enforces cannot disagree. `python3 -I` keeps the caller's
+# PYTHONPATH and user site out of the read, like the other reads in this script.
+# A missing, unparsable or unusable policy refuses the launch HERE, before the
+# run name is claimed, instead of being discovered inside pi after the claim.
+policy_threshold() {
+  local key=$1 policy_file=$SCRIPT_DIR/context-policy.json value
+  value=$(python3 -I - "$policy_file" "$key" <<'PY'
+import json
+import sys
+
+path, key = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as source:
+        policy = json.load(source)
+except OSError as error:
+    raise SystemExit(f"cannot read {path}: {error}")
+except json.JSONDecodeError as error:
+    raise SystemExit(f"{path} is not valid JSON: {error}")
+value = policy.get(key) if isinstance(policy, dict) else None
+if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    raise SystemExit(f"{path}: {key} must be a positive integer (got {value!r})")
+if value > 999999999:
+    raise SystemExit(f"{path}: {key} must be at most 9 digits (got {value})")
+print(value)
+PY
+) || return 1
+  [[ $value =~ ^[0-9]{1,9}$ ]] || {
+    echo "$policy_file: $key is not a 1-9 digit positive integer (got '$value')" >&2
+    return 1
+  }
+  printf '%s\n' "$value"
+}
 if [[ $run_mode == implementer ]]; then
   yield_block_enabled=1
   if [[ ! -r $yield_block_file ]]; then
@@ -823,11 +860,36 @@ if [[ $run_mode == implementer ]]; then
     echo '  every implementer prompt carries the voluntary yield rule; a prompt without it is not the contract this wrapper promises' >&2
     exit 2
   fi
+  for e021_slot in soft hard; do
+    case $e021_slot in
+      soft) e021_var=${E021_SOFT+x} e021_name=E021_SOFT e021_key=soft_tokens ;;
+      hard) e021_var=${E021_HARD+x} e021_name=E021_HARD e021_key=hard_tokens ;;
+    esac
+    if [[ -z $e021_var ]]; then
+      if ! e021_value=$(policy_threshold "$e021_key"); then
+        echo "pi implementer thresholds refused: $e021_name is unset and context-policy.json does not state a usable $e021_key" >&2
+        echo '  the policy file is the single source of the two yield thresholds; fix it or set the variable' >&2
+        exit 2
+      fi
+    else
+      # A SET value, empty included: the caller's own, validated below.
+      case $e021_slot in
+        soft) e021_value=$E021_SOFT ;;
+        hard) e021_value=$E021_HARD ;;
+      esac
+    fi
+    case $e021_slot in
+      soft) e021_soft=$e021_value ;;
+      hard) e021_hard=$e021_value ;;
+    esac
+  done
+  unset e021_slot e021_var e021_name e021_key e021_value
   for e021_threshold in "$e021_soft" "$e021_hard"; do
-    # A positive decimal integer and nothing else: `10#` keeps a leading zero
-    # from being read as an octal prefix (and `08` from aborting the test).
-    if [[ ! $e021_threshold =~ ^[0-9]+$ ]] || (( 10#$e021_threshold <= 0 )); then
-      echo "E021_SOFT and E021_HARD must be positive integers (got soft '$e021_soft', hard '$e021_hard')" >&2
+    # A positive decimal integer of at most 9 digits: `10#` keeps a leading zero
+    # from being read as an octal prefix (and `08` from aborting the test), and
+    # the 9-digit bound keeps shell arithmetic from wrapping a huge value (L6).
+    if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then
+      echo "E021_SOFT and E021_HARD must be positive integers of at most 9 digits (got soft '$e021_soft', hard '$e021_hard')" >&2
       echo '  they are the yield thresholds rendered into the implementer prompt' >&2
       exit 2
     fi

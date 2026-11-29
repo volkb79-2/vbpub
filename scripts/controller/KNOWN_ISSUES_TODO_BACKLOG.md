@@ -2252,8 +2252,9 @@ in `tests/test-mutations.sh`.
 **Status:** OPEN 2026-11-29 (closure review of CTL-88); severity: low unless noted.
 
 - Medium: an invalid `context-policy.json` or `E021_SOFT`/`E021_HARD` is found only
-  inside pi, after the run name is claimed. Validate it in the `pi-impl.sh`
-  preflight with the extension's own loader.
+  inside pi, after the run name is claimed. `pi-impl.sh` now validates the two
+  THRESHOLDS (`soft_tokens`/`hard_tokens` when the variables are unset) before
+  the claim; the rest of the policy is still checked only inside pi.
 - No successor start; review runs get no context notes.
 - No mutation targets for `pi-ctx-extension.js`, its `-e` argument or its preflight.
 - No test ties `docs/CONFIGURATION.md`, `docs/CONSUMERS.md` and the design heading
