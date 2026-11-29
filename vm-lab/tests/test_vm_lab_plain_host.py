@@ -962,19 +962,21 @@ def test_resume_refuses_a_different_cpu_shares(monkeypatch, tmp_path, capsys):
     )
 
 
-def test_resume_refuses_a_different_boot_order(monkeypatch, tmp_path, capsys):
+def test_resume_boots_the_disk_after_an_installer_boot(monkeypatch, tmp_path, capsys):
+    """Boot order is a record: a `dc` install start resumes with `c` and the record follows."""
     media = tmp_path / "seed.iso"
     media.write_bytes(b"seed")
     run_to_docker(tmp_path, monkeypatch, "--seed-iso", str(media), "--boot-order", "dc")
     capsys.readouterr()
-    boundary = DockerBoundary()
-    install_start_fakes(monkeypatch, tmp_path, boundary, plain_host=True)
-    assert_resume_refused_before_docker(
-        boundary,
-        start_arguments(tmp_path, "--seed-iso", str(media), "--boot-order", "c"),
-        capsys,
-        "resume identity differs",
+    (tmp_path.resolve() / "state" / "disk-overlay.qcow2").write_bytes(QCOW2_BYTES)  # the disk the guest made
+    result, argv = run_to_docker(
+        tmp_path, monkeypatch, "--seed-iso", str(media), "--boot-order", "c", "--resume"
     )
+    assert result == 1  # the fake boundary stops at `docker run`
+    assert "resume identity differs" not in capsys.readouterr().err
+    assert "-boot order=c,menu=on" in argv[-1]
+    recorded = json.loads((tmp_path.resolve() / "state" / "runner.json").read_text())
+    assert "boot_order" not in recorded
 
 
 def test_resume_refuses_a_changed_config_disk(monkeypatch, tmp_path, capsys):

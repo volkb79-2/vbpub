@@ -125,7 +125,9 @@ QEMU process that is already running.
 ### Rebinding read-only media paths
 
 Runner identity records include the path and SHA-256 of an attached ISO, so a
-resume cannot silently follow a renamed, replaced, or aliased file. When
+resume cannot silently follow a renamed, replaced, or aliased file. A resume may
+also attach no media at all: the recorded entry then stays as it was and the
+file need not exist; media that is given must still match the record. When
 identical media moves to its canonical project directory, `rebind-media`
 provides an explicit transition: the guest's container must be removed after a
 clean stop, the old file must still match its recorded identity, and the new
