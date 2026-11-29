@@ -396,6 +396,69 @@ still the caller's step; the store now has the dependency needed to join the pay
 `model` rows, but no such API exists yet. Keeping the current range answer raw also avoids
 making every segment scan decode data the caller may not ask for.
 
+## Why the probe stamps span time
+
+`t_mono_ns` on every event is taken from the server's current turn's monotonic clock, and `real_ns` is
+derived from the wall-clock/monotonic pair read at startup (WIRE §4.12). A wall-clock step after startup
+— an NTP correction, a guest resuming from a save, a container whose clock is set late — therefore cannot
+move an event's time relative to the samples taken around it, because both halves of the join come from
+the same monotonic timeline. The server only converts to wall time at the edge, with a fixed offset.
+
+**Rejected: the client's own timestamp.** A timestamp supplied by the annotating process looks simpler
+(nothing to convert, the emitter knows when it acted), but it is wrong in exactly the cases this join
+exists for: two containers on one host can have skew of seconds, a suspended VM's clock jumps at resume,
+and a client is free to send whatever it likes. Time from the client would also have to be validated
+against a plausible range, which is a check that can only fail while the wrong value still gets stored.
+
+## Why `issuer` is the kernel-reported uid and `peer` is an unverified label
+
+At accept the probe reads `SO_PEERCRED` and records the peer's uid as `issuer`; that is the only credential
+anywhere in `annotate`, and it is the one field a non-root peer cannot forge. The advisory `peer` label —
+the `SO_PEERCRED` pid as seen from the probe's PID namespace, that pid's `comm`, and the cgroup key read
+from `/proc/<pid>/cgroup` afterwards — may describe a different process: a pid can be reused between the
+`connect()` and the read, a containerised probe sees no pid at all, and an unreadable `/proc` simply leaves
+the label null. A connection whose label is entirely null is served normally. Nothing authorizes, dedupes,
+rate-limits or quotas on that label, and no name is authorized by issuer in M3 (`HOB-106`).
+
+**Rejected: trusting the label as identity.** Recording the pid, comm and cgroup and treating them as
+"who sent this" is the attractive shortcut, because they are the names a human recognises. It is a false
+certification: the reader would report a verified subject when it holds an unverified guess, and the same
+pid reused minutes later would silently re-attribute an event. The label stays a debugging aid, and a
+reader that needs authority reads `issuer` and compares it with the uid it expected.
+
+## Why a span belongs to its connection, and closes inferred on disconnect
+
+`end` closes the innermost open span with that `key` on the same connection (WIRE §4.12). A span therefore
+survives a long quiet period: the `idle_ms` deadline is not armed while a connection owns an open span, so
+a run that never annotates again is still an open span rather than an error. When the connection closes,
+each span it left open gets one `end` with `outcome: "abandoned"` and `inferred: true`, stamped at the close; a
+probe that exits without that close (`SIGTERM` keeps its default action, `HOB-92`) leaves those spans open,
+exactly as a crash does. The connection caps — 128 open connections total and 64 per peer uid — are what
+bounds the span bookkeeping: a span that outlives its emitter costs a slot, not memory that grows forever.
+
+**Rejected: a span table keyed by name or by ctx.** Keeping open spans in a server-side map keyed by
+`ctx.run` would let two processes that claim the same run id close each other's spans, and it would need
+its own expiry policy on top of the connection's. Ownership by connection makes the close event
+unambiguous: it happens exactly when the socket does, and a one-shot `hostobs-mark begin` connection is
+recorded `abandoned` for that same reason, not as a special case.
+
+## Why `boot_id`+`seq` dedupes for the emitter while a reader matches intervals
+
+A `point` may carry `attrs.boot_id` and `attrs.seq` together (WIRE §4.12). The probe keeps the reply of each
+keyed event under `(uid, name, boot_id, seq)` for 4,096 entries and 900 s of monotonic time: a retry inside
+that window returns the first reply and records nothing, so an emitter that knows its own counter can
+safely re-send after an ambiguous failure. Outside the window the same key is a second event, and readers
+must dedupe on `(name, boot_id, seq)` themselves.
+
+**Rejected: matching spans to sampled rows by sequence number.** The tempting join is "the span's `seq`
+should line up with the sample's `seq`", but a reader never observes the emitter's counter — the emitter's
+`seq` belongs to that emitter's own boot, not to the probe's sample stream. A reader that joins
+`thrashguard.freeze`/`.thaw` to the cgroup rows must match **intervals** on `boot_id` and `cgroup_id`
+(the window the event covers, against the samples that fall inside it); using the sequence number would
+silently pair a freeze with an unrelated row. The consequence to keep in mind is the one above: a repeated
+point inside the 900 s window returns the first reply, and the same point outside it is a second event
+readers have to dedupe again.
+
 ## Gates and coverage
 
 `lint` runs formatting, Clippy with `-D warnings`, rustdoc with `-D warnings`, cargo-deny
