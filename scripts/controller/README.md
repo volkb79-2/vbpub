@@ -150,10 +150,20 @@ Use this order for each implementation task.
    it; `PI_EXTRA_ARGS` cannot load or disable extensions in implementer mode.
    Before it claims the run name, the launcher probes the wrapper with
    `-c true`; a missing extension or wrapper, missing bwrap, or failed
-   namespace setup refuses the launch with exit 2. Every prompt also carries
-   `implementer-prompt-rules.md` — signal and TERM-trap tests run only inside a
-   capped container against exact PIDs the test recorded itself; no shell
-   experiments in the shared devcontainer. A review launch carries the read-only
+   namespace setup refuses the launch with exit 2. Every implementer prompt also
+   carries two tracked texts: `implementer-prompt-rules.md` — signal and
+   TERM-trap tests run only inside a capped container against exact PIDs the test
+   recorded itself; no shell experiments in the shared devcontainer — and, after
+   it, the voluntary-yield block `implementer-yield-block.md`, rendered for this
+   run. The block tells the agent to yield at a subtask boundary once its context
+   gauge reaches `E021_SOFT` (default 120000 tokens), at the latest at
+   `E021_HARD` (default 250000), and how to write the priming brief a successor
+   reads. Both thresholds must be positive integers and soft must not exceed
+   hard; a bad value, or a missing block file, refuses the launch with exit 2
+   before the run name is claimed. The block is not appended when the caller's
+   prompt already renders this run's own block. The rule paragraph and the block
+   go to the first prompt and to the automatic EMPTY-COMPLETION continuation
+   alike; review mode carries neither. A review launch carries the read-only
    tool set from `pi-review-argv` in the wrapper's OWN argv (first run, resume
    and every automatic continuation), every prompt carries
    `review-prompt-rules.md` (execute nothing), and `PI_EXTRA_ARGS` that would
@@ -165,7 +175,12 @@ Use this order for each implementation task.
    session-mode records are written.
    It is **sticky per run name and session**: a review resumed under a fresh name
    is still a review, and asking for implementer mode on it is refused. A
-   missing rule file refuses the launch (exit 2).
+   missing rule file refuses the launch (exit 2). An old `<run>.prime.md` is a
+   run record like the others: a new-mode launch of that name refuses it (exit 2)
+   and `CONTROLLER_RUN_FORCE=1` retires it into `retired/` instead of overwriting
+   it. How a controller briefs a pi implementer, sets the two thresholds, and
+   starts a successor after a yield is in
+   [`BRIEF-TEMPLATE.md`](BRIEF-TEMPLATE.md) section 9.
 
    Use `CODEX_ROUTE=deepseek` to select an Open Design account automatically,
    or pin one with `CODEX_ROUTE=deepseek-volker` or
