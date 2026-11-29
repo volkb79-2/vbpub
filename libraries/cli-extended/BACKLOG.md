@@ -1019,7 +1019,8 @@ class as run-gate RG-292.
 Done: `tools/canary-run.sh` now runs the oracle test on the unchanged copy
 first and requires it to pass, then counts a rejection only for pytest exit 1
 with a `FAILED` line naming that test and no `ERROR` line; anything else exits
-2. The old text's "sends pytest's output to `/dev/null`" no longer matched the
+2. The control run must report `1 passed`; a skipped or expected-failure oracle
+exits 2. The old text's "sends pytest's output to `/dev/null`" no longer matched the
 script (its output was shown, but any non-zero exit still counted).
 
 Source: P-core-04b Opus review NIT 6 (outside the contract), 2026-11-24.
@@ -1091,3 +1092,14 @@ to assay lanes. Decide what bounds a stalled campaign (assay liveness or a
 measured stall bound) before removing either wall bound.
 
 Source: CLI-EXT-52, 2026-11-28.
+
+## CLI-EXT-54 — the canary does not verify which copy of `cli_extended` was imported
+
+**Status:** Open.
+**Type:** Test and gate configuration. **Area:** R3 canary.
+
+`tools/canary-run.sh` relies on `PYTHONPATH` putting the copied `src` ahead of any installed `cli_extended`. A shadowing
+install would make the mutated run test the unmutated code. The result is "canary survived" (exit 1), never a false
+rejection. Wanted: check the imported module's path lies in the copy before the control run.
+
+Source: CLI-EXT-50 review, 2026-11-29.

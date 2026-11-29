@@ -13,13 +13,15 @@ know when upgrading; it is not generated.
   `run_capture`, `run_streaming` and `terminate_as_exit` no longer replace a
   SIGTERM or SIGHUP handler the caller installed. Such a caller no longer
   gets `SystemExit` or the automatic group reap on that signal unless its
-  handler raises (which is not covered while the child is being spawned);
+  handler raises (and one it raises while the child is being spawned can leave
+  the child running);
   nested scopes still work, because an enclosing scope's handler counts as
   the default.
 - **Tests and gate: the `r3` canary needs a clean oracle failure.** The canary
   now runs a control first and counts only a clean failure of its oracle test
   (pytest exit 1, a `FAILED` line for that test, no error); infrastructure
-  failures exit 2.
+  failures exit 2. A control run in which the oracle test did not actually pass
+  also exits 2.
 
 ### Unreleased — adoption blockers (CLI-EXT-35, CLI-EXT-38, CLI-EXT-42, CLI-EXT-43, CLI-EXT-44)
 
