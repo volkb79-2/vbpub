@@ -3899,7 +3899,7 @@ def _read_wall_stops(
         )
     try:
         document = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         return _ignore_wall_stop_marker(
             f"the wall-stop document is not UTF-8 JSON: {exc}"
         )
