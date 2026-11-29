@@ -70,7 +70,7 @@
 | FD-065 | Legacy-job listing is point-in-time and completed directories consume the entry ceiling | P2 | OPEN | 2026-11-27 |
 | FD-066 | Synchronous Docker process creation cannot be cancelled by the query deadline | P2 | OPEN | 2026-11-27 |
 | FD-067 | Close the short-lane event-observation race before enabling the executor | P1 | OPEN; BLOCKER BEFORE ENABLEMENT | 2026-11-27 |
-| FD-068 | Prove persistent exec-lane work stopped before cancellation releases its charge | P1 | OPEN; cancellation remains stopping | 2026-11-27 |
+| FD-068 | Prove persistent exec-lane work stopped before cancellation releases its charge | P1 | OPEN; blocks exec mode only | 2026-11-27 |
 | FD-069 | Protect host-owned Run-Gate events from a same-uid host lane | P1 | OPEN; transport limit | 2026-11-27 |
 | FD-070 | Verify exec checkout mount against a real persistent runner before enablement | P1 | OPEN; LIVE PROBE REQUIRED | 2026-11-27 |
 | FD-071 | Preserve store collection failure detail in the host result | P2 | FIXED IN THIS BRANCH (C3b-1) | 2026-11-27 |
@@ -88,6 +88,7 @@
 | FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 | FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
+| FD-088 | A cancel that lands during a prerequisite refusal reads ERROR; an allow-listed "--" in extra_argv would swallow the event flags | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1306,8 +1307,9 @@ a very short-lived container before the worker can inspect it, the observation
 is an ERROR and the job cannot PASS. Close this race in Run-Gate or establish an
 equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
-policy false until this item and FD-068 are closed and Run-Gate revision 78 is
-released and deployed.
+policy false until this item is closed and Run-Gate revision 78 is released and
+deployed. FD-068 blocks only exec mode since the lane mode refusal (main
+controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
 accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
@@ -1325,15 +1327,24 @@ Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
 ## FD-068 Persistent exec cancellation cannot prove the in-runner process stopped
 
-**State:** OPEN; cancellation remains `stopping`. **Priority:** P1. **Filed:** 2026-11-27.
+**State:** OPEN; blocks only exec mode. **Priority:** P1. **Filed:** 2026-11-27.
 
 The executor cannot prove that terminating the local `docker exec` client stopped
 the process inside a persistent runner. Cancellation of `mode = "exec"` and an
 end without the Run-Gate verdict proof therefore retain the checkout, containers
 and admission charge. Define and test a host-observable stop protocol before
-allowing either path to finalize. Keep the global `executor_enabled` policy
-false until this item and FD-067 are closed and Run-Gate revision 78 is released
-and deployed.
+allowing either path to finalize. Limit: an ephemeral lane whose script calls
+run-gate indirectly cannot be detected before start. Exec-mode lanes are refused
+before runner start while this item is open (main controller ruling 2026-11-29);
+the refusal proves nothing about an in-runner process. The same refusal also
+covers a request whose `extra_argv` holds `--worktree` or `--project` (or an
+abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
+`GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
+project `.` that does not declare the lane and its environment in its own
+`run-gate.toml` (an assay lane there without its own `assay_command` also needs an `[assay]` `command` in that file, because Run-Gate takes an inherited one for project `.` from a root config above the job checkout, which fleetd does not read), and an assay lane that inherits an `[assay]` command invoking
+run-gate, because Run-Gate could resolve another lane or mode. The global
+`executor_enabled` policy stays false until FD-067 is closed and Run-Gate
+revision 78 is released and deployed.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H4 (2026-11-27).
 
@@ -1345,9 +1356,10 @@ The event file is outside the checkout and inaccessible to the lane container,
 but a host-mode lane runs as the configured runner uid that owns the file. It can
 rewrite that file and influence event binding. Before host-mode submissions are
 enabled, move event ownership behind a host-only writer or provide an equivalent
-mechanism that preserves the Run-Gate event contract. Even after the common
-FD-067/FD-068 and Run-Gate revision 78 rollout conditions are met, host-mode
-submissions stay disabled until this item is closed. Host-mode started lanes
+mechanism that preserves the Run-Gate event contract. Even after the FD-067 and
+Run-Gate revision 78 rollout conditions are met, host-mode lanes are refused
+before runner start until this item is closed and a later change lifts the
+refusal. Host-mode started lanes
 stay charged until FD-069 closes: recovery does not release them.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for M6 (2026-11-27).
@@ -1360,8 +1372,9 @@ The executor keeps the strict requirement that the inspected persistent runner
 has a bind mount whose source is this job's checkout. No real persistent runner
 has been probed to establish that the configured runner can satisfy that
 per-job source. Keep exec-mode enablement behind a live acceptance probe; do not
-weaken the mount check. Exec mode stays unavailable until this probe is complete
-and the common FD-067/FD-068 and Run-Gate revision 78 rollout conditions are met.
+weaken the mount check. Exec-mode lanes are refused before runner start until
+this probe and FD-068 are complete and a later change lifts the refusal; the
+FD-067 and Run-Gate revision 78 rollout conditions apply too.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for M7 (2026-11-27).
 
@@ -1667,4 +1680,15 @@ Source: FD-s3 review (2026-11-29).
   two retained lanes that both pass, and a completing tick after a partial removal.
 
 Source: FD-s4 review (2026-11-29).
+
+## FD-088 — Late cancel reads ERROR on a prerequisite refusal; `--` in `extra_argv`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-068.
+
+- A cancel that arrives between the last cancel checkpoint and a prerequisite refusal ends `failed` / `ERROR` instead of
+  cancelled. Nothing starts and the charge is released.
+- A host allow-listed `extra_argv` containing `--` would turn the worker's appended `--event-file` and `--job-id` into lane
+  arguments. Not a mode change; the allow-list is host-owned.
+
+Source: FD-068 review (2026-11-29).
 
