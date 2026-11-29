@@ -1313,7 +1313,9 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slices FD-s3 and FD-s4.
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slice FD-s4.
+
+Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; exec-mode lanes request no removal. FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
