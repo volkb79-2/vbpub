@@ -7826,6 +7826,8 @@ def test_event_reader_refuses_unknown_lane_started_key(tmp_path, extra):
     (False, {"adopted": 1}),
     (True, {"image_id": 7}),
     (False, {"image_id": 7}),
+    (True, {"container_id": 7}),
+    (False, {"container_id": 7}),
 ])
 def test_event_reader_refuses_retain_beside_invalid_field(tmp_path, retain, invalid):
     worker = _worker(tmp_path, _VersionRunner({}))

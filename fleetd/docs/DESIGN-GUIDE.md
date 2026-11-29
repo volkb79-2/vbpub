@@ -408,8 +408,8 @@ disk. A failed proof updates `recovery_blocked_reason` only when it changes.
 
 Slice 2 covers ambiguous starts, jobs without confirmed start, dead lanes
 without a verdict event, a terminal record with unfinished result/state
-publication (FD-081), remaining reboot cases, and cleanup of leftover containers and
-checkouts.
+publication (FD-081), remaining reboot cases, and cleanup of leftover
+containers and checkouts.
 
 Each planned batch name is
 `<campaign>.<host>.s<slot>.b<n>.<list8>`. `list8` is the first eight hex

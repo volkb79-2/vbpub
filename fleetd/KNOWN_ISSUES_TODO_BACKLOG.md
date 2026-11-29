@@ -1578,7 +1578,9 @@ with the next fleetd CODE branch):
   subset of `test_event_reader_refuses_unknown_lane_started_key`; whether to
   remove the subset needs a main ruling before it is touched.
 - **S1-L3:** no test carries a retain-bearing `lane-started` event through
-  observation save, `_container_proof` and `_bind_container_events`. Fixed.
+  observation save, `_container_proof` and `_bind_container_events`. Fixed. The
+  new test does not exercise removal ownership of a retained container (FD-067
+  slices s3/s4).
 
 Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
 
@@ -1594,7 +1596,7 @@ From the same FD-s1 review:
   against a bad neighbour value. Add one case per neighbour.
 
 Fixed by `test_event_reader_refuses_retain_beside_invalid_field`, which pairs
-`retain=True` and `retain=False` with each of the invalid `reason`, `adopted`
-and `image_id` values.
+`retain=True` and `retain=False` with each of the invalid `container_id`,
+`reason`, `adopted` and `image_id` values.
 
 Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
