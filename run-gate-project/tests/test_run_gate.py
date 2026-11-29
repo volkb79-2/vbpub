@@ -48079,6 +48079,26 @@ class TestRetainedRecordReconcile:
         assert "docker reported no readable id for it" in str(excinfo.value)
         assert seen["cleared"] == [] and seen["lost"] == []
 
+    @pytest.mark.parametrize("container_id", ["b" * 64, ""])
+    def test_rule_4_a_dry_run_discloses_the_refusal_and_changes_nothing(
+            self, tmp_path, monkeypatch, capsys, container_id):
+        """Rule 4 under `--dry-run`: the same "the recorded container is not
+        proven absent" answer is DISCLOSED (with the same REFUSE (exit 2)
+        wording the live run uses) and the dry run returns None
+        ("start the lane fresh") without removing, clearing or recording
+        anything. The parametrised ids are rule 4's two shapes: another
+        container wearing the name, and an id docker could not read."""
+        seen = {}
+        result, seen = self._reconcile(
+            tmp_path, monkeypatch, self._pending(),
+            state=self._state(container_id=container_id),
+            dry_run=True, seen=seen)
+        out = capsys.readouterr().out
+        assert result is None
+        assert "DRY RUN" in out and "would REFUSE (exit 2)" in out, out
+        assert seen["removals"] == [], seen
+        assert seen["cleared"] == [] and seen["lost"] == [], seen
+
     def test_rule_4_an_infrastructure_answer_keeps_the_record(
             self, tmp_path, monkeypatch, capsys):
         """Rule 4's last clause: an inspect that FAILS is not an absence.
