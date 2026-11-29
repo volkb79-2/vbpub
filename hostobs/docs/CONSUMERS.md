@@ -372,23 +372,34 @@ def read_events(connection, t0, t1):
     window = {"from_real_ns": t0, "to_real_ns": t1, "names": FREEZE_NAMES,
               "limit": 1000, "cursor": None}
     seen = []
+    first = True
     while True:
         try:
             reply = connection.request("events", window)
         except Exception:
             return None                       # a failed read is unknown, never an empty window
-        if t0 < reply["started_real_ns"] or reply["displaced"] != 0:
-            return None                       # incomplete: restart, and accept a reported gap
+        # WIRE §4.10: complete iff `from >= started` and (`displaced == 0` or, on the first
+        # page, `from > oldest`). Anything else is a gap: restart the read and accept it.
+        if t0 < reply["started_real_ns"]:
+            return None
+        if reply["displaced"] != 0:
+            oldest = reply["oldest_real_ns"]
+            if first and oldest is not None and t0 > oldest:
+                pass                          # the first page's displacement is covered
+            else:
+                return None                   # a displaced continuation: restart the read
         seen.extend(reply["events"])
         if reply["next"] is None:
             return seen
         window["cursor"] = reply["next"]
+        first = False
 ```
 
 ### A freeze-state reader (fleetd, run-gate, assay)
 
-The question is "was this guard unit frozen at any point in the window, and is it frozen now", and the
-window must cover **at least** the guard's own `max_park_s` — a shorter window cannot see the freeze that
+The question is "was this guard unit frozen at any point in the window, and is it frozen now"; this is the
+shape the freeze-state readers are meant to take, and fleetd, run-gate and assay do not implement it yet.
+The window must cover **at least** the guard's own `max_park_s` — a shorter window cannot see the freeze that
 parked it. The answer is a three-valued state, and an incomplete or failed read is `unknown`, never 0: no
 freeze seen is not the same as no freeze taken.
 
@@ -396,7 +407,9 @@ freeze seen is not the same as no freeze taken.
 def freeze_state(connection, cgid, t0, t1, frozen_now):
     """True = frozen, False = not frozen in the window, "unknown" = could not tell.
 
-    ``frozen_now`` is the cgroup's ``cgevents.frozen`` reading for the same window, or None.
+    `frozen_now` is the cgroup's `cgevents.frozen` reading for the same window — a registered State
+    metric (`0`/`1`), which a consumer reads with a `current` selection naming that metric and the
+    cgroup's `cgroup_id` pair (see "Select a published cgroup"); pass `None` when it has no such reading.
     """
     items = read_events(connection, t0, t1)
     if items is None:
@@ -411,6 +424,10 @@ def freeze_state(connection, cgid, t0, t1, frozen_now):
         return "unknown" if frozen_now is None else bool(frozen_now)
     return False if thaws else bool(freezes)
 ```
+
+A freeze with no matching thaw at the end of the window leaves `unmatched` non-empty: the answer is the
+supplied `cgevents.frozen` sample when there is one, and `"unknown"` when it is `None` — a window that
+ends while the unit is still frozen cannot be decided from the annotation stream alone.
 
 `cgroup.freeze` is the cgroup's own setting and `cgevents.frozen` its effective state (DESIGN-GUIDE,
 "Collecting the host"); the sampler records both, so a consumer reads the sample for the same window rather

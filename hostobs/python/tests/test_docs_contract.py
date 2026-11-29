@@ -15,9 +15,11 @@ CONSUMERS = DOCS / "CONSUMERS.md"
 DESIGN = DOCS / "DESIGN-GUIDE.md"
 CONFIG = HOSTOBS / "deploy" / "hostobsd.toml"
 
-#: Rule 2a, verbatim from the M3 carve (`PLAN-M3-carve` §A3, assay §2.3). One literal, so an
-#: editor cannot soften the amendment into something weaker; comparison is on the paragraph
-#: with runs of whitespace collapsed, never on the line wrapping.
+#: Rule 2a, verbatim from assay's effective-CPU design (`assay/docs/DESIGN-EFFECTIVE-CPU-TIME.md` §2.3, the
+#: amendment the M3 carve (`PLAN-M3-carve` §A3) adopts for A3 to write). Three sentences, one literal: an
+#: editor cannot soften the amendment into something weaker. Comparison is on the paragraph with runs of
+#: whitespace collapsed, never on the line wrapping, and never as a substring — a paragraph that merely
+#: *contains* the amendment is a softened amendment and must fail.
 RULE_2A = (
     "assay and run-gate may import `hostobs_client` for read verbs (`current`, `subscribe`, `events`) behind an "
     "optional resource source whose default is off. The import is lazy and its absence changes no verdict. Spans "
@@ -59,13 +61,21 @@ def collapse(text: str) -> str:
     return " ".join(text.split())
 
 
-def token(pattern: str, text: str) -> bool:
-    """A token present on a word boundary, anywhere in the document text."""
-    return re.search(rf"\b{re.escape(pattern)}\b", text) is not None
+#: A value a consumer must type, as the documents spell it inside `code`: presence as a code span is
+#: the assertion, so a value that survives only as ordinary prose fails here.
+CODE_SPAN = re.compile(r"`([^`\n]+)`")
+
+
+def code_spans(text: str) -> set[str]:
+    """Every inline-code spelling in a document."""
+    return {match.group(1) for match in CODE_SPAN.finditer(text)}
 
 
 def slug(heading: str) -> str:
-    """GitHub's heading anchor: lowercase, punctuation dropped, spaces to hyphens."""
+    """The slug rules above model GitHub for these documents' current headings (lowercase, drop punctuation
+    outside alnum/space/-/_ , spaces to hyphens). Two narrow cases are known and accepted: a heading containing
+    inline code loses the backticks in the anchor, and a duplicate heading gains a numeric suffix. Neither
+    occurs in these three documents today; if one appears, the link test below is the check that catches it."""
     text = heading.strip().lower()
     kept = "".join(character for character in text if character.isalnum() or character in " -_")
     return re.sub(" +", "-", kept.strip())
@@ -81,17 +91,17 @@ def paragraphs(text: str) -> list[str]:
 
 
 class ConsumerVocabulary(unittest.TestCase):
-    """A consumer must be able to find every value it has to type."""
+    """A consumer must be able to find, as inline code, every value it has to type."""
 
     def test_consumer_vocabulary_is_documented(self):
-        corpus = "\n".join(read(path) for path in (README, CONSUMERS, DESIGN))
+        corpus = code_spans(read(README)) | code_spans(read(CONSUMERS)) | code_spans(read(DESIGN))
         missing = [
             f"{group}: {name}"
             for group, names in VOCABULARY.items()
             for name in names
-            if not token(name, corpus)
+            if name not in corpus
         ]
-        self.assertEqual(missing, [], f"undocumented consumer vocabulary: {missing}")
+        self.assertEqual(missing, [], f"vocabulary a consumer must type is not documented in a code span: {missing}")
 
 
 class BoundariesRule(unittest.TestCase):
@@ -111,9 +121,11 @@ class BoundariesRule(unittest.TestCase):
 
 
 class DocumentLinks(unittest.TestCase):
-    """Every link a reader may click resolves inside this checkout."""
+    """Links in the three adopter documents A3 owns resolve inside this checkout."""
 
-    def test_document_anchors_resolve(self):
+    def test_links_in_the_three_adopter_documents_resolve(self):
+        """Every link in README.md, docs/CONSUMERS.md and docs/DESIGN-GUIDE.md resolves inside this
+        checkout — the three documents A3 owns. Other documents' links are out of this test's scope."""
         problems = []
         for path in (README, CONSUMERS, DESIGN):
             text = read(path)
