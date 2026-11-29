@@ -3383,6 +3383,20 @@ def test_read_wall_stops_is_silent_for_an_absent_marker_and_no_state_root(
     assert capsys.readouterr().err == ""
 
 
+def test_read_wall_stops_ignores_a_fifo_marker_through_the_state_root_descriptor(
+    tmp_path, capsys
+):
+    state_root = tmp_path / "state-root"
+    state_root.mkdir()
+    os.mkfifo(state_root / _WALL_STOP_MARKER)
+    descriptor = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert mutation_module._read_wall_stops(state_root, descriptor) == {}
+    finally:
+        os.close(descriptor)
+    assert "the wall-stop marker is not a regular file" in capsys.readouterr().err
+
+
 def test_record_wall_stop_counts_up_and_reads_back_with_a_descriptor(tmp_path):
     state_root = tmp_path / "state-root"
     state_root.mkdir()
