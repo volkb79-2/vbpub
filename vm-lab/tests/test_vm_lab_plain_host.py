@@ -225,10 +225,11 @@ def start_arguments(
     base = root / "base.qcow2"
     code = root / "OVMF_CODE_4M.fd"
     variables = root / "OVMF_VARS_4M.fd"
-    if not base.exists():
-        base.write_bytes(QCOW2_BYTES)
-    code.write_bytes(b"code")
-    variables.write_bytes(b"vars")
+    # Written once, like the base: a recorded firmware identity includes mtime_ns, so rewriting
+    # the same bytes between two starts would make a resume refuse for the wrong reason.
+    for path, content in ((base, QCOW2_BYTES), (code, b"code"), (variables, b"vars")):
+        if not path.exists():
+            path.write_bytes(content)
     arguments = [
         "start",
         "--name", "p30-guest",
