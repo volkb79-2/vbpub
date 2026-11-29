@@ -132,8 +132,35 @@ if [ "$BOOTLOADER" = systemd-boot ]; then
 fi
 
 BOOT_PACKAGES=grub-efi-amd64
-[ "$BOOTLOADER" = systemd-boot ] && BOOT_PACKAGES=systemd-boot,systemd-boot-efi
+# bootctl is Debian's `systemd-boot-tools` package, not `systemd`: the booted system needs it for `set-default`/
+# `boot-once`/`gen-menu`, and this install needs it for `install-systemd-boot`.
+[ "$BOOTLOADER" = systemd-boot ] && BOOT_PACKAGES=systemd-boot,systemd-boot-efi,systemd-boot-tools
 run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+
+# BEGIN target tool helpers
+target_has() { # target_has PROGRAM -> 0 when the target installs it in one of PATH's directories
+  local program=$1 dir
+  for dir in usr/local/sbin usr/local/bin usr/sbin usr/bin sbin bin; do
+    [ -x "$T/$dir/$program" ] && return 0
+  done
+  return 1
+}
+target_tools_for() { # target_tools_for BOOTLOADER -> every program dr-state runs for that backend
+  case "$1" in
+    grub) echo "grub-mkimage grub-editenv" ;;
+    systemd-boot) echo "bootctl" ;;
+    *) return 1 ;;
+  esac
+}
+# END target tool helpers
+
+if [ "$DRY" != 1 ]; then
+  # Fail with the missing program named, before dr-state reports an exec failure from inside the chroot.
+  for tool in $(target_tools_for "$BOOTLOADER"); do
+    target_has "$tool" \
+      || die "the target has no $tool after debootstrap; the $BOOTLOADER bootloader cannot be installed or refreshed"
+  done
+fi
 
 if [ "$BOOTLOADER" = systemd-boot ] && [ "$DRY" != 1 ]; then
   bls_override="$T/etc/kernel/install.d/90-loaderentry.install"
