@@ -33,7 +33,7 @@ builder. No published vbpub image is needed.
 The checked-in level view must match the graph:
 
 ```project-order
-L0: cli-extended, assay, test-policy, iogovmon, tester-base
+L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
 L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge
 L2: cgprofile, topos, vm-lab
 L3: run-gate-project
