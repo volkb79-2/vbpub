@@ -14513,7 +14513,7 @@ def test_container_gone_at_observation_is_error_with_or_without_retain(tmp_path,
 
 def test_exec_lane_finalization_requests_no_removal(tmp_path):
     worker, job_dir, _checkout, _docker, log = _finalize_scenario(
-        tmp_path, retain=False, mode="exec", running=True, query_always_empty=True,
+        tmp_path, retain=False, mode="exec", running=True, query_always_empty=True, stop_on_wait=True,
     )
     try:
         assert worker._finalize_lane(0) == 0
