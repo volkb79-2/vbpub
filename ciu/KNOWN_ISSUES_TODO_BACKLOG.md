@@ -7664,7 +7664,8 @@ that is not a directory; `discover_git_root`, near line 530).
 other checkout is refused even while the creating checkout exists; once that
 checkout is removed, only a checkout created again at the same path could match.
 The removal retry and recovery paths compare the recorded source root too
-(`ciu/src/ciu/worktree.py:7816`), so a fix must cover them.
+(`ciu/src/ciu/worktree.py:7767`, `:7800`, `:8036` and `:8079`), so a fix must
+cover them.
 
 **Wanted.** `rm` verifies identity by checkout path, Git common directory and
 branch, and accepts a recorded source root that is a removed linked worktree of
