@@ -24,7 +24,6 @@ from pathlib import Path
 
 import assay.scratch_dirs as scratch_dirs
 
-scratch_dirs._LANE_BUDGET.set(None)
 tempfile.tempdir = sys.argv[1]
 scratch_dirs.judge_start(0.2)
 owned = scratch_dirs.OwnedTemporaryDirectory("assay-p23-")
