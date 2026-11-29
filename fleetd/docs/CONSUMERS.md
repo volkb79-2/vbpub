@@ -108,7 +108,7 @@ leaves the checkout and containers on disk; any permitted running exec-mode
 container is listed in recovery state. Restart-safe finalization resumes before
 terminal completion. Slice 2 retains ambiguous starts, jobs without confirmed
 start, dead lanes without a verdict, terminal records with unfinished result
-or state publication, remaining reboot cases, and cleanup of leftover
+or state publication (FD-081), remaining reboot cases, and cleanup of leftover
 containers and checkouts. Upload object collection is available but disabled
 by default.
 
@@ -191,7 +191,11 @@ If absent it is false; a present non-boolean refuses policy loading. While
 false, `fleetd-agent` wires no executor, and submit, status and cancel preserve
 the C3a no-executor refusal before any durable request record or admission
 charge. Keep it false until FD-067 and FD-068 are closed and Run-Gate
-revision 78 is released and deployed. `mode = "host"` also requires FD-069 to close;
+revision 78 is released and deployed.
+Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
+and the FD-s3 and FD-s4 slices of FD-067. The worker refuses an older or
+unsupporting run-gate before checkout (PREREQUISITE_MISSING).
+`mode = "host"` also requires FD-069 to close;
 `mode = "exec"` requires the live persistent-runner probe in FD-070.
 Host-mode started lanes stay charged until FD-069 closes: recovery does not
 release them. The

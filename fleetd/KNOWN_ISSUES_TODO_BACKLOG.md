@@ -82,8 +82,10 @@
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 | FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
 | FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
-| FD-082 | FD-s1 review lows: reflow the "readable" paragraphs, a now-subset reader test, and no retain-bearing event through observation/proof/binding | P3 | OPEN | 2026-11-29 |
-| FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | OPEN | 2026-11-29 |
+| FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow, subset test and retain observation test) | P3 | FIXED | 2026-11-29 |
+| FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
+| FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | OPEN | 2026-11-29 |
+| FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1311,6 +1313,8 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slices FD-s3 and FD-s4.
+
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
 ## FD-068 Persistent exec cancellation cannot prove the in-runner process stopped
@@ -1402,7 +1406,8 @@ reads each readable admitted record that has no terminal record, and sorts and r
 that list by `job_id`; only `resume_job` attempts are capped at 16 per pass.
 Listing and reading still grow with job history. A
 null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
-with `expected_id=file stem`, so such a record is not listed. It reacquires the job flock,
+that has no terminal record with `expected_id=file stem` and skips unreadable or
+invalid ones silently, so such a record is not listed. It reacquires the job flock,
 validates matching state/request records, proves the exact scope stopped, and
 uses the worker's strict final event reader to require one last verdict for the
 request lane plus consistent observations and read-only inspections of exact
@@ -1442,8 +1447,9 @@ ruling C2 (2026-11-28).
 If all 16 are held/skipped, the cursor advances to the last tried record, so
 later records receive a turn on a subsequent pass. A pass that tries fewer
 than 16 records keeps its prior behavior. A null `job_id` cannot stall the
-cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
-so such a record is not listed.
+cursor: `admitted_job_records` reads each record that has no terminal record with
+`expected_id=file stem` and skips unreadable or invalid ones silently, so such a
+record is not listed.
 
 Each pass lists admitted and completed record names, reads each listed
 readable admitted record that has no terminal record, and sorts and rotates that list.
@@ -1560,7 +1566,7 @@ Source: P-fd-05 FD-077 review ruling (2026-11-28).
 
 ## FD-082 — FD-s1 review lows: prose reflow and two missing test neighbours
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29.
 **Links:** FD-067, FD-074, FD-080, FD-081.
 
 From the FD-s1 review (`/home/vscode/core-runs/fd067-s1-review.md`; file these
@@ -1571,17 +1577,21 @@ with the next fleetd CODE branch):
   ~1400/~1447 neighbour sentences still say "reads each record", and two
   edited lines are over-long. The wording must keep the fact that
   `admitted_job_records` skips unreadable or invalid admitted records silently.
+  Fixed.
 - **S1-L2:** `test_event_reader_rejects_an_extra_lane_started_field` is now a
   subset of `test_event_reader_refuses_unknown_lane_started_key`; whether to
-  remove the subset needs a main ruling before it is touched.
+  remove the subset needs a main ruling before it is touched. Ruled by main 2026-11-29: removed; covered by case `{"retain_extra": True}` of
+  `test_event_reader_refuses_unknown_lane_started_key`. Fixed.
 - **S1-L3:** no test carries a retain-bearing `lane-started` event through
-  observation save, `_container_proof` and `_bind_container_events`.
+  observation save, `_container_proof` and `_bind_container_events`. Fixed. The
+  new test does not exercise removal ownership of a retained container (FD-067
+  slices s3/s4).
 
 Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
 
 ## FD-083 — FD-s1 review low: `retain` is never paired with an invalid neighbour field
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-082, FD-067.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-082, FD-067.
 
 From the same FD-s1 review:
 
@@ -1590,4 +1600,37 @@ From the same FD-s1 review:
   `docs/DESIGN-FD-067-short-lane-observation.md` 3.1 are not all exercised
   against a bad neighbour value. Add one case per neighbour.
 
+Fixed by `test_event_reader_refuses_retain_beside_invalid_field`, which pairs
+`retain=True` and `retain=False` with each of the invalid `container_id`,
+`reason`, `adopted` and `image_id` values.
+
 Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
+
+## FD-084 — `_select_run_gate` cannot fall back when a version query fails
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+The real runner turns a timeout or OSError of `run-gate --version` into
+AdmissionError(QUEUED_WITHDRAWN), so `_select_run_gate`'s `except (OSError,
+SubprocessError)` never tries the fallback binary and the job does not report
+PREREQUISITE_MISSING. Found while building FD-067 slice 2; unchanged by it.
+
+Source: FD-067 slice 2 implementation (2026-11-29).
+
+## FD-085 — FD-s2 review lows: `--` in extra_argv, repo-root re-open, probe sentence coupling
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+- S2-L2 (predates FD-s2): `agent.toml.extra_argv` is checked for allow-list
+  membership only. An allowed `--` token makes Run-Gate read the retain flag and
+  the event pair as lane arguments, so the lane runs without job events and the
+  executor fails it afterwards.
+- S2-L3: `_open_repo_root` runs twice per job. The second open is a new path
+  lookup, not an identity check against the directory the probe used, and a
+  failing close of the previous descriptor would leak the new one.
+- S2-L4: the probe matches Run-Gate's refusal sentence byte for byte. Rewording
+  it in Run-Gate makes every host refuse although the version floor is met.
+- S2-L1 residual: the generic job-container cleanup waits without a deadline
+  while a job container is running. FD-s3 must not widen that with retention.
+
+Source: FD-s2 review (2026-11-29).

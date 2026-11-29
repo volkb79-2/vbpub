@@ -253,16 +253,19 @@ releases the charge there, never as PASS.
   `+reason+retain` — and validates `retain` when present (`:2858-2874`); any
   other key set stays refused. This is the FIRST slice, before any emitter
   writes the field (§3.6).
-- `_run_lane_started` adds the flag after the existing pair (`:2238`).
+- `_run_lane_started` adds the flag before the existing pair.
 - **Refusal of an older Run-Gate, mechanically and before any work:**
   `_select_run_gate` (`:1719-1750`) keeps rejecting below the floor, but
   `_RG_VERSION_FLOOR` (`:61`) is raised to the release that ships revision 78
-  and the field, and the selected binary must also print the flag token in
-  `--help`; a missing token is `PREREQUISITE_MISSING` naming the binary. The
-  check moves **before** `_create_checkout` (today `_prerequisites` runs at
-  `:3921`, after the checkout at `:3916-3918`). A version string alone is a
-  name-for-object check; the floor compares the release identity, `--help`
-  the shipped surface; both are required.
+  and the field, and the selected binary must also answer a bare
+  `--retain-lane-container` call with exit 2 and `--retain-lane-container requires
+  --event-file and --job-id` on stderr; anything else is `PREREQUISITE_MISSING`
+  naming the binary. (An earlier text asked for the token in `--help`; `--help`
+  needs a `run-gate.toml` in the cwd, which the repo root lacks.) The check
+  moves **before** `_create_checkout` (today `_prerequisites` runs at `:3921`,
+  after the checkout at `:3916-3918`). A version string alone is a
+  name-for-object check; the floor compares the release identity, the probe the
+  shipped surface; both are required.
 - **Nothing relaxes:** `_inspect_container_binding` (`:3165-3210`), the
   exact-id comparison (`:3113`), the checkout mount (`:3116-3129`), the label
   conjunction (`:3130-3144`) and the exec-name compare (`:3117-3119`) are
@@ -355,7 +358,7 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
   already gone is still ERROR — that pins the fix to retention, not to a
   relaxed check.
 - **T8 (fleetd, version refusal):** a fake `run-gate` below the new floor, and
-  one above it whose `--help` lacks the flag: both refuse
+  one above it that fails the flag probe: both refuse
   `PREREQUISITE_MISSING` naming the binary, **before** any checkout helper
   call (assert the helper fake was never invoked).
 - **T9 (fleetd recovery):** durable state with complete events and a stopped
@@ -384,7 +387,7 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
 3. **RG-s2 — every emitter class:** `retain` in all emitters with §3.1's
    values, exec hard-coded `false`, the composite member forwarding
    (`:22100-22130`); T5, T6.
-4. **FD-s2 — flag and floor:** pass the flag (`:2238`), the floor/`--help`
+4. **FD-s2 — flag and floor:** pass the flag (`:2238`), the floor/flag-probe
    refusal moved before `_create_checkout` (`:3916-3921`); T8.
 5. **FD-s3 — closure proof and release duty:** T7, and the live-worker sweep
    before `_publish_terminal`; T10.
@@ -514,8 +517,8 @@ gate with FD-070.
 
 - The exact release version carrying revision 78 plus the field — revision 78
   is unreleased (`CHANGES.md:29-31`); a requirement, not a fact.
-- That `run-gate --help` prints the flag token: argued from `add_argument`
-  (`run_gate.py:22206-22209`), not run.
+- The flag probe was run by hand on the 25.11 candidate (exit 2 and the sentence) and on 25.10.0 (usage error); `--help` without a
+  `run-gate.toml` exits 2 on both.
 - `_wait_for_lane_containers` (`executor_worker.py:2943`) has no production
   call site — the review's grep agrees (tests only:
   `test_agent_executor.py:2453`, `:10456-10489`, `:11269-11284`, `:11538`,
