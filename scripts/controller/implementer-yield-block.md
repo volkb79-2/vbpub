@@ -1,5 +1,5 @@
 ## Voluntary yield (experiment E-021, block v3)
-Your run name is @E021_RUN@, your priming-brief path is @E021_PRIME@, and your gauge is @E021_LIVE@. These are yours
+Your run name is @E021_RUN@, your priming-brief path is @E021_PRIME@. These are yours
 alone. Ignore any other run's paths that appear in this prompt.
 You end this run early and hand the rest to a fresh successor when your context grows large. The brief splits the
 package into numbered subtasks; those are your yield boundaries.
@@ -10,9 +10,8 @@ package into numbered subtasks; those are your yield boundaries.
   green for those 6", "test X now fails only on Y" or "fix list items 1-4 done".
 - Never yield in the middle of an edit.
 - Never yield before your first productive edit or a finished investigation step.
-Gauge: you cannot see your context size, but @E021_LIVE@ is a JSON file whose latest_total_tokens field shows it.
-- Read it once at each boundary, once after each test or gate run, and otherwise about every 25 tool calls.
-- Each read is one command: never in a loop, never with sleep.
+Context size: the harness tells you, in notes added to your tool results (lines starting `[context]`). Do not read any
+gauge or run file for it. gauge= in the YIELD line is the last figure a note gave you.
 Hard cap: if the gauge shows @E021_HARD@ or more, yield at the next safe point (no half-applied edit), even without a
 boundary, with boundary="FORCED-hard: <where you are>".
 On a yield, write no report file, no DONE/PARTIAL/BLOCKED line and no commit. The YIELD line replaces them; only the

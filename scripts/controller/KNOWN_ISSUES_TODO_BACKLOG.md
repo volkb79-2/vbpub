@@ -84,6 +84,7 @@ together.
 | CTL-85 | `controller.local.env` and launcher-specific route/environment precedence | Known limit | BY DESIGN 2026-11-28 (main decision) |
 | CTL-86 | `start_job` prints `job-check.sh` with the requested Codex route, not the effective configured route | Medium | OPEN |
 | CTL-87 | pi implementers got no yield block unless the controller pasted an untracked file, so a run auto-compacted instead of yielding | Medium | FIXED 2026-11-29 (P-plat-CTX item 1) |
+| CTL-88 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2) |
 
 ---
 
@@ -2200,3 +2201,47 @@ record, and every added mutant (append dropped, appended in review mode,
 continuation dropped, file refusal dropped, threshold guard dropped, soft/hard
 order dropped, own-run dedupe dropped or keyed on the wrong run) is killed by
 the focused case that covers it.
+
+## CTL-88 — the yield block handed the agent a gauge file, and pi defaulted to `max` thinking
+
+**Status:** FIXED 2026-11-29 (P-plat-CTX item 2). Found by the operator
+(measured runs spent most of their output on reasoning and ran for hours).
+Severity: Medium.
+
+Two costs in the same instrument. (a) `implementer-yield-block.md` named the
+run's own `<runs-dir>/<name>.live` JSON file as "your gauge" and told the agent
+to read `latest_total_tokens` from it once at each boundary, once after each
+test or gate run and otherwise about every 25 tool calls. Context size already
+arrives as the harness's `[context]` notes added to tool results, so each of
+those reads was one command bought for a figure the agent already had. (b)
+`pi-impl.sh` launched every implementer at `thinking=${PI_THINKING:-max}`, the
+largest reasoning budget the routes offer; a measured implementer run spent
+most of its 120000-token output on reasoning and ran for hours.
+
+**Resolution.** The block's intro no longer names a gauge, and the `Gauge:`
+paragraph and its two bullets are replaced by one `Context size:` paragraph:
+the harness tells the agent in `[context]` notes, it must not read any gauge or
+run file for the figure, and `gauge=` in the YIELD line is the last figure such
+a note gave it. `@E021_SOFT@` and `@E021_HARD@` are unchanged. `pi-impl.sh` no
+longer renders an `@E021_LIVE@` placeholder (the placeholder is gone from the
+block, so a leftover replacement would be dead code), while the own-run dedupe
+literal it compares (`Your run name is <name>, your priming-brief path is
+<runs-dir>/<name>.prime.md`) still occurs verbatim in the rendered block. The
+wrapper's thinking default is `high`; an explicit `PI_THINKING` from a caller,
+`controller.local.env` or `pi-review.sh`'s account route still wins.
+
+**Where:** `scripts/controller/implementer-yield-block.md`,
+`scripts/controller/pi-impl.sh` (the `@E021_LIVE@` replacement and
+`thinking=${PI_THINKING:-high}`), `scripts/controller/controller.local.env.example`,
+`scripts/controller/README.md`, `scripts/controller/BRIEF-TEMPLATE.md` section
+9d, `scripts/controller/docs/CONFIGURATION.md`,
+`scripts/controller/docs/DESIGN-GUIDE.md`, `scripts/controller/tests/test-pi-impl.sh`
+(the renamed `check_pi_default_thinking_high`, the rendered-block assertions)
+and `scripts/controller/tests/mutate-sources.py` (the `pi-default-thinking`
+mutant now mutates `high` -> `max`).
+
+**Closed when.** The rendered block names no `<run>.live` path and states the
+`[context]` note as its source, the wrapper's default argv carries
+`--thinking high`, an explicit `PI_THINKING` still reaches pi unchanged, and the
+`pi-default-thinking` mutant is killed by the focused `default-thinking` case
+in `tests/test-mutations.sh`.

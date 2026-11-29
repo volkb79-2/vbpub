@@ -853,7 +853,7 @@ mutant("scripts/controller/pi-impl.sh", "pi-run-collision-guard.sh",
 mutant("scripts/controller/pi-impl.sh", "pi-run-name-claim.sh",
        'controller_run_claim "$name" || exit 2', ': # name ownership not claimed')
 mutant("scripts/controller/pi-impl.sh", "pi-default-thinking.sh",
-       'thinking=${PI_THINKING:-max}', 'thinking=${PI_THINKING:-high}')
+       'thinking=${PI_THINKING:-high}', 'thinking=${PI_THINKING:-max}')
 # The lock lives in lib.sh, and pi-impl.sh sources lib.sh from its own
 # directory, so a lib mutant judged against test-pi-impl.sh needs its own wrapper
 # copy beside the mutated library (otherwise the wrapper would load the real

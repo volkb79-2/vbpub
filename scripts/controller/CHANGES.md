@@ -6,6 +6,10 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Pi implementer wrapper defaults (P-plat-CTX item 2)
+- The yield block names the run's priming-brief path and its two thresholds, and NO gauge file. It used to tell the agent to read `<runs-dir>/<name>.live` once at each boundary, after each test run and otherwise about every 25 tool calls; context size already arrives as the harness's `[context]` notes added to tool results, so the instruction bought reads and nothing else. `gauge=` in the YIELD line is now the last figure such a note reported, the `Gauge:` paragraph and its two bullets are replaced by a three-line `Context size:` paragraph, and the wrapper renders no `@E021_LIVE@` placeholder. A test asserts the rendered block names no `<run>.live` path.
+- `pi-impl.sh`'s thinking default is `high`, not `max` (`thinking=${PI_THINKING:-high}`): a `max` default spent most of the output on reasoning and ran for hours. An explicit `PI_THINKING` -- a caller's, `controller.local.env`'s, or `pi-review.sh`'s account route -- still wins and is unchanged. `controller.local.env.example`, `docs/CONFIGURATION.md`, `README.md`, `pi-review.sh`'s header and the `pi-default-thinking` mutant say `high` where they state the DEFAULT.
+
 ### Pi implementer yield rule (P-plat-CTX item 1)
 - `pi-impl.sh` appends the tracked `implementer-yield-block.md` (experiment E-021, block v3, rendered for this run) to the first prompt AND to the EMPTY-COMPLETION continuation prompt of every implementer launch; review mode never carries it. The block was an untracked controller file before, so a launch whose controller forgot to paste it had no yield contract (2026-11-29: 538 turns, auto-compaction at 302k of 328k, a third of the reads spent re-reading).
 - `E021_SOFT` (default 120000) and `E021_HARD` (default 250000) are the two rendered thresholds. Both must be positive integers and soft must not exceed hard; a bad value, or a missing block file, refuses the launch with exit 2 before the run name is claimed.

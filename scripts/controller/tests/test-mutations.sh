@@ -458,7 +458,7 @@ expect_killed codex-autoresume-limit-validation \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-autoresume-limit-validation.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 expect_killed controller-runs-dir-environment-override \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-run-dir-override.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
-expect_killed pi-default-maximum-thinking \
+expect_killed pi-default-high-thinking \
   env PI_TEST_FOCUS=default-thinking PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-default-thinking.sh" \
     bash "$SCRIPT_DIR/test-pi-impl.sh"
 expect_killed resume-usage-limit-detection \

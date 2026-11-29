@@ -504,7 +504,6 @@ assert_yield_block() {
   while IFS= read -r line; do
     line=${line//@E021_RUN@/"$run"}
     line=${line//@E021_PRIME@/"$runs/$run.prime.md"}
-    line=${line//@E021_LIVE@/"$runs/$run.live"}
     line=${line//@E021_SOFT@/"$soft"}
     line=${line//@E021_HARD@/"$hard"}
     rendered+=$line$'\n'
@@ -522,6 +521,10 @@ assert_yield_block() {
     || fail "the rendered yield block does not name run $run"
   [[ $text == *"priming-brief path is $runs/$run.prime.md"* ]] \
     || fail "the rendered yield block does not name the run's priming-brief path"
+  # The block names no gauge file: the agent reads the harness's `[context]`
+  # notes, never a run's `.live` snapshot (item 2 of P-plat-CTX).
+  [[ $text != *"$runs/$run.live"* ]] \
+    || fail "the rendered yield block hands the agent a gauge file to read"
   [[ $text == *"gauge shows $soft tokens"* ]] \
     || fail "the rendered yield block does not carry the soft threshold $soft"
   [[ $text == *"gauge shows $hard tokens"* ]] \
@@ -582,7 +585,7 @@ assert_continuation_prompt() {
   fi
 }
 
-check_pi_default_thinking_max() {
+check_pi_default_thinking_high() {
   local home=$ROOT/default-thinking-controller rc=0 argv=''
   mkdir -p "$home"
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$home" \
@@ -596,10 +599,10 @@ check_pi_default_thinking_max() {
     fail 'pi default-thinking launch failed'
   }
   argv=$(grep -- '^-p ' "$PI_ARGV_LOG" | tail -n 1)
-  if [[ $argv != *'--thinking max'* ]]; then
+  if [[ $argv != *'--thinking high'* ]]; then
     printf 'argv=%s\n' "$argv" >&2
     cat "$ROOT/default-thinking.launch.log" >&2
-    fail 'pi Open Design routes do not default to the catalog maximum thinking level'
+    fail 'pi Open Design routes do not default to the high thinking level'
   fi
 }
 
@@ -3016,7 +3019,6 @@ check_yield_block_own_run_dedupe() {
   while IFS= read -r line; do
     line=${line//@E021_RUN@/yield-block-hand}
     line=${line//@E021_PRIME@/"$runs/yield-block-hand.prime.md"}
-    line=${line//@E021_LIVE@/"$runs/yield-block-hand.live"}
     line=${line//@E021_SOFT@/120000}
     line=${line//@E021_HARD@/250000}
     rendered+=$line$'\n'
@@ -3071,6 +3073,10 @@ check_yield_block_refused() {
   contains "$YIELD_BLOCK" 'Soft threshold' 'the yield block states the soft threshold rule'
   contains "$YIELD_BLOCK" 'Hard cap' 'the yield block states the hard cap rule'
   contains "$YIELD_BLOCK" 'YIELD run=@E021_RUN@ gauge=' 'the yield block keeps its placeholder YIELD line'
+  # shellcheck disable=SC2016 # the backticks are the BLOCK's literal text
+  contains "$YIELD_BLOCK" 'lines starting `[context]`' \
+    'the yield block takes the context figure from the harness notes, not from a gauge file'
+  not_contains '@E021_LIVE@' 'the yield block no longer hands the agent a gauge file to read' "$YIELD_BLOCK"
   # (a) A launch that cannot read the block is refused, and claims nothing.
   mutilated=$ROOT/yield-block-missing
   rm -rf "$mutilated"; mkdir -p "$mutilated"
@@ -3838,7 +3844,7 @@ check_job_status_validation() {
 
 if [[ -n ${PI_TEST_FOCUS:-} ]]; then
   case $PI_TEST_FOCUS in
-    default-thinking) check_pi_default_thinking_max ;;
+    default-thinking) check_pi_default_thinking_high ;;
     pidns-argv) check_pidns_launch_contract ;;
     pidns-python-stdin) check_pidns_python_stdin_isolated ;;
     pidns-startup-env) check_pidns_startup_environment_is_sanitized ;;
@@ -4421,11 +4427,16 @@ PY
       CONSUMER_SOURCE=${CONSUMER_SOURCE:-$SCRIPT_DIR/../docs/CONSUMERS.md}
       RULES_SOURCE=${RULES_SOURCE:-$SCRIPT_DIR/../rules.md}
       ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../controller.local.env.example}
+      BRIEF_SOURCE=${BRIEF_SOURCE:-$SCRIPT_DIR/../BRIEF-TEMPLATE.md}
       contains "$README_SOURCE" "\`deepseek-pi\` | \`pi-impl.sh\` | Favored Open Design route" 'README names the favored Pi route'
       contains "$README_SOURCE" 'implementer-yield-block.md' \
         'README names the yield block every implementer prompt carries'
       contains "$README_SOURCE" 'E021_SOFT' 'README names the soft yield threshold'
       contains "$README_SOURCE" 'E021_HARD' 'README names the hard yield threshold'
+      contains "$README_SOURCE" 'It never hands the agent a gauge file to read' \
+        'README states that the yield block reads no run file for its context figure'
+      contains "$BRIEF_SOURCE" 'deliberately does NOT' \
+        'brief template states the block names no gauge file'
       contains "$README_SOURCE" 'BRIEF-TEMPLATE.md' 'README points a briefer at the pi brief procedure'
       contains "$DESIGN_SOURCE" 'Why every pi prompt carries a rule paragraph, and where enforcement applies' \
         'design guide explains the appended rule paragraphs'
@@ -4444,7 +4455,7 @@ PY
       contains "$CONSUMER_SOURCE" "\`deepseek-pi\` is the favored Pi route" 'consumer guide names the favored Pi route'
       contains "$CONSUMER_SOURCE" 'PI_ROUTE=deepseek-pi' 'consumer guide gives a Pi launch example'
       contains "$RULES_SOURCE" 'deepseek-pi-volker' 'rules list the pinned Pi routes'
-      contains "$ENV_SOURCE" 'PI_THINKING="max"' 'environment example documents Pi maximum thinking'
+      contains "$ENV_SOURCE" 'PI_THINKING="high"' 'environment example documents the high thinking default'
       contains "$README_SOURCE" 'OUTCOME=NO-REPORT' 'README documents the report outcome'
       contains "$README_SOURCE" "\`CONTEXT-FULL\`" 'README documents the context-full class'
       contains "$README_SOURCE" "\`TOOL-CALL-NO-TEXT\`" 'README documents the tool-call-no-text class'
@@ -4541,7 +4552,7 @@ wait_launch auto-2 deepseek-pi pi-success /dev/null
 wait_launch auto-3 deepseek-pi pi-success /dev/null
 [[ $(cat "$CONTROLLER_ROOT/runs/auto-3.route") == deepseek-pi-volker ]] || fail 'third automatic pi start must alternate back to volker'
 contains "$PI_ARGV_LOG" '--model opendesign_volker/deepseek-v4.1-flash-eco' 'pi uses the selected Volker provider and default model'
-contains "$PI_ARGV_LOG" '--thinking max' 'pi configured default uses maximum thinking'
+contains "$PI_ARGV_LOG" '--thinking max' 'a local environment file names its own thinking level and it wins'
 contains "$PI_ARGV_LOG" "--session-dir $HOME_ROOT/.pi/agent/sessions" 'pi uses its default session directory'
 printf 'brief\n' > "$ROOT/prompt-with-newline.md"
 PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -4756,7 +4767,7 @@ else rc=$?; [[ $rc == 2 ]] || fail "run traversal exit was $rc, expected 2"; fi
 contains "$ROOT/run-traversal.log" 'invalid run name' 'pi run name traversal guard fires'
 
 check_xtrace_key
-check_pi_default_thinking_max
+check_pi_default_thinking_high
 check_outcome_error
 check_outcome_length
 check_outcome_tool_call_no_text
@@ -4853,7 +4864,7 @@ contains "$DESIGN_SOURCE" '### Why the pi signal guard is mechanical, not adviso
 contains "$CONSUMER_SOURCE" 'DESIGN-GUIDE.md#why-the-pi-signal-guard-is-mechanical-not-advisory' \
   'consumer guide links the guard rationale by the same anchor'
 contains "$CHANGES_SOURCE" 'Signal guard for every pi run' 'changelog records the signal guard'
-contains "$ENV_SOURCE" 'PI_THINKING="max"' 'local environment example documents the maximum thinking default'
+contains "$ENV_SOURCE" 'PI_THINKING="high"' 'local environment example documents the high thinking default'
 if grep -Eq 'OPENDESIGN_API_KEY_[A-Z0-9_]+=' "$ENV_SOURCE"; then
   fail 'controller local environment example contains an API-key assignment'
 fi

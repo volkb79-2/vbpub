@@ -1137,7 +1137,7 @@ case $route in
 esac
 
 model=${PI_MODEL:-deepseek-v4.1-flash-eco}
-thinking=${PI_THINKING:-max}
+thinking=${PI_THINKING:-high}
 session_dir=${PI_SESSION_DIR:-"$HOME/.pi/agent/sessions"}
 
 if [[ -n $od_start_kind ]]; then
@@ -1244,7 +1244,6 @@ if (( yield_block_enabled == 1 )); then
   # may name any absolute one).
   yield_block_text=${yield_block_text//@E021_RUN@/"$name"}
   yield_block_text=${yield_block_text//@E021_PRIME@/"$out/$name.prime.md"}
-  yield_block_text=${yield_block_text//@E021_LIVE@/"$out/$name.live"}
   yield_block_text=${yield_block_text//@E021_SOFT@/"$e021_soft"}
   yield_block_text=${yield_block_text//@E021_HARD@/"$e021_hard"}
   printf -v prompt_text '%s\n%s' "$prompt_text" "$yield_block_text"
