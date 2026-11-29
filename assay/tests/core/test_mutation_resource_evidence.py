@@ -475,6 +475,36 @@ def test_first_failing_test_names_the_relayed_twin_of_a_worker_setup_failure(
     ) == "tests/worker.py::test_setup"
 
 
+def _timeout_message(argv: list[str], cwd: Path, expired: Any) -> str:
+    """(B630) Name what ran and print the child's output as text."""
+
+    def readable(output: bytes | str | None) -> str:
+        if output is None:
+            return "<none>"
+        if isinstance(output, bytes):
+            return output.decode("utf-8", errors="replace")
+        return output
+
+    return (
+        f"the real pytest child for B578 did not finish within {expired.timeout}s; "
+        f"argv={argv!r} cwd={cwd}\n"
+        f"stdout:\n{readable(expired.stdout)}\nstderr:\n{readable(expired.stderr)}"
+    )
+
+
+def test_the_real_child_timeout_message_names_argv_and_readable_output(
+    tmp_path: Path,
+) -> None:
+    import subprocess as _subprocess
+
+    expired = _subprocess.TimeoutExpired(["py"], 120, output=b"partial \xc3\xa9")
+    message = _timeout_message(["py", "-m", "pytest"], tmp_path, expired)
+    assert "argv=['py', '-m', 'pytest']" in message
+    assert f"cwd={tmp_path}" in message
+    assert "stdout:\npartial é\n" in message
+    assert message.endswith("stderr:\n<none>")
+
+
 def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
     tmp_path: Path,
 ) -> None:
@@ -504,28 +534,27 @@ def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
     plugin_path = liveness.materialize_liveness_plugin(liveness_dir)
     assert plugin_path.is_file()
     events_path = tmp_path / "events.ndjson"
-    child_env = dict(os.environ)
+    child_env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("PYTEST_")
+    }
+    # (B630) Only the plugins named with `-p` below are loaded.
+    child_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     child_env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(events_path)
     child_env.pop(liveness.ASSAY_LIVENESS_EXIT_ENV, None)
-    for _ambient in (
-        "PYTEST_ADDOPTS",
-        "PYTEST_PLUGINS",
-        "PYTEST_DEBUG",
-        "PYTEST_CURRENT_TEST",
-        "PYTEST_XDIST_WORKER",
-    ):
-        child_env.pop(_ambient, None)
     child_env["PYTHONPATH"] = os.pathsep.join(
         [str(liveness_dir), child_env.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
+    argv = [
+        sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:pytest_cov",
+        "-p", liveness.LIVENESS_PLUGIN_MODULE_NAME,
+        "-c", str(project / "pytest.ini"), "--rootdir", str(project),
+        str(project / "test_sample.py"),
+    ]
     try:
         result = _subprocess.run(
-            [
-                sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:pytest_cov",
-                "-p", liveness.LIVENESS_PLUGIN_MODULE_NAME,
-                "-c", str(project / "pytest.ini"), "--rootdir", str(project),
-                str(project / "test_sample.py"),
-            ],
+            argv,
             cwd=project,
             env=child_env,
             check=False,
@@ -534,11 +563,7 @@ def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
             timeout=120,
         )
     except _subprocess.TimeoutExpired as expired:
-        raise AssertionError(
-            "the real pytest child for B578 did not finish within 120s "
-            f"(argv kept in cwd {project}); stdout={expired.stdout!r} "
-            f"stderr={expired.stderr!r}"
-        ) from expired
+        raise AssertionError(_timeout_message(argv, project, expired)) from expired
     assert result.returncode == 1, result.stdout + result.stderr
     assert liveness.first_failing_test(events_path) == "test_sample.py::test_needs_broken_fixture"
 

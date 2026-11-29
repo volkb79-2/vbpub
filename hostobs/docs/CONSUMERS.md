@@ -257,6 +257,205 @@ version), while the growth and line-count gates and every other test run. The la
 Assay. Run it the same way as any lane (`scripts/controller/gate-run.sh conformance` in a linked
 worktree, or `remote-gate.sh v1001 hostobs conformance <commit>`).
 
+## Adopting the client: one run, one span, one event read
+
+A consumer writes one `annotate` line per span (rule 2, in the Boundaries section) and reads the events ring for
+the events its own lanes emitted. The package is standard-library only: adopting it adds a distribution to
+the consumer's environment, never a runtime dependency (rule 2a, also in rule 2). `hostobs_client` needs no
+release to be importable from a checkout; the wheel's own story is in [`PACKAGING.md`](PACKAGING.md).
+
+The socket paths come from the environment, one variable per level: `HOSTOBS_OBSERVER_SOCKET`,
+`HOSTOBS_OBSERVE_SOCKET` and `HOSTOBS_OPERATOR_SOCKET`. `HOSTOBS_CTX_RUN`, `HOSTOBS_CTX_LANE`,
+`HOSTOBS_CTX_CANDIDATE`, `HOSTOBS_CTX_TXN` and `HOSTOBS_CTX_SESSION` are the run context
+`context_from_environment()` collects; an unset or empty variable is simply absent from `ctx`.
+
+### One state per run
+
+`require_profiling(level, required)` probes the level's socket once at start and returns the state of plan
+D.2: `absent`, `unconfigured`, `unreachable`, `refused`, `lost`, or `available`. `state.notice` is printed
+verbatim — it is the text an operator reads, and rewording it destroys the diagnosis. `state.refuse` is a
+required run that must not start; `state.connection` is the open connection for the read verbs below and is
+`None` in every other state.
+
+```python
+import os
+import sys
+
+from hostobs_client import require_profiling
+from hostobs_client.mark import build_args, context_from_environment, send_mark
+
+SOCKET = os.environ.get("HOSTOBS_OBSERVER_SOCKET", "/run/hostobs/observer/hostobs.sock")
+REQUIRED = os.environ.get("HOSTOBS_REQUIRED") == "1"
+
+state = require_profiling("observer", REQUIRED)   # access needed: hostobs-observer group
+if state.notice:
+    print(state.notice, file=sys.stderr)          # verbatim, once per run
+if state.refuse:
+    raise SystemExit(2)                           # required profiling is unavailable
+connection = state.connection                     # None unless state.name == "available"
+```
+
+`state.outcome` is `"EVIDENCE_INVALID"` for a required run after `lost`; a consumer that reaches that state
+records it in its own results rather than reporting a profile it no longer has.
+
+### One span: `begin`, `end` and a `point`
+
+`build_args(kind, name, *, key, outcome, code, attrs, ctx)` builds the `annotate` args of WIRE §4.12
+(every key present) and validates them locally; `send_mark(path, args)` sends that one line and returns the
+result, raising `MarkError` when the line could not be written and `ServerError` when the probe refused it.
+Kinds are `begin`, `end` and `point`; `outcome` is only valid on `end`, and is one of `ok`, `fail`,
+`error`, `skipped`, `cancelled`, `timeout` or `abandoned` (with `code` for the reason, `None` for none);
+`ctx` carries `run`, `lane`, `candidate`, `txn` and `session`, and `attrs` at most eight pairs whose keys
+may not be the reserved `uid`, `gid`, `pid`, `comm`, `peer` or `issuer`.
+
+```python
+# Continues the block above: the same socket path and the same imports.
+import os
+
+SOCKET = os.environ.get("HOSTOBS_OBSERVER_SOCKET", "/run/hostobs/observer/hostobs.sock")
+
+# `cgroup_id` is ONE text form: "dev:inode" from stat(2) on the cgroup directory
+# (`st_dev`:`st_ino`). The emitter and every reader compare that same text, and `dev`
+# is not a mount id. See "Select a published cgroup" for the selector, which wants the
+# pair, not this text.
+CGROUP = "/sys/fs/cgroup/run.slice/candidate-7"   # the cgroup directory this run publishes
+CAND = "candidate-7"                              # this run's candidate id
+STEP = "step-1"                                   # this run's step id
+TXN = "txn-1"                                     # the transaction id, if you have one
+SESSION = "session-1"                             # the run-session id, if you have one
+BOOT_ID = open("/proc/sys/kernel/random/boot_id", encoding="utf-8").read().strip()
+SEQ = 1                                           # your own per-run counter, monotonic
+
+st = os.stat(CGROUP)
+CGID = f"{st.st_dev}:{st.st_ino}"                 # the text both sides of the stream use
+
+ctx = context_from_environment(os.environ)
+attrs = {"cgroup_id": CGID}
+
+send_mark(SOCKET, build_args("begin", "candidate.run", key=f"cand-{CAND}", ctx=ctx, attrs=attrs))
+# ... the candidate runs ...
+send_mark(SOCKET, build_args("end", "candidate.run", key=f"cand-{CAND}", outcome="ok", code=None,
+                             ctx=ctx, attrs=attrs))
+
+# A `point`: `key` names the step; `boot_id` and `seq` must be sent together (WIRE §4.12 idempotency).
+send_mark(SOCKET, build_args("point", "txn.step", key=STEP,
+                             ctx=dict(ctx, txn=TXN, session=SESSION),
+                             attrs={"cgroup_id": CGID, "boot_id": BOOT_ID, "seq": str(SEQ)}))
+```
+
+Both sides of the stream use this same `dev:inode` text: the emitter formats it, and a reader that
+compares events to a cgroup (the freeze-state reader below) compares the identical string.
+
+**`send_mark` opens its own short connection for each call.** So a `begin`/`end` pair sent as two
+`send_mark` calls is two connections: the `begin` connection closes first, the probe records its open span
+with `outcome: "abandoned"` and `inferred: true` (WIRE §4.12, "Spans belong to the connection"), and the
+second `end` closes nothing. That is the honest shape for a one-shot emitter — `python3 -m
+hostobs_client.mark begin NAME` is the same thing — but a consumer that needs **one** closed span must keep
+one connection open across both lines (`connection.request("annotate", args)` twice on the same
+connection) or accept the inferred close. `thrashguard.freeze`/`.thaw` are `point`s with `ctx.run`, `key` =
+the unit, `attrs` `cgroup`, `cgroup_id`, `boot_id` and `seq`, `seconds` on the thaw only and `code` as the
+thaw reason (WIRE, "Registered names").
+
+### Reading the events ring for freeze and thaw
+
+`events` args are all required: `from_real_ns` and `to_real_ns` (i64), `names` (0..16 names, here the two
+freeze names), `limit` (1..1000) and `cursor` (`null` or ≤ 256 B — the previous page's `next`). The result
+carries `events`, `next`, `displaced`, `oldest_real_ns` and `started_real_ns`. `ctx` is **not** an `events`
+argument: filter `ctx` and `attrs` client-side (attrs are not filterable in M3).
+
+The completeness rule (WIRE §4.10): a page set covers the window completely only when
+`from_real_ns >= started_real_ns` and (`displaced == 0` or, on the first page,
+`from_real_ns > oldest_real_ns`). Anything else is a gap: restart the read and accept the reported gap.
+Iterate `next` until it is `null`; an item repeated across continuation pages is page overlap, not a
+duplicate event; a displaced continuation is `cursor-invalid` and restarts the read.
+
+```python
+FREEZE_NAMES = ["thrashguard.freeze", "thrashguard.thaw"]
+
+def read_events(connection, t0, t1):
+    """Every freeze/thaw item in [t0, t1), or None when the window is incomplete."""
+    window = {"from_real_ns": t0, "to_real_ns": t1, "names": FREEZE_NAMES,
+              "limit": 1000, "cursor": None}
+    seen = []
+    first = True
+    while True:
+        try:
+            reply = connection.request("events", window)
+        except Exception:
+            return None                       # a failed read is unknown, never an empty window
+        # WIRE §4.10: complete iff `from >= started` and (`displaced == 0` or, on the first
+        # page, `from > oldest`). Anything else is a gap: restart the read and accept it.
+        if t0 < reply["started_real_ns"]:
+            return None
+        if reply["displaced"] != 0:
+            oldest = reply["oldest_real_ns"]
+            if first and oldest is not None and t0 > oldest:
+                pass                          # the first page's displacement is covered
+            else:
+                return None                   # a displaced continuation: restart the read
+        seen.extend(reply["events"])
+        if reply["next"] is None:
+            return seen
+        window["cursor"] = reply["next"]
+        first = False
+```
+
+### A freeze-state reader (fleetd, run-gate, assay)
+
+The question is "was this guard unit frozen at any point in the window, and is it frozen now"; this is the
+shape the freeze-state readers are meant to take, and fleetd, run-gate and assay do not implement it yet.
+The window must cover **at least** the guard's own `max_park_s` — a shorter window cannot see the freeze that
+parked it. The answer is a three-valued state, and an incomplete or failed read is `unknown`, never 0: no
+freeze seen is not the same as no freeze taken.
+
+```python
+def freeze_state(connection, cgid, t0, t1, frozen_now):
+    """True = frozen, False = not frozen in the window, "unknown" = could not tell.
+
+    `frozen_now` is the cgroup's `cgevents.frozen` reading for the same window — a registered State
+    metric (`0`/`1`), which a consumer reads with a `current` selection naming that metric and the
+    cgroup's `cgroup_id` pair (see "Select a published cgroup"); pass `None` when it has no such reading.
+    """
+    items = read_events(connection, t0, t1)
+    if items is None:
+        return "unknown"                        # incomplete or failed read: never 0
+    ours = [i for i in items if i["attrs"].get("cgroup_id") == cgid]   # attrs are matched client-side
+    freezes = [i for i in ours if i["name"] == "thrashguard.freeze"]
+    thaws = [i for i in ours if i["name"] == "thrashguard.thaw"]
+    unmatched = [f for f in freezes if f["key"] not in {t["key"] for t in thaws}]
+    if unmatched:
+        # A lost thaw leaves the freeze unmatched. Cross-check the sampler's cgevents.frozen for the
+        # window; without that sample the honest answer is unknown.
+        return "unknown" if frozen_now is None else bool(frozen_now)
+    return False if thaws else bool(freezes)
+```
+
+A freeze with no matching thaw at the end of the window leaves `unmatched` non-empty: the answer is the
+supplied `cgevents.frozen` sample when there is one, and `"unknown"` when it is `None` — a window that
+ends while the unit is still frozen cannot be decided from the annotation stream alone.
+
+`cgroup.freeze` is the cgroup's own setting and `cgevents.frozen` its effective state (DESIGN-GUIDE,
+"Collecting the host"); the sampler records both, so a consumer reads the sample for the same window rather
+than guessing from the annotation stream alone. A probe restart empties the ring: `from_real_ns <
+started_real_ns`, or `displaced != 0` except a first page whose `from_real_ns > oldest_real_ns`, is exactly
+when the reader must say `unknown, never 0`.
+
+### Provenance: `issuer` is the fact, everything else is a label
+
+The subject of an event — the `ctx` (`run`, `lane`, `candidate`, `txn`, `session`) and the `attrs`
+(`cgroup`, `cgroup_id`) — is written by the client and never verified by the probe. A reader therefore
+accepts a `thrashguard.*` event only when its `issuer` is the expected uid: `uid:0` for the root emitter, or
+the uid the consumer configured for thrashguard. `issuer` comes from `SO_PEERCRED` on the server side and
+is the one field a non-root peer cannot forge. The advisory `peer` label (`pid`, `comm`, `cgroup`, read
+from `/proc` after the connect) may describe another process and carries no authority, dedupe or quota
+weight; no name is authorized by issuer yet (`HOB-106`).
+
+**Root emitters share one bucket.** The annotate rate limit is one token bucket per uid, probe-wide across
+all of that uid's connections (`annotate_rate_per_s` 50, `annotate_burst` 64). Every root emitter — root
+cmru, root run-gate, a root campaign — draws from the same bucket, so a busy root campaign can drain it and
+make another root annotate call `rate-limited` with `retry_after_ms`. A non-root consumer has its own
+bucket; a root consumer must either retry or keep its own emission rate well under the limit.
+
 ## Working with the model in a probe or test
 
 Identity is an incarnation, never a path:
@@ -547,6 +746,15 @@ follow them.
    run-gate dependency-free; they write that line themselves. `hostobs_client` (WIRE §7) and
    `hostobs-mark` (WIRE §8.5) serve importers such as cmru, iobench and `cgprofile mark`:
    programs and scripts that would rather call a helper than speak the wire.
+
+   **Rule 2a.**
+
+   assay and run-gate may import `hostobs_client` for read verbs (`current`, `subscribe`, `events`) behind an
+   optional resource source whose default is off. The import is lazy and its absence changes no verdict. Spans
+   are still written as raw lines (rule 2).
+
+   Rule 2 still holds for `annotate` itself: a judge writes its span line itself, and `hostobs_client` is an
+   optional import for a consumer that would rather call a helper — never a new dependency of assay or run-gate.
 
    The server takes `t_mono_ns` from the current turn's monotonic clock. It derives `real_ns` from
    the startup wall-clock and monotonic-clock pair, so a wall-clock step after startup does not move

@@ -42,9 +42,36 @@ def run_probe(
     inspect_stderr_warning: str = "",
     inspect_failures: list[list[object]] | None = None,
     failing_nul_translator: bool = False,
+    remove_failure: bool = False,
+    remove_failure_persists: bool = False,
 ):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
+    rm_argv_log = tmp_path / "rm.argv"
+    if remove_failure:
+        remover = fake_bin / "rm"
+        remover_lines = [
+            '#!/bin/sh\n',
+            'printf \'%s\\n\' "$*" >> "$RM_ARGV_LOG"\n',
+        ]
+        if not remove_failure_persists:
+            # Fails only the first capture-file removal: nothing else calls rm, and
+            # the EXIT trap's own capture-file removal (if it reaches one) succeeds.
+            remover_lines.append('if [ -e "$RM_FAIL_ONCE" ]; then exit 0; fi\n')
+        # With `remove_failure_persists` every call fails (and re-creates the marker
+        # file), so the EXIT trap's own capture-file removal fails too (B635).
+        remover_lines.append(': > "$RM_FAIL_ONCE"\nexit 1\n')
+        remover.write_text("".join(remover_lines), encoding="utf-8")
+        remover.chmod(0o755)
+        # Each capture file must exist as a new real file, as mktemp makes it.
+        mktemp = fake_bin / "mktemp"
+        mktemp.write_text(
+            '#!/bin/sh\nn=1\n'
+            'while [ -e "$TMPDIR/capture-$n" ]; do n=$((n+1)); done\n'
+            ': > "$TMPDIR/capture-$n"\nprintf \'%s\\n\' "$TMPDIR/capture-$n"\n',
+            encoding="utf-8",
+        )
+        mktemp.chmod(0o755)
     if failing_nul_translator:
         # Forwards its input like the real tool, then fails, for one call shape.
         translator = fake_bin / "tr"
@@ -269,6 +296,9 @@ raise SystemExit(2)
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "DOCKER_ARGV_LOG": str(argv_log),
         "CALL_ORDER": str(call_order),
+        "RM_ARGV_LOG": str(rm_argv_log),
+        "RM_FAIL_ONCE": str(tmp_path / "rm-failed-once"),
+        "TMPDIR": str(tmp_path),
         "UNIT_PROBE_STATE": str(tmp_path / "unit-probe-state.json"),
         "UNIT_PROBE_RUN_MODE": unit_probe_run_mode,
         "ABSENT_INSPECT_STDERR": absent_inspect_stderr,
@@ -1027,6 +1057,62 @@ def test_mount_failure_with_absent_container_retries_without_removal(
     )
     state = json.loads((tmp_path / "unit-probe-state.json").read_text(encoding="utf-8"))
     assert state["containers"] == {}
+
+
+@pytest.mark.parametrize("persists", [False, True])
+def test_failed_capture_file_removal_refuses_the_unmounted_retry(
+    tmp_path: Path,
+    persists: bool,
+):
+    """B608/B634/B635: the capture-file removal fails, once or persistently."""
+    proc, argv_log = run_probe(
+        tmp_path,
+        "OK",
+        slice_name="dev-gates.slice",
+        cgroup_values={"memory.current": "5368709120"},
+        memory_reserve_bytes=2147483648,
+        unit_probe_run_mode="mount-failure-absent",
+        remove_failure=True,
+        remove_failure_persists=persists,
+    )
+
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+    assert "refusing fallback" in proc.stderr
+    calls = [json.loads(line) for line in argv_log.read_text(encoding="utf-8").splitlines()]
+    # No second (unmounted) probe: the failed removal ended the mount path.
+    assert len([call for call in calls if call[0] == "run"]) == 1
+    assert not any(call[0] == "rm" for call in calls)
+    capture_removals = [
+        line
+        for line in (tmp_path / "rm.argv").read_text(encoding="utf-8").splitlines()
+        if line.startswith("-f -- ")
+    ]
+    # The helper's removal failed, so the identity stayed set and the EXIT trap
+    # inspected the created probe name again and removed the capture file again.
+    assert len(capture_removals) == 2, capture_removals
+    assert [line.rsplit("/", 1)[1] for line in capture_removals] == [
+        "capture-1",
+        "capture-2",
+    ]
+    # B634: status 4 is reported as the removal failure it is, naming the file and
+    # the inspect stderr it held; the helper never claimed an ownership fact. B635
+    # pins the count: a removal that succeeded on the trap's retry says it once, a
+    # persistent one says it twice (once per file, by that file's own path) and
+    # leaves the second capture file behind.
+    prefix = "could not remove the probe capture file "
+    reported = (1, 2) if persists else (1,)
+    assert proc.stderr.count(prefix) == len(reported), proc.stderr
+    for number in reported:
+        assert f"{prefix}{tmp_path}/capture-{number} " in proc.stderr
+    assert 'with stderr "error: no such object: ' in proc.stderr
+    not_established = (
+        "probe ownership was not established because the capture file could not "
+        "be removed; no container was removed"
+    )
+    unverified = "could not verify probe ownership; no container was removed"
+    assert (not_established in proc.stderr) is persists, proc.stderr
+    assert (unverified in proc.stderr) is not persists, proc.stderr
 
 
 @pytest.mark.parametrize(

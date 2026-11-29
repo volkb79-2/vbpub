@@ -1844,6 +1844,16 @@ both its absence (a pre-B088 record) and a mismatch are cache misses, checked
 A new Assay build re-executes resumed campaign state because the Assay version
 is part of the judge identity. Each `candidate` progress event also carries
 `resource_limit_changes`, including an empty list when unchanged.
+
+The judge-component sidecar at `.diagnostics/judge-components/<judge>.json`
+only explains a judge mismatch; a missing, unreadable or malformed sidecar
+never decides record acceptance, and only degrades that explanation. Schema
+`/3` binds the stored components to the judge with a checksum, so damage or a
+sidecar copied from another judge cannot name a false cause. It is a checksum,
+not a recomputation of the judge identity, because that would need the
+environment values the sidecar deliberately never stores (B602, B603).
+Older sidecars -- a `/2` document, or a `/1` file at the legacy
+`judges/<judge>/judge-components.json` path -- are read as absent.
 The decoded JSON root is validated before required fields are read: only an
 object can be a state record. A present `null`, scalar, or array is an
 `ERROR`/`UNREADABLE_ARTIFACT`, preserving a structured refusal instead of
@@ -1904,6 +1914,16 @@ current invocation, so `--resume` reuses a matching cached `crashed` record
 without starting another retry. Use `--resume --rejudge-outcome crashed` when an
 operator intends to execute those saved candidates again; a rejudged candidate
 can receive the same one retry if its fresh result remains unresolved.
+
+A tail retry is admitted on the lane remainder, never on a reserve: with
+`budget_per_candidate_seconds` unset, or the liveness watch armed, any positive
+lane remainder admits it, while a set budget with an unarmed watch needs
+`remaining >= budget`. The lane deadline already bounds the attempt; a reserve
+would be a guessed host-specific number. A cut-off retry is never counted killed
+or survived: the sweep raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` and saves no record
+for that attempt, with or without an armed watch (an armed attempt's command
+deadline is the whole remainder, so a command that times out has spent the lane);
+pinned by `tests/core/test_mutation_executor_bound.py`.
 
 ### Non-qualifying candidate pilots (B118)
 
@@ -3103,9 +3123,22 @@ test enforces that.
 ### Scoped tooling-test lanes
 
 The `tooling-tests` Run-Gate lane runs the B105 checker, release-gate,
-distribution and self-qualification launcher tests plus the public-docs
-waiver-window test in the declared `tester-unified` image, and accepts pytest
-selectors for faster diagnosis. These are the three failure groups that
+distribution, self-qualification and self-lane launcher tests, the cgroup-parent
+probe tests, the changed-tests lane tests, the changelog fold preflight test and
+the lane coverage check itself, plus the public-docs waiver-window test in the
+declared `tester-unified` image, and accepts pytest selectors for faster
+diagnosis. The exact list is the lane's `argv` in `run-gate.toml`; a `gate/tests`
+file (`test_*.py` or `*_test.py`) the lane does not run must be listed in
+`gate/tests/test_gate_lane_coverage.py`, which fails when a file is in neither.
+Only a positional argument of the lane's `-m pytest` line counts as run; any
+other pytest option than `-q` and `-p` (`--ignore` and `--deselect` included)
+or a shell operator on that line fails the check. So does anything that would make
+that reading unreliable: a here-document, a shell block or function,
+`PYTEST_ADDOPTS`, any other form of pytest invocation, pytest `addopts` or an
+extra pytest configuration file, and a collection hook in a gate `conftest.py`. Each exclusion has a reason
+kind from a closed set and a one-line reason, and a file nobody has evaluated
+yet names the open backlog entry that owns the evaluation (B639). These are the
+three failure groups that
 escaped the 12.1.0 pre-merge set and were caught only by the registered release
 gate. The lane emits ordinary pytest output only: it does not create an Assay
 verdict, coverage claim, or registered-gate receipt. This provides a supported
