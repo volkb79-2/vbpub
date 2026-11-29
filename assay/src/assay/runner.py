@@ -933,6 +933,8 @@ class CommandPlan:
     #: command), and it gets that behaviour by construction rather than by
     #: remembering to opt out.
     cwd_declared: str | None = None
+    infrastructure_identity_names: tuple[str, ...] = ()
+    infrastructure_identity_opt_outs: tuple[str, ...] = ()
     #: (B577) The resolved environment before assay adds run-local plugin
     #: paths. Child execution keeps ``env_effective``; judge identity uses
     #: this snapshot for ``PYTHONPATH`` only when its recorded insertions
@@ -1177,6 +1179,8 @@ def resolve_command_plan(
         project_prefix=project_prefix,
         cwd_declared=lane.cwd,
         pre_injection_env_effective=MappingProxyType(dict(env_effective)),
+        infrastructure_identity_names=tuple(lane.infrastructure or ()),
+        infrastructure_identity_opt_outs=tuple(lane.infrastructure_identity_opt_outs),
     )
 
 
