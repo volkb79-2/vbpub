@@ -213,8 +213,8 @@ and only these conditions qualify:
 
 - no productive edit by about 60 turns;
 - no commit and no visible progress for about 1 hour;
-- the gauge reads at or above `E021_HARD` and there is no YIELD line at the next
-  check (a missed yield, which is recorded as such).
+- the last `[context]` note reads at or above `E021_HARD` and there is no YIELD
+  line at the next check (a missed yield, which is recorded as such).
 
 Signalling stays under the exact-PID rule of [`rules.md`](rules.md) and
 `AGENTS.md`: the controller names the PID it started, and never a pattern.

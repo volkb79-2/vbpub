@@ -2182,7 +2182,7 @@ appended, so the mismatch cannot hide. `<run>.prime.md` joins
 `controller_run_record_extensions`: a new-mode launch of a name with an old
 priming brief refuses it and `CONTROLLER_RUN_FORCE=1` retires it into
 `retired/`. `implementer-successor-block.md` is the tracked successor template
-(section 2 of block v3, adjusted for the block now arriving at the END of the
+(section 2 of block v4, adjusted for the block now arriving at the END of the
 prompt), and `BRIEF-TEMPLATE.md` section 9 states the controller procedure:
 brief shape, no turn cap, the thresholds, the yield line, the successor command
 and the STALL-only stop backstop.

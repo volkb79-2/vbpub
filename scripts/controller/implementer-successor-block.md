@@ -1,4 +1,4 @@
-## Successor start (experiment E-021, block v3)
+## Successor start (experiment E-021, block v4)
 You are run @E021_RUN@, and you continue run @E021_PRED@ in the same worktree, which is your current directory.
 After this block come:
 - the ORIGINAL BRIEF, the chain's template. `pi-impl.sh` renders YOUR YIELD block for this run and appends it at

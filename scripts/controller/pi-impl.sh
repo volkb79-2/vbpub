@@ -804,7 +804,7 @@ if [[ ! -r $rules_file ]]; then
   echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
   exit 2
 fi
-# The implementer's voluntary-YIELD block (experiment E-021, block v3): a
+# The implementer's voluntary-YIELD block (experiment E-021, block v4): a
 # tracked file beside this script, APPENDED after the rule paragraph of every
 # implementer prompt. Review mode never carries it. Its two thresholds are
 # rendered into the text, so an unusable value is refused HERE, before the run
