@@ -8432,8 +8432,10 @@ def self_retained_fresh_refusal(docker: str, lane_name: str, pending: dict,
     """RG-s1 run 4 (FD-067 3.2/3.5, T4): why `--fresh` may NOT remove a
     RETAINED record's container, or None when every condition is proven.
 
-    Called from both branches that know a retained container is present (the
-    owner-gone reconcile branch and the ordinary present-container branch).
+    It has exactly ONE call site: `resolve_inflight`'s retained-record
+    reconcile branch, and only when the operator asked for `--fresh`. Without
+    that escape request the guard is never asked at all, so a run that did not
+    ask cannot reach a removal through it.
     The order of the checks is the brief's order and is load-bearing: the
     marker first because its id is what any removal is decided from, then the
     owner's liveness because a container someone still watches is never
