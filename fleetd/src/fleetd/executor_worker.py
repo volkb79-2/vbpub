@@ -72,7 +72,7 @@ _SHARD_EVENT_RE = re.compile(r"(.+)\.shard[1-9][0-9]*of[1-9][0-9]*\Z")
 # until FD-068, FD-069 and FD-070 are closed.
 _DEFAULT_LANE_MODES = frozenset({"ephemeral"})
 _NESTED_RUN_GATE_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?:\./)?(?:run-gate(?:\.py)?|run_gate\.py)(?![A-Za-z0-9_./-])"
+    r"(?<![A-Za-z0-9_.-])(?:(?:\./)?(?:run-gate(?:\.py)?|run_gate\.py)|-m\s*run_gate)(?![A-Za-z0-9_./-])"
 )
 _RELEASE_TAG_RE = re.compile(r"[^/\s]+-v[0-9][^\s]*\Z")
 _PSI_LIMIT = 25.0
@@ -1818,6 +1818,47 @@ class HostJobWorker:
                 "so its member modes cannot be determined (FD-068)",
             )
 
+    def _require_checkout_resolution(self, project: str, lane_name: str, lane: Mapping[str, object]) -> None:
+        """Refuse a job whose child Run-Gate could resolve another lane or mode than the one checked (FD-068)."""
+
+        if {"exec", "host"} <= self.allowed_lane_modes:
+            return
+        extra_argv = self.request.get("extra_argv")
+        for token in extra_argv if isinstance(extra_argv, list) else ():
+            name = str(token).split("=", 1)[0]
+            # argparse accepts any unambiguous abbreviation of a long option.
+            if len(name) > 2 and ("--worktree".startswith(name) or "--project".startswith(name)):
+                self._refuse_resolution(f"request extra_argv {token!r} can relocate the config Run-Gate loads")
+        env = self.request.get("env")
+        for key in env if isinstance(env, Mapping) else ():
+            if key in ("PATH", "HOME") or str(key).startswith(("PYTHON", "LD_", "GIT_")):
+                self._refuse_resolution(f"request env {key!r} can change the code or git view of Run-Gate")
+        project_config_path = "run-gate.toml" if project == "." else f"{project}/run-gate.toml"
+        project_config = _parse_toml_fd(self.checkout_fd, project_config_path) or {}
+        root_config = _parse_toml_fd(self.checkout_fd, "run-gate.root.toml") or {}
+        if project == ".":
+            # Run-Gate searches for run-gate.root.toml strictly above the project, so not this checkout's.
+            lanes = project_config.get("lanes")
+            environments = project_config.get("environments")
+            if not (isinstance(lanes, Mapping) and lane_name in lanes
+                    and isinstance(environments, Mapping) and lane.get("environment") in environments):
+                self._refuse_resolution("project '.' does not declare the lane and its environment in run-gate.toml")
+        for parent in PurePosixPath(project).parents:
+            # Run-Gate takes the nearest run-gate.root.toml above the project; only the checkout root's was read.
+            candidate = f"{parent}/run-gate.root.toml"
+            if str(parent) != "." and _parse_toml_fd(self.checkout_fd, candidate) is not None:
+                self._refuse_resolution(f"Run-Gate would read {candidate!r}, not the checkout-root config")
+        if lane.get("kind") == "assay" and "assay_command" not in lane:
+            defaults = project_config.get("assay", root_config.get("assay"))
+            command = defaults.get("command") if isinstance(defaults, Mapping) else None
+            words = command if isinstance(command, list) else [command]
+            if _NESTED_RUN_GATE_RE.search("\n".join(str(word) for word in words)) is not None:
+                self._refuse_resolution(f"lane {lane_name!r} inherits an [assay] command that invokes run-gate")
+
+    @staticmethod
+    def _refuse_resolution(reason: str) -> None:
+        raise AdmissionError(ExitCode.REFUSAL, f"lane-mode-not-enabled: {reason} (FD-068)")
+
     def _prerequisites(self) -> tuple[str, str, Mapping[str, object]]:
         assert self.runner is not None and self.checkout_fd >= 0
         binary, version = self.run_gate_selection or self._select_run_gate()
@@ -1828,6 +1869,7 @@ class HostJobWorker:
         lane, environment = _lane_environment(self.checkout_fd, project, lane_name)
         mode = str(environment["mode"])
         self._require_enabled_lane_mode(lane_name, lane, mode)
+        self._require_checkout_resolution(project, lane_name, lane)
         if mode == "ephemeral":
             self._require_gate_tier()
         project_rel = "" if project == "." else project

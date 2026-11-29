@@ -458,7 +458,13 @@ runner starts it refuses a lane that resolves to `exec` or `host` mode, a lane
 whose mode cannot be determined (a `sequence` lane included), and a lane whose
 `argv` or `assay_command` invokes run-gate itself, because its member modes
 cannot be determined; the job ends `failed` with verdict `ERROR` and its charge
-is released. FD-068, FD-069 and FD-070 therefore block only `exec` and `host`
+is released. It likewise refuses, as one whose mode cannot be determined, a
+request whose `extra_argv` holds `--worktree` or `--project` (or an
+abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
+`GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
+project `.` that does not declare the lane and its environment in its own
+`run-gate.toml`, and an assay lane that inherits an `[assay]` command invoking
+run-gate. FD-068, FD-069 and FD-070 therefore block only `exec` and `host`
 modes. An ephemeral lane whose script calls run-gate indirectly cannot be
 detected before start. This package does not install or enable host services.
 Recovery does not release a started host-mode lane (FD-069). `runner_user` is
@@ -516,8 +522,9 @@ that label. The worker retries transient store, Docker, removal and completion
 failures without an overall deadline. Cancellation on a guard-absent host
 records that fact before TERM. When guard presence is true but the merged
 `deregister` callable is unavailable, cancellation remains `stopping` with the
-checkout and charge retained. Cancellation or an unproved end in persistent
-`exec` mode also remains `stopping` because the in-runner process cannot be
+checkout and charge retained. With `exec` mode enabled (the production worker
+refuses it before start), cancellation or an unproved end in persistent `exec`
+mode would also remain `stopping`, because the in-runner process cannot be
 proven stopped (FD-068). A store archive pack failure is recorded as
 `collection.status = "failed"` and can proceed to terminal completion; the pack
 is not retried and the lane verdict is not rewritten. The prerequisite Docker
