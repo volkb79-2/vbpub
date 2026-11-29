@@ -3079,13 +3079,14 @@ check_yield_block_refused() {
   [[ $(pi_invocations) == "$before" ]] || fail 'a launch without its yield block ran pi'
   [[ ! -e $runs/yield-block-missing.lock ]] || fail 'a refused launch claimed the run name'
   # (b) Each unusable threshold refuses before the name is claimed.
-  for name in yield-block-zero yield-block-text yield-block-negative yield-block-inverted; do
+  for name in yield-block-zero yield-block-text yield-block-negative yield-block-inverted yield-block-empty; do
     before=$(pi_invocations)
     case $name in
       yield-block-zero) set -- E021_SOFT=0 E021_HARD=250000 ;;
       yield-block-text) set -- E021_SOFT=soon E021_HARD=250000 ;;
       yield-block-negative) set -- E021_SOFT=-1 E021_HARD=250000 ;;
       yield-block-inverted) set -- E021_SOFT=250000 E021_HARD=120000 ;;
+      yield-block-empty) set -- E021_SOFT= E021_HARD=250000 ;;
     esac
     expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
       "$1" "$2" FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
