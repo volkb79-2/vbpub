@@ -3182,7 +3182,7 @@ argv = [
   "--test-workspace=true",
   "--jobs", "1",
   "--timeout-multiplier", "10",
-  "--minimum-test-timeout", "120",
+  "--minimum-test-timeout", "25",
   "--cargo-arg=--locked",
   "--cargo-arg=--offline",
   "--in-diff", "{assay.changed_diff}",
@@ -3240,16 +3240,41 @@ above, with the comparison base from the gate request (`base_source =
   `--jobs` and `budget` only after measuring your workspace.
 - `--cargo-arg=--locked --cargo-arg=--offline`: the gate has no network and the
   lock file is the contract.
-- `--timeout-multiplier 10 --minimum-test-timeout 120` is the decided timeout
-  set (D8, `RUST-R3A-SPIKES.md`): the per-mutant limit scales with the baseline
-  test time, with a floor. Which flag sets were MEASURED: the D8 set was accepted
-  by cargo-mutants 27.1.0 in spike 5b (with `--jobs 2`); a fixed `--timeout 20
+- `--timeout-multiplier 10` is the decided timeout scaling (D8,
+  `RUST-R3A-SPIKES.md`): the per-mutant limit is ten times the unmutated
+  baseline's test time, so a slow suite keeps a proportionate limit with no
+  fixed constant. `--minimum-test-timeout 25` is the floor under that scaling,
+  lowered from 120 s for B560. Why the floor was lowered: the first real hostobs
+  run had a 2 s baseline, and its 6 timed-out mutants at the 120 s floor cost
+  6 x 120 s = 12 of the run's 17 minutes (`RUST-B245-U0-MEASUREMENTS.md`, "Cost");
+  six mutants at 25 s cost about 150 s (arithmetic, not measured). A suite whose
+  baseline takes 12 s or more gets the same limit as before; one below that now
+  gets a shorter limit (10 x baseline, at least 25 s). Which flag sets were MEASURED: the D8
+  set was accepted by cargo-mutants 27.1.0 in spike 5b (with `--jobs 2`), and it
+  used a 120 s floor; a floor of 25 s was NOT measured. A fixed `--timeout 20
   --jobs 1` was the set of the U0 capture (`rust-b245-u0/scripts/run-u0.sh`). A
   fixed `--timeout 120` was measured nowhere. A fixed `--timeout <seconds>` under
   `--test-workspace=true` is risky: if it is shorter than the workspace's test
   time every mutant becomes a `Timeout`, and `Timeout` outranks survivors, so the
   lane ends `BUDGET_EXCEEDED` (see the terminals below). A mutant that exceeds
   the limit is a `Timeout`.
+- The floor is a knob for your host, not a measurement of it. On a contended or
+  slow host, raise the floor with `--minimum-test-timeout <seconds>` in the lane
+  argv, or raise `--timeout-multiplier`, to make a load-induced `Timeout` less
+  likely. The classification is these facts in the code: a cargo-mutants
+  `Timeout` normalises to the `budget_exceeded` bucket and is never a kill
+  (`src/assay/mutation_parsers/cargo_mutants_outcomes.py`, `_STATUS_BUCKETS`); a
+  `CaughtMutant` whose test phase timed out is refused as unreadable rather than
+  read as a kill (same file, near line 488); `judge_mutation`
+  (`src/assay/mutation.py`) returns `BUDGET_EXCEEDED`/`LANE_TIMEOUT` for a
+  non-empty `budget_exceeded` bucket AHEAD of the survivor branch and of any
+  PASS, and a non-empty `crashed` ranks higher still and returns `ERROR`; and the
+  kill percentage counts only killed and survived (`mutation_pct`, same file). So
+  a timeout caused by host contention can make the lane `BUDGET_EXCEEDED`, never
+  PASS and never a kill. One caveat, independent of this floor: a test with its
+  own wall-clock deadline (or a nextest `slow-timeout` with `terminate-after`, if
+  your consumer configures one) that fails under load is a test failure, and a
+  test failure counts as killed.
 - `--in-diff {assay.changed_diff}` is the changed-lines restriction.
 - `--output <out>` is the directory assay reserves and reads; see below.
 

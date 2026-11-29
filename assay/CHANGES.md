@@ -14,6 +14,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - test(assay): accept canary progress after mutation end (8ab930f08; gate evidence pending)
 - test(assay): preflight two consecutive CMRU changelog folds against docs tests (B596)
 
+### Documentation
+- docs(assay): lower the cargo-mutants lane template floor to 25 s (B560; multiplier 10 unchanged, consumers change their own lane argv, the timed hostobs rerun stays owed)
+
 <!-- cmru: release history -->
 
 ## [12.4.1] - 2026-11-28
