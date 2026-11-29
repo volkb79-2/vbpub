@@ -22798,7 +22798,7 @@ def _dispatch_sequence(name: str, lane: dict, args: argparse.Namespace,
                 member_argv.append("--allow-dirty")
             if args.dry_run:
                 member_argv.append("--dry-run")
-            if args.retain_lane_container:
+            if getattr(args, "retain_lane_container", False):
                 member_argv.append(RETAIN_LANE_CONTAINER_OPTION)
             if args.io_sync is not None:
                 member_argv += ["--io-sync", args.io_sync]
@@ -24018,10 +24018,9 @@ def _dispatch(argv: list[str] | None = None, *,
                         resource_settings=resource_settings,
                         ksm_settings=ksm_settings,
                         # RG-s1: the CLI's retain REQUEST reaches the
-                        # container runner only. Sequence members and the
-                        # exec/bare-host runners start no container of
-                        # run-gate's own, so they are not forwarded this
-                        # slice (RG-s2).
+                        # container runner only: the exec and bare-host
+                        # runners start no container of run-gate's own.
+                        # A sequence passes it in each member's argv.
                         retain_lane_container=args.retain_lane_container),
                     enabled=not args.dry_run)
         finally:
@@ -24104,10 +24103,12 @@ def _dispatch(argv: list[str] | None = None, *,
                         _workers_options={**workers_options, "workers": 1,
                                           "lf": True, "no_recheck": True})
 
+            # Decided from THIS run's own record, not the file on disk: that
+            # write may fail while the container is still kept (R-36g), and a
+            # read could refuse after the lane has already finished.
+            inflight = (record or {}).get("_inflight")
             first_run_retained = bool(args.retain_lane_container) and \
-                "retained" in (
-                    load_inflight_record(inflight_path(eff_proj, args.lane)) or
-                    {})
+                isinstance(inflight, dict) and "retained" in inflight
             result = xdist_isolation_recheck(
                 command_lane_result(code, lane), lane, record,
                 {**workers_options, "retained_record": True}
