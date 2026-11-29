@@ -53,8 +53,8 @@ TEST_CONTROLLER=$ROOT/controller-source
 PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
 for sibling in lib.sh pi-live.py opendesign-accounts.py pi-review-argv \
-  continue-empty-completion.md implementer-prompt-rules.md review-prompt-rules.md \
-  pi-pidns-extension.js; do
+  continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
+  review-prompt-rules.md pi-pidns-extension.js; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
     cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
   else
@@ -420,6 +420,7 @@ prompt_ends_with() {
 REVIEW_ARGV_FILE=$SCRIPT_DIR/../pi-review-argv
 IMPLEMENTER_RULES=$SCRIPT_DIR/../implementer-prompt-rules.md
 REVIEW_RULES=$SCRIPT_DIR/../review-prompt-rules.md
+YIELD_BLOCK=$SCRIPT_DIR/../implementer-yield-block.md
 argv_reset() { : > "$PI_ARGV0_LOG"; }
 argv_has() {
   local element
@@ -484,26 +485,95 @@ assert_review_argv() {
       || fail "$prefix: review argv element $i is not permitted (${ARGV[i]})"
   done
 }
+# The voluntary-YIELD block of experiment E-021, rendered for one run: the
+# wrapper appends it (implementer mode only) after the rule paragraph, so the
+# prompt ENDS with it. The placeholders are replaced with this run's own paths
+# and the two thresholds, and no `@E021_` may survive: an unrendered placeholder
+# is text the agent would read literally. `$1` is the run name, `$2` the prompt
+# pi received; `$3`, `$4` and `$5` override the runs dir and the two thresholds.
+assert_yield_block() {
+  local run=$1 text=$2 runs=${3:-$CONTROLLER_ROOT/runs} soft=${4:-120000} hard=${5:-250000}
+  local line rendered=''
+  [[ -r $YIELD_BLOCK ]] || fail 'the implementer yield block file is missing'
+  while IFS= read -r line; do
+    line=${line//@E021_RUN@/"$run"}
+    line=${line//@E021_PRIME@/"$runs/$run.prime.md"}
+    line=${line//@E021_LIVE@/"$runs/$run.live"}
+    line=${line//@E021_SOFT@/"$soft"}
+    line=${line//@E021_HARD@/"$hard"}
+    rendered+=$line$'\n'
+  done < "$YIELD_BLOCK"
+  rendered=${rendered%$'\n'}
+  [[ $rendered != *'@E021_'* ]] \
+    || fail 'the yield block file renders an @E021_ placeholder the wrapper does not fill'
+  if [[ $text != *$'\n'"$rendered"$'\n' ]]; then
+    fail "the implementer prompt does not end with the rendered E-021 yield block for $run"
+  fi
+  case $text in
+    *'@E021_'*) fail 'the implementer prompt still carries an unrendered @E021_ placeholder' ;;
+  esac
+  [[ $text == *"YIELD run=$run gauge="* ]] \
+    || fail "the rendered yield block does not name run $run"
+  [[ $text == *"priming-brief path is $runs/$run.prime.md"* ]] \
+    || fail "the rendered yield block does not name the run's priming-brief path"
+  [[ $text == *"gauge shows $soft tokens"* ]] \
+    || fail "the rendered yield block does not carry the soft threshold $soft"
+  [[ $text == *"gauge shows $hard tokens"* ]] \
+    || fail "the rendered yield block does not carry the hard threshold $hard"
+}
+# Review mode never carries it: the two prompts must not name the experiment at
+# all, and no placeholder may leak into a review.
+assert_no_yield_block() {
+  local mode=$1 prefix=$2 text
+  argv_elements
+  text=${ARGV[${#ARGV[@]}-1]}
+  case $text in
+    *'Voluntary yield (experiment E-021'*) fail "$prefix: a $mode prompt carries the implementer yield block" ;;
+    *'@E021_'*) fail "$prefix: a $mode prompt carries an E-021 placeholder" ;;
+  esac
+}
 # The prompt pi received must be the caller's brief PLUS the mode's rule
 # paragraph: never rewritten in the middle, never launched without the rule.
+# In implementer mode the E-021 yield block follows the paragraph, so the rule
+# text is required BEFORE the block and the block must end the prompt.
 assert_mode_prompt() {
   local mode=$1 prefix=$2 rules=$IMPLEMENTER_RULES
+  local run=${3:-}
   [[ $mode != review ]] || rules=$REVIEW_RULES
   prompt_starts_with "$PROMPT" "$prefix: the brief is launched unchanged at the front"
-  prompt_ends_with "$rules" "$prefix: the $mode rule paragraph is the last text pi reads"
+  if [[ $mode == implementer ]]; then
+    [[ -n $run ]] || fail "$prefix: the implementer check must name the run it launched"
+    assert_yield_block "$run" "${ARGV[${#ARGV[@]}-1]}"
+    if [[ ${ARGV[${#ARGV[@]}-1]} != *$'\n'"$(<"$rules")"$'\n'* ]]; then
+      fail "$prefix: the $mode rule paragraph is not the text before the yield block"
+    fi
+  else
+    prompt_ends_with "$rules" "$prefix: the $mode rule paragraph is the last text pi reads"
+    assert_no_yield_block "$mode" "$prefix"
+  fi
 }
 # An EMPTY-COMPLETION continuation does not resend the brief: pi receives the
 # canonical continue prompt, one newline, then the mode's rule paragraph, and
-# nothing else. Compared whole and byte for byte.
+# nothing else -- plus, in implementer mode, the rendered yield block.
 assert_continuation_prompt() {
-  local mode=$1 prefix=$2 rules=$IMPLEMENTER_RULES continue_text='' rules_text=''
+  local mode=$1 prefix=$2 rules=$IMPLEMENTER_RULES continue_text='' rules_text='' expect_text=''
+  local run=${3:-}
   [[ $mode != review ]] || rules=$REVIEW_RULES
   IFS= read -r -d '' continue_text < "$SCRIPT_DIR/../continue-empty-completion.md" || :
   IFS= read -r -d '' rules_text < "$rules" || :
   [[ -n $continue_text && -n $rules_text ]] || fail "$prefix: the continue prompt or the $mode rule file is empty"
   argv_elements
-  [[ ${ARGV[${#ARGV[@]}-1]} == "$continue_text"$'\n'"$rules_text" ]] \
-    || fail "$prefix: the prompt is not exactly the continue prompt plus the $mode rule paragraph"
+  expect_text=$continue_text$'\n'"$rules_text"
+  if [[ $mode == implementer ]]; then
+    [[ -n $run ]] || fail "$prefix: the implementer check must name the run it launched"
+    [[ ${ARGV[${#ARGV[@]}-1]} == "$expect_text"$'\n'* ]] \
+      || fail "$prefix: the prompt is not the continue prompt plus the $mode rule paragraph"
+    assert_yield_block "$run" "${ARGV[${#ARGV[@]}-1]}"
+  else
+    [[ ${ARGV[${#ARGV[@]}-1]} == "$expect_text" ]] \
+      || fail "$prefix: the prompt is not exactly the continue prompt plus the $mode rule paragraph"
+    assert_no_yield_block "$mode" "$prefix"
+  fi
 }
 
 check_pi_default_thinking_max() {
@@ -2212,7 +2282,7 @@ check_implementer_mode_unchanged() {
   argv_has_pair -e "$TEST_CONTROLLER/pi-pidns-extension.js" 'an implementer launch loads the fixed namespace extension'
   argv_absent '--no-mcp' 'an implementer launch does not carry the review MCP switch'
   argv_absent 'read,grep,find,ls' 'an implementer launch does not carry the review tool list'
-  assert_mode_prompt implementer 'implementer launch'
+  assert_mode_prompt implementer 'implementer launch' implementer-mode
   [[ $(cat "$CONTROLLER_ROOT/runs/implementer-mode.mode") == implementer ]] \
     || fail 'an implementer launch did not record its mode'
 }
@@ -2453,7 +2523,7 @@ check_mode_claimed_name_reread() {
   mkdir -p "$race_dir" "$runs/session-modes"
   src_dir=$(dirname -- "$SRC")
   for sibling in lib.sh opendesign-accounts.py continue-empty-completion.md \
-    implementer-prompt-rules.md review-prompt-rules.md pi-review-argv \
+    implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md pi-review-argv \
     pi-pidns-bash pi-pidns-extension.js; do
     cp -- "$src_dir/$sibling" "$race_dir/$sibling"
   done
@@ -2732,7 +2802,7 @@ check_mode_session_implementer_unchanged() {
   argv_absent 'read,grep,find,ls' 'an implementer session does not acquire the review tool set'
   argv_has --no-extensions 'an implementer resume selected by the session record disables extension discovery'
   argv_has_pair -e "$extension" 'an implementer resume selected by the session record loads the fixed extension'
-  assert_mode_prompt implementer 'session implementer resume'
+  assert_mode_prompt implementer 'session implementer resume' fresh-session-implementer
   [[ $(cat "$runs/fresh-session-implementer.mode") == implementer ]] \
     || fail 'a pre-existing implementer session recorded review mode'
   [[ $(cat "$runs/session-modes/$session") == implementer ]] \
@@ -2801,7 +2871,7 @@ check_mode_record_missing_reads_review_evidence() {
     > "$ROOT/mode-pre-existing.launch.log" 2>&1 < /dev/null \
     || fail 'a resume of a pre-existing implementer session was refused'
   argv_absent 'read,grep,find,ls' 'a pre-existing implementer session is NOT silently turned into a review'
-  assert_mode_prompt implementer 'pre-existing resume'
+  assert_mode_prompt implementer 'pre-existing resume' mode-pre-existing
 }
 
 check_mode_review_material_unreadable() {
@@ -2841,7 +2911,8 @@ check_rule_file_missing_refused() {
     mutilated=$ROOT/rules-missing-$mode
     rm -rf "$mutilated"; mkdir -p "$mutilated"
     ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
-    rm -f "$mutilated/implementer-prompt-rules.md" "$mutilated/review-prompt-rules.md"
+    rm -f "$mutilated/implementer-prompt-rules.md" "$mutilated/review-prompt-rules.md" \
+      "$mutilated/implementer-yield-block.md"
     rm -f "$mutilated/pi-shims"
     cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
     expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -2872,6 +2943,168 @@ check_mode_not_written_on_refusal() {
     || fail 'a refused forced reuse overwrote the previous review mode record'
   [[ ! -e $runs/retired/mode-refusal ]] \
     || fail 'a forced reuse refused at credentials retired the previous review records'
+}
+
+# --- the E-021 voluntary yield block (P-plat-CTX item 1) --------------------
+# Every implementer prompt carries the tracked implementer-yield-block.md, rendered
+# for THIS run: its run name, its priming-brief path, its gauge and the two
+# thresholds. Review mode never carries it. The rule is part of the wrapper, so a
+# controller cannot forget to paste it.
+check_yield_block_prompt() {
+  local runs=$CONTROLLER_ROOT/runs
+  clean_worktree
+  argv_reset
+  PI_LIVE=0 wait_launch_sequence yield-block-first deepseek-pi-volker pi-success
+  assert_yield_block yield-block-first "${ARGV[${#ARGV[@]}-1]}"
+  contains "$ROOT/yield-block-first.launch.log" \
+    'carries the E-021 yield block for yield-block-first (soft 120000, hard 250000)' \
+    'the launch announces the block it appended and its two thresholds'
+  # The EMPTY-COMPLETION continuation is a launch too, so it carries the block.
+  clean_worktree
+  argv_reset
+  PI_LIVE=0 wait_launch_sequence yield-block-continue deepseek-pi-volker 'pi-empty-completion pi-success'
+  assert_continuation_prompt implementer 'yield block continuation' yield-block-continue
+  [[ $(head -n 1 "$runs/yield-block-continue.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
+    || fail 'a run that recovered on its continuation never carried the yield block'
+  # Review mode never carries it, on the first prompt or on a continuation.
+  clean_worktree
+  argv_reset
+  PI_RUN_MODE=review PI_LIVE=0 wait_launch_sequence yield-block-review deepseek-pi-volker pi-success
+  assert_no_yield_block review 'review launch'
+  clean_worktree
+  argv_reset
+  PI_RUN_MODE=review PI_LIVE=0 \
+    wait_launch_sequence yield-block-review-continue deepseek-pi-github2 'pi-empty-completion pi-success'
+  assert_continuation_prompt review 'review continuation'
+}
+
+check_yield_block_threshold_override() {
+  clean_worktree
+  argv_reset
+  E021_SOFT=90000 E021_HARD=110000 PI_LIVE=0 \
+    wait_launch_sequence yield-block-override deepseek-pi-volker pi-success
+  assert_yield_block yield-block-override "${ARGV[${#ARGV[@]}-1]}" "$CONTROLLER_ROOT/runs" 90000 110000
+  contains "$ROOT/yield-block-override.launch.log" 'soft 90000, hard 110000' \
+    'the override is what the launch announces'
+  # Equal thresholds are a legitimate policy: soft must not EXCEED hard.
+  clean_worktree
+  argv_reset
+  E021_SOFT=70000 E021_HARD=70000 PI_LIVE=0 \
+    wait_launch_sequence yield-block-equal deepseek-pi-volker pi-success
+  assert_yield_block yield-block-equal "${ARGV[${#ARGV[@]}-1]}" "$CONTROLLER_ROOT/runs" 70000 70000
+}
+
+# A controller that rendered the block by hand for THIS run leaves exactly one
+# copy: the wrapper does not append a second one. A prompt naming an OTHER run is
+# not this run's block, so the wrapper still appends its own and both stay visible
+# in the launched prompt.
+check_yield_block_own_run_dedupe() {
+  local runs=$CONTROLLER_ROOT/runs hand=$ROOT/hand-rendered.md other=$ROOT/other-run-block.md
+  local rendered='' line
+  while IFS= read -r line; do
+    line=${line//@E021_RUN@/yield-block-hand}
+    line=${line//@E021_PRIME@/"$runs/yield-block-hand.prime.md"}
+    line=${line//@E021_LIVE@/"$runs/yield-block-hand.live"}
+    line=${line//@E021_SOFT@/120000}
+    line=${line//@E021_HARD@/250000}
+    rendered+=$line$'\n'
+  done < "$YIELD_BLOCK"
+  { printf 'hand-rendered brief\n\n'; printf '%s' "$rendered"; } > "$hand"
+  printf 'other-run brief\nYour run name is some-other-run, your priming-brief path is %s/some-other-run.prime.md\n' \
+    "$runs" > "$other"
+  clean_worktree
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/yield-block-hand-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-hand-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$hand" yield-block-hand \
+    > "$ROOT/yield-block-hand.launch.log" 2>&1 < /dev/null \
+    || fail 'a launch whose prompt already carries this run yield block was refused'
+  # The hand-rendered block stays where the caller put it; the wrapper appends
+  # only its rule paragraph, so exactly ONE copy reaches pi.
+  prompt_starts_with "$hand" 'the hand-rendered brief is launched unchanged at the front'
+  [[ $(grep -cF -- '## Voluntary yield (experiment E-021' "$PI_PROMPT_LOG") == 1 ]] \
+    || fail 'a hand-rendered yield block for this run was appended a second time'
+  prompt_ends_with "$IMPLEMENTER_RULES" 'the rule paragraph is still appended after the brief'
+  contains "$ROOT/yield-block-hand.launch.log" \
+    'already carries this run yield-block-hand E-021 yield block' \
+    'the launch says it did not append a second copy'
+  [[ $(cat "$runs/yield-block-hand.mode") == implementer ]] \
+    || fail 'the hand-rendered launch did not record implementer mode'
+  # An other-run sentence is not this run's block: the wrapper appends its own.
+  clean_worktree
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/yield-block-other-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-other-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$other" yield-block-other \
+    > "$ROOT/yield-block-other.launch.log" 2>&1 < /dev/null \
+    || fail 'a launch whose prompt names another run was refused'
+  assert_yield_block yield-block-other "${ARGV[${#ARGV[@]}-1]}"
+  [[ ${ARGV[${#ARGV[@]}-1]} == *'Your run name is some-other-run'* ]] \
+    || fail 'the caller prompt naming another run was rewritten'
+}
+
+# The block is a launch prerequisite like the rule paragraph: a missing file or an
+# unusable threshold refuses the launch (exit 2) BEFORE the run name is claimed,
+# so a refusal leaves no evidence that would block the retry.
+check_yield_block_refused() {
+  local runs=$CONTROLLER_ROOT/runs before mutilated name
+  [[ -r $YIELD_BLOCK ]] || fail 'the implementer yield block file is missing'
+  contains "$YIELD_BLOCK" 'Voluntary yield (experiment E-021' 'the yield block names the experiment'
+  contains "$YIELD_BLOCK" 'Soft threshold' 'the yield block states the soft threshold rule'
+  contains "$YIELD_BLOCK" 'Hard cap' 'the yield block states the hard cap rule'
+  contains "$YIELD_BLOCK" 'YIELD run=@E021_RUN@ gauge=' 'the yield block keeps its placeholder YIELD line'
+  # (a) A launch that cannot read the block is refused, and claims nothing.
+  mutilated=$ROOT/yield-block-missing
+  rm -rf "$mutilated"; mkdir -p "$mutilated"
+  ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  rm -f "$mutilated/implementer-yield-block.md" "$mutilated/pi-shims"
+  cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-missing-session FAKE_PI_RC=0 \
+    "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" yield-block-missing
+  contains "$ROOT/focused-command.out" 'pi implementer yield block is missing or unreadable' \
+    'an implementer launch without its yield block is refused'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a launch without its yield block ran pi'
+  [[ ! -e $runs/yield-block-missing.lock ]] || fail 'a refused launch claimed the run name'
+  # (b) Each unusable threshold refuses before the name is claimed.
+  for name in yield-block-zero yield-block-text yield-block-negative yield-block-inverted; do
+    before=$(pi_invocations)
+    case $name in
+      yield-block-zero) set -- E021_SOFT=0 E021_HARD=250000 ;;
+      yield-block-text) set -- E021_SOFT=soon E021_HARD=250000 ;;
+      yield-block-negative) set -- E021_SOFT=-1 E021_HARD=250000 ;;
+      yield-block-inverted) set -- E021_SOFT=250000 E021_HARD=120000 ;;
+    esac
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      "$1" "$2" FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID="$name-session" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "$name"
+    if [[ $name == yield-block-inverted ]]; then
+      contains "$ROOT/focused-command.out" 'E021_SOFT must not exceed E021_HARD' \
+        'an inverted threshold pair is refused by name'
+    else
+      contains "$ROOT/focused-command.out" 'E021_SOFT and E021_HARD must be positive integers' \
+        "a $name threshold is refused"
+    fi
+    [[ $(pi_invocations) == "$before" ]] || fail "a $name threshold launched pi"
+    [[ ! -e $runs/$name.lock ]] || fail "a $name threshold claimed the run name"
+  done
+  # Review mode reads no yield block, so its absence does not refuse a review.
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/yield-block-review-state.json" PI_RUN_MODE=review PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-review-missing-session FAKE_PI_RC=0 \
+    "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" yield-block-review-missing \
+    > "$ROOT/yield-block-review-missing.launch.log" 2>&1 < /dev/null \
+    || fail 'a review launch was refused because the implementer yield block is missing'
+  assert_no_yield_block review 'review without an implementer block'
 }
 
 check_mode_rule_paragraph() {
@@ -2941,6 +3174,10 @@ check_run_mode() {
   check_mode_value_refused
   check_mode_extra_args_refused
   check_rule_file_missing_refused
+  check_yield_block_refused
+  check_yield_block_prompt
+  check_yield_block_threshold_override
+  check_yield_block_own_run_dedupe
   check_mode_not_written_on_refusal
   check_mode_rule_paragraph
   check_review_mode_argv
@@ -3849,7 +4086,7 @@ PY
       clean_worktree
       argv_reset
       PI_LIVE=0 wait_launch_sequence mode-prompt-review deepseek-pi-volker pi-success
-      assert_mode_prompt implementer 'implementer prompt'
+      assert_mode_prompt implementer 'implementer prompt' mode-prompt-review
       clean_worktree
       argv_reset
       PI_RUN_MODE=review PI_LIVE=0 \
@@ -3874,6 +4111,39 @@ PY
         -name 'mode-record.mode' -print -quit)
       [[ -n $retired_mode ]] || fail 'a forced reuse did not retire the previous mode record'
       grep -qx review "$retired_mode" || fail 'the retired mode record is not the previous review'
+      ;;
+    yield-block-prime-records)
+      # An old <run>.prime.md is run evidence like the other records: a successor
+      # reusing the name must not read the previous run's position as its own.
+      clean_worktree
+      mkdir -p "$CONTROLLER_ROOT/runs"
+      rm -f -- "$CONTROLLER_ROOT/runs/yield-block-prime".*
+      rm -rf -- "$CONTROLLER_ROOT/runs/retired/yield-block-prime"
+      printf 'previous position\n' > "$CONTROLLER_ROOT/runs/yield-block-prime.prime.md"
+      before=$(pi_invocations)
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+        CONTROLLER_OD_STATE="$ROOT/yield-block-prime-state.json" PI_LIVE=0 \
+        FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+        FAKE_PI_SESSION_ID=yield-block-prime-session FAKE_PI_RC=0 \
+        "$SRC" "$WORKTREE" "$PROMPT" yield-block-prime
+      contains "$ROOT/focused-command.out" 'controller run name already has evidence' \
+        'an old priming brief refuses a new-mode launch of the same name'
+      contains "$ROOT/focused-command.out" 'yield-block-prime.prime.md' \
+        'the refusal names the old priming brief'
+      [[ $(pi_invocations) == "$before" ]] || fail 'an old priming brief did not refuse the launch'
+      grep -qx 'previous position' "$CONTROLLER_ROOT/runs/yield-block-prime.prime.md" \
+        || fail 'a refused launch overwrote the previous priming brief'
+      # CONTROLLER_RUN_FORCE=1 RETIRES it, never deletes it.
+      CONTROLLER_RUN_FORCE=1 PI_LIVE=0 \
+        wait_launch_sequence yield-block-prime deepseek-pi-volker pi-success
+      retired_prime=''
+      retired_prime=$(find "$CONTROLLER_ROOT/runs/retired/yield-block-prime" -mindepth 2 -maxdepth 2 \
+        -name 'yield-block-prime.prime.md' -print -quit)
+      [[ -n $retired_prime ]] || fail 'a forced reuse did not retire the previous priming brief'
+      grep -qx 'previous position' "$retired_prime" \
+        || fail "the retired priming brief is not the previous run position"
+      [[ ! -e $CONTROLLER_ROOT/runs/yield-block-prime.prime.md ]] \
+        || fail 'a forced reuse left the retired priming brief in place'
       ;;
     mode-not-written-on-refusal)
       check_mode_not_written_on_refusal
@@ -3922,6 +4192,10 @@ PY
     mode-rule-paragraph)
       check_mode_rule_paragraph
       ;;
+    yield-block-prompt) clean_worktree; check_yield_block_prompt ;;
+    yield-block-threshold) clean_worktree; check_yield_block_threshold_override ;;
+    yield-block-dedupe) clean_worktree; check_yield_block_own_run_dedupe ;;
+    yield-block-refused) check_yield_block_refused ;;
     auth-file)
       local_home=$ROOT/focused-no-env
       mkdir -p "$local_home"
