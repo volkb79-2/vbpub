@@ -13,8 +13,19 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
 - run-gate: paired `--event-file` and `--job-id` flags emit host-owned
   `lane-started` and `lane-verdict` JSONL events for fleet runners (RG-329,
   rev 78).
-- run-gate: `--retain-lane-container` is accepted alongside that pair and has
-  no effect yet: no container is kept and no event field is written (RG-s1).
+- run-gate: `--retain-lane-container` keeps the lane's container when all
+  three of the flag, a full 64-hex container id and a nonempty
+  `run-gate.job` label (RUN_GATE_JOB) hold: the in-flight record (schema 2
+  unchanged) keeps a `retained` marker instead of being cleared, `docker rm
+  -f` is skipped, and one line discloses the name, the full id, the owning
+  job and the record path. A retained stalled or budget-expired lane says the
+  container was kept instead of claiming a removal, and a promoted follower
+  of a marked record keeps it too. Without those three facts the container is
+  removed as today and one line names the missing half (no recognised id, or
+  no job label). A failed `docker run` still removes, and its `lane-started`
+  events say `retain: false`; exec, host and bare-host lanes never retain;
+  `--fresh` against a marked record and an adopt of one are refused (exit 2)
+  until the reconciliation of RG-s1 run 3 (RG-s1).
 
 ### Fixed
 - fix(run-gate): validate event container identities, protect event files,
