@@ -1757,6 +1757,12 @@ class HostJobWorker:
                     [binary, "--version"], cwd_fd=self.repo_root_fd, env=self._environment(),
                     timeout=self.policy.query_timeout_s,
                 )
+            except AdmissionError as exc:
+                cause = exc.__cause__
+                if not isinstance(cause, (OSError, subprocess.SubprocessError, DockerInspectionError)):
+                    raise
+                rejected.append(f"{binary}: {exc.reason}")
+                continue
             except (OSError, subprocess.SubprocessError) as exc:
                 rejected.append(f"{binary}: {exc}")
                 continue
