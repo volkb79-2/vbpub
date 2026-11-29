@@ -10569,3 +10569,27 @@ Not demonstrated; read from the code. **Wanted.** Refuse that shape when the
 flag is given, or give the second run its own record.
 
 Source: core-rgs2 (RG-s2, 2026-11-29).
+
+## RG-340 — a skipped xdist recheck leaves no field in the run record
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-338
+
+When a retained run skips the serial recheck, only the printed line says so: the
+run record carries no `xdist_recheck` field, so a reader of the record cannot
+tell a failure that was never rechecked from one that did not qualify.
+
+**Wanted.** Record the skip and its reason, and describe the field in SPEC R-54.
+
+Source: core-rgs2 (RG-s2 review, 2026-11-29).
+
+## RG-341 — the retained keep line names a record that may not have been written
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+When the in-flight record write returns false (an un-ignored `.run-gate/`,
+R-36g), the lane continues and keeps the container, but the line about a retained
+container can still say the re-attach record is kept at its path.
+
+Read from the code, not demonstrated. **Wanted.** Say that no record exists.
+
+Source: core-rgs2 (RG-s2 review, 2026-11-29).
