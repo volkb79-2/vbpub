@@ -603,6 +603,21 @@ check_outcome_tool_call_no_text() {
     && fail 'a tool-call-no-text run recorded an empty-completion continuation'
 }
 
+# A run the context guard ended (a blocked result and no assistant message after
+# it) is CONTEXT-BLOCKED even when its last message has text; a block the agent
+# answered with a later message is classified as usual.
+check_outcome_ctx_blocked() {
+  local name fixture expected
+  for name in outcome-ctx-blocked:pi-ctx-blocked:CONTEXT-BLOCKED \
+    outcome-ctx-yield:pi-ctx-blocked-then-yield:SUCCESS; do
+    IFS=: read -r name fixture expected <<< "$name"
+    CONTROLLER_OD_STATE=$ROOT/$name-state.json PI_LIVE=0 \
+      wait_launch "$name" deepseek-pi-volker "$fixture" /dev/null
+    [[ $(head -n 1 "$CONTROLLER_ROOT/runs/$name.done") == "EXIT=0 OUTCOME=$expected" ]] \
+      || fail "a $fixture run is not classified $expected"
+  done
+}
+
 # A settled `stop` whose final message carries TEXT AND a tool call is SUCCESS:
 # the text is the run's final message and the tool call is trailing bookkeeping
 # (pi emits it after the narrative in the same message). This is pinned by a
@@ -3609,6 +3624,7 @@ if [[ -n ${PI_TEST_FOCUS:-} ]]; then
     outcome-error) check_outcome_error ;;
     outcome-length) clean_worktree; check_outcome_length ;;
     outcome-tool-call) clean_worktree; check_outcome_tool_call_no_text ;;
+    outcome-ctx-blocked) clean_worktree; check_outcome_ctx_blocked ;;
     outcome-text-and-call) clean_worktree; check_outcome_text_and_tool_call ;;
     outcome-stop-other) clean_worktree; check_outcome_stop_other ;;
     outcome-rc) check_outcome_rc ;;
@@ -3831,6 +3847,10 @@ PY
       expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
         "$SRC" "$WORKTREE" "$PROMPT" focused-collision
       contains "$ROOT/focused-command.out" 'controller run name already has evidence' 'existing run evidence is refused'
+      printf 'previous brief\n' > "$CONTROLLER_ROOT/runs/focused-brief.prime.md"
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
+        "$SRC" "$WORKTREE" "$PROMPT" focused-brief
+      contains "$ROOT/focused-command.out" 'focused-brief.prime.md' 'an earlier priming brief is run evidence'
       ;;
     two-wrappers-one-run) check_run_name_ownership ;;
     refusal-own-record) check_refusal_keeps_owner_record ;;
@@ -4466,6 +4486,7 @@ check_pi_default_thinking_max
 check_outcome_error
 check_outcome_length
 check_outcome_tool_call_no_text
+check_outcome_ctx_blocked
 check_outcome_stop_other
 check_outcome_rc
 

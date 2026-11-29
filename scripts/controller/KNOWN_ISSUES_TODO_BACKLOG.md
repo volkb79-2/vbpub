@@ -83,7 +83,7 @@ together.
 | CTL-82 | An IDE selection chip in an empty Claude Code prompt row is read as typed input | Medium | OPEN 2026-11-28 (main smoke evidence) |
 | CTL-85 | `controller.local.env` and launcher-specific route/environment precedence | Known limit | BY DESIGN 2026-11-28 (main decision) |
 | CTL-86 | `start_job` prints `job-check.sh` with the requested Codex route, not the effective configured route | Medium | OPEN |
-| CTL-88 | A headless pi implementer cannot see its context size, so it spends tool calls reading `.live` or never yields | High | FIXED 2026-11-29 (extension); successor start and review runs remain with the wrapper work |
+| CTL-88 | A headless pi implementer cannot see its context size, so it spends tool calls reading `.live` or never yields | High | FIXED 2026-11-29 (extension); successor start, review runs and mutation targets for the extension remain with the wrapper work |
 
 ---
 
