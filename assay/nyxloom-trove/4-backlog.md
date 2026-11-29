@@ -264,6 +264,9 @@ items:
   - {id: B622, title: "No test for a relayed xdist setup failure in a stream without a test record", type: bugfix, component: mutation, context_estimate: small}
   - {id: B623, title: "No test pins the provenance match order against the provenance match vocabulary", type: bugfix, component: mutation, context_estimate: small}
   - {id: B624, title: "No test takes a stored hint kill through the real validation to a hint", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B625, title: "The B620 test stays green when judge_sha256 is given no infrastructure digests", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B626, title: "No test or statement pins that a linked SPEC reference's destination is ignored", type: bugfix, component: docs, context_estimate: small}
+  - {id: B627, title: "The paired-control comment in the campaign-deadline test sits above the wrong block", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16659,20 +16662,38 @@ The CLI combine path consumes state records and admits same-judge records only a
 
 ## B621 — The real-pytest test for first_failing_test has no child timeout and inherits PYTEST_* settings
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** The B578 real-behaviour test in `tests/core/test_mutation_resource_evidence.py` calls `subprocess.run` without `timeout=` and copies `os.environ`, removing only `ASSAY_LIVENESS_EXIT` and `PYTEST_XDIST_WORKER`. Ambient `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` or `PYTEST_DEBUG` therefore reach the child, and a hung child hangs the suite. **Wanted.** A timeout with a clear failure, those variables (and `PYTEST_CURRENT_TEST`) removed, and config discovery pinned to the temporary project. **Close when.** The test has both and passes. Source: pi review assay-b578-review1, finding 1.
+**Status: FIXED 2026-11-29 in 330c66a01; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** The B578 real-behaviour test in `tests/core/test_mutation_resource_evidence.py` calls `subprocess.run` without `timeout=` and copies `os.environ`, removing only `ASSAY_LIVENESS_EXIT` and `PYTEST_XDIST_WORKER`. Ambient `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` or `PYTEST_DEBUG` therefore reach the child, and a hung child hangs the suite. **Wanted.** A timeout with a clear failure, those variables (and `PYTEST_CURRENT_TEST`) removed, and config discovery pinned to the temporary project. **Close when.** The test has both and passes. **Implementation.** The test now passes `timeout=120` and turns `subprocess.TimeoutExpired` into an `AssertionError` carrying the child's stdout and stderr, pops `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DEBUG` and `PYTEST_CURRENT_TEST` with the two it already removed, and writes a `pytest.ini` in the temporary project passed with `-c` plus `--rootdir`. Source: pi review assay-b578-review1, finding 1.
 
 ## B622 — No test for a relayed xdist setup failure in a stream without a test record
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** When no `test` record exists, `liveness.first_failing_test` ignores a record whose pid differs from the session owner; the parallel shape (owner `session_start` pid 9, failed `setup` phase record written by worker pid 8, the controller's relayed twin stamped pid 9) is untested. By reading, the relayed record is the one named. **Close when.** A test with that file order asserts the name. Source: pi review assay-b578-review1, finding 2.
+**Status: FIXED 2026-11-29 in 330c66a01; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** When no `test` record exists, `liveness.first_failing_test` ignores a record whose pid differs from the session owner; the parallel shape (owner `session_start` pid 9, failed `setup` phase record written by worker pid 8, the controller's relayed twin stamped pid 9) is untested. By reading, the relayed record is the one named. **Close when.** A test with that file order asserts the name. **Implementation.** `test_first_failing_test_names_the_relayed_twin_of_a_worker_setup_failure` uses owner `session_start` pid 9, the worker's failed `setup` record pid 8 and the controller's relayed twin pid 9 with a second node id, and asserts the relayed (owner-stamped) name; a paired file with an unstamped worker record first shows the pid rule and not file order is what decides. Source: pi review assay-b578-review1, finding 2.
 
 ## B623 — No test pins the provenance match order against the provenance match vocabulary
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** `_PROVENANCE_MATCHES` and `_PROVENANCE_MATCH_ORDER` (`src/assay/mutation_store.py:643-647`) are two hand-maintained literals: a frozenset of the match values and an ordered tuple that ranks a chained carry. A value added to the first only would again rank through the tuple that omits it and raise `ValueError` in carry-forward -- the B574 failure -- and no test would go red, because nothing compares the two.
+**Status: FIXED 2026-11-29 in 5cd364b5794c; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** `_PROVENANCE_MATCHES` and `_PROVENANCE_MATCH_ORDER` (`src/assay/mutation_store.py:643-647`) are two hand-maintained literals: a frozenset of the match values and an ordered tuple that ranks a chained carry. A value added to the first only would again rank through the tuple that omits it and raise `ValueError` in carry-forward -- the B574 failure -- and no test would go red, because nothing compares the two.
 
-**Close when.** A test asserts that both literals hold the same values, that the order has no duplicate, and that `hint` is last. Component mutation, small. Source: pi review assay-b574-review1, finding 1.
+**Close when.** A test asserts that both literals hold the same values, that the order has no duplicate, and that `hint` is last. **Implementation.** `test_provenance_match_order_covers_the_provenance_match_vocabulary` asserts the two literals hold the same set, that `_PROVENANCE_MATCH_ORDER` repeats nothing, and that `hint` is last; it goes red on a vocabulary-only addition. Component mutation, small. Source: pi review assay-b574-review1, finding 1.
 
 ## B624 — No test takes a stored hint kill through the real validation to a hint
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** `test_stored_hint_kill_with_a_witness_produces_a_hint_match` stubs `_carry_forward_match_candidates` and `_validate_carry_forward_match`, so it pins the ranking arithmetic and not the path a lane takes: the unstubbed full-run kill test has no witness (shell judge) and never reaches the ranking at all.
+**Status: FIXED 2026-11-29 in 60175fe46ba2; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** `test_stored_hint_kill_with_a_witness_produces_a_hint_match` stubs `_carry_forward_match_candidates` and `_validate_carry_forward_match`, so it pins the ranking arithmetic and not the path a lane takes: the unstubbed full-run kill test has no witness (shell judge) and never reaches the ranking at all.
 
-**Close when.** A test with a witness reaches `Hint.match == "hint"` through the real matcher and the real validation, with no stub of either. Component mutation, small. Source: pi review assay-b574-review1, finding 2.
+**Close when.** A test with a witness reaches `Hint.match == "hint"` through the real matcher and the real validation, with no stub of either. **Implementation.** `test_stored_hint_kill_with_a_witness_is_a_hint_through_the_real_path` lets a REAL run write the prior killed record (so its terminal and resource evidence validates), stamps only the chained `hint` provenance and the witness, and calls `_carry_forward_records` unstubbed: the stored match is `hint` while the current exact-id lookup is `exact-id`, so a current-match-only ranking reports `exact-id` and goes red. Component mutation, small. Source: pi review assay-b574-review1, finding 2.
+
+## B625 — The B620 test stays green when judge_sha256 is given no infrastructure digests
+
+**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
+
+**Close when.** A control with the name present in `env_effective` shows the supplied digest changes the judge digest, or a paired assertion shows `None` gives the distinct "missing SHA-256 digests" message. Component mutation, small, severity medium (test gap). Source: pi review assay-b611-review1, finding 1.
+
+## B626 — No test or statement pins that a linked SPEC reference's destination is ignored
+
+**Status: OPEN (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
+
+**Close when.** A test pins that accepted set and a comment states that destinations are not validated. Component docs, small, severity low (test gap). Source: pi review assay-b611-review1, finding 2.
+
+## B627 — The paired-control comment in the campaign-deadline test sits above the wrong block
+
+**Status: OPEN (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
+
+**Close when.** The comment stands above that block. Component mutation, small, severity low (comment). Source: pi review assay-b611-review1, finding 3.
