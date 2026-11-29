@@ -23,7 +23,7 @@ bump = "conventional"
 [project.release]
 git_tag = true
 build_step = "build"
-artifact_dirs = ["dist"]
+artifact_dirs = ["python/dist"]
 
 [steps.run-tests]
 quiet = true
@@ -38,7 +38,7 @@ commands = [
 quiet = true
 commands = [
   { label = "hostobs: build client wheel from python/", argv = ["cmru", "handler", "wheel-build", "--cwd", "python"], cwd = "." },
-  { label = "hostobs: build source tarball with computed pins", argv = ["bash", "-c", "python3 tools/build-tarball.py --version \"${CMRU_RELEASE_TAG#hostobs-v}\""], cwd = "." },
+  { label = "hostobs: build source tarball with computed pins", argv = ["bash", "-c", "python3 tools/build-tarball.py --version \"${CMRU_RELEASE_TAG#hostobs-v}\" --outdir python/dist"], cwd = "." },
 ]
 
 [steps.push]

@@ -50,16 +50,44 @@ class Parser(argparse.ArgumentParser):
         raise Refusal(message)
 
 
-def _version(argv: list[str] | None) -> str:
+def _arguments(argv: list[str] | None) -> tuple[str, str]:
     parser = Parser(add_help=False)
     parser.add_argument("--version")
+    parser.add_argument("--outdir")
     args = parser.parse_args(argv)
     version = args.version or os.environ.get("HOSTOBS_VERSION", "")
     if not version:
         raise Refusal("version is required: pass --version or set HOSTOBS_VERSION")
     if not _VERSION.fullmatch(version):
         raise Refusal(f"version is not a valid hostobs version: {version!r}")
-    return version
+    if not args.outdir or not args.outdir.strip():
+        raise Refusal("outdir is required: pass --outdir (project-relative or absolute)")
+    return version, args.outdir
+
+
+def _outdir(root: Path, raw: str) -> Path:
+    """Resolve *raw* to a directory inside *root*, refusing escapes and symlinks.
+
+    The lexical path is checked, not the resolved one: a symlinked component
+    below the project root would redirect the writes outside it, so each
+    component is probed without following it.
+    """
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    lexical = Path(os.path.normpath(str(candidate)))
+    try:
+        relative = lexical.relative_to(root)
+    except ValueError as exc:
+        raise Refusal(f"outdir must resolve inside the project root: {raw}") from exc
+    probe = root
+    for part in relative.parts:
+        probe = probe / part
+        if probe.is_symlink():
+            raise Refusal(f"outdir must not traverse a symbolic link: {raw}")
+    if probe.exists() and not probe.is_dir():
+        raise Refusal(f"outdir is not a directory: {raw}")
+    return probe
 
 
 def _input_paths(root: Path) -> list[Path]:
@@ -125,7 +153,7 @@ def _write_archive(path: Path, root: Path, version: str, inputs: list[Path], epo
 
 def main(argv: list[str] | None = None) -> int:
     try:
-        version = _version(argv)
+        version, raw_outdir = _arguments(argv)
         root = Path(__file__).resolve().parent.parent
         inputs = _input_paths(root)
         raw_epoch = os.environ.get("SOURCE_DATE_EPOCH")
@@ -136,14 +164,12 @@ def main(argv: list[str] | None = None) -> int:
         if epoch is not None and epoch < 0:
             raise Refusal("SOURCE_DATE_EPOCH must not be negative")
 
-        dist = root / "dist"
-        if dist.is_symlink():
-            raise Refusal("dist must not be a symbolic link")
-        dist.mkdir(exist_ok=True)
+        dist = _outdir(root, raw_outdir)
+        dist.mkdir(parents=True, exist_ok=True)
         name = f"hostobs-v{version}.tar.gz"
         target = dist / name
         if target.is_symlink():
-            raise Refusal(f"output is a symbolic link: dist/{name}")
+            raise Refusal(f"output is a symbolic link: {name}")
         with tempfile.TemporaryDirectory(prefix=".hostobs-tarball-", dir=dist) as temporary:
             staged = Path(temporary) / name
             _write_archive(staged, root, version, inputs, epoch)
@@ -152,7 +178,8 @@ def main(argv: list[str] | None = None) -> int:
             staged_hash.write_text(f"{digest}  {name}\n", encoding="ascii")
             staged.replace(target)
             staged_hash.replace(dist / f"{name}.sha256")
-        print(f"built dist/{name} and dist/{name}.sha256")
+        print(f"built {dist.relative_to(root).as_posix()}/{name} and "
+              f"{dist.relative_to(root).as_posix()}/{name}.sha256")
         return 0
     except (OSError, Refusal, tarfile.TarError) as exc:
         reason = str(exc).replace("\n", " ").strip()
