@@ -48634,3 +48634,68 @@ def test_adopted_inflight_event_retain_is_absent_without_the_flag(
         assert event["retain"] is False
     else:
         assert "retain" not in event
+
+
+@pytest.mark.parametrize("retain", [True, False], ids=["flag-on", "flag-off"])
+def test_sequence_and_bare_host_starts_publish_retain_false_with_the_flag(
+        tmp_path, monkeypatch, capsys, retain):
+    """T5.4 (RG-s2): a native sequence's top start and its bare-host member
+    start both say `retain: false` with the flag -- neither has a container
+    of run-gate's own to keep -- and neither says anything without it. The
+    member's argv carries the flag (a member is allowed to carry the
+    request) but no `--event-file`/`--job-id`, and the sequence ends PASS."""
+    repo = make_repo(tmp_path)
+    config = f"""\
+        schema_version = 1
+
+        [lanes.outer]
+        kind = "sequence"
+        lanes = ["member"]
+
+        [lanes.member]
+        kind = "command"
+        environment = "bare-host"
+        argv = {json.dumps(["bash", "-c", "printf member-output"])}
+        clean_tree = false
+    """
+    project = make_project(repo, config)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("RUN_GATE_PROFILE", "off")
+    event_file = tmp_path.parent / \
+        f"{tmp_path.name}-sequence-retain-{retain}.jsonl"
+    seen_argv = []
+    real_dispatch = run_gate._dispatch
+
+    def dispatch_spy(argv=None, **kwargs):
+        seen_argv.append(list(argv or []))
+        return real_dispatch(argv, **kwargs)
+
+    monkeypatch.setattr(run_gate, "_dispatch", dispatch_spy)
+    argv = ["outer"]
+    if retain:
+        argv.insert(1, "--retain-lane-container")
+    argv += ["--event-file", str(event_file), "--job-id", "job-sequence"]
+    code = run_gate.main(argv)
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert len(seen_argv) == 2
+    assert "--event-file" in seen_argv[0] and "--job-id" in seen_argv[0]
+    member_argv = seen_argv[1]
+    assert all("--event-file" not in item and "--job-id" not in item
+               for item in member_argv), member_argv
+    if retain:
+        assert "--retain-lane-container" in member_argv, member_argv
+    else:
+        assert "--retain-lane-container" not in member_argv, member_argv
+    events = [json.loads(line) for line in event_file.read_text().splitlines()]
+    assert [(event["event"], event["lane"]) for event in events] == [
+        ("lane-started", "outer"), ("lane-started", "member"),
+        ("lane-verdict", "outer")]
+    [outer_start, member_start, _verdict] = events
+    assert outer_start["reason"] == "composite-sequence-has-no-container"
+    assert member_start["reason"] == "bare-host-lane-has-no-container"
+    for start in (outer_start, member_start):
+        if retain:
+            assert start["retain"] is False
+        else:
+            assert "retain" not in start
