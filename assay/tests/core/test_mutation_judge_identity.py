@@ -2860,7 +2860,7 @@ def test_read_sidecar_reports_invalid_or_missing_sources_as_unavailable(
     assert not (empty_state / ".diagnostics").exists()
 
 
-def test_legacy_v1_generation_sidecar_is_unavailable(tmp_path: Path):
+def test_legacy_generation_path_sidecar_is_unavailable(tmp_path: Path):
     # (B602) A fully VALID current sidecar document, written by the real
     # writer, is unavailable when it sits at the legacy generation path.
     judge, components = _judge_components_for_sidecar()
@@ -3082,6 +3082,22 @@ def test_sidecar_binding_refuses_components_copied_from_another_judge(
     assert mutation_store.read_judge_components(
         state_dir, judge=judge_a
     ) is None
+
+
+def test_judge_components_binding_is_pinned_to_a_fixed_digest():
+    # (B603) The binding is used by both the writer and the reader, so a
+    # change of its encoding would leave every other test green while making
+    # every stored sidecar unreadable. The digest below was derived outside
+    # the production code, never from a failing assertion: the payload is
+    # `assay-judge-components-binding/1`, a NUL byte, then the sorted, unspaced
+    # JSON `{"components":{"argv":"<64 c>","tree":"<64 b>"},
+    # "judge_sha256":"<64 a>"}`, piped into sha256sum. The mapping below is
+    # handed over in non-sorted order on purpose.
+    judge = "a" * 64
+    components = {"tree": "b" * 64, "argv": "c" * 64}
+    assert mutation_store.judge_components_binding(judge, components) == (
+        "c545e5612247e7e92c221b9b3d84b780bb69d645eccd5656be7314f6a1c9de32"
+    )
 
 
 def test_reader_refuses_sidecars_without_or_with_a_wrong_binding(

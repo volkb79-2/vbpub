@@ -1131,7 +1131,7 @@ def judge_components_binding(
     A sidecar is read only after its stored ``binding_sha256`` equals this
     digest recomputed from the requested judge identity and the stored
     components. It is a checksum against damage and mix-up (a damaged file,
-    a file copied from another judge, a file from an older writer), NOT
+    a file copied from another judge), NOT
     protection against a writer that recomputes it, and never a recomputation
     of the judge identity itself -- that needs the environment values the
     sidecar deliberately does not store.
