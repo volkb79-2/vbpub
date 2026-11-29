@@ -123,12 +123,14 @@ memory = "1g"
 
 # B573: the test FILE this branch adds or changes, selected from git. The
 # tooling-tests list above is maintained by hand, so a NEW test file is in no
-# non-host lane at all -- only the host full-suite qualification lane (about
-# 11.4k tests) -- and P-assay-06 paid four fix rounds for exactly that:
-# tests/core/test_mutation_carry_forward.py passed every tooling-tests run and
-# failed 8 tests on its first self-qualification. This lane runs what the branch
-# CHANGED and nothing else. It is diagnostic pre-merge evidence, never a
-# qualification or release receipt, and it does not replace tooling-tests.
+# `tooling-tests` selection -- and was therefore in no short pre-merge lane,
+# although the release-sized `tester-unified` and host qualification lanes,
+# which run whole suites, already ran it. P-assay-06 paid four fix rounds for
+# exactly that: tests/core/test_mutation_carry_forward.py passed every
+# tooling-tests run and failed 8 tests on its first self-qualification. This lane
+# runs what the branch CHANGED and nothing else. It is diagnostic pre-merge
+# evidence, never a qualification or release receipt, and it does not replace
+# tooling-tests.
 #
 # LIMITS, stated because they are real: it selects by FILE, so a change to a
 # conftest, helper, fixture or source file selects nothing; an empty selection

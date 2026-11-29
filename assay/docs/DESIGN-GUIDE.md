@@ -3123,9 +3123,10 @@ stays a fixed list. What it cannot cover is a file that did not exist when the
 list was written: the file `tests/core/test_mutation_carry_forward.py` (added in
 P-assay-06/WP3a) passed every `tooling-tests` run and failed 8 tests the first
 time the host full-suite qualification lane ran it. Every subsequent fix round
-paid a lane round trip to learn the same thing. No non-host lane selected new
-test files at all; the only one that did was the host
-`self-qualification-provisional` lane, which runs the whole suite.
+paid a lane round trip to learn the same thing. No short pre-merge lane selected
+new test files at all: the lanes that run whole suites already did, namely the
+release-sized `tester-unified` (`assay/assay.toml` runs `pytest tests gate/tests`)
+and the host `self-qualification-provisional` lane, which runs the whole suite.
 
 The `changed-tests` lane closes that gap by asking git rather than a list. Its
 `argv` runs `tools/changed-tests-select.sh {worktree} {base}` and feeds the
