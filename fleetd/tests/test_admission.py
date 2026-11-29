@@ -3396,7 +3396,7 @@ def test_a_record_that_appears_while_a_job_waits_is_returned_as_existing(tmp_pat
             path = book._record_path(request.job_id)
             path.write_text(json.dumps(_queued_record(request)), encoding="utf-8")
             written["bytes"] = path.read_bytes()
-        clock.now += seconds
+        clock.now += min(seconds, 0.1)
 
     clock.on_wait = write_record_then_advance
     result = book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
