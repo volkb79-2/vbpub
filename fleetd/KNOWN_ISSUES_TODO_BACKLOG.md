@@ -82,6 +82,8 @@
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 | FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
 | FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
+| FD-082 | FD-s1 review lows: reflow the "readable" paragraphs, a now-subset reader test, and no retain-bearing event through observation/proof/binding | P3 | OPEN | 2026-11-29 |
+| FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1555,3 +1557,37 @@ container-layer or other mounted writes are outside FD-077's measurements.
 Eliminating this residual requires an ownership or isolation redesign.
 
 Source: P-fd-05 FD-077 review ruling (2026-11-28).
+
+## FD-082 — FD-s1 review lows: prose reflow and two missing test neighbours
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29.
+**Links:** FD-067, FD-074, FD-080, FD-081.
+
+From the FD-s1 review (`/home/vscode/core-runs/fd067-s1-review.md`; file these
+with the next fleetd CODE branch):
+
+- **S1-L1:** reflow the "readable" paragraphs
+  (`docs/DESIGN-GUIDE.md` ~363-365, `docs/SPEC.md` ~229-230); the backlog
+  ~1400/~1447 neighbour sentences still say "reads each record", and two
+  edited lines are over-long. The wording must keep the fact that
+  `admitted_job_records` skips unreadable or invalid admitted records silently.
+- **S1-L2:** `test_event_reader_rejects_an_extra_lane_started_field` is now a
+  subset of `test_event_reader_refuses_unknown_lane_started_key`; whether to
+  remove the subset needs a main ruling before it is touched.
+- **S1-L3:** no test carries a retain-bearing `lane-started` event through
+  observation save, `_container_proof` and `_bind_container_events`.
+
+Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
+
+## FD-083 — FD-s1 review low: `retain` is never paired with an invalid neighbour field
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-082, FD-067.
+
+From the same FD-s1 review:
+
+- **S1-L4:** no case pairs `retain` with an invalid `reason`, `adopted` or
+  `image_id`, so the accepted key sets in
+  `docs/DESIGN-FD-067-short-lane-observation.md` 3.1 are not all exercised
+  against a bad neighbour value. Add one case per neighbour.
+
+Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.

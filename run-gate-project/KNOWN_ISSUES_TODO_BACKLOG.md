@@ -218,6 +218,12 @@ SPEC §9.
 | RG-325 | A future Assay lane inventory schema bump needs a Run-Gate release that accepts only the new version | Minor | OPEN 2026-11-26 |
 | RG-329 | a host runner cannot trust the shared lane log for container identity or verdict | Enhancement | FIXED IN THIS BRANCH (rev 78) |
 | RG-331 | the job event sink check and acceptance rule can be hardened (mount-source resolution, non-empty file, image id shape) | Low | OPEN 2026-11-27 |
+| RG-332 | the retained-container slice in this branch (RG-s1): retained marker, reconcile, `--fresh` escape, and the docs that state them | Enhancement | DONE IN THIS BRANCH (RG-s1 run 5 docs); see body |
+| RG-333 | a failed `docker run` removes a container-name conflict by `docker rm -f <name>`, which can destroy another client's container | Minor | OPEN 2026-11-29 |
+| RG-334 | argparse accepts abbreviations of `--event-file`/`--job-id` that `strip_job_event_options` does not strip, so an internal worker dispatch inherits them | Minor | OPEN 2026-11-29 |
+| RG-335 | `--retain-lane-container` is accepted with no effect and no message on exec, host and bare-host lanes, which the design lets it be passed to | Minor | OPEN 2026-11-29 (RG-s1 review) |
+| RG-336 | `resolve_inflight`'s adopt/collect path does not hand its record to `run_record["_inflight"]`, so `recorded: true` would not be stamped if a marked record ever reached it | Minor | OPEN 2026-11-29 (RG-s1 review; unreachable today) |
+| RG-337 | a retained container its consumer `docker rename`s is not found by the reconcile's name lookup, so a `recorded: true` record is cleared while the container survives under the recorded full id | Minor | OPEN 2026-11-29 (RG-s1 review r2) |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -10382,3 +10388,153 @@ with a wrapper's bound; the progress evidence check is textual, so a false guara
 inventory entry against a gate log (longest observed gap between output lines).
 
 Source: vbpub-core, RG-320 P1 delta review, 2026-11-26.
+
+## RG-332 — the retained-container slice states what it does, where a consumer reads it
+
+**State:** done in this branch · **Severity:** enhancement · **Owner:** - ·
+**Links:** RG-329, `fleetd/docs/DESIGN-FD-067-short-lane-observation.md`
+
+`--retain-lane-container` (RG-s1) now hands a lane's container to the owning
+job's consumer when the flag, a full lowercase 64-hex container id and a
+nonempty `run-gate.job` label all hold; the in-flight record keeps a `retained`
+marker `{container, container_id, job}` (schema stays 2) and gains `recorded:
+true` only after the run's history entry exists. A marked record is reconciled
+from the RECORD: a live owner is followed, a present container with no live
+ower refuses (exit 2), a gone container is cleared silently only when `recorded`
+is exactly `true`, and any unreadable or disagreeing marker refuses. `--fresh`
+removes such a container only with a well-formed marker, owner liveness exactly
+`dead` and one inspect by the recorded full id answering the same id, the same
+name and `State.Running == false`; the removal is `docker rm <full id>` without
+`-f`.
+
+**Docs in this slice:** SPEC `R-04d` (the flag belongs to the event pair and is a
+request) and `R-39c` "Retained lane containers" (the whole contract above, plus
+the failed-`docker run` `retain: false`), CONSUMERS "Retained lane containers"
+(the consumer's own steps: verify id and `run-gate.job`, read the container's
+facts while it exists, remove by exact id; the `--fresh` escape), and CHANGES.
+No run writes `retain: true` on a `lane-started` event yet (RG-s2), so a consumer
+must not read that field's absence as "not retained".
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-333 — a failed `docker run` may `docker rm -f` another client's container
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-12, RG-331
+
+A `docker run -d` that fails on a container-name conflict (or after creating
+part of a container) reaches the RG-12 cleanup, which runs
+`subprocess.run([docker, "rm", "-f", name], ...)` (`run_gate.py:20081`).
+The name is the lane's deterministic container name, so when the conflict came
+from ANOTHER client's container wearing that name — a live gate run in another
+terminal, or a retained container whose record this client never read — that
+`rm -f` destroys it. RG-12's intent was this run's own partial container; the
+code names the container by NAME, which is not an identity. RG-s1 made this
+sharper: a retained container is deliberately left standing under exactly that
+name.
+
+**Wanted.** Remove the partial container only when its id was observed on
+stdout/inspect from THIS `docker run`; otherwise preserve the logs (if they
+belong to this run) and refuse naming the foreign container instead of removing
+it. Oracle: a fake docker whose `run -d` exits nonzero while a live container
+wears the requested name — the foreign container's `rm` argv is never issued,
+and the refusal names it.
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-334 — option abbreviations of the event pair escape `strip_job_event_options`
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-308(b), RG-329
+
+`RunGateArgumentParser` keeps argparse's default `allow_abbrev=True`, so every
+unambiguous prefix of `--event-file` and `--job-id` is accepted (for example
+`--event-f`, `--job-i`). `strip_job_event_options` removes only the exact
+spellings `--event-file`, `--job-id`, their `=value` forms, and the
+`--retain-lane-container` prefixes. An internal worker/retry dispatch built
+from the child argv therefore inherits an abbreviated event pair the parent
+refused to forward — the opposite of RG-329's "nested dispatches never inherit
+the event file".
+
+**Wanted.** Either disable abbreviations for the whole parser (RG-308(b)'s
+owner decision) or strip by the same acceptance rule the parser uses (every
+unambiguous prefix), with a test per prefix. No tracked caller uses an
+abbreviated event flag today.
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-335 — `--retain-lane-container` is accepted and ignored on exec, host and bare-host lanes
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-329, RG-332
+
+`--retain-lane-container` reaches `run_container_lane` only (the
+`run_container_lane` dispatch in `main()`; `run_gate.py`'s own comment there
+says sequence members and the exec/bare-host runners start no container of
+run-gate's own and are not forwarded the flag in this slice). The flag is
+accepted alongside `--event-file`/`--job-id` on exec, host and bare-host lanes
+too, where nothing says so: no line names the flag and the lane runs exactly
+as without it. Those runners keep no container of their own, so this is not a
+removal hazard, but it is a request silently dropped.
+
+**Wanted.** A DISCLOSURE line, not a refusal: the design lets the flag be
+passed on those lanes, so the lane must run and the line must say the flag
+has no effect there. Take it with the slice that writes `retain` on the other
+emitters (RG-s2), where each emitter's own truth about retention lands. Oracle:
+an exec, a host and a bare-host lane invoked with the full event pair plus the
+flag each print one line naming the flag and why it does not apply, and no
+existing lane behaviour changes.
+
+Source: core-rgs1 (RG-s1 review, 2026-11-29).
+
+## RG-336 — the adopt/collect path keeps no in-flight record for a `recorded` stamp
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+`mark_retained_recorded` stamps `recorded: true` from
+`run_record["_inflight"]` after the run's history entry was written. Exactly
+two paths assign that key: the fresh `docker run -d` write and the owner-alive
+FOLLOW in `resolve_inflight`. The ADOPT/COLLECT path — dead owner, container
+still present — populates the run record through `adopt_inflight_start`
+(duration, image selection, judge, start epoch) but never `_inflight`, so a
+RETAINED record reaching it would finish without the `recorded` stamp
+(`mark_retained_recorded` returns without writing when the payload carries no
+readable marker) and leave a marker claiming a result that was recorded.
+Unreachable today: a retained record with no live owner refuses (exit 2)
+rather than adopting, so only an ordinary (unmarked) record is adopted, and
+unmarked records are never stamped.
+
+**Wanted.** Assign the record to `run_record["_inflight"]` on the adopt/collect
+path as the follow path does, so the stamp rests on the same fact. It must not
+add record rewrites for runs without the flag: the stamp function already
+returns without writing when `record_retained_container` finds no marker, so
+no unmarked run gains a write. Oracle: a fake-docker adopt of a `retained`
+record (built directly, since the live guard refuses that state) yields one
+history entry and a record whose marker carries `recorded: true`; an adopt of
+an ordinary record issues no in-flight rewrite.
+
+Source: core-rgs1 (RG-s1 review, 2026-11-29).
+
+## RG-337 — a renamed retained container is not found by the reconcile's name lookup
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332, R-39b
+
+`resolve_inflight`'s retained branch decides presence from
+`container_state(docker, name)` — a lookup by the record's CONTAINER NAME. A
+retained container belongs to the job's consumer, and that consumer may
+`docker rename` it between the run and the next invocation. After a rename the
+name lookup answers "no such object" for a container that still exists, so the
+record reads GONE: with `recorded: true` it is cleared silently while the
+container survives under the full id the record named, and without it the run
+is recorded `aborted` and a second container is started for the lane — the
+duplicate `R-39` exists to prevent.
+
+Name-based reconciliation is pre-existing for unmarked records (`R-39b`): the
+name lookup has always been the presence question there, and a renamed
+container is equally invisible to it. The marker makes the loss worse, because
+the record is the only thing naming the container by its full id.
+
+**Wanted.** Optional probe by the recorded full id before absence is declared
+(tolerant: an id that answers means present, whatever name it now wears), so a
+`recorded: true` record is not cleared while the container survives. Not
+demonstrated live; the reconcile branch and the id lookup are both in
+existence (`inspect_container_identity` already asks by id).
+
+Source: core-rgs1 (RG-s1 review r2, 2026-11-29).
