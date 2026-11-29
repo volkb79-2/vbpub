@@ -2440,6 +2440,27 @@ def test_no_budget_tail_retry_cut_off_raises_and_saves_no_record(
     )
     assert record["outcome_bucket"] == "crashed"
 
+    assert "a record saved by an earlier attempt is kept" in str(caught.value)
+
+    def unexpected_candidate_run(argv, *, env, cwd, timeout):
+        raise AssertionError("resume must reuse the first attempt's crashed record")
+
+    resumed = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name="no-budget-cut-off-resume",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=unexpected_candidate_run,
+        repo=_seed_repo(tmp_path, "no-budget-cut-off-resume-repo", _TEXT3),
+        state_root=state_root,
+        resume=True,
+    )
+
+    assert len(resumed.crashed) == 1
+    assert calls == 2
+
 
 def test_no_budget_tail_retry_never_started_at_exact_zero_remainder(
     tmp_path, monkeypatch
@@ -2722,6 +2743,65 @@ def test_progress_emits_candidate_retry(tmp_path, monkeypatch):
     assert retry_event["candidate_id"] == candidate_id(job)
     assert retry_event["first_bucket"] == "crashed"
     assert retry_event["final_bucket"] == "survived"
+
+
+def test_armed_first_attempt_cut_off_saves_no_record_and_resume_runs_it_again(
+    tmp_path, monkeypatch
+):
+    """B638 (decided 2026-11-29): an armed first attempt cut off by the lane
+    remainder, with a per-candidate budget smaller than that remainder, is listed
+    as ``budget_exceeded`` in the result but saves no record, so resume runs the
+    candidate again.
+    """
+    now = [0.0]
+    deadline = make_deadline(budget_seconds=10.0, monotonic=lambda: now[0])
+    state_root = tmp_path / "armed-first-cut-off-state"
+    runs_before_resume: list[str] = []
+
+    def spend_the_lane(argv, cwd):
+        runs_before_resume.append(Path(cwd).name)
+        now[0] = deadline.expires_at
+        raise timeout_expired(list(argv), timeout=1.0, output=b"")
+
+    cut_off = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name="armed-first-cut-off",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=_decide5(tmp_path, {"a": spend_the_lane}),
+        state_root=state_root,
+        deadline=deadline,
+        budget_per_candidate_seconds=1.0,
+        liveness_watch_armed=True,
+    )
+
+    assert len(runs_before_resume) == 1
+    assert len(cut_off.budget_exceeded) == 1
+    assert list(state_root.rglob("*.json")) == []
+
+    runs_on_resume: list[str] = []
+
+    def pass_candidate(argv, cwd):
+        runs_on_resume.append(Path(cwd).name)
+        return completed_process(list(argv), 0, "", "")
+
+    resumed = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name="armed-first-cut-off-resume",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=_decide5(tmp_path, {"a": pass_candidate}),
+        repo=_seed_repo(tmp_path, "armed-first-cut-off-resume-repo", _TEXT3),
+        state_root=state_root,
+        resume=True,
+    )
+
+    assert len(runs_on_resume) == 1
+    assert len(resumed.survived) == 1
 
 
 @pytest.mark.parametrize(
