@@ -7819,6 +7819,35 @@ def test_event_reader_refuses_unknown_lane_started_key(tmp_path, extra):
         os.close(worker.repo_root_fd)
 
 
+@pytest.mark.parametrize(("retain", "invalid"), [
+    (True, {"reason": 7}),
+    (False, {"reason": 7}),
+    (True, {"adopted": 1}),
+    (False, {"adopted": 1}),
+    (True, {"image_id": 7}),
+    (False, {"image_id": 7}),
+    (True, {"container_id": 7}),
+    (False, {"container_id": 7}),
+])
+def test_event_reader_refuses_retain_beside_invalid_field(tmp_path, retain, invalid):
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    event_dir = tmp_path / ".fleetd-events" / "vbpub"
+    event_dir.mkdir(parents=True)
+    path = event_dir / "controller-run-1.jsonl"
+    path.write_text(json.dumps(dict(_BASE_LANE_STARTED, retain=retain, **invalid)) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    worker.repo_root = repo
+    worker.event_rel = ".fleetd-events/vbpub/controller-run-1.jsonl"
+    try:
+        with pytest.raises(AdmissionError, match="invalid lane-started fields"):
+            worker._read_events()
+    finally:
+        os.close(worker.repo_root_fd)
+
+
 @pytest.mark.parametrize("summary, message", [
     ("", "summary is missing"),
     ("run-gate: lane 'other' verdict PASS; exit_code 0\n", "summary is missing"),

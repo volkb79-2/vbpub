@@ -1197,3 +1197,53 @@ def test_recovery_accepts_absent_exact_container_id(tmp_path):
     docker = _Docker()
     result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
     assert result[0]["status"] == "recovered" and docker.calls == [ident]
+
+
+@pytest.mark.parametrize("retain", [True, False])
+def test_retain_bearing_lane_started_event_survives_observation_proof_and_binding(tmp_path, retain):
+    worker, book, policy, request, job_dir, checkout = _booked_job(tmp_path)
+    ident = "a" * 64
+    event_path = worker.repo_root.parent / ".fleetd-events" / request["repo"] / f"{request['job_id']}.jsonl"
+    event_path.parent.mkdir(parents=True)
+    worker.event_rel = f".fleetd-events/{request['repo']}/{request['job_id']}.jsonl"
+    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
+    _write_events(event_path, [
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+         "lane": request["lane"], "container_id": ident, "retain": retain},
+        {"api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+         "lane": request["lane"], "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0},
+    ])
+    worker._save_state(
+        lane_mode="ephemeral", runner_name=None, lane_may_be_live=True, lane_pid=8,
+        lane_process_status=0, event_file=str(event_path),
+    )
+    answer = {
+        "Id": ident,
+        "Mounts": [{"Type": "bind", "Source": str(worker.repo_root / worker.checkout_rel),
+                    "Destination": "/workspace"}],
+        "Config": {"Labels": {
+            "run-gate.repo": request["repo"], "run-gate.project": request["project"],
+            "run-gate.lane": request["lane"], "run-gate.commit": request["sha"],
+            "run-gate.name-schema": "fleet", "run-gate.started": "1",
+            "run-gate.job": request["job_id"],
+        }},
+        "State": {"Running": False, "Restarting": False},
+    }
+    docker = _Docker({ident: answer})
+    worker.docker = docker
+    try:
+        worker._follow_lane_events(final=False)
+        assert worker.lane_error is None
+        saved = worker._state()
+        assert saved["lane_event_observations"][0]["event"]["retain"] is retain
+        events = worker._read_events(final=True)
+        bindings = worker._bind_container_events(events, expected_sha=request["sha"])
+        assert len(bindings) == 1 and bindings[0]["status"] == "verified" and bindings[0]["id"] == ident
+        recovery_docker = _Docker({ident: answer})
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=recovery_docker).recover_jobs()
+        assert result[0]["status"] == "recovered"
+        assert recovery_docker.calls == [ident]
+    finally:
+        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
