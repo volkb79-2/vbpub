@@ -307,7 +307,7 @@ blocked (`recovery.py:197-199`). A missing container is **absence, not proof**
 | Run-Gate killed mid-lane | container outlives its client, record names a dead pid (`:18930-18980`) and stays retained | this job never adopts it (different `run-gate.job`). If the worker lives it removes by exact id; if the container is stopped the §3.2 escape removes it; **if it is still running the escape and `--fresh` both refuse** and a person runs `docker stop <recorded full id>` then `run-gate <lane> --fresh` (the refusal prints both) | this job stays charged until one of those proves the container gone |
 | consumer never answers | one stopped, labelled container per job | none | label query finds it |
 | failed `docker run` | removes as today (`:19512`) | ERROR (SPEC.md `:431-434`) | released with the ERROR result |
-| exec / host lane | unchanged | unchanged | unchanged (FD-068/069/070) |
+| exec / host lane | refused before start (FD-068 narrowed) | refused before start | refused before start (FD-068/069/070 block these modes) |
 
 No wall-clock limit is added: retention is bounded by the consumer's teardown
 and the charge by the existing sweep and the §3.4 proof, never by a timer.

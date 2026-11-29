@@ -218,7 +218,13 @@ runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
 that resolves to `exec` or `host` mode, a lane whose mode cannot be determined
 (a `sequence` lane included), and a lane whose `argv` or `assay_command` invokes
 run-gate itself, because its member modes cannot be determined; the job ends
-`failed` with verdict `ERROR` and its charge is released. FD-068, FD-069 and
+`failed` with verdict `ERROR` and its charge is released. It likewise refuses,
+as one whose mode cannot be determined, a request whose `extra_argv` holds
+`--worktree` or `--project` (or an abbreviation) or whose `env` names `PATH`,
+`HOME` or a `PYTHON*`, `LD_*` or `GIT_*` variable, a project below an
+intermediate `run-gate.root.toml`, a project `.` that does not declare the lane
+and its environment in its own `run-gate.toml`, and an assay lane that inherits
+an `[assay]` command invoking run-gate. FD-068, FD-069 and
 FD-070 therefore block only `exec` and `host` modes. An ephemeral lane whose
 script calls run-gate indirectly cannot be detected before start. The worker
 refuses an older or unsupporting run-gate before checkout
@@ -372,10 +378,11 @@ persistent exec checkout-mount requirement still needs a real runner probe
 Cancel records intent only. The worker deregisters/thaws through the merged
 thrashguard interface, sends TERM and waits for the lane process itself. When
 guard presence is true but no callable `deregister` is injected, it keeps the
-job in `stopping` with its charge and checkout. Exec-mode cancellation or an
-end without the Run-Gate verdict proof cannot establish that the in-runner
-process stopped, so it also remains charged and stopping (FD-068). A host-mode
-lane shares the runner uid that owns the event file and can modify it (FD-069).
+job in `stopping` with its charge and checkout. The production worker refuses exec and host lanes before start
+(FD-068). Were exec enabled, an exec-mode cancellation or an end without the
+Run-Gate verdict proof could not establish that the in-runner process stopped,
+so the job would remain charged and stopping (FD-068). A host-mode lane would
+share the runner uid that owns the event file and could modify it (FD-069).
 
 ### Agent skills
 

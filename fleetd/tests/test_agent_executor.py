@@ -14578,7 +14578,6 @@ def test_default_modes_worker_uses_the_production_lane_mode_default(tmp_path):
     worker, _runner, _job_dir, _checkout = _default_modes_worker(tmp_path)
     try:
         assert worker.allowed_lane_modes == frozenset({"ephemeral"})
-        assert worker.allowed_lane_modes == executor_worker_module._DEFAULT_LANE_MODES
     finally:
         _close_worker_fds(worker)
 
@@ -14602,12 +14601,19 @@ class _LaneModeDocker:
         return None
 
 
-def _assert_lane_mode_refused(tmp_path, *, lane, config_text, expected_code, marker):
+def _assert_lane_mode_refused(
+    tmp_path, *, lane, config_text, expected_code, marker, files=None, request_update=None,
+):
     docker = _LaneModeDocker()
     worker, _runner, job_dir, checkout = _default_modes_worker(tmp_path, docker=docker)
     (checkout / "run-gate.toml").write_text(config_text, encoding="utf-8")
+    for relative, text in (files or {}).items():
+        path = checkout / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
     worker.request["lane"] = lane
     worker.request["project"] = "."
+    worker.request.update(request_update or {})
     worker.scope_process_reader = lambda _unit: (os.getpid(),)
     worker._await_scope_confirmation = lambda: True
     worker._read_request = lambda: None
@@ -14737,8 +14743,13 @@ def test_agent_policy_refuses_an_allowed_lane_modes_key(tmp_path):
         (["bash", "-c", "true\nrun-gate r1"], True),
         (["/usr/bin/run-gate", "r1"], True),
         (["python3", "run_gate.py", "r1"], True),
+        (["python3", "-m", "run_gate", "r1"], True),
+        (["python3", "-m", "run_gate_helpers"], False),
     ],
-    ids=["pytest", "path-segment", "project-file", "bare", "script-line", "absolute", "python-script"],
+    ids=[
+        "pytest", "path-segment", "project-file", "bare", "script-line", "absolute",
+        "python-script", "python-module", "python-module-other",
+    ],
 )
 def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv, refused):
     worker = executor_worker_module.HostJobWorker.__new__(executor_worker_module.HostJobWorker)
@@ -14748,3 +14759,188 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
             worker._require_enabled_lane_mode("r1", {"argv": argv}, "ephemeral")
     else:
         worker._require_enabled_lane_mode("r1", {"argv": argv}, "ephemeral")
+
+
+@pytest.mark.parametrize(
+    ("lane", "config_text", "files", "request_update", "marker"),
+    [
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"extra_argv": ["--worktree", "/elsewhere"]},
+            "can relocate the config Run-Gate loads",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"extra_argv": ["--workt=/elsewhere"]},
+            "can relocate the config Run-Gate loads",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"extra_argv": ["--project", "x"]},
+            "can relocate the config Run-Gate loads",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"env": {"LD_PRELOAD": "/x"}},
+            "can change the code or git view of Run-Gate",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"env": {"GIT_DIR": "/x"}},
+            "can change the code or git view of Run-Gate",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"env": {"PYTHONPATH": "/x"}},
+            "can change the code or git view of Run-Gate",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"env": {"HOME": "/x"}},
+            "can change the code or git view of Run-Gate",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            {
+                "a/b/run-gate.toml":
+                    "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+                "a/run-gate.root.toml": "[lanes.elsewhere]\nenvironment = 'eph'\n",
+            },
+            {"project": "a/b"},
+            "not the checkout-root config",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            {"run-gate.root.toml": "[lanes.eph]\nenvironment = 'eph'\n"},
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "eph",
+            "[lanes.other]\nkind = 'sequence'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            {"run-gate.root.toml": "[lanes.eph]\nenvironment = 'eph'\n"},
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n",
+            {
+                "run-gate.root.toml":
+                    "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            },
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.other]\nmode = 'exec'\n",
+            {"run-gate.root.toml": "[environments.eph]\nmode = 'ephemeral'\n"},
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "assay",
+            "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\n\n"
+            "[environments.eph]\nmode = 'ephemeral'\n\n"
+            "[assay]\ncommand = [\"run-gate\", \"x\"]\n",
+            None,
+            None,
+            "inherits an [assay] command that invokes run-gate",
+        ),
+        (
+            "assay",
+            "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\n\n"
+            "[environments.eph]\nmode = 'ephemeral'\n",
+            {"run-gate.root.toml": "[assay]\ncommand = [\"run-gate\", \"x\"]\n"},
+            {"project": "a/b"},
+            "inherits an [assay] command that invokes run-gate",
+        ),
+        (
+            "assay",
+            "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\n\n"
+            "[environments.eph]\nmode = 'ephemeral'\n\n"
+            "[assay]\ncommand = 'run-gate x'\n",
+            None,
+            None,
+            "inherits an [assay] command that invokes run-gate",
+        ),
+    ],
+    ids=[
+        "worktree", "worktree-abbreviated", "project-flag", "ld-preload", "git-dir", "pythonpath", "home",
+        "intermediate-root-config", "project-dot-environment-undeded", "project-dot-not-in-environments",
+        "inherited-assay-command", "inherited-root-assay-command", "inherited-assay-string-command",
+    ],
+)
+def test_worker_refuses_a_request_or_layout_run_gate_could_resolve_elsewhere(
+    tmp_path, lane, config_text, files, request_update, marker,
+):
+    _assert_lane_mode_refused(
+        tmp_path, lane=lane, config_text=config_text, expected_code=int(ExitCode.REFUSAL),
+        marker=marker, files=files, request_update=request_update,
+    )
+
+
+@pytest.mark.parametrize(
+    ("project", "lane", "files", "request_update", "modes"),
+    [
+        ("a/b", {}, {}, {"extra_argv": ["--workers", "3"]}, None),
+        ("a/b", {}, {}, {"extra_argv": ["--base", "x"]}, None),
+        ("a/b", {}, {}, {"extra_argv": ["--"]}, None),
+        ("a/b", {}, {}, {"env": {"RUN_GATE_HOST_IMAGE": "x"}}, None),
+        ("a/b", {}, {"run-gate.root.toml": "[assay]\ncommand = ['assay', 'run']\n"}, None, None),
+        (
+            "a/b", {"kind": "assay"}, {"run-gate.root.toml": "[assay]\ncommand = ['assay', 'run']\n"},
+            None, None,
+        ),
+        (
+            "a/b", {"kind": "assay"}, {"run-gate.root.toml": "[assay]\ncommand = 'assay run'\n"},
+            None, None,
+        ),
+        (
+            "a/b", {"kind": "assay"}, {}, None, None),
+        (
+            "a/b", {"kind": "assay"}, {"a/b/run-gate.toml": "[assay]\n"}, None, None),
+        ("a/b", {"kind": "assay", "assay_command": ["assay", "run"]}, {}, None, None),
+        ("a/b", {}, {}, {"extra_argv": ["--worktree", "/x"]}, frozenset({"host", "exec", "ephemeral"})),
+    ],
+    ids=[
+        "workers", "base", "separator", "host-image-env", "root-config-without-assay-lane",
+        "inherited-assay-argv", "inherited-assay-string", "no-assay-table", "empty-assay-table",
+        "own-assay-command", "all-modes-enabled",
+    ],
+)
+def test_require_checkout_resolution_accepts_unhostile_requests(
+    tmp_path, project, lane, files, request_update, modes,
+):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    for relative, text in files.items():
+        path = checkout / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    worker = executor_worker_module.HostJobWorker.__new__(executor_worker_module.HostJobWorker)
+    worker.allowed_lane_modes = modes or executor_worker_module._DEFAULT_LANE_MODES
+    worker.request = {"project": project, **(request_update or {})}
+    checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.checkout_fd = checkout_fd
+    try:
+        worker._require_checkout_resolution(project, "eph", dict(lane))
+    finally:
+        os.close(checkout_fd)

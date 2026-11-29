@@ -88,6 +88,7 @@
 | FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 | FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
+| FD-088 | A cancel that lands during a prerequisite refusal reads ERROR; an allow-listed "--" in extra_argv would swallow the event flags | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1335,7 +1336,13 @@ and admission charge. Define and test a host-observable stop protocol before
 allowing either path to finalize. Limit: an ephemeral lane whose script calls
 run-gate indirectly cannot be detected before start. Exec-mode lanes are refused
 before runner start while this item is open (main controller ruling 2026-11-29);
-the refusal proves nothing about an in-runner process. The global
+the refusal proves nothing about an in-runner process. The same refusal also
+covers a request whose `extra_argv` holds `--worktree` or `--project` (or an
+abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
+`GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
+project `.` that does not declare the lane and its environment in its own
+`run-gate.toml`, and an assay lane that inherits an `[assay]` command invoking
+run-gate, because Run-Gate could resolve another lane or mode. The global
 `executor_enabled` policy stays false until FD-067 is closed and Run-Gate
 revision 78 is released and deployed.
 
@@ -1673,4 +1680,15 @@ Source: FD-s3 review (2026-11-29).
   two retained lanes that both pass, and a completing tick after a partial removal.
 
 Source: FD-s4 review (2026-11-29).
+
+## FD-088 — Late cancel reads ERROR on a prerequisite refusal; `--` in `extra_argv`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-068.
+
+- A cancel that arrives between the last cancel checkpoint and a prerequisite refusal ends `failed` / `ERROR` instead of
+  cancelled. Nothing starts and the charge is released.
+- A host allow-listed `extra_argv` containing `--` would turn the worker's appended `--event-file` and `--job-id` into lane
+  arguments. Not a mode change; the allow-list is host-owned.
+
+Source: FD-068 review (2026-11-29).
 
