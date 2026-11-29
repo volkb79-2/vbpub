@@ -259,7 +259,7 @@ worktree, or `remote-gate.sh v1001 hostobs conformance <commit>`).
 
 ## Adopting the client: one run, one span, one event read
 
-A consumer writes one `annotate` line per span (rule 2, in `## Boundaries`) and reads the events ring for
+A consumer writes one `annotate` line per span (rule 2, in the Boundaries section) and reads the events ring for
 the events its own lanes emitted. The package is standard-library only: adopting it adds a distribution to
 the consumer's environment, never a runtime dependency (rule 2a, also in rule 2). `hostobs_client` needs no
 release to be importable from a checkout; the wheel's own story is in [`PACKAGING.md`](PACKAGING.md).
