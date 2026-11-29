@@ -46599,7 +46599,10 @@ class TestJobEventContainerEvents:
             run_record) is None
         assert written, "the later rewrite wrote no record"
         assert written[0]["retained"] == marker
-        assert written[0]["watch"] == {"completed": 3}
+        # Run 4: `consume_profiler_watch` stores the WHOLE event payload under
+        # `watch`, so the reading is nested rather than copied field by field.
+        assert written[0]["watch"] == {"event": "reading",
+                                        "watch": {"completed": 3}}
 
     def _promote_follower_case(self, tmp_path, monkeypatch, *, retained,
                                marker="sentinel"):
@@ -46752,6 +46755,7 @@ class TestJobEventContainerEvents:
         pending = {"schema": 2, "runner": "container", "container": name,
                    "container_id": "a" * 64,
                    "started_at": "2026-09-02T11:00:00Z",
+                   "assay_identity_mode": None,
                    "retained": {"container": name,
                                 "container_id": "a" * 64,
                                 "job": "job-retain"}}
@@ -47463,12 +47467,17 @@ class TestRetainedRecordReconcile:
             pytest.fail("the escape's identity probe must not run without "
                         "--fresh")
 
+        # `inspector=` would replace `container_state` itself, which is the
+        # one Docker fact this branch needs; the probe that must not run is
+        # `inspect_container_identity`, and the helper only substitutes that
+        # name when `identity=` is given, so it is patched directly here.
+        monkeypatch.setattr(run_gate, "inspect_container_identity",
+                            must_not_probe)
         with pytest.raises(run_gate.GateError) as excinfo:
             self._reconcile(
                 tmp_path, monkeypatch, self._pending(), seen=seen,
                 state=self._state(container_id=self.CID),
-                liveness="dead", identity=must_not_probe,
-                inspector=must_not_probe)
+                liveness="dead")
         message = str(excinfo.value)
         assert "marks container " in message, message
         assert f"Escape: docker stop {self.CID}" in message, message
@@ -47596,7 +47605,10 @@ class TestRetainedRecordReconcile:
         assert [argv for argv in argvs if argv[:1] == ["rm"]] == \
             [["rm", self.CID]], argvs
         assert not any(argv[:1] == ["stop"] for argv in argvs), argvs
-        assert not any("-f" in argv for argv in argvs), argvs
+        # `-f` is also `inspect`'s own format flag, so the no-force rule is
+        # asserted on the removal argv only.
+        assert not any("-f" in argv for argv in argvs
+                       if argv[:1] == ["rm"]), argvs
         assert not record_path.exists()
         assert (f"removed RETAINED container {self.NAME} (id {self.CID}, "
                 f"job {self.JOB!r})") in out, out
@@ -48219,6 +48231,20 @@ class TestRetainedRecordReconcile:
             "started_at": "2026-09-02T10:00:00Z", "commit": "c" * 40,
             "assay_identity_mode": None,
         }))
+        # The event shim answers a bare id for `run-gate-old`, and
+        # `container_state` refuses that (exit 2) rather than guessing. This
+        # test's premise is that the old container is GONE, so the state
+        # question is answered here for that ONE name and asked of the real
+        # implementation for everything else.
+        real_container_state = run_gate.container_state
+
+        def container_state_gone_for_the_old_name(docker, name):
+            if name == "run-gate-old":
+                return None
+            return real_container_state(docker, name)
+
+        monkeypatch.setattr(run_gate, "container_state",
+                            container_state_gone_for_the_old_name)
         payloads: list[dict] = []
         cleared: list[str] = []
         monkeypatch.setattr(
