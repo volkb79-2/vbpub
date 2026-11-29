@@ -3247,8 +3247,9 @@ above, with the comparison base from the gate request (`base_source =
   lowered from 120 s for B560. Why the floor was lowered: the first real hostobs
   run had a 2 s baseline, and its 6 timed-out mutants at the 120 s floor cost
   6 x 120 s = 12 of the run's 17 minutes (`RUST-B245-U0-MEASUREMENTS.md`, "Cost");
-  at a 25 s floor the same six cost seconds. A slow suite is unaffected, because
-  the multiplier applies above the floor. Which flag sets were MEASURED: the D8
+  six mutants at 25 s cost about 150 s (arithmetic, not measured). A suite whose
+  baseline takes 12 s or more gets the same limit as before; one below that now
+  gets a shorter limit (10 x baseline, at least 25 s). Which flag sets were MEASURED: the D8
   set was accepted by cargo-mutants 27.1.0 in spike 5b (with `--jobs 2`), and it
   used a 120 s floor; a floor of 25 s was NOT measured. A fixed `--timeout 20
   --jobs 1` was the set of the U0 capture (`rust-b245-u0/scripts/run-u0.sh`). A
@@ -3259,8 +3260,8 @@ above, with the comparison base from the gate request (`base_source =
   the limit is a `Timeout`.
 - The floor is a knob for your host, not a measurement of it. On a contended or
   slow host, raise the floor with `--minimum-test-timeout <seconds>` in the lane
-  argv, or raise `--timeout-multiplier`, so that load cannot turn into
-  `Timeout`s. The classification is these facts in the code: a cargo-mutants
+  argv, or raise `--timeout-multiplier`, to make a load-induced `Timeout` less
+  likely. The classification is these facts in the code: a cargo-mutants
   `Timeout` normalises to the `budget_exceeded` bucket and is never a kill
   (`src/assay/mutation_parsers/cargo_mutants_outcomes.py`, `_STATUS_BUCKETS`); a
   `CaughtMutant` whose test phase timed out is refused as unreadable rather than
