@@ -26,6 +26,18 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
   events say `retain: false`; exec, host and bare-host lanes never retain;
   `--fresh` against a marked record and an adopt of one are refused (exit 2)
   until the reconciliation of RG-s1 run 3 (RG-s1).
+- run-gate: `--fresh` on a record marked RETAINED now removes the container
+  only when three conditions are proven, in order: the marker is well formed; the
+  record's owner liveness reads exactly `dead` (`unknown`, a foreign pid namespace,
+  another boot or a missing field all refuse); and one inspect BY THE RECORDED FULL
+  ID returns that same id, the recorded name and `State.Running` exactly false.
+  The removal is `docker rm <full id>` — never by name, never `-f`, never
+  `stop`/`kill` — and it names the container, its id, the job and the record path;
+  every unproven condition refuses with exit 2 and keeps the record, and a running
+  container additionally prints `docker stop <id>` and `run-gate <lane> --fresh`.
+  `--dry-run --fresh` runs the same checks and removes and clears nothing; without
+  `--fresh`, and for records without a `retained` key, behaviour is unchanged (RG-s1
+  run 4).
 
 ### Fixed
 - fix(run-gate): validate event container identities, protect event files,

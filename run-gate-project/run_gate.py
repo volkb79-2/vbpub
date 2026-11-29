@@ -22828,7 +22828,10 @@ def _dispatch(argv: list[str] | None = None, *,
                              "both known — otherwise it is removed as usual "
                              "and one line says why. Requires "
                              "--event-file/--job-id; the owning job removes "
-                             "the container by that exact id")
+                             "the container by that exact id, or this lane "
+                             "does with `--fresh` once the container is "
+                             "stopped and its ownership, identity and stopped "
+                             "state are proven")
     parser.add_argument("--base", help="RG-26: the comparison base for a lane "
                         "that delegates it (assay judge.base_source = "
                         "\"request\"), and for conjunction lanes carrying a "
@@ -22937,7 +22940,12 @@ def _dispatch(argv: list[str] | None = None, *,
     parser.add_argument("--fresh", action="store_true",
                         help="RG-35: remove the container an earlier client "
                              "left running for this lane (disclosed by name) "
-                             "and start a new one, instead of re-attaching")
+                             "and start a new one, instead of re-attaching. "
+                             "For a record marked RETAINED it removes only a "
+                             "stopped container whose ownership liveness, "
+                             "full id and name are proven (docker rm <id>, "
+                             "never by name, never -f); anything unproven "
+                             "refuses and keeps the record")
     parser.add_argument("--prune", action="store_true",
                         help="RG-295: doctor only; remove orphaned scratch")
     parser.add_argument("--older-than", metavar="DUR", default=None,
