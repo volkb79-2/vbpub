@@ -505,6 +505,30 @@ def test_infrastructure_digest_requires_declared_value_before_injection():
         mutation._infrastructure_identity_digests(plan)
 
 
+def test_infrastructure_digest_of_a_pre_injection_value_reaches_the_effective_refusal():
+    # (B620) The lane digests the pre-injection value first and hands that
+    # result to the judge, so exercise the composition rather than each half.
+    value = "distinctive-network-value-9f2c"
+    plan = replace(
+        _plan(),
+        env_effective={},
+        pre_injection_env_effective={"NETWORK": value},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    digests = mutation._infrastructure_identity_digests(plan)
+    assert set(digests) == {"NETWORK"}
+    assert digests["NETWORK"] == hashlib.sha256(value.encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="absent from the effective environment: NETWORK") as error:
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256=digests,
+        )
+    assert value not in str(error.value)
+    assert digests["NETWORK"] not in str(error.value)
+
+
 def test_infrastructure_digest_refuses_unrecorded_effective_value_rewrite():
     plan = replace(
         _plan(),

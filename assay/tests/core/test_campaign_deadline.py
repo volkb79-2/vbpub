@@ -134,7 +134,11 @@ def test_campaign_bounded_deadline_keeps_nearer_attempt_expiry_scope():
         bounded.remaining()
 
 
-def test_campaign_bounded_deadline_uses_lane_scope_when_campaign_is_nearer_or_tied():
+def test_campaign_bounded_deadline_scopes_the_nearer_expiry_in_both_directions():
+    # (B611) The campaign deadline is nearer than the lane's own expiry (50.0
+    # against 35.0) and tied with it (35.0 against 35.0): the bound is the
+    # lane's, so the lane-wide scope and message must survive. `expiry_scope`
+    # defaults to "lane", so this half alone cannot see a dropped carry.
     for lane_expiry, campaign_seconds in ((50.0, 5), (35.0, 5)):
         lane_deadline = runner.LaneDeadline(
             expires_at=lane_expiry, monotonic=lambda: 35.0, expiry_scope="attempt"
@@ -146,8 +150,27 @@ def test_campaign_bounded_deadline_uses_lane_scope_when_campaign_is_nearer_or_ti
             monotonic_now=30.0,
         )
 
+        # Paired control: the input expiry (40.0) is nearer than the campaign
+        # (30.0 + 20.0 = 50.0), so the attempt scope and its message are the
+        # ones that must survive. A dropped carry keeps "lane" here; an
+        # unconditional copy keeps "attempt" in the loop above.
+        assert bounded.expiry_scope == "lane"
         with pytest.raises(AssayError, match="the lane-wide deadline expired"):
             bounded.remaining()
+
+    lane_deadline = runner.LaneDeadline(
+        expires_at=40.0, monotonic=lambda: 40.0, expiry_scope="attempt"
+    )
+    bounded = runner.campaign_bounded_deadline(
+        lane_deadline,
+        expires_at_utc=UTC_NOW + timedelta(seconds=20),
+        wall_now=UTC_NOW,
+        monotonic_now=30.0,
+    )
+
+    assert bounded.expiry_scope == "attempt"
+    with pytest.raises(AssayError, match="the per-attempt canary budget expired"):
+        bounded.remaining()
 
 
 def test_campaign_init_reuses_same_identity_without_extending_expiry(
