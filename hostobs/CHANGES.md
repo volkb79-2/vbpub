@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Changed (assay B560):** the hand-run `assay-r2` lane's cargo-mutants timeout floor is 25 s (multiplier 10 unchanged), so a hung mutant costs seconds; assay's consumer template landed the same floor (q399 `3eec6a78b`).
 - Added the CMRU release contract and a source tarball builder that computes its Cargo.lock pin; `steps.build` builds the release wheel with CMRU's `wheel-build` handler from `python/`.
 - **Added (M3 B7):** `spans` derives closed and open intervals from the event ring by stored span id, with begin-context filtering and displacement-aware paging.
 - **Added (M3 B6):** `events` is served at observe and operator as a paged RAM-ring window with a displacement-aware cursor, `oldest_real_ns` and `started_real_ns`.
