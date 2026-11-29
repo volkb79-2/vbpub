@@ -44308,6 +44308,108 @@ class TestJobEventOptionsAndWriter:
             "--event-file", "/host/events", "--job-id", "job-2", "suite",
         ]) == ["suite"]
 
+    def test_retain_lane_container_requires_the_event_pair(self):
+        run_gate.validate_job_event_options(None, None, False)
+        run_gate.validate_job_event_options("/tmp/events.jsonl", "job-1", True)
+        with pytest.raises(run_gate.GateError) as exc:
+            run_gate.validate_job_event_options(None, None, True)
+        assert ("--retain-lane-container requires --event-file and --job-id"
+                in str(exc.value))
+        for event_file, job_id in (("/tmp/events.jsonl", None),
+                                   (None, "job-1")):
+            with pytest.raises(run_gate.GateError) as exc:
+                run_gate.validate_job_event_options(event_file, job_id, True)
+            assert "must be supplied together" in str(exc.value)
+
+    @pytest.mark.parametrize(("argv", "message"), [
+        pytest.param(["suite", "--retain-lane-container"],
+                     "--retain-lane-container requires --event-file and --job-id",
+                     id="flag-alone"),
+        pytest.param(["suite", "--retain-lane-container",
+                      "--event-file", "/tmp/retain-alone.jsonl"],
+                     "must be supplied together", id="flag-and-event-file"),
+        pytest.param(["suite", "--retain-lane-container", "--job-id", "job-1"],
+                     "must be supplied together", id="flag-and-job-id"),
+    ])
+    def test_retain_lane_container_refused_without_the_pair_at_dispatch(
+            self, argv, message, capsys):
+        assert run_gate.main(argv) == 2
+        assert message in capsys.readouterr().err
+
+    def test_retain_lane_container_refused_with_dry_run_and_non_lane_verbs(
+            self, tmp_path, capsys):
+        event_file = tmp_path / "retain-refusals.jsonl"
+        pair = ["--event-file", str(event_file), "--job-id", "job-retain"]
+        assert run_gate.main(["suite", "--dry-run", "--retain-lane-container"]
+                             + pair) == 2
+        assert not event_file.exists()
+        assert "cannot be used with --dry-run" in capsys.readouterr().err
+        assert run_gate.main(["--list", "--retain-lane-container"] + pair) == 2
+        assert not event_file.exists()
+        assert "apply to a lane run only" in capsys.readouterr().err
+
+    def test_retain_lane_container_refused_in_nested_use(self, tmp_path,
+                                                         capsys):
+        parent_file = tmp_path / "retain-parent-events.jsonl"
+        writer = run_gate.open_job_event_writer(
+            str(parent_file), "retain-parent-job", "suite")
+        previous_active = run_gate._ACTIVE_JOB_EVENT_WRITER
+        previous_nested = run_gate._NESTED_JOB_EVENT_WRITER
+        run_gate._ACTIVE_JOB_EVENT_WRITER = writer
+        run_gate._NESTED_JOB_EVENT_WRITER = None
+        try:
+            # The pair alone is still refused as nested use...
+            assert run_gate.main([
+                "suite", "--event-file", str(tmp_path / "child.jsonl"),
+                "--job-id", "child-job"]) == 2
+            assert ("nested run-gate invocations cannot use the active job "
+                    "event file") in capsys.readouterr().err
+            # ...and the retain request alone is refused on its own terms,
+            # reached whether or not a sink is already active.
+            assert run_gate.main(["suite", "--retain-lane-container"]) == 2
+            assert ("--retain-lane-container requires --event-file and "
+                    "--job-id") in capsys.readouterr().err
+        finally:
+            run_gate._ACTIVE_JOB_EVENT_WRITER = previous_active
+            run_gate._NESTED_JOB_EVENT_WRITER = previous_nested
+            writer.close()
+        assert parent_file.read_text() == ""
+
+    def test_strip_job_event_options_removes_the_retain_flag_in_every_form(
+            self):
+        assert run_gate.strip_job_event_options(
+            ["suite", "--retain-lane-container"]) == ["suite"]
+        assert run_gate.strip_job_event_options([
+            "--event-file", "/host/events", "--retain-lane-container",
+            "--job-id", "job-2", "suite",
+        ]) == ["suite"]
+        # Everything after `--` belongs to the lane and is preserved verbatim.
+        assert run_gate.strip_job_event_options([
+            "suite", "--retain-lane-container", "--",
+            "--retain-lane-container", "--event-file", "passed-to-lane",
+        ]) == ["suite", "--", "--retain-lane-container", "--event-file",
+               "passed-to-lane"]
+        # Every abbreviation argparse accepts is removed too, not only the
+        # exact name.
+        for spelling in ("--ret", "--reta", "--retain", "--retain-lane",
+                         "--retain-lane-container"):
+            assert run_gate.is_retain_lane_container_token(spelling)
+            assert run_gate.strip_job_event_options(["suite", spelling]) == \
+                ["suite"]
+        assert run_gate.strip_job_event_options(
+            ["suite", "--retain-lane-container=1"]) == ["suite"]
+        # Spellings argparse refuses stay visible for the parser to refuse.
+        for token in ("--re", "--r", "--retain-lane-containerX", "--other"):
+            assert not run_gate.is_retain_lane_container_token(token)
+        assert run_gate.strip_job_event_options(["suite", "--re"]) == [
+            "suite", "--re"]
+
+    def test_retain_lane_container_explicit_value_is_refused(self, capsys):
+        # The option takes no argument, so argparse refuses an `=value`
+        # spelling itself; it is not an abbreviation refusal.
+        assert run_gate.main(["--list", "--retain-lane-container=true"]) == 2
+        assert "ignored explicit argument" in capsys.readouterr().err
+
     @pytest.mark.parametrize("writer_slot", ["active", "nested"])
     def test_probe_mounts_are_checked_before_probe_start(self, tmp_path,
                                                           monkeypatch,
@@ -44735,7 +44837,8 @@ class TestJobEventContainerEvents:
                                   event_flags=True, name_resolves=False,
                                   lane_stdout_text=None,
                                   inspect_id_text=None,
-                                  lane_output_text=None, lane_exit_code=0):
+                                  lane_output_text=None, lane_exit_code=0,
+                                  retain=False):
         calls = TestJobEventContainerEvents._fake_event_docker(
             tmp_path, monkeypatch, container_id, image_id,
             lane_run_returncode=lane_run_returncode,
@@ -44774,7 +44877,52 @@ class TestJobEventContainerEvents:
         argv = ["suite"]
         if event_flags:
             argv += ["--event-file", str(event_file), "--job-id", "job-start"]
+        if retain:
+            argv.insert(1, "--retain-lane-container")
         return run_gate.main(argv), calls
+
+    def test_retain_lane_container_changes_neither_events_nor_docker_sequence(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 1: the flag has no effect yet. The lane run with the
+        flag must produce the SAME event key set AND the same fake-docker
+        argv sequence as the run without it, including the removal of the
+        lane container."""
+        container_id = "a" * 64
+        image_id = "sha256:" + "b" * 64
+        baseline = tmp_path / "baseline"
+        baseline.mkdir()
+        code_before, calls_before = self._run_ephemeral_event_lane(
+            baseline, monkeypatch, baseline / "events.jsonl",
+            container_id=container_id, image_id=image_id)
+        capsys.readouterr()
+        events_before = [json.loads(line) for line in
+                         (baseline / "events.jsonl").read_text().splitlines()]
+        assert code_before == 0
+        with_retain = tmp_path / "with-retain"
+        with_retain.mkdir()
+        code_after, calls_after = self._run_ephemeral_event_lane(
+            with_retain, monkeypatch, with_retain / "events.jsonl",
+            container_id=container_id, image_id=image_id, retain=True)
+        capsys.readouterr()
+        events_after = [json.loads(line) for line in
+                        (with_retain / "events.jsonl").read_text().splitlines()]
+        assert code_after == code_before
+        # The event stream is byte-identical: no `retain` field, no order
+        # change, and today's `rm -f` still happens (it is in the argv).
+        assert events_after == events_before
+        assert "retain" not in events_after[0]
+        assert [event["event"] for event in events_after] == [
+            "lane-started", "lane-verdict"]
+        # The docker argv sequence is the same shape call for call (the two
+        # fixtures' paths differ); today's removal of the lane container is
+        # still present.
+        before = calls_before.read_text().splitlines()
+        after = calls_after.read_text().splitlines()
+        assert len(after) == len(before)
+        assert [len(line.split("\x1f")[:-1]) for line in after] == [
+            len(line.split("\x1f")[:-1]) for line in before]
+        assert any(line.split("\x1f")[:2] == ["rm", "-f"] for line in after)
+        assert "run-gate.lane=suite" in calls_after.read_text()
 
     def test_ephemeral_without_event_flags_keeps_output_and_no_event_file(
             self, tmp_path, monkeypatch, capsys):
