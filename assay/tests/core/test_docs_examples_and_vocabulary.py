@@ -1465,7 +1465,10 @@ def test_p4_liveness_issues_and_plan_only_progress_disclosure_are_pinned():
     ) in consumers
     assert "unclassified fatal `BUDGET_EXCEEDED`/`LANE_TIMEOUT`" in consumers
     assert "writes no candidate result or mutation bucket" in consumers
-    assert "same stall can prevent later candidates from running" in consumers
+    assert "The stop is remembered in `.wall-stops.v1`" in consumers
+    assert (
+        "dispatches every remembered candidate after the other pending ones"
+    ) in consumers
     assert "Only `clear` intervals advance `liveness_clock`" in changes
     assert "Before the first comparable interval the stop uses plain wall time" in changes
     assert "later unreadable intervals remain `unknown` and pause the eligible clock" in changes
