@@ -281,7 +281,7 @@ class _SignalScope:
                     # (so a nested call keeps its own spawn deferral). A caller's own handler,
                     # SIG_IGN and a handler not installed from Python (None) stay.
                     unowned = signal.default_int_handler if signum == signal.SIGINT else signal.SIG_DFL
-                    if current == unowned or isinstance(current, _SignalScope):
+                    if current is unowned or isinstance(current, _SignalScope):
                         self._previous[signum] = signal.signal(signum, self)
             except BaseException:
                 self._restore()
