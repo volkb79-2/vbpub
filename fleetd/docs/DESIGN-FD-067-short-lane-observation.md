@@ -401,3 +401,63 @@ undertaken here):
 
 Deciding against s1/s2 keeps FD-068 a common blocker for both FD-067 and the
 exec-mode gate with FD-070.
+
+## 5. Open questions for the controller, and what was not verified
+
+Each question carries the answer this note recommends.
+
+- **Q1 — who removes a retained container?** *Recommend:* the worker, by full
+  id after re-verifying `run-gate.job` (the path that already exists,
+  `executor_worker.py:3007-3067`, `:3211-3247`). A host sweeper outside the job
+  would be a new component with its own charge accounting.
+- **Q2 — which Run-Gate release?** *Recommend:* the next minor after 25.10.0
+  carrying revision 78 plus slices RG-s1/s2, with fleetd's
+  `_RG_VERSION_FLOOR` (`executor_worker.py:61`) pinned to that explicit version
+  (a controller decision taken at release time; the version number itself is
+  not knowable now). Deploy it everywhere before the enablement change.
+- **Q3 — new field on `lane-started`, or a separate `lane-retained` event?**
+  *Recommend:* the field. A second event needs an ordering guarantee relative
+  to `lane-verdict`, and the line shape is already closed
+  (`:2853-2862`); one field is a smaller contract change.
+- **Q4 — should ephemeral lanes retain always, or only under the flag?**
+  *Recommend:* only under `--retain-lane-container`, so every existing lane
+  (the whole estate) keeps today's byte-identical behaviour including its
+  `rm -f`.
+- **Q5 — FD-068-s2 (retain a no-verdict end in every mode):** *Recommend:*
+  controller decision. If declined, FD-068 stays a common blocker and exec mode
+  stays behind FD-070; nothing in this note assumes it is accepted.
+- **Q6 — Run-Gate killed between the event and its own cleanup:** the container
+  is retained with the *old* job label and the inflight record names a dead
+  client (`run_gate.py:18930-18980`), so this job can neither adopt nor remove
+  it. *Recommend:* accept and document; the lane's next invocation reconciles
+  it (`resolve_inflight` `:18786`), and the alternative is the host sweeper
+  Q1 rejects.
+
+### Not verified in this note
+
+- The exact released version that will carry revision 78 plus the new flag —
+  revision 78 is unreleased today (`CHANGES.md:29-31` shows 25.10.0 as newest).
+  Stated as a requirement, not as a fact.
+- Whether `run-gate --help` actually prints the flag token in its installed
+  form: argued from `run_gate.py:22206-22209` (a real `add_argument`), not run.
+  `--help` is the weaker half of the FD-s3 gate; the version floor is the
+  load-bearing one.
+- `_wait_for_lane_containers` (`executor_worker.py:2943`) is reachable only from
+  tests in this tree (`fleetd/tests/test_agent_executor.py:2453`,
+  `:10456-10489`, `:11269-11284`); whether it is dead code in production is
+  **unverified** — it also still requires a *running* container (`:2988-3004`),
+  which the retention design would interact with if it were live.
+- The interior of the xdist recheck / worker dispatch paths
+  (`run_gate.py:14252`, `:23362`, `:23600`) was confirmed only as "the sink is
+  suppressed or forward-only"; the removal inside them is assumed to be the
+  ordinary container path (`:18573`) and was **not traced** end to end.
+- The `promote_follower` removal (`:18698`) is reachable only when a follower
+  outlives its owner; that this happens for a fleet-submitted lane is
+  **unverified** (the fleet worker is the owner and waits on its own child).
+- `thrashguard-deregister-unavailable` retention is cited from
+  `executor_worker.py:~2477-2490` as an approximate region, alongside the exact
+  sites `:3723-3727` (`stop_signal == "failed"`) and `:3725`.
+- FD-069's trust claim (a same-uid host lane can rewrite the event file, so it
+  could also forge `retain: true`) is taken from the backlog text and
+  `executor_worker.py:2891-2896`; it was not exercised.
+- No test, gate, Docker, or live probe was run: this is a design note only.
