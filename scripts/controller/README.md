@@ -216,9 +216,9 @@ Use this order for each implementation task.
    tool-call text, report completeness and HEAD binding, worktree cleanliness,
    final-head gate evidence, and the route trailer on every commit, including
    merges. For a pi stream it also names `CONTEXT-FULL` (assistant
-   `stopReason=length`) and `TOOL-CALL-NO-TEXT` (a settled stop ending on a tool
-   call with no text), so neither reads as an ordinary running or finished
-   job. The last lane verdict in a bound gate log must be
+   `stopReason=length`), `TOOL-CALL-NO-TEXT` (a settled stop ending on a tool
+   call with no text) and, from the `.done` marker, `CONTEXT-BLOCKED`, so none
+   of them reads as an ordinary running or finished job. The last lane verdict in a bound gate log must be
    `run-gate: lane ... verdict PASS`; an earlier PASS line cannot override a
    final FAIL. The prototype's `any`
    route remains supported for the accepted Codex and Claude trailers;

@@ -94,12 +94,14 @@ Useful settings:
 ## `context-policy.json` (pi implementer context signals)
 
 Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
-reads it at every implementer launch; a missing, unreadable or invalid file
-refuses or fails the launch.
+reads it at every implementer launch. A missing or unreadable file refuses the
+launch. An invalid file or variable fails it inside pi: the run ends `ERROR`, the
+reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
+retires its records). No text in `texts.how` may name `{how}`.
 
 | Field or variable | Meaning |
 |---|---|
-| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; default `120000`. The variable, set on the launch, wins. |
+| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; default `120000`; positive. The variable, set on the launch, wins. |
 | `hard_tokens` / `E021_HARD` | At this size the yield is forced; default `250000`; positive and not below the soft value. The variable, set on the launch, wins. |
 | `step_tokens` | Growth between two status notes; default `20000`. |
 | `window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); default `40000`. |
