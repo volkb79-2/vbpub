@@ -144,7 +144,10 @@ reads or writes states there, and it refuses to publish a boot menu into an
 unmounted `/boot/efi`; a `--sysroot DIR` tree that an operator assembled is only
 checked, never mounted. `poc/install-btrfs.sh` therefore does not need to mount
 `/.top` inside the chroot, and it verifies after unmounting the target that
-nothing of it is still mounted.
+nothing of it is still mounted. A mount table that cannot be read is not an
+empty one: the installer then refuses to report a finished install as verified
+(and a failed run says its unmount could not be checked) instead of claiming
+success with nothing looked at.
 
 State names use the same schema with either bootloader. The sequence is first,
 so lexical order matches creation order even if the guest clock moves backward
@@ -192,9 +195,10 @@ The target bootloader changes how each OS state is made bootable:
 - **GRUB:** the installer installs Debian's GRUB EFI package. GRUB reads a
   state's kernel from btrfs; `dr-state` generates menu entries and manages the
   persistent default and one-shot selection.
-- **systemd-boot:** the installer installs `systemd-boot` and
-  `systemd-boot-efi`, runs `bootctl install --no-variables`, and records the
-  backend in `/etc/dr-state.conf` and an ESP marker. Since systemd-boot cannot
+- **systemd-boot:** the installer installs `systemd-boot`,
+  `systemd-boot-efi` and `systemd-boot-tools`, runs `bootctl install --no-variables`, and records the
+  backend in `/etc/dr-state.conf` and an ESP marker. `bootctl` is in `systemd-boot-tools`, not
+  `systemd`: both this install and every later `set-default`/`boot-once`/`gen-menu` run it. Since systemd-boot cannot
   read kernels from btrfs, `dr-state` copies each bootable state's kernel and
   initrd to the ESP and writes Boot Loader Specification entries. The apt and
   `zz-dr-state` kernel hooks ship as root-owned files under `files/etc/` and are
