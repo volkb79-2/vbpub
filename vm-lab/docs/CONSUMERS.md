@@ -94,11 +94,16 @@ vm-lab/vm-lab start \
   --display-device std \
   --forward 2222:22 \
   --readonly-media /path/to/debian-installer.iso \
+  --boot-order dc \
   --serial-console
 ```
 
 The state directory must be empty on a first start, so the base disk lives
-beside it, not inside it.
+beside it, not inside it. `--boot-order dc` boots the installer from the CD-ROM
+before the disk and is what a first, blank-disk install needs; the media and
+that boot order are installation inputs, not part of the guest's identity
+(see [Boot inputs are a record, not
+identity](DESIGN-GUIDE.md#boot-inputs-are-a-record-not-identity)).
 
 `start` prints its admission evidence and a `[started]` line. If it refuses, it
 says why (memory pressure, guest cap, missing image, and so on). Do not work
@@ -122,12 +127,31 @@ vm-lab/vm-lab stop $S
 `console screendump` refuses to overwrite an existing file. The picture is a
 PPM file in `$VM`.
 
-After the install, `stop` the guest, then start again with `--resume` and the
-same options, including the same ISO. Resume refuses if the base disk,
-firmware, image, network, slice, sizing, forwards, boot order, config disk,
-CPU shares or ISO differ from the first start. A first start without an ISO may
-add one on resume. `destroy` removes the stopped container and keeps the disk
-state.
+After the install, `stop` the guest, then resume it with the **same** command
+without the media options and without `--boot-order dc`, plus `--resume`:
+
+```
+vm-lab/vm-lab stop --name deb1 --state-dir "$VM"
+vm-lab/vm-lab start \
+  --name deb1 --state-dir "$VM" --base-disk "$BASE" \
+  --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd \
+  --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd \
+  --memory-mib 2048 --cpus 2 --display-device std --forward 2222:22 \
+  --serial-console --resume
+```
+
+Boot inputs are a record, not the guest's identity: the disk and the firmware
+variables are the guest, while media and boot order only say how one start
+boots it (the reason is in the
+[design guide](DESIGN-GUIDE.md#boot-inputs-are-a-record-not-identity)). So a
+media-less resume attaches no CD-ROM, keeps the recorded `readonly_media` entry
+in `runner.json`, and does not need the installer ISO file to still exist, and
+the recorded boot order follows the resume (`c`, so the key is absent). A resume
+that does give media must name the recorded ISO exactly; a different ISO is
+refused, also after any number of media-less resumes. Everything else is still
+compared: the base disk, firmware, image, network, slice, sizing, forwards and
+config disk must match, and a first start without an ISO may still add one on
+resume. `destroy` removes the stopped container and keeps the disk state.
 
 Reach the guest from another container on the same Docker network at
 `<container address>:2222`. Nothing is published on the host.

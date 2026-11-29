@@ -298,6 +298,50 @@ reflinks `disk.raw` to `<dest>/<name>.raw`, hashes the final file (streamed in
 overwrite and removes both files if any step fails, so a half-promoted base
 cannot be mistaken for a good one.
 
+## Boot inputs are a record, not identity
+
+The disk and the firmware variable store **are** the guest. A boot order and an
+attached ISO are only *how one start boots it* (VML-BL-15, VML-BL-20). They
+therefore sit in
+`runner.json` beside `serial_console`, as records of the last start, and a
+resume accepts any of their values:
+
+- an install start (`--boot-order dc` + installer media) resumes with `c` and no
+  media, booting the disk the installer just wrote. This is the whole point: the
+  old rule made a valid, installed guest unresumable, and the recipe had to keep
+  a builder ISO attached to a finished install (VML-BL-20).
+- the record follows the start that did it, like the serial-console record:
+  `boot_order` is written only for `dc` (absent means `c`) and rewritten or
+  dropped by each resume, so `runner.json` never claims a boot the last start
+  did not do.
+- media is recorded (path, device, inode, size, mtime, SHA-256) and, when a
+  resume supplies media, still compared exactly as before: a different ISO is
+  refused, also after any number of media-less resumes. A media-less resume
+  attaches no CD-ROM and **keeps** the recorded entry, so the comparison still
+  has something to compare against; the recorded file need not exist any more,
+  which is what makes a released builder ISO disposable once the install is
+  done.
+- `--boot-order dc` still needs media on **that** start: `dc` with no CD-ROM
+  would boot the disk anyway, so accepting it would silently mean `c`.
+
+Why not a separate "identity" record: the alternative considered was splitting
+`runner.json` into a compared identity and a start record, or a distinct
+`--install` verb that owns the transition. Both add a second file or a second
+code path for one decision (which inputs belong to the guest), and the whole
+manifest already needed exactly this treatment for the serial console
+(`SERIAL_CONSOLE_KEY`); `RECORDED_START_KEYS` is that list, and any future start
+input belongs there rather than in a new mechanism.
+
+Why a refusal for root starts (VML-BL-14): the container runs as the invoking
+host UID (`--user <uid>:<gid>`), so a root invocation would run QEMU as container
+UID 0 behind an otherwise hardened container. `start` refuses
+`os.getuid() == 0` first, in both modes and for every profile, before the
+admission lock, before any Docker call and before anything is written; there is
+no override flag, because an override would be a passwordless way back to the
+one configuration the hardening contradicts. The UID is read through
+`current_uid()`, a seam the tests patch so they state the UID instead of
+inheriting the gate's.
+
 ## Screen text: three engines, one poll loop
 
 `console text` and `console wait-for-text` (module `vm_lab.text`) read the

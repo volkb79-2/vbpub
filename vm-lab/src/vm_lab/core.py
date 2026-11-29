@@ -81,6 +81,12 @@ RAW_BASE_INFORMATIONAL_KEYS = ("base_disk", "base_size")
 # runner.json records whether the last start used --serial-console (true/false). QEMU writes
 # serial.log for EVERY guest, so the log existing says nothing about it; vm_lab_text reads this key.
 SERIAL_CONSOLE_KEY = "serial_console"
+# runner.json records how the last start booted the guest (absent means "c"). It is the same kind of
+# record as the serial console: a resume may boot the disk ("c") after an installer boot ("dc").
+BOOT_ORDER_KEY = "boot_order"
+# How one start wired its inputs. Recorded, never compared: they are how a start boots the guest,
+# not what the guest is.
+RECORDED_START_KEYS = (SERIAL_CONSOLE_KEY, BOOT_ORDER_KEY)
 PROMOTE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 PROMOTE_HASH_CHUNK_BYTES = 1024 * 1024
 # The QEMU container image of the generic profile: `vm-lab image build` makes it from the packaged qemu-image/,
@@ -487,6 +493,24 @@ def validate_boot_order(value: str, *, has_readonly_media: bool) -> None:
         raise RunnerError("--boot-order must be c or dc")
     if value == "dc" and not has_readonly_media:
         raise RunnerError("--boot-order dc requires --readonly-media, --iso, or --seed-iso")
+
+
+def current_uid() -> int:
+    """The real UID this process runs under; a seam so a test can state the UID it pretends to be."""
+    return os.getuid()
+
+
+def require_unprivileged_start() -> None:
+    """Refuse a root `start`, before any Docker call and before anything is written.
+
+    The container runs as the invoking UID, so a root invocation would run QEMU as container UID 0
+    behind the otherwise hardened container. There is no override.
+    """
+    if current_uid() == 0:
+        raise RunnerError(
+            "refusing to start a guest as root: run vm-lab as an unprivileged user in the `docker` "
+            "group; as root the guest's QEMU would run as container UID 0"
+        )
 
 
 def validate_plain_host_network(value: str) -> None:
@@ -1720,6 +1744,9 @@ def runner_manifest(
 ) -> dict[str, Any]:
     """Identity record of a guest; resume refuses when any recorded value differs.
 
+    Boot inputs are recorded, not compared: ``readonly_media`` (whether a start had a CD-ROM) and
+    ``boot_order`` (how it booted) are how one start boots the guest, never part of its identity.
+
     ``host_ports`` maps each profile forward name to its host port and is
     recorded as ``<name>_port``. A profile whose forwards come from the command
     line also records each guest port, because those are not fixed by the profile.
@@ -1778,7 +1805,7 @@ def runner_manifest(
     if cpu_shares is not None:
         manifest["cpu_shares"] = cpu_shares
     if boot_order != "c":
-        manifest["boot_order"] = boot_order
+        manifest[BOOT_ORDER_KEY] = boot_order
     if extra_disk_sizes:
         manifest["extra_disk_sizes_bytes"] = list(extra_disk_sizes)
     return manifest
@@ -1805,19 +1832,24 @@ def check_runner_manifest(
     expected: dict[str, Any],
     *,
     allow_readonly_media_addition: bool = False,
+    allow_readonly_media_omission: bool = False,
 ) -> None:
+    """Refuse a resume whose identity differs from the recorded guest.
+
+    ``allow_readonly_media_addition`` accepts a start that attaches media to a guest recorded without
+    any; ``allow_readonly_media_omission`` accepts a start that attaches none to a guest whose record
+    has one (the recorded entry is kept, and the recorded file need not exist).
+    """
     try:
         actual = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         raise RunnerError(f"cannot read runner identity file {path}: {exc}") from exc
-    # How the last start wired the serial port is a record, not an identity: it may differ on resume.
-    expected = {k: v for k, v in expected.items() if k != SERIAL_CONSOLE_KEY}
+    # How the last start wired its inputs is a record, not an identity: it may differ on resume.
+    expected = {k: v for k, v in expected.items() if k not in RECORDED_START_KEYS}
     expected.setdefault("cpu_shares", None)
-    expected.setdefault("boot_order", "c")
     if isinstance(actual, dict):
-        actual = {k: v for k, v in actual.items() if k != SERIAL_CONSOLE_KEY}
+        actual = {k: v for k, v in actual.items() if k not in RECORDED_START_KEYS}
         actual.setdefault("cpu_shares", None)
-        actual.setdefault("boot_order", "c")
         # A guest recorded before raw bases existed has no disk_format: it is qcow2.
         recorded_format = actual.get("disk_format", "qcow2")
         requested_format = expected.get("disk_format", "qcow2")
@@ -1844,6 +1876,12 @@ def check_runner_manifest(
         and "readonly_media" not in comparable_actual
     ):
         comparable_expected.pop("readonly_media")
+    if (
+        allow_readonly_media_omission
+        and "readonly_media" in comparable_actual
+        and "readonly_media" not in comparable_expected
+    ):
+        comparable_actual.pop("readonly_media")
 
     firmware_device_changed = False
     for field in ("firmware_code", "firmware_vars_template"):
@@ -1887,6 +1925,30 @@ def write_runner_manifest(path: Path, value: dict[str, Any]) -> None:
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
     os.chmod(temporary, 0o600)
     temporary.replace(path)
+
+
+def resume_runner_manifest(
+    stored: dict[str, Any],
+    *,
+    expected: dict[str, Any],
+    serial_console: bool,
+    boot_order: str,
+) -> dict[str, Any]:
+    """The record a resume writes: this start's console and boot order, and the recorded media kept.
+
+    Only the fields one start owns are updated. Every other recorded field stays exactly as recorded,
+    so a media-less resume cannot drop a recorded ``readonly_media`` entry. ``boot_order`` is present
+    only for ``dc``, as on a first start.
+    """
+    updated = dict(stored)
+    updated[SERIAL_CONSOLE_KEY] = serial_console
+    if boot_order == "c":
+        updated.pop(BOOT_ORDER_KEY, None)
+    else:
+        updated[BOOT_ORDER_KEY] = boot_order
+    if "readonly_media" in expected and "readonly_media" not in stored:
+        updated["readonly_media"] = expected["readonly_media"]
+    return updated
 
 
 def rebind_runner_readonly_media(
@@ -2139,6 +2201,7 @@ def print_preflight(
 
 
 def cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
+    require_unprivileged_start()
     profile = resolve_profile(profile, args)
     with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
         return _cmd_start(profile, args)
@@ -2381,6 +2444,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
             manifest_path,
             expected_manifest,
             allow_readonly_media_addition=readonly_media is not None,
+            allow_readonly_media_omission=readonly_media is None,
         )
     elif any(state_dir.iterdir()):
         raise RunnerError(f"state directory is not empty; use a fresh directory or --resume: {state_dir}")
@@ -2457,14 +2521,17 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         os.chmod(varstore, 0o600)
         write_runner_manifest(manifest_path, expected_manifest)
     if args.resume:
+        # The record follows this start (serial console, boot order, media it added); everything else
+        # recorded stays, including a recorded media entry this start did not attach.
         stored_manifest = json.loads(manifest_path.read_text())
-        if readonly_media is not None and "readonly_media" not in stored_manifest:
-            write_runner_manifest(manifest_path, {**expected_manifest})
-        elif stored_manifest.get(SERIAL_CONSOLE_KEY) is not bool(args.serial_console):
-            # The record follows the start that actually wires the serial port; everything else stays.
-            write_runner_manifest(
-                manifest_path, {**stored_manifest, SERIAL_CONSOLE_KEY: bool(args.serial_console)}
-            )
+        updated_manifest = resume_runner_manifest(
+            stored_manifest,
+            expected=expected_manifest,
+            serial_console=bool(args.serial_console),
+            boot_order=args.boot_order,
+        )
+        if updated_manifest != stored_manifest:
+            write_runner_manifest(manifest_path, updated_manifest)
     print(f"[source] base={base_disk} state={state_dir}", flush=True)
     if host_base is None:
         print(f"[container] host state mount={host_state}; the raw base is not mounted", flush=True)
