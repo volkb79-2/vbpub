@@ -14679,8 +14679,15 @@ def _assert_lane_mode_refused(
             int(ExitCode.PREREQUISITE_MISSING),
             "no valid mode",
         ),
+        (
+            "assay",
+            "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\nassay_command = [\"run-gate\", \"x\"]\n\n"
+            "[environments.eph]\nmode = 'ephemeral'\n",
+            int(ExitCode.REFUSAL),
+            "invokes run-gate itself",
+        ),
     ],
-    ids=["host", "exec", "nested-run-gate", "no-environment", "no-mode"],
+    ids=["host", "exec", "nested-run-gate", "no-environment", "no-mode", "nested-run-gate-assay-command"],
 )
 def test_worker_refuses_a_lane_it_cannot_start_before_runner_start(
     tmp_path, lane, config_text, expected_code, marker,
@@ -14745,10 +14752,11 @@ def test_agent_policy_refuses_an_allowed_lane_modes_key(tmp_path):
         (["python3", "run_gate.py", "r1"], True),
         (["python3", "-m", "run_gate", "r1"], True),
         (["python3", "-m", "run_gate_helpers"], False),
+        (["python3", "-m", "run_gate.helpers"], True),
     ],
     ids=[
         "pytest", "path-segment", "project-file", "bare", "script-line", "absolute",
-        "python-script", "python-module", "python-module-other",
+        "python-script", "python-module", "python-module-other", "python-submodule",
     ],
 )
 def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv, refused):
@@ -14907,6 +14915,29 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
             None,
             "inherits an [assay] command that invokes run-gate",
         ),
+        (
+            "assay",
+            "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\n\n"
+            "[environments.eph]\nmode = 'ephemeral'\n",
+            {"run-gate.root.toml": "[assay]\ncommand = [\"assay\", \"run\"]\n"},
+            None,
+            "could inherit an [assay] command from above the checkout",
+        ),
+        (
+            "assay",
+            "[lanes.assay]\nkind = 'assay'\nenvironment = 'eph'\n\n"
+            "[environments.eph]\nmode = 'ephemeral'\n\n[assay]\n",
+            None,
+            None,
+            "could inherit an [assay] command from above the checkout",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            None,
+            {"env": {"PATH": "/x"}},
+            "can change the code or git view of Run-Gate",
+        ),
     ],
     ids=[
         "worktree", "worktree-abbreviated", "project-flag", "ld-preload", "git-dir", "pythonpath", "home",
@@ -14915,6 +14946,7 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
         "project-dot-lanes-in-root", "project-dot-lane-environment-not-declared",
         "project-dot-lanes-not-mapping", "project-dot-environments-not-mapping",
         "inherited-assay-command", "inherited-root-assay-command", "inherited-assay-string-command",
+        "project-dot-assay-command-from-above", "project-dot-assay-table-without-command", "path",
     ],
 )
 def test_worker_refuses_a_request_or_layout_run_gate_could_resolve_elsewhere(
@@ -14955,9 +14987,26 @@ def test_worker_refuses_a_request_or_layout_run_gate_could_resolve_elsewhere(
             {"run-gate.root.toml": "[assay]\ncommand = ['assay', 'run']\n", "a/b/run-gate.toml": "assay = 'x'\n"},
             None, None,
         ),
-        (
-            ".", {"environment": "eph"},
+        (".", {"environment": "eph"},
             {"run-gate.toml": "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n"},
+            None, None),
+        (
+            ".", {"kind": "assay", "environment": "eph"},
+            {
+                "run-gate.toml":
+                    "[lanes.eph]\nkind = 'assay'\nenvironment = 'eph'\n\n"
+                    "[environments.eph]\nmode = 'ephemeral'\n\n"
+                    "[assay]\ncommand = ['assay', 'run']\n",
+            },
+            None, None,
+        ),
+        (
+            ".", {"kind": "assay", "environment": "eph", "assay_command": ["assay", "run"]},
+            {
+                "run-gate.toml":
+                    "[lanes.eph]\nkind = 'assay'\nenvironment = 'eph'\nassay_command = ['assay', 'run']\n\n"
+                    "[environments.eph]\nmode = 'ephemeral'\n",
+            },
             None, None,
         ),
         (
@@ -14973,6 +15022,7 @@ def test_worker_refuses_a_request_or_layout_run_gate_could_resolve_elsewhere(
         "workers", "base", "separator", "host-image-env", "root-config-without-assay-lane",
         "inherited-assay-argv", "inherited-assay-string", "no-assay-table", "empty-assay-table",
         "project-assay-table", "non-mapping-assay-table", "project-dot-declared",
+        "project-dot-assay-table-command", "project-dot-own-assay-command",
         "project-assay-string", "non-list-extra-argv", "non-mapping-env",
         "own-assay-command", "all-modes-enabled",
     ],
@@ -14995,3 +15045,9 @@ def test_require_checkout_resolution_accepts_unhostile_requests(
         worker._require_checkout_resolution(project, "eph", dict(lane))
     finally:
         os.close(checkout_fd)
+
+
+def test_require_enabled_lane_mode_skips_the_scan_when_every_mode_is_enabled():
+    worker = executor_worker_module.HostJobWorker.__new__(executor_worker_module.HostJobWorker)
+    worker.allowed_lane_modes = frozenset({"host", "exec", "ephemeral"})
+    worker._require_enabled_lane_mode("r0-r1", {"argv": ["run-gate", "r1"]}, "host")
