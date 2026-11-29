@@ -16434,7 +16434,7 @@ it is never recorded killed or survived. Both halves are pinned by
 
 ## B597 — an armed no-progress wall stop ends the sweep and can repeat on resume
 
-**Status: OPEN (filed 2026-11-27 from the P-assay-4f final review); severity: medium.**
+**Status: FIXED 2026-11-29 in `88fcfa61f`; registered gate evidence pending (filed 2026-11-27 from the P-assay-4f final review); severity: medium.**
 
 **Symptom.** The no-progress wall stop is an unclassified fatal lane timeout. It
 leaves no candidate result, so resume retries the missing candidate in normal
@@ -16478,6 +16478,20 @@ semantics and making resume safe for the candidate's retry.
 serial and parallel jobs, including a repeated stall, without turning the
 attempt into `hung` or `budget_exceeded` and without persisting a candidate
 result for the stopped attempt.
+
+**Decision (2026-11-29).** The sweep still ends at the stop: ending only the
+stopped candidate and continuing was not taken, so the stop keeps its
+unclassified `BUDGET_EXCEEDED/LANE_TIMEOUT` shape, its exception and its
+no-result/no-bucket rule. Instead, a NON-RESULT marker (`.wall-stops.v1` in
+the state directory) remembers which candidate was wall-stopped, and the next
+resume dispatches those candidates after every other pending one, fewest
+recorded stops first, so one repeated stall no longer keeps later candidates
+from running. The marker is ordering advice only: never a result, never
+counted in any total, summary or verdict, never cleared, and ignored by a run
+without resume. Limits: one resume per stall (each further stall needs
+another resume, and an unreadable marker is ignored with an advisory while a
+missing one is silent), and no deferral at all if the marker cannot be written --
+the next resume then uses the normal order.
 
 ## B598 — P-assay-4f final-review follow-ups M1, M3 and L4-L7
 
