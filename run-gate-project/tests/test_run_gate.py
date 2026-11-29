@@ -23763,6 +23763,51 @@ class TestOwnerLivenessAndFollowEdges:
         assert "CONTAINER-EVIDENCE" in (tmp_path / "ev" /
                                         "run-gate-x.log").read_text()
 
+    @pytest.mark.parametrize("captured", [False, True])
+    def test_a_promoted_follower_of_a_retained_record_claims_no_removal(
+            self, tmp_path, monkeypatch, capsys, captured):
+        """RG-s1 review round 2, item 1: `promote_follower` KEEPS a retained
+        record's container, so the follower's failure line may not say the
+        logs were lost "before removal" — nothing is removed. It says the
+        container was KEPT: with the evidence path when one was saved, and
+        that the logs could not be captured when none was. The unmarked
+        wording (`test_evidence_capture_timeout_still_removes_the_stalled_
+        container` covers the owner's side; `test_a_promoted_follower_preserves_
+        a_failing_containers_evidence` the follower's) is asserted unchanged
+        at the end."""
+        if captured:
+            monkeypatch.setenv("RUN_GATE_EVIDENCE_DIR", str(tmp_path / "ev"))
+        self._dead_owner_record(tmp_path)
+        recorded = {"schema": run_gate.INFLIGHT_SCHEMA, "lane": "suite",
+                    "container": "run-gate-x",
+                    "container_id": "a" * 64,
+                    "retained": {"container": "run-gate-x",
+                                 "container_id": "a" * 64,
+                                 "job": "job-retain"}}
+        calls = tmp_path / "calls"
+        code = self._follow(
+            tmp_path, monkeypatch,
+            f'#!/bin/sh\necho "$@" >> {calls}\n'
+            'case $1 in wait) echo 7;; logs) echo RETAINED-EVIDENCE;; '
+            'esac\nexit 0\n', recorded=recorded)
+        assert code == 7
+        out = capsys.readouterr().out
+        assert "run-gate: lane 'suite' failed with exit 7" in out, out
+        assert "removal" not in out, out
+        assert "removed" not in out, out
+        if captured:
+            assert (f"container logs preserved at {tmp_path / 'ev' / 'run-gate-x.log'}"
+                    in out), out
+            assert "KEPT" in out, out
+            assert (tmp_path / "ev" / "run-gate-x.log").read_text().strip() \
+                == "RETAINED-EVIDENCE"
+        else:
+            assert "container logs could NOT be captured" in out, out
+            assert "KEPT" in out, out
+            assert "preserved at" not in out, out
+        # Nothing is removed: the shim logs no `rm` argv at all.
+        assert "rm" not in calls.read_text(), calls.read_text()
+
     def test_a_follower_that_cannot_read_the_status_touches_nothing(
             self, tmp_path, monkeypatch):
         with pytest.raises(run_gate.GateInfraError) as exc:

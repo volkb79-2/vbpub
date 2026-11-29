@@ -19194,11 +19194,28 @@ def follow_container(docker: str, name: str, lane: dict, lane_name: str,
         if promoted and ksm_monitor is not None:
             report_ksm_measurement(ksm_monitor, run_record)
         if code != 0 and promoted:
-            where = (f"; full container logs preserved at {saved_log}"
-                     if saved_log else
-                     "; container logs could NOT be captured before removal")
-            print(f"run-gate: lane {lane_name!r} failed with exit {code}{where}",
-                  flush=True)
+            # RG-s1 review round 2: a promoted follower of a RETAINED record
+            # keeps the container (`promote_follower` removes nothing there),
+            # so the pre-change wording -- which says the logs were not
+            # captured "before removal" -- would be false. The retained fact
+            # comes from the SAME record `promote_follower` read: the one the
+            # follower holds in `recorded`.
+            retained = isinstance(recorded, dict) and "retained" in recorded
+            if retained:
+                where = (f"; full container logs preserved at {saved_log}"
+                         if saved_log else
+                         "; container logs could NOT be captured")
+                print(f"run-gate: lane {lane_name!r} failed with exit {code}"
+                      f"{where}; the container was KEPT for the owning job "
+                      f"— a retained container is its consumer's to remove",
+                      flush=True)
+            else:
+                where = (f"; full container logs preserved at {saved_log}"
+                         if saved_log else
+                         "; container logs could NOT be captured before "
+                              "removal")
+                print(f"run-gate: lane {lane_name!r} failed with exit {code}"
+                      f"{where}", flush=True)
         elif code != 0:
             print(f"run-gate: lane {lane_name!r} failed with exit {code} "
                   f"(followed — the owning client preserves the evidence)",
