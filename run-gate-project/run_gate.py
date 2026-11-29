@@ -19329,31 +19329,38 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                 # ownership and state are PROVEN is removed -- by its full id,
                 # never by name and never with `-f` -- and the record cleared.
                 # Every unproven condition refuses, and the record is then the
-                # only thing on disk that can still find the container.
-                refusal = self_retained_fresh_refusal(
-                    docker, lane_name, pending, retained_marker, record_path)
-                if refusal is not None:
-                    if dry_run:
-                        print(f"run-gate: DRY RUN: {refusal}; a live run would "
-                              f"REFUSE (exit 2)", flush=True)
-                        return None
-                    fail(refusal)
+                # only thing on disk that can still find the container. That
+                # escape is `--fresh` ONLY: without it the guard below is not
+                # even asked, so a run with no escape request cannot reach a
+                # removal, and `--dry-run` cannot claim one.
                 if fresh:
+                    refusal = self_retained_fresh_refusal(
+                        docker, lane_name, pending, retained_marker,
+                        record_path)
+                    if refusal is not None:
+                        if dry_run:
+                            print(f"run-gate: DRY RUN: {refusal}; a live run "
+                                  f"would REFUSE (exit 2)", flush=True)
+                            return None
+                        fail(refusal)
+                    if dry_run:
+                        # A dry run discloses the removal this live run WOULD
+                        # perform and performs none of it: inside `--fresh`, so
+                        # the disclosure cannot claim a removal the live
+                        # decision (below) would refuse.
+                        print(f"run-gate: DRY RUN: the inflight record for lane "
+                              f"{lane_name!r} marks container {marker_name} (id "
+                              f"{marker_id}) as RETAINED for job {marker_job!r}; "
+                              f"it is present and its ownership, its identity "
+                              f"and its stopped state are proven, so a live run "
+                              f"would remove {marker_name} (id {marker_id}) by "
+                              f"that exact id, clear its record and start the "
+                              f"lane fresh; --dry-run removes and clears "
+                              f"nothing", flush=True)
+                        return None
                     remove_self_retained_container(docker, lane_name,
-                                                   project_dir, retained_marker)
-                    return None
-                if dry_run:
-                    # A dry run discloses the same removal and performs none of
-                    # it: same order as the live decision above.
-                    print(f"run-gate: DRY RUN: the inflight record for lane "
-                          f"{lane_name!r} marks container {marker_name} (id "
-                          f"{marker_id}) as RETAINED for job {marker_job!r}; "
-                          f"it is present and its ownership, its identity "
-                          f"and its stopped state are proven, so a live run "
-                          f"would remove {marker_name} (id {marker_id}) by "
-                          f"that exact id, clear its record and start the "
-                          f"lane fresh; --dry-run removes and clears "
-                          f"nothing", flush=True)
+                                                   project_dir,
+                                                   retained_marker)
                     return None
                 # WITHOUT `--fresh` a present, ownerless retained container is
                 # still the job consumer's: run 4 adds the `--fresh` escape and
