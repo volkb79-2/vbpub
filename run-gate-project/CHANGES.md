@@ -58,9 +58,7 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
   marker and `recorded`, the failed-run `retain: false`, every reconcile
   case, and the `--fresh` escape with its three proven conditions),
   CONSUMERS (the consumer removes the container by its exact id after
-  reading its facts) and this changelog. No run writes `retain: true` on a
-  `lane-started` event yet (RG-s2), so a consumer must not rely on that
-  field either way (RG-s1 run 5).
+  reading its facts) and this changelog (RG-s1 run 5).
 - run-gate: RG-s1 review fixes. The retained-container escape is evaluated
   ONLY under `--fresh`: without it a container present under the recorded name
   with no live owner is refused (exit 2), and `--fresh`'s three proven
@@ -78,6 +76,16 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
   `promote_follower`, so a client finishing or promoting such a run keeps the
   container and the record, removes and clears nothing, and says the marker is
   unreadable rather than naming a `None` id or job (RG-s1).
+- run-gate: `retain` on every `lane-started` emitter (RG-s2). With
+  `--retain-lane-container` the event carries the boolean — `true` only on a
+  fresh ephemeral start whose container is kept, `false` on a fresh start that
+  cannot retain, the failed-`docker run` shapes, an adopted in-flight container,
+  every exec-lane shape, a sequence's own start and a host or bare-host lane —
+  and the key is absent without the flag. A native sequence forwards the flag to
+  each member's argv (the member needs no `--event-file`/`--job-id` of its own),
+  the xdist serial recheck is skipped with one line when this run's container is
+  retained, and the follower keep line now follows the promotion's own decision
+  rather than the invocation's flag.
 
 ### Fixed
 - fix(run-gate): validate event container identities, protect event files,

@@ -10538,3 +10538,34 @@ demonstrated live; the reconcile branch and the id lookup are both in
 existence (`inspect_container_identity` already asks by id).
 
 Source: core-rgs1 (RG-s1 review r2, 2026-11-29).
+
+## RG-338 — a retained run loses the xdist isolation reason
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+When this run's container is retained (`--retain-lane-container`, `R-39c`) the
+xdist serial recheck is skipped, because the first container and its record are
+kept for the owning job and cannot be started beside. A command lane at N > 1
+that exits 1 therefore keeps its plain `FAIL` rather than being re-run serially,
+so a failure that would have passed at `{workers} = 1` is never reported
+`XDIST_ISOLATION`.
+
+**Wanted.** A serial re-run that can start beside a retained container, or
+another way to establish the reason, so the retained path keeps the isolation
+diagnosis it loses today.
+
+Source: core-rgs2 (RG-s2, 2026-11-29).
+
+## RG-339 — nested sequences can run one lane twice under --retain-lane-container
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+Direct duplicate members of a sequence are refused at load. A lane reachable
+twice through a NESTED sequence is not: with `--retain-lane-container` the
+second run of that lane meets the first run's retained in-flight record, and the
+first run's container is kept for the owning job rather than removed.
+
+Not demonstrated; read from the code. **Wanted.** Refuse that shape when the
+flag is given, or give the second run its own record.
+
+Source: core-rgs2 (RG-s2, 2026-11-29).
