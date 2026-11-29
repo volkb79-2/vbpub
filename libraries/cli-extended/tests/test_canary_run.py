@@ -76,6 +76,7 @@ def _run_script(tmp_path: Path) -> tuple[subprocess.CompletedProcess, int]:
         ),
         (0, 2, FAILED_LINE + "\n", 2, 2, "did not cleanly fail the oracle test"),
         (0, 4, FAILED_LINE + "\n", 2, 2, "did not cleanly fail the oracle test"),
+        (0, 1, FAILED_LINE.replace("test_output.py", "test_outputXpy") + "\n", 2, 2, "did not cleanly fail the oracle test"),
     ],
 )
 def test_the_canary_only_counts_a_clean_failure_of_the_oracle_test(
@@ -87,7 +88,8 @@ def test_the_canary_only_counts_a_clean_failure_of_the_oracle_test(
     result, calls = _run_script(tmp_path)
     assert result.returncode == expected_exit, result
     assert calls == expected_calls, (calls, result.stdout, result.stderr)
-    assert message in result.stderr
+    stream = result.stdout if expected_exit == 0 else result.stderr
+    assert message in stream
     if expected_exit != 0:
         assert "canary rejected" not in result.stdout
 
@@ -100,3 +102,29 @@ def test_a_clean_rejection_reports_it_on_stdout(tmp_path):
     assert "canary rejected" in result.stdout
     assert "control run on the unchanged copy" in result.stdout
     assert FAILED_LINE in result.stdout, "the oracle's output is shown, not swallowed"
+
+
+@pytest.mark.parametrize(
+    "control_output",
+    [
+        "1 skipped in 0.01s\n",
+        "1 xfailed in 0.01s\n",
+        "1 xpassed in 0.01s\n",
+        "no tests ran in 0.01s\n",
+    ],
+)
+def test_a_control_run_whose_oracle_test_did_not_pass_proves_nothing(tmp_path, control_output):
+    _write_run(tmp_path, 1, 0, control_output)
+    result, calls = _run_script(tmp_path)
+    assert result.returncode == 2, result
+    assert calls == 1, (calls, result.stdout, result.stderr)
+    assert "did not pass" in result.stderr
+    assert "canary rejected" not in result.stdout
+
+
+def test_a_decorated_passing_control_summary_is_a_passing_control(tmp_path):
+    _write_run(tmp_path, 1, 0, "===== 1 passed, 1 warning in 0.05s =====\n")
+    _write_run(tmp_path, 2, 1, FAILED_LINE + "\n")
+    result, calls = _run_script(tmp_path)
+    assert result.returncode == 0, result
+    assert calls == 2, (calls, result.stdout, result.stderr)

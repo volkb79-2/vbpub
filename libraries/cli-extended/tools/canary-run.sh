@@ -17,6 +17,7 @@ trap 'rm -rf "$work_dir"' EXIT
 cp -a "$project_dir/src" "$project_dir/tests" "$project_dir/pyproject.toml" "$work_dir/"
 
 oracle="tests/test_output.py::test_primary_json_and_json_mode_redact_nested_values"
+oracle_re="${oracle//./\\.}"
 
 # Runs the oracle test in the copy. Sets oracle_status; writes the output to $1 and shows it.
 run_oracle() {
@@ -31,6 +32,10 @@ echo "canary: control run on the unchanged copy; it must pass"
 run_oracle "$work_dir/control.log"
 if [ "$oracle_status" -ne 0 ]; then
   echo "canary: control run failed (pytest exit $oracle_status); infrastructure failure, nothing was proven" >&2
+  exit 2
+fi
+if ! grep -Eq '^(=+ )?1 passed([ ,]|$)' "$work_dir/control.log"; then
+  echo "canary: the control run did not pass the oracle test (skipped, expected failure or not run); infrastructure failure, nothing was proven" >&2
   exit 2
 fi
 
@@ -61,7 +66,7 @@ if [ "$oracle_status" -eq 0 ]; then
   exit 1
 fi
 if [ "$oracle_status" -ne 1 ] \
-  || ! grep -Eq "^FAILED [^ ]*${oracle}( |$)" "$work_dir/mutated.log" \
+  || ! grep -Eq "^FAILED [^ ]*${oracle_re}( |$)" "$work_dir/mutated.log" \
   || grep -q '^ERROR ' "$work_dir/mutated.log"; then
   echo "canary: the mutated run did not cleanly fail the oracle test (pytest exit $oracle_status); infrastructure failure, nothing was proven" >&2
   exit 2
