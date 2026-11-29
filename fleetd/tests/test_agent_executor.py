@@ -14987,7 +14987,8 @@ def test_worker_refuses_a_request_or_layout_run_gate_could_resolve_elsewhere(
             {"run-gate.root.toml": "[assay]\ncommand = ['assay', 'run']\n", "a/b/run-gate.toml": "assay = 'x'\n"},
             None, None,
         ),
-        (".", {"environment": "eph"},
+        (
+            ".", {"environment": "eph"},
             {"run-gate.toml": "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n"},
             None, None),
         (
