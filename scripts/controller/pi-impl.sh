@@ -815,6 +815,11 @@ fi
 # name is claimed, instead of producing a prompt that states nonsense.
 yield_block_file=$SCRIPT_DIR/implementer-yield-block.md
 yield_block_enabled=0
+# The context extension and its policy are named here, ahead of the prompt
+# preflight, so the implementer block below can say whether the file is absent
+# before any other read of it happens.
+ctx_extension=$SCRIPT_DIR/pi-ctx-extension.js
+ctx_policy=$SCRIPT_DIR/context-policy.json
 # `-` and not `:-` on both: a set-but-EMPTY E021_SOFT (`E021_SOFT=`) must be
 # refused by the validation below instead of silently becoming the default,
 # which is the masking shape that cannot fail loudly.
@@ -858,6 +863,13 @@ if [[ $run_mode == implementer ]]; then
   if [[ ! -r $yield_block_file ]]; then
     echo "pi implementer yield block is missing or unreadable: $yield_block_file" >&2
     echo '  every implementer prompt carries the voluntary yield rule; a prompt without it is not the contract this wrapper promises' >&2
+    exit 2
+  fi
+  # The presence check runs FIRST, so an absent file is named as absent; a
+  # readable but unusable policy is refused by the threshold read below, which
+  # is the only place its contents are judged.
+  if [[ ! -r $ctx_extension || ! -r $ctx_policy ]]; then
+    echo "pi context extension or its policy is missing or unreadable: $ctx_extension $ctx_policy" >&2
     exit 2
   fi
   for e021_slot in soft hard; do
@@ -1123,8 +1135,6 @@ done
 # and installs a custom createLocalBashOperations({shellPath}) backend.
 pidns_wrapper=$SCRIPT_DIR/pi-pidns-bash
 pidns_extension=$SCRIPT_DIR/pi-pidns-extension.js
-ctx_extension=$SCRIPT_DIR/pi-ctx-extension.js
-ctx_policy=$SCRIPT_DIR/context-policy.json
 if [[ $run_mode == implementer ]]; then
   if [[ ! -x $pidns_wrapper ]]; then
     echo "pi PID namespace wrapper is missing or not executable: $pidns_wrapper" >&2
@@ -1132,10 +1142,6 @@ if [[ $run_mode == implementer ]]; then
   fi
   if [[ ! -r $pidns_extension ]]; then
     echo "pi PID namespace extension is missing or unreadable: $pidns_extension" >&2
-    exit 2
-  fi
-  if [[ ! -r $ctx_extension || ! -r $ctx_policy ]]; then
-    echo "pi context extension or its policy is missing or unreadable: $ctx_extension $ctx_policy" >&2
     exit 2
   fi
   sanitize_bash_child_environment
