@@ -47762,25 +47762,74 @@ class TestRetainedRecordReconcile:
         assert str(self._record_path(tmp_path)) in message, message
         assert seen["removals"] == [] and seen["cleared"] == [], seen
 
-    def test_rule_2_fresh_refuses_a_marker_the_degraded_record_cannot_match(
-            self, tmp_path):
-        """An UNKNOWN-SCHEMA record reaches `--fresh` degraded to its
-        container NAME by `load_inflight_record`, so the marker cannot be
-        matched against the record's own id -- and a name is not an identity.
-        The refusal is condition 1's, and it names the record path."""
-        degraded = {"schema": 99, "container": self.NAME,
-                    "started_at": "2026-09-02T11:00:00Z",
-                    "retained": {"container": self.NAME,
-                                 "container_id": self.CID, "job": self.JOB}}
-        problem = run_gate.self_retained_fresh_refusal(
-            "docker", "suite", degraded,
-            run_gate.record_retained_container(degraded),
-            self._record_path(tmp_path))
-        assert problem is not None
-        assert "condition 1" in problem, problem
-        assert ("the record's own `container_id` is not a full 64-hex"
-                in problem), problem
-        assert str(self._record_path(tmp_path)) in problem, problem
+    @pytest.mark.parametrize("retained, runner, id_named", [
+        ({"container": NAME, "container_id": CID, "job": JOB}, None, True),
+        ("yes", None, False),
+        ({"container": NAME, "container_id": CID, "job": JOB}, "exec", True),
+    ])
+    @pytest.mark.parametrize("fresh", [False, True])
+    def test_an_unknown_schema_retained_record_is_refused_for_every_fresh(
+            self, tmp_path, retained, runner, id_named, fresh):
+        """RG-s1 run 2 (fix 2): a REAL unknown-schema record file carrying the
+        marker, read by the real loader.
+
+        The old degraded-record behaviour let `--fresh` narrow an unknown
+        grammar down to a container NAME and `rm -f` it. The marker makes
+        that a loss the marker exists to end, so the loader refuses for
+        EVERY `fresh` value and every runner; the file stays where it is.
+        A marker that names no full id cannot name a `docker stop` target and
+        says so instead of naming `None`.
+
+        The `exec` runner case is the other side of the same refusal: it is
+        the MARKER's message, not the foreign-runner one, because the marker
+        is the fact that decides what this client may touch."""
+        record = {"schema": 99, "container": self.NAME,
+                  "started_at": "2026-09-02T11:00:00Z",
+                  "retained": retained}
+        if runner is not None:
+            record["runner"] = runner
+        path = self._write_record(tmp_path, record)
+        with pytest.raises(run_gate.GateError) as excinfo:
+            run_gate.load_inflight_record(path, fresh=fresh)
+        message = str(excinfo.value)
+        assert "declares schema 99" in message, message
+        assert "is marked RETAINED" in message, message
+        assert "--fresh does not apply to it" in message, message
+        assert str(path) in message, message
+        assert "names runner" not in message, message
+        if id_named:
+            assert f"docker stop {self.CID}" in message, message
+        else:
+            assert "docker stop" not in message, message
+            assert "lifecycle owner stops it" in message, message
+        assert path.exists(), "a refused record must not be deleted"
+
+    def test_resolve_inflight_refuses_an_unknown_schema_retained_record(
+            self, tmp_path, monkeypatch):
+        """The same file through `resolve_inflight(fresh=True)`: nothing is
+        removed (`docker rm` is never called at all, by name or by id) and
+        nothing is cleared. The refusal happens in the loader, before any
+        Docker question."""
+        record = {"schema": 99, "container": self.NAME,
+                  "started_at": "2026-09-02T11:00:00Z",
+                  "retained": {"container": self.NAME,
+                               "container_id": self.CID, "job": self.JOB}}
+        path = self._write_record(tmp_path, record)
+        removals: list[list[str]] = []
+        cleared: list[str] = []
+        monkeypatch.setattr(
+            run_gate.subprocess, "run",
+            lambda argv, *_a, **_k: removals.append(list(argv)))
+        monkeypatch.setattr(run_gate, "clear_inflight_record",
+                            lambda _project, lane: cleared.append(lane))
+        with pytest.raises(run_gate.GateError) as excinfo:
+            run_gate.resolve_inflight(
+                "docker", {"kind": "command"}, "suite", tmp_path,
+                tmp_path, tmp_path, True, False, None)
+        assert "is marked RETAINED" in str(excinfo.value), str(excinfo.value)
+        assert [argv for argv in removals if argv[:1] == ["rm"]] == [], removals
+        assert cleared == [], cleared
+        assert path.exists()
 
     @pytest.mark.parametrize("recorded, silent", [
         (True, True),
