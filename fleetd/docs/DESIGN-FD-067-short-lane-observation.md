@@ -150,3 +150,150 @@ mechanism, only a race-narrowing bet, and the brief forbids a timing argument.
 path, adds no wall-clock bound, adds no new blocking wait, survives either
 side's crash, and is derived from facts the consumer already inspects. (a)
 trades a hang for a race.
+
+## 3. Recommended design: retain what you reported, remove what you verified
+
+### 3.1 Contract (two opt-in additions, both inert without them)
+
+1. **Run-Gate flag `--retain-lane-container`** — lane-run-only, paired with
+   `--event-file`/`--job-id`, no environment fallback, refused with
+   `--dry-run`. Parsed beside the existing pair (`run_gate.py:22206-22209`) and
+   stripped by `strip_job_event_options` (`:704-721`) like them, so a nested
+   dispatch never invents it.
+2. **`lane-started` gains one closed-vocabulary field `retain` (`true`/`false`,
+   never null)** in place of the current "exact key set or key set + reason"
+   shape (`executor_worker.py:2853-2862`; SPEC.md `:381-386`). `retain` is
+   `true` only when **all** hold: the flag was passed, the event's
+   `container_id` is a full 64-hex id, and the run is neither the failed
+   `docker run` path (`run_gate.py:19512`) nor a `--fresh` discard of another
+   invocation's container (`:18971`). A null id always carries
+   `retain: false` — there is nothing to retain.
+
+### 3.2 Run-Gate change
+
+At the two end-of-lane removal sites — `await_container`'s `finally`
+(`run_gate.py:18573`) and the promoted follower (`:18698`) — the `docker rm -f`
+becomes conditional on `not retain`. `clear_inflight_record` (`:18594`,
+`:18699`) still runs unconditionally, because "this container exists and
+belongs to this lane" stops being needed by Run-Gate: the container name is
+per-invocation unique (`lane_container_identity` `:19188-19215`), so a retained
+container can never collide with the next run's `--name`. Run-Gate prints one
+disclosure line (name + full id + the consumer's job id from
+`RUN_GATE_JOB`, which the worker already exports at `executor_worker.py:1283`,
+labelled at `run_gate.py:19226`) and writes `lane-verdict` exactly as today
+(`:531`), **after** the event and before nothing else — the retained container
+is now the consumer's, and Run-Gate's own run is over. Resource accounting, the
+stall watch, `save_container_logs` and the evidence paths are untouched.
+
+Error paths keep removing: a failed `docker run` (`:19512`) and `--fresh`
+(`:18971`). They are not the race and their containers belong to no PASS.
+
+### 3.3 fleetd change
+
+- `_run_lane_started` adds the flag after the existing pair
+  (`executor_worker.py:2238`).
+- **Refusal of an older Run-Gate is mechanical, before any work:** keep
+  `_select_run_gate` (`:1719-1750`) but raise `_RG_VERSION_FLOOR` (`:61`) to the
+  release that ships revision 78 **and** this flag, and additionally require
+  the flag token in the selected binary's `--help` output; a missing token is
+  `PREREQUISITE_MISSING` with the binary named, raised before the checkout is
+  created (`_prerequisites` is called at `:3921`, after `_create_checkout` at
+  `:3916-3918` — so the check moves before `_create_checkout`, which is a real
+  code change and is listed in slice 3). A version string alone is a
+  name-for-object check (§ anti-pattern 1); the `--help` token is the weaker
+  of the two but it compares the shipped surface, and the floor compares the
+  release identity; both are required.
+- Nothing relaxes: `_inspect_container_binding` (`:3165-3210`), the exact-id
+  comparison (`:3113`), the checkout mount (`:3116-3129`) and the label
+  conjunction (`:3148-3158`) stay as they are. A retained container is
+  inspected **while it exists**, so `answer is None` stays an ERROR
+  (`:2516-2521`).
+- Release duty: after the verdict the worker removes every retained container
+  the existing label-scoped sweep already proves (`_ensure_job_containers_stopped`
+  `:3007-3067`, `run-gate.job` check `:3038`, exact-id removal `:3051`) and
+  `_teardown_containers` (`:3211-3247`) removes only `verified` bindings
+  (`:3217`, exec skipped `:3215-3216`). No new removal authority is added.
+- Exec (`mode = "exec"`) and host (`bare-host`) lanes are untouched: exec has no
+  Run-Gate removal, host has no container; both keep their current rules
+  (FD-069/FD-070 blockers).
+
+### 3.4 Failure and recovery table
+
+| event | Run-Gate | worker | charge |
+|---|---|---|---|
+| normal short lane | retains, writes verdict, prints disclosure | observes while present, PASS/FAIL as the verdict, then removes by label | released after removal |
+| worker sees the line only after the lane ended | container still present (retained) | inspects, durably records, proceeds | released after removal |
+| worker dies before observing | container retained and stopped | recovery reads the append-only event, re-inspects the retained container, removes by label (`recovery.py:242-345`) | stays charged until the sweep proves removal |
+| worker dies after PASS but before removal | container retained | next `serve` tick of the same job removes by label | stays charged until then |
+| Run-Gate killed mid-lane | container outlives its client, record names the dead pid (owner fields, `run_gate.py:18930-18980`) | this job never adopts it (different `run-gate.job`) | this job stays charged; the *lane's next invocation* reconciles the record |
+| consumer never answers (no worker at all) | one stopped container per job, labelled | none | label query finds it (CONSUMERS.md `:3120-3128`) |
+| failed `docker run` | removes as today (`:19512`) | ERROR (SPEC.md `:431-434`) | released with the ERROR result |
+| exec / host lane | unchanged | unchanged | unchanged (FD-068/FD-069/FD-070) |
+
+No wall-clock limit is added anywhere: retention is bounded by the consumer's
+own teardown, and the charge is bounded by the existing label sweep, not by a
+timer.
+
+### 3.5 Tests that would prove the race closed (fake boundaries, deterministic)
+
+The fake Docker asserts call sequences; none of these depend on elapsed time.
+
+- **R1 (Run-Gate, positive):** with both flag sets, a lane whose fake container
+  exits immediately produces: `lane-started(retain: true)` → `lane-verdict`,
+  **no `rm -f` for that id**, record cleared, one disclosure line, exit code
+  unchanged.
+- **R2 (Run-Gate, negative/byte-identical):** without the flag the same fake
+  records exactly today's sequence including `rm -f` at the `:18573` site, and
+  the event line's key set is exactly the pre-change one. A second case pins
+  that `--retain-lane-container` without `--event-file` is refused at parse
+  time.
+- **R3 (Run-Gate, composite):** a sequence whose member starts and exits
+  immediately: the member's argv carries the flag, its forwarded event carries
+  `retain: true`, and the member removes nothing.
+- **R4 (Run-Gate, error paths):** failed `docker run` and `--fresh` still
+  remove, and their events say `retain: false`.
+- **R5 (fleetd, the closure proof):** a fake runner writes
+  `lane-started(retain: true)` and a fake `docker inspect` answers the exact id
+  **until the worker's own removal call**, then `None`. Assert: the
+  observation is `verified`, the result verdict follows the `lane-verdict`
+  event, and the removal call is the worker's (full id, `run-gate.job` label).
+  The red-first control: run the same fake with `retain: false` and the
+  container already gone at the first read — this must still be ERROR, which
+  pins that the fix is the retention and not a relaxed check.
+- **R6 (fleetd, version refusal):** a fake `run-gate` that prints a version
+  below the new floor, and one above it whose `--help` lacks the flag: both
+  refuse `PREREQUISITE_MISSING` naming the binary, **before** any checkout
+  helper call (assert the helper fake was never invoked).
+- **R7 (fleetd recovery):** a durable state whose event file is complete and
+  whose retained container is stopped: the proof path returns the running set
+  empty, the removal is by exact id after the `run-gate.job` label check, and
+  the charge is released only after the sweep proves absence.
+- **R8 (fleetd exec invariant):** an exec-mode job performs no removal request
+  and its result is unchanged (`:3215-3216`, `:2458-2466`, `:3747-3753`).
+
+### 3.6 Implementation slices (each one ~40 tool-turn run)
+
+1. **RG-s1:** the flag, parse/refuse rules, the conditional at `:18573`, the
+   disclosure line, `retain: false` on the two error paths; SPEC R-04d and
+   CONSUMERS event text updated in the same change; R1/R2/R4.
+2. **RG-s2:** the `retain` field in the event contract for every emitter
+   (`:19004`, `:19491`, `:19536`, `:19842`, `:19872`, `:22833`, `:23202`) and
+   the composite member forwarding (`:22100-22130`); R3; docs sync.
+3. **FD-s3:** pass the flag (`:2238`), the floor/`--help` refusal and its
+   placement before `_create_checkout` (`:3916-3921`), the closed shape check
+   for `retain` (`:2853-2862`) so an old writer's line is read, and R6.
+4. **FD-s4:** R5 (the closure proof), R7 (recovery/teardown of retained
+   containers), R8 (exec invariant); CHANGES/SPEC/CONSUMERS for fleetd.
+5. **Enablement (not this note's work):** the change that sets
+   `executor_enabled = true` and adds `runner_user`, only after FD-068 is
+   resolved, FD-067 closed, and the release carrying rG-s1..FD-s4 deployed on
+   every host (`fleetd/docs/SPEC.md:428-436`).
+
+Which released Run-Gate revision the design needs: **the release that ships
+revision 78 (RG-329, `run_gate.py:20`, `CHANGES.md:11-23`) plus slices RG-s1/s2
+in it.** Revision 78 is unreleased today: the newest release in `CHANGES.md` is
+25.10.0 (`:29`) and its source end is `be24e4ec` (`:31`). Proposal: publish the
+combined change as the next minor after 25.10.0 and set the fleetd floor to
+that exact version; fleetd refuses anything below it with
+`PREREQUISITE_MISSING` (`:1750`) before a checkout exists. (The exact version
+number is a controller decision — open question Q2.)
