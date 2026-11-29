@@ -47524,12 +47524,13 @@ class TestRetainedRecordReconcile:
                 case "$*" in
                   *"{{{{.State.Running}}}}"*)
                     printf '%s\\n' {shlex.quote(identity_line)}
+                    exit {inspect_exit}
                     ;;
                   *)
                     printf '%s\\n' {shlex.quote(state_line)}
                     ;;
                 esac
-                exit {inspect_exit}
+                exit 0
                 ;;
               rm)
                 printf '%s\\n' 'Error: container is in use' >&2
