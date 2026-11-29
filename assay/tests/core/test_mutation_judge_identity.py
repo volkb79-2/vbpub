@@ -2680,6 +2680,9 @@ def test_linked_content_component_is_reported_and_old_sidecars_remain_readable(
     sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
     document = json.loads(sidecar.read_text(encoding="utf-8"))
     document["components"].pop("linked_content")
+    document["binding_sha256"] = mutation_store.judge_components_binding(
+        judge, document["components"]
+    )
     sidecar.write_text(json.dumps(document), encoding="utf-8")
     assert mutation_store.read_judge_components(state_dir, judge=judge) == document[
         "components"
@@ -2714,12 +2717,25 @@ def test_pythonpath_preinjection_snapshot_requires_valid_exact_insertions():
     assert judge_sha256(tree_sha256="a" * 64, plan=no_snapshot) != original_judge
 
 
+def _resign_sidecar(document, judge: str | None = None) -> None:
+    """Recompute a hand-edited sidecar's binding so a SHAPE check is judged.
+
+    Every test that edits a valid sidecar and expects the reader to reject it
+    for its shape must re-sign, or the binding check hides the shape check.
+    """
+    document["binding_sha256"] = mutation_store.judge_components_binding(
+        document["judge_sha256"] if judge is None else judge,
+        document["components"],
+    )
+
+
 def _rewrite_sidecar_names(document, names: list[str]) -> None:
     components = document["components"]
     components["passthrough_names"] = sorted(names)
     components["passthrough_values"] = {
         name: "b" * 64 for name in names if name in {"PATH", "PYTHONPATH"}
     }
+    _resign_sidecar(document)
 
 
 def test_sidecar_writer_refuses_invalid_judges_and_oversized_metadata(
@@ -2844,24 +2860,29 @@ def test_read_sidecar_reports_invalid_or_missing_sources_as_unavailable(
     assert not (empty_state / ".diagnostics").exists()
 
 
-def test_legacy_v1_generation_sidecar_is_unavailable(tmp_path: Path):
-    judge = "a" * 64
-    legacy_dir = tmp_path / "state" / "judges" / judge
-    legacy_dir.mkdir(parents=True)
-    (legacy_dir / mutation_store.JUDGE_COMPONENTS_NAME).write_text(
-        json.dumps(
-            {
-                "schema": "assay-judge-components/1",
-                "judge_sha256": judge,
-                "components": {},
-            }
-        ),
-        encoding="utf-8",
+def test_legacy_generation_path_sidecar_is_unavailable(tmp_path: Path):
+    # (B602) A fully VALID current sidecar document, written by the real
+    # writer, is unavailable when it sits at the legacy generation path.
+    judge, components = _judge_components_for_sidecar()
+    source_state = tmp_path / "source-state"
+    mutation_store.write_judge_components(
+        source_state, judge=judge, components=components
     )
+    written = (
+        source_state / ".diagnostics" / "judge-components" / f"{judge}.json"
+    ).read_bytes()
+    state_dir = tmp_path / "state"
+    legacy_dir = state_dir / "judges" / judge
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "judge-components.json").write_bytes(written)
 
-    assert mutation_store.read_judge_components(
-        tmp_path / "state", judge=judge
-    ) is None
+    assert mutation_store.read_judge_components(state_dir, judge=judge) is None
+    # The same bytes at the current path ARE readable, so the refusal above
+    # is about the legacy location, not about the document.
+    current_dir = state_dir / ".diagnostics" / "judge-components"
+    current_dir.mkdir(parents=True)
+    (current_dir / f"{judge}.json").write_bytes(written)
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == components
 
 
 @pytest.mark.parametrize("sidecar_kind", ["directory", "oversized"])
@@ -2975,6 +2996,8 @@ def test_reader_refuses_wrong_schema_shape_and_component_digests(tmp_path: Path)
         tmp_path / ".diagnostics" / "judge-components" / f"{judge}.json"
     )
     baseline = json.loads(sidecar.read_bytes())
+    # Each variant below is malformed in its SHAPE, so each is re-signed first:
+    # otherwise the binding check would reject it and hide the shape check.
     malformed_documents = (
         [],
         {**baseline, "schema": "assay-judge-components/1"},
@@ -2990,6 +3013,142 @@ def test_reader_refuses_wrong_schema_shape_and_component_digests(tmp_path: Path)
         },
     )
     for document in malformed_documents:
+        if isinstance(document, dict):
+            _resign_sidecar(document, judge)
+        sidecar.write_text(json.dumps(document), encoding="utf-8")
+        assert mutation_store.read_judge_components(
+            tmp_path, judge=judge
+        ) is None
+
+
+def test_sidecar_binding_refuses_a_replaced_component_digest(
+    tmp_path: Path,
+):
+    # (B603) A damaged sidecar (one well-formed component digest replaced,
+    # binding untouched) is unavailable and names NO cause -- the diagnostic
+    # reports the component digests as unavailable rather than guessing.
+    judge, components = _judge_components_for_sidecar()
+    state_dir = tmp_path / "state"
+    mutation_store.write_judge_components(
+        state_dir, judge=judge, components=components
+    )
+    sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
+    document = json.loads(sidecar.read_bytes())
+    document["components"]["tree"] = "b" * 64
+    sidecar.write_text(json.dumps(document), encoding="utf-8")
+
+    previous = mutation_store.read_judge_components(state_dir, judge=judge)
+    assert previous is None
+    result = mutation._judge_component_differences(
+        components, {judge: previous}
+    )
+    assert result["components_available"] is False
+    assert result["components"] == []
+    assert result["passthrough_names"] == []
+
+
+def test_sidecar_binding_refuses_components_copied_from_another_judge(
+    tmp_path: Path,
+):
+    # (B603) Judge A's components AND binding, stored under judge B's own
+    # name with judge B's `judge_sha256`: unavailable, because the binding is
+    # recomputed from the requested judge.
+    judge_a, components_a = _judge_components_for_sidecar()
+    judge_b, _ = _judge_components_for_sidecar(("PATH",))
+    state_dir = tmp_path / "state"
+    source_state = tmp_path / "source-state"
+    mutation_store.write_judge_components(
+        source_state, judge=judge_a, components=components_a
+    )
+    document = json.loads(
+        (
+            source_state
+            / ".diagnostics"
+            / "judge-components"
+            / f"{judge_a}.json"
+        ).read_bytes()
+    )
+    document["judge_sha256"] = judge_b
+    sidecar_dir = state_dir / ".diagnostics" / "judge-components"
+    sidecar_dir.mkdir(parents=True)
+    (sidecar_dir / f"{judge_b}.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+
+    assert judge_a != judge_b
+    assert mutation_store.read_judge_components(
+        state_dir, judge=judge_b
+    ) is None
+    assert mutation_store.read_judge_components(
+        state_dir, judge=judge_a
+    ) is None
+
+
+def test_judge_components_binding_is_pinned_to_a_fixed_digest():
+    # (B603) The binding is used by both the writer and the reader, so a
+    # change of its encoding would leave every other test green while making
+    # every stored sidecar unreadable. The digest below was derived outside
+    # the production code, never from a failing assertion: the payload is
+    # `assay-judge-components-binding/1`, a NUL byte, then the sorted, unspaced
+    # JSON `{"components":{"argv":"<64 c>","tree":"<64 b>"},
+    # "judge_sha256":"<64 a>"}`, piped into sha256sum. The mapping below is
+    # handed over in non-sorted order on purpose.
+    judge = "a" * 64
+    components = {"tree": "b" * 64, "argv": "c" * 64}
+    assert mutation_store.judge_components_binding(judge, components) == (
+        "c545e5612247e7e92c221b9b3d84b780bb69d645eccd5656be7314f6a1c9de32"
+    )
+
+
+def test_reader_refuses_sidecars_without_or_with_a_wrong_binding(
+    tmp_path: Path,
+):
+    # (B603) Neither a missing binding key nor a wrong binding value is read.
+    judge, components = _judge_components_for_sidecar()
+    mutation_store.write_judge_components(
+        tmp_path, judge=judge, components=components
+    )
+    sidecar = (
+        tmp_path / ".diagnostics" / "judge-components" / f"{judge}.json"
+    )
+    baseline = json.loads(sidecar.read_bytes())
+    assert baseline["binding_sha256"] == (
+        mutation_store.judge_components_binding(judge, components)
+    )
+    without_binding = copy.deepcopy(baseline)
+    del without_binding["binding_sha256"]
+    wrong_binding = {**baseline, "binding_sha256": "0" * 64}
+    wrong_judge_binding = {
+        **baseline,
+        "binding_sha256": mutation_store.judge_components_binding(
+            "b" * 64, components
+        ),
+    }
+    for document in (without_binding, wrong_binding, wrong_judge_binding):
+        sidecar.write_text(json.dumps(document), encoding="utf-8")
+        assert mutation_store.read_judge_components(
+            tmp_path, judge=judge
+        ) is None
+
+
+def test_reader_refuses_an_older_v2_sidecar_document(tmp_path: Path):
+    # (B603) A `/2` sidecar is unavailable: there is no compatibility reading.
+    judge, components = _judge_components_for_sidecar()
+    mutation_store.write_judge_components(
+        tmp_path, judge=judge, components=components
+    )
+    sidecar = (
+        tmp_path / ".diagnostics" / "judge-components" / f"{judge}.json"
+    )
+    baseline = json.loads(sidecar.read_bytes())
+    older_with_binding = {**baseline, "schema": "assay-judge-components/2"}
+    _resign_sidecar(older_with_binding)
+    older_without_binding = {
+        key: baseline[key]
+        for key in ("schema", "judge_sha256", "components")
+    }
+    older_without_binding["schema"] = "assay-judge-components/2"
+    for document in (older_with_binding, older_without_binding):
         sidecar.write_text(json.dumps(document), encoding="utf-8")
         assert mutation_store.read_judge_components(
             tmp_path, judge=judge
@@ -3075,6 +3234,44 @@ def test_judge_component_diagnostic_bounds_output_size(tmp_path: Path):
     assert result["components_available"] is False
     assert result["components"] == []
     assert result["passthrough_names"] == []
+
+
+def test_resume_over_a_tampered_sidecar_reports_digests_unavailable(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch, capsys
+):
+    # (B603) End to end: a sidecar whose component digest was replaced (binding
+    # untouched) makes the resume report the component digests as unavailable
+    # instead of naming a cause.
+    _seed(git_repo, _BLIND_JUDGE)
+    git_repo.write("assay.toml", _INSTANCE_LANE)
+    git_repo.commit_all("pass an instance-scoped fact through")
+    state_dir = tmp_path / "state"
+
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-a")
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert len(_candidates(first)) == 1
+    component_files = tuple(
+        (state_dir / ".diagnostics" / "judge-components").glob("*.json")
+    )
+    assert len(component_files) == 1
+    document = json.loads(component_files[0].read_bytes())
+    assert document["components"]["tree"] != "b" * 64
+    document["components"]["tree"] = "b" * 64
+    component_files[0].write_text(json.dumps(document), encoding="utf-8")
+    capsys.readouterr()
+
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert len(_candidates(second)) == 1
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["rejected_total"] == 1
+    assert resume["judge_mismatch_components_available"] is False
+    assert resume["judge_mismatch_components"] == []
+    stderr = capsys.readouterr().err
+    assert "judge component digests are unavailable" in stderr
+    assert "/workspaces/instance-a" not in stderr
+    assert "/workspaces/instance-b" not in stderr
 
 
 def test_legacy_resume_store_without_component_digests_still_rejects_safely(
