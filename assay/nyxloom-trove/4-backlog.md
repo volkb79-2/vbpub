@@ -16948,7 +16948,10 @@ while a file still names it.
 `gate/tests/test_self_qualification_container.py` caught only `FileNotFoundError`,
 but reading `/proc/<pid>/stat` can raise `ProcessLookupError` when the process exits
 while it is being read, so a teardown helper failed on a correct run. Seen once in
-`tooling-tests` on 2026-11-29 (1 failed of 1084); the rerun passed.
+`tooling-tests` run `rgw-tooling-tests-20261129T103237-v1001` (1 failed of 1084:
+`ProcessLookupError` raised out of this helper under
+`test_cancellation_cleanup_signals_every_client_before_it_waits_for_any`); the
+rerun passed.
 
 **Close when.** The helper accepts both errors (done: it returns `None`, which the
 caller's identity comparison already reads as "the process is gone").
