@@ -82,9 +82,9 @@ contains grub-explicit-package "$WORK/grub-explicit.err" \
 
 run_dry sdboot --bootloader systemd-boot
 assert_include systemd-boot "$WORK/sdboot.err" \
-  linux-image-amd64,systemd-boot,systemd-boot-efi,btrfs-progs,initramfs-tools,systemd-sysv,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
+  linux-image-amd64,systemd-boot,systemd-boot-efi,systemd-boot-tools,btrfs-progs,initramfs-tools,systemd-sysv,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
 contains sdboot-packages "$WORK/sdboot.err" \
-  '--include=linux-image-amd64,systemd-boot,systemd-boot-efi,btrfs-progs'
+  '--include=linux-image-amd64,systemd-boot,systemd-boot-efi,systemd-boot-tools,btrfs-progs'
 contains sdboot-bootloader-install "$WORK/sdboot.err" \
   'chroot /mnt/drtarget /usr/local/sbin/dr-state install-systemd-boot'
 contains sdboot-divert-dir "$WORK/sdboot.err" \
@@ -286,24 +286,20 @@ fi
 # next run's guard would refuse, and never a look-alike path that belongs to something else.
 sed -n '/^# BEGIN unmount helpers$/,/^# END unmount helpers$/p' \
   "$INSTALL" >"$WORK/unmount-helpers.sh"
-T=/mnt/drtarget ; TOP=/mnt/drtop   # the helpers' own values; the installer sets the same two
+# The helpers' own mount points; the case below fails if the installer ever moves them.
+# shellcheck disable=SC2034  # read by the sourced helpers, not here
+T=/mnt/drtarget
+# shellcheck disable=SC2034  # read by the sourced helpers, not here
+TOP=/mnt/drtop
 # shellcheck disable=SC1091  # extracted from the installer under test
 source "$WORK/unmount-helpers.sh"
-mkdir -p "$WORK/fake-findmnt"
-cat >"$WORK/fake-findmnt/findmnt" <<'EOF'
-#!/bin/sh
-cat <<TABLE
-/mnt/drtop
-/mnt/drtarget
-/mnt/drtarget/boot/efi
-/mnt/drtarget/home
-/mnt/drtarget2
-/mnt/drtopx
-/var/tmp/mnt/drtarget
-TABLE
-EOF
-chmod +x "$WORK/fake-findmnt/findmnt"
-left=$(PATH="$WORK/fake-findmnt:$PATH" mounts_left)
+# The real mount table must never be consulted: this file must not need a mount to run.
+# shellcheck disable=SC2329  # the sourced helper calls it by name
+findmnt() {  # shadows the program the sourced helper names
+  printf '%s\n' /mnt/drtop /mnt/drtarget /mnt/drtarget/boot/efi /mnt/drtarget/home \
+    /mnt/drtarget2 /mnt/drtopx /var/tmp/mnt/drtarget
+}
+left=$(mounts_left)
 cases=$((cases + 1))
 [ "$left" = "$(printf '/mnt/drtop\n/mnt/drtarget\n/mnt/drtarget/boot/efi\n/mnt/drtarget/home')" ] \
   || bad "mounts_left selected '$left'"
@@ -316,6 +312,28 @@ grep -Fq 'still mounted after unmounting the target' "$INSTALL" \
 cases=$((cases + 1))
 grep -Fq 'still mounted after cleanup' "$INSTALL" \
   || bad "a failed install does not report a leftover mount"
+
+# A missing target program must be named before dr-state fails inside the chroot: the backend's programs are a
+# derived list, and the check looks at the target's own PATH directories.
+sed -n '/^# BEGIN target tool helpers$/,/^# END target tool helpers$/p' \
+  "$INSTALL" >"$WORK/target-helpers.sh"
+# shellcheck disable=SC1091  # extracted from the installer under test
+source "$WORK/target-helpers.sh"
+cases=$((cases + 1))
+[ "$(target_tools_for grub)" = "grub-mkimage grub-editenv" ] || bad "grub target tools are not derived"
+cases=$((cases + 1))
+[ "$(target_tools_for systemd-boot)" = "bootctl" ] || bad "systemd-boot target tools are not derived"
+T=$WORK/target-root
+mkdir -p "$T/usr/bin" "$T/usr/sbin"
+touch "$T/usr/bin/bootctl" "$T/usr/sbin/grub-mkimage"
+chmod +x "$T/usr/bin/bootctl" "$T/usr/sbin/grub-mkimage"
+cases=$((cases + 1))
+target_has bootctl || bad "target_has misses an installed program"
+cases=$((cases + 1))
+if target_has grub-editenv; then bad "target_has accepted a program the target does not install"; fi
+cases=$((cases + 1))
+grep -Fq 'the target has no ' "$INSTALL" \
+  || bad "the installer does not refuse a missing target program by name"
 
 for pair in \
   "etc/apt/apt.conf.d/80dr-state:644" \
