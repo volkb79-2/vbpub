@@ -147,14 +147,19 @@ def test_real_tree_has_no_boundary_violation():
     assert not violations, "component boundary violations:\n" + "\n".join(violations)
 
 
-_MUTATION_MODULES = {"mutation", "assay.mutation"}
+_MUTATION_MODULE = "assay.mutation"
 
 
 def _runtime_mutation_imports(tree: ast.Module) -> list[str]:
     """Return every runtime (non-``TYPE_CHECKING``) reference to ``assay.mutation``.
 
     Covers ``import assay.mutation``, ``from assay import mutation``,
-    ``from . import mutation`` and ``importlib.import_module("assay.mutation")``.
+    ``from assay.mutation import X``, ``from . import mutation``,
+    ``from .mutation import X``, and a constant argument to
+    ``importlib.import_module`` (absolute, or ``".mutation"`` unless a constant
+    package other than ``assay`` is given) or ``__import__``. Level-1 relative
+    imports are assay's because the walked module sits in the package root.
+    A module of the same name outside assay is not reported.
     """
     annotation_nodes: set[ast.AST] = set()
     for node in ast.walk(tree):
@@ -172,23 +177,37 @@ def _runtime_mutation_imports(tree: ast.Module) -> list[str]:
             continue
         if isinstance(node, ast.Import):
             mutation_imports.extend(
-                alias.name for alias in node.names if alias.name in _MUTATION_MODULES
+                alias.name for alias in node.names if alias.name == _MUTATION_MODULE
             )
         elif isinstance(node, ast.ImportFrom):
-            if node.module in _MUTATION_MODULES:
-                mutation_imports.append(node.module)
-            elif any(alias.name == "mutation" for alias in node.names):
-                if node.level and node.module is None:
-                    mutation_imports.append("from . import mutation")
-                else:
-                    mutation_imports.append(f"from {node.module} import mutation")
+            origin = (node.level, node.module)
+            written = "." * node.level + (node.module or "")
+            if origin in {(0, _MUTATION_MODULE), (1, "mutation")}:
+                mutation_imports.append(written)
+            elif origin in {(0, "assay"), (1, None)} and any(
+                alias.name == "mutation" for alias in node.names
+            ):
+                mutation_imports.append(f"from {written} import mutation")
         elif isinstance(node, ast.Call):
             name = node.func.attr if isinstance(node.func, ast.Attribute) else None
             if isinstance(node.func, ast.Name):
                 name = node.func.id
-            if name == "import_module" and node.args:
-                argument = node.args[0]
-                if isinstance(argument, ast.Constant) and argument.value in _MUTATION_MODULES:
+            if name not in {"import_module", "__import__"} or not node.args:
+                continue
+            argument = node.args[0]
+            if not isinstance(argument, ast.Constant):
+                continue
+            if argument.value == _MUTATION_MODULE:
+                mutation_imports.append(f"{name}({argument.value!r})")
+            elif name == "import_module" and argument.value == ".mutation":
+                package = (
+                    node.args[1]
+                    if len(node.args) > 1
+                    else next(
+                        (k.value for k in node.keywords if k.arg == "package"), None
+                    )
+                )
+                if not (isinstance(package, ast.Constant) and package.value != "assay"):
                     mutation_imports.append(f"import_module({argument.value!r})")
 
     return mutation_imports
@@ -209,6 +228,13 @@ def test_mutation_store_import_contract_catches_every_import_form():
         "import assay.mutation": "import assay.mutation\n",
         "from assay.mutation import X": "from assay.mutation import X\n",
         "from . import mutation": "from . import mutation\n",
+        "from .mutation import X": "from .mutation import X\n",
+        "__import__": "__import__(\"assay.mutation\")\n",
+        "import_module relative": "import_module(\".mutation\", \"assay\")\n",
+        "import_module package keyword": (
+            "import_module(\".mutation\", package=\"assay\")\n"
+        ),
+        "import_module __package__": "import_module(\".mutation\", __package__)\n",
     }
     for label, source in reported_forms.items():
         found = _runtime_mutation_imports(ast.parse(source))
@@ -222,6 +248,19 @@ def test_mutation_store_import_contract_catches_every_import_form():
         "    M = importlib.import_module(\"assay.mutation\")\n"
     )
     assert _runtime_mutation_imports(ast.parse(annotation_only)) == []
+
+    not_assays = (
+        "import mutation",
+        "from mutation import X",
+        "from other import mutation",
+        "from other.mutation import X",
+        "from .. import mutation",
+        "import_module(\"mutation\")",
+        "import_module(\".mutation\", \"other\")",
+        "__import__(\"mutation\")",
+    )
+    for source in not_assays:
+        assert _runtime_mutation_imports(ast.parse(source)) == [], source
 
 
 def test_allowed_refuses_and_accepts_the_documented_edges():
