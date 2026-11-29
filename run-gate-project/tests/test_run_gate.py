@@ -23777,19 +23777,29 @@ class TestOwnerLivenessAndFollowEdges:
         at the end."""
         if captured:
             monkeypatch.setenv("RUN_GATE_EVIDENCE_DIR", str(tmp_path / "ev"))
-        self._dead_owner_record(tmp_path)
-        recorded = {"schema": run_gate.INFLIGHT_SCHEMA, "lane": "suite",
-                    "container": "run-gate-x",
-                    "container_id": "a" * 64,
-                    "retained": {"container": "run-gate-x",
-                                 "container_id": "a" * 64,
-                                 "job": "job-retain"}}
+        path = self._dead_owner_record(tmp_path)
+        # `promote_follower` decides from the record on DISK, not from the
+        # follower's own `recorded` snapshot: the disk record must carry the
+        # same retained marker, so the helper's dead-owner fields are kept and
+        # the recorded fields are laid over them. The same dict is then handed
+        # to the follower, which reads its retained fact from it.
+        recorded = json.loads(path.read_text())
+        recorded.update({"container_id": "a" * 64,
+                         "retained": {"container": "run-gate-x",
+                                      "container_id": "a" * 64,
+                                      "job": "job-retain"}})
+        path.write_text(json.dumps(recorded))
         calls = tmp_path / "calls"
+        # `logs) exit 1` (empty output, non-zero) makes `save_container_logs`
+        # answer None even though a default evidence directory exists; the
+        # captured variant keeps the readable log line.
+        log_reply = ("logs) echo RETAINED-EVIDENCE;;" if captured
+                     else "logs) exit 1;;")
         code = self._follow(
             tmp_path, monkeypatch,
             f'#!/bin/sh\necho "$@" >> {calls}\n'
-            'case $1 in wait) echo 7;; logs) echo RETAINED-EVIDENCE;; '
-            'esac\nexit 0\n', recorded=recorded)
+            f'case $1 in wait) echo 7;; {log_reply} esac\nexit 0\n',
+            recorded=recorded)
         assert code == 7
         out = capsys.readouterr().out
         assert "run-gate: lane 'suite' failed with exit 7" in out, out
@@ -23805,8 +23815,10 @@ class TestOwnerLivenessAndFollowEdges:
             assert "container logs could NOT be captured" in out, out
             assert "KEPT" in out, out
             assert "preserved at" not in out, out
-        # Nothing is removed: the shim logs no `rm` argv at all.
+        # Nothing is removed: the shim logs no `rm` argv at all, and the
+        # record the retained container is re-attached by is still there.
         assert "rm" not in calls.read_text(), calls.read_text()
+        assert path.exists(), path
 
     def test_a_follower_that_cannot_read_the_status_touches_nothing(
             self, tmp_path, monkeypatch):
