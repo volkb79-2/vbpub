@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Added the CMRU release contract and a source tarball builder that computes its Cargo.lock pin.
 - **Added (M3 B7):** `spans` derives closed and open intervals from the event ring by stored span id, with begin-context filtering and displacement-aware paging.
 - **Added (M3 B6):** `events` is served at observe and operator as a paged RAM-ring window with a displacement-aware cursor, `oldest_real_ns` and `started_real_ns`.
 - **Fixed (M3 B2/B8/B9 review nits and follow-up round 2):** the Debian setup order and group grants are explicit; `cgevents.populated` is documented as subtree-wide; the Python selection reference now matches Rust refusal order, with mirrored refusal cases and a minor-1 client handshake case; CONSUMERS documents the `cgroup_id` minor gate and states that a launcher must pass the host key, though none does yet. README, CONSUMERS and LIVE-DEMO now match the current HOB-54/HOB-63/HOB-45 status, 61-file R1 declaration, three-socket plan, operator verbs, absent-cell scope and per-row checker rules; HOB-103 through HOB-106 are filed open.
