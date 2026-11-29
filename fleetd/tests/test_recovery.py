@@ -1240,10 +1240,424 @@ def test_retain_bearing_lane_started_event_survives_observation_proof_and_bindin
         bindings = worker._bind_container_events(events, expected_sha=request["sha"])
         assert len(bindings) == 1 and bindings[0]["status"] == "verified" and bindings[0]["id"] == ident
         recovery_docker = _Docker({ident: answer})
+        removed = []
+        if retain:
+            def remove_stopped(target):
+                removed.append(target)
+                del recovery_docker.values[target]
+            recovery_docker.remove_stopped = remove_stopped
         result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=recovery_docker).recover_jobs()
         assert result[0]["status"] == "recovered"
-        assert recovery_docker.calls == [ident]
+        assert recovery_docker.calls == ([ident, ident] if retain else [ident])
+        assert removed == ([ident] if retain else [])
     finally:
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
                 os.close(fd)
+
+
+# --- FD-067 slice 4: dead-worker recovery removes retained containers ---------
+
+_AdmissionError = executor_worker_module.AdmissionError
+_ExitCode = executor_worker_module.ExitCode
+
+
+class _RetainedDocker:
+    """Fake Docker that records every call and refuses any query other than inspect."""
+
+    def __init__(self, values=None, *, admission_exists=lambda: True, rm_error=None, keep=()):
+        self.values = dict(values or {})
+        self.log = []
+        self.admission_exists = admission_exists
+        self.rm_error = rm_error
+        self.keep = set(keep)
+
+    def inspect(self, container_id):
+        self.log.append(("inspect", container_id))
+        return self.values.get(container_id)
+
+    def remove_stopped(self, container_id):
+        self.log.append(("rm", container_id, self.admission_exists()))
+        if self.rm_error is not None:
+            raise self.rm_error
+        if container_id not in self.keep:
+            del self.values[container_id]
+
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        raise AssertionError(f"recovery called forbidden Docker method {name}")
+
+
+def _close_worker_fds(worker):
+    for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+        if fd >= 0:
+            os.close(fd)
+
+
+def _retained_job(tmp_path, *, state_updates=None, request_updates=None):
+    worker, book, policy, request, job_dir, checkout = _booked_job(
+        tmp_path, request_updates=request_updates,
+    )
+    event_path = worker.repo_root.parent / ".fleetd-events" / request["repo"] / f"{request['job_id']}.jsonl"
+    event_path.parent.mkdir(parents=True)
+    worker.event_rel = f".fleetd-events/{request['repo']}/{request['job_id']}.jsonl"
+    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
+    updates = {
+        "lane_mode": "ephemeral", "runner_name": None, "lane_may_be_live": True, "lane_pid": 8,
+        "lane_process_status": 0, "event_file": str(event_path),
+    }
+    updates.update(state_updates or {})
+    worker._save_state(**updates)
+    return worker, book, policy, request, job_dir, checkout, event_path
+
+
+def _starts(request, *specs):
+    events = []
+    for lane, ident, retain in specs:
+        event = {
+            "api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-started",
+            "lane": lane, "container_id": ident, "image_id": None, "adopted": False,
+        }
+        if retain is not None:
+            event["retain"] = retain
+        events.append(event)
+    return events
+
+
+def _verdict(request, *, lane=None, verdict="PASS", exit_code=0):
+    return {
+        "api": "fleet-host-agent/1", "job_id": request["job_id"], "event": "lane-verdict",
+        "lane": request["lane"] if lane is None else lane, "verdict": verdict,
+        "exit_code": exit_code, "lane_exit_code": 0,
+    }
+
+
+def _retained_answer(worker, request, ident, *, lane=None, mounts=None, labels=None, state=None):
+    if mounts is None:
+        mounts = [{"Type": "bind", "Source": str(worker.repo_root / worker.checkout_rel),
+                   "Destination": "/workspace"}]
+    if labels is None:
+        labels = {
+            "run-gate.repo": request["repo"], "run-gate.project": request["project"],
+            "run-gate.lane": request["lane"] if lane is None else lane,
+            "run-gate.commit": request["sha"], "run-gate.name-schema": "fleet",
+            "run-gate.started": "1", "run-gate.job": request["job_id"],
+        }
+    if state is None:
+        state = {"Running": False, "Restarting": False}
+    return {"Id": ident, "Mounts": mounts, "Config": {"Labels": labels}, "State": state}
+
+
+def test_retained_container_is_removed_by_its_event_file_id(tmp_path):
+    ident = "a" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    try:
+        _write_events(event_path, [*_starts(request, (request["lane"], ident, True)), _verdict(request)])
+        docker = _RetainedDocker(
+            {ident: _retained_answer(worker, request, ident)},
+            admission_exists=lambda: book._record_path(request["job_id"]).exists(),
+        )
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        assert result[0]["status"] == "recovered"
+        assert docker.log == [("inspect", ident), ("rm", ident, True), ("inspect", ident)]
+        assert ident not in docker.values
+        assert not book._record_path(request["job_id"]).exists()
+        assert json.loads((job_dir / "result.json").read_text())["verdict"] == "ERROR"
+        state = json.loads((job_dir / "state.json").read_text())
+        assert state["recovery"]["removed_container_ids"] == [ident]
+        assert result[0]["removed_container_ids"] == [ident]
+        assert f"recovery removed retained container {ident}" in (job_dir / "job.log").read_text()
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("case", [
+    "wrong-id", "mount-elsewhere", "mount-type", "no-mounts", "missing-label", "wrong-lane",
+    "wrong-commit", "wrong-job", "wrong-repo", "wrong-project", "running", "restarting",
+    "running-non-bool", "exec-mode", "two-lanes", "second-fails",
+])
+def test_retained_container_proof_refusal_keeps_the_charge(tmp_path, case):
+    ident, second = "a" * 64, "b" * 64
+    state_updates = {"lane_mode": "exec"} if case == "exec-mode" else None
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(
+        tmp_path, state_updates=state_updates,
+    )
+    try:
+        lane = request["lane"]
+        values = {ident: _retained_answer(worker, request, ident)}
+        expected, hinted, toml = "does not mount this job's checkout", ident, None
+        events = [*_starts(request, (lane, ident, True)), _verdict(request)]
+        if case == "wrong-id":
+            values[ident]["Id"] = "9" * 64
+            expected = "container inspection shape is invalid"
+        elif case == "mount-elsewhere":
+            values[ident]["Mounts"][0]["Source"] = "/elsewhere/checkout"
+        elif case == "mount-type":
+            values[ident]["Mounts"][0]["Type"] = "volume"
+        elif case == "no-mounts":
+            values[ident]["Mounts"] = []
+        elif case == "missing-label":
+            del values[ident]["Config"]["Labels"]["run-gate.started"]
+            expected = "has incomplete run-gate labels"
+        elif case == "wrong-lane":
+            labels = dict(values[ident]["Config"]["Labels"])
+            labels["run-gate.lane"] = "member"
+            values[ident]["Config"]["Labels"] = labels
+            expected = "run-gate labels do not bind"
+        elif case == "wrong-commit":
+            labels = dict(values[ident]["Config"]["Labels"])
+            labels["run-gate.commit"] = "1" * 40
+            values[ident]["Config"]["Labels"] = labels
+            expected = "run-gate labels do not bind"
+        elif case == "wrong-job":
+            labels = dict(values[ident]["Config"]["Labels"])
+            labels["run-gate.job"] = "another-job"
+            values[ident]["Config"]["Labels"] = labels
+            expected = "run-gate labels do not bind"
+        elif case == "wrong-repo":
+            labels = dict(values[ident]["Config"]["Labels"])
+            labels["run-gate.repo"] = "another-repo"
+            values[ident]["Config"]["Labels"] = labels
+            expected = "run-gate labels do not bind"
+        elif case == "wrong-project":
+            labels = dict(values[ident]["Config"]["Labels"])
+            labels["run-gate.project"] = "another-project"
+            values[ident]["Config"]["Labels"] = labels
+            expected = "run-gate labels do not bind"
+        elif case == "running":
+            values[ident]["State"] = {"Running": True, "Restarting": False}
+            expected = "running container is not the recorded persistent runner"
+        elif case == "restarting":
+            values[ident]["State"] = {"Running": False, "Restarting": True}
+            expected = "container is running or restarting"
+        elif case == "running-non-bool":
+            values[ident]["State"] = {"Running": "False", "Restarting": False}
+            expected = "container is running or restarting"
+        elif case == "exec-mode":
+            expected = "belongs to a exec-mode lane and is not removable"
+        elif case == "two-lanes":
+            events = [
+                *_starts(request, ("other", ident, True), (lane, ident, True)), _verdict(request),
+            ]
+            toml = (
+                "[lanes.other]\nenvironment = 'tester'\n\n[lanes.r0-r1]\nenvironment = 'tester'\n\n"
+                "[environments.tester]\nmode = 'ephemeral'\nimage = 'tester:local'\n"
+            )
+            labels = dict(values[ident]["Config"]["Labels"])
+            labels["run-gate.lane"] = "other"
+            values[ident]["Config"]["Labels"] = labels
+            expected = "run-gate labels do not bind"
+        elif case == "second-fails":
+            values[second] = _retained_answer(worker, request, second)
+            values[second]["Mounts"][0]["Source"] = "/elsewhere/checkout"
+            events = [*_starts(request, (lane, ident, True), (lane, second, True)), _verdict(request)]
+            expected, hinted = f"retained container {second} not removed", second
+        if toml is not None:
+            (checkout / "run-gate.toml").write_text(toml, encoding="utf-8")
+        _write_events(event_path, events)
+        docker = _RetainedDocker(values)
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        reason = result[0]["reason"]
+        assert result[0]["status"] == "retained"
+        assert expected in reason
+        assert f"docker rm {hinted}" in reason
+        assert "do not stop or remove it" in reason
+        assert all(entry[0] == "inspect" for entry in docker.log)
+        assert reason.endswith("a later serve tick then completes the job as ERROR")
+        state = json.loads((job_dir / "state.json").read_text())
+        assert state["recovery_blocked_reason"] == reason
+        assert book._record_path(request["job_id"]).exists()
+        assert not (job_dir / "result.json").exists()
+        assert not book._terminal_path(request["job_id"]).exists()
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("failure", ["rm-error", "rm-os-error", "still-present"])
+def test_retained_removal_failure_keeps_the_charge(tmp_path, failure):
+    ident = "a" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    try:
+        _write_events(event_path, [*_starts(request, (request["lane"], ident, True)), _verdict(request)])
+        values = {ident: _retained_answer(worker, request, ident)}
+        if failure == "rm-error":
+            docker = _RetainedDocker(
+                values, rm_error=_AdmissionError(_ExitCode.QUEUED_WITHDRAWN, "Docker could not remove stopped container"),
+            )
+            expected_log = [("inspect", ident), ("rm", ident, True)]
+        elif failure == "rm-os-error":
+            docker = _RetainedDocker(values, rm_error=OSError("fake removal failure"))
+            expected_log = [("inspect", ident), ("rm", ident, True)]
+        else:
+            docker = _RetainedDocker(values, keep={ident})
+            expected_log = [("inspect", ident), ("rm", ident, True), ("inspect", ident)]
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        reason = result[0]["reason"]
+        assert result[0]["status"] == "retained"
+        assert f"retained container {ident} not removed" in reason
+        assert f"docker rm {ident}" in reason
+        assert docker.log == expected_log
+        assert ident in docker.values
+        state = json.loads((job_dir / "state.json").read_text())
+        assert state["recovery_blocked_reason"] == reason
+        assert book._record_path(request["job_id"]).exists()
+        assert not (job_dir / "result.json").exists()
+        assert not book._terminal_path(request["job_id"]).exists()
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("clock_values", [
+    [0.0, 0.0, 0.0, 3.0],
+    [0.0, 0.0, 0.0, 0.0, 3.0],
+])
+def test_retained_removal_stops_at_the_proof_budget(tmp_path, clock_values):
+    ident = "a" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    object.__setattr__(policy, "query_timeout_s", 1)
+    try:
+        _write_events(event_path, [*_starts(request, (request["lane"], ident, True)), _verdict(request)])
+        docker = _RetainedDocker({ident: _retained_answer(worker, request, ident)})
+        result = JobRecovery(
+            book, worker.state_dir, policy, command=_systemd, docker=docker,
+            monotonic=iter(clock_values).__next__,
+        ).recover_jobs()
+        reason = result[0]["reason"]
+        assert result[0]["status"] == "retained"
+        assert "proof time budget exhausted" in reason
+        assert f"docker rm {ident}" in reason
+        assert len(docker.log) == (1 if len(clock_values) == 4 else 2)
+        assert book._record_path(request["job_id"]).exists()
+    finally:
+        _close_worker_fds(worker)
+
+
+def test_absent_retained_container_recovers_as_absence_not_proof(tmp_path):
+    ident = "a" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    try:
+        _write_events(event_path, [*_starts(request, (request["lane"], ident, True)), _verdict(request)])
+        docker = _RetainedDocker()
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        assert result[0]["status"] == "recovered"
+        assert docker.log == [("inspect", ident)]
+        assert "removed_container_ids" not in result[0]
+        state = json.loads((job_dir / "state.json").read_text())
+        assert "removed_container_ids" not in state["recovery"]
+        assert json.loads((job_dir / "result.json").read_text())["verdict"] == "ERROR"
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("retain", [False, None])
+def test_non_retained_lane_started_event_recovers_as_before(tmp_path, retain):
+    ident = "a" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    try:
+        _write_events(event_path, [*_starts(request, (request["lane"], ident, retain)), _verdict(request)])
+        docker = _RetainedDocker({ident: _retained_answer(worker, request, ident)})
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        assert result[0]["status"] == "recovered"
+        assert docker.log == [("inspect", ident)]
+        state = json.loads((job_dir / "state.json").read_text())
+        assert set(state["recovery"]) == {"left_running_container_ids", "checkout"}
+        assert set(result[0]) == {"job_id", "status", "left_running_container_ids"}
+    finally:
+        _close_worker_fds(worker)
+
+
+_MEMBER_TOML = (
+    "[lanes.member]\nenvironment = 'tester'\n\n[environments.tester]\n"
+    "mode = 'ephemeral'\nimage = 'tester:local'\n"
+)
+
+
+def test_retained_member_lane_container_is_verified_and_removed(tmp_path):
+    member, absent = "c" * 64, "d" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    try:
+        (checkout / "run-gate.toml").write_text(_MEMBER_TOML, encoding="utf-8")
+        _write_events(event_path, [
+            *_starts(request, ("member", member, True)),
+            *_starts(request, (request["lane"], absent, None)),
+            _verdict(request),
+        ])
+        docker = _RetainedDocker({member: _retained_answer(worker, request, member, lane="member")})
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        assert result[0]["status"] == "recovered"
+        assert docker.log == [
+            ("inspect", member), ("inspect", absent), ("rm", member, True), ("inspect", member),
+        ]
+        state = json.loads((job_dir / "state.json").read_text())
+        assert state["recovery"]["removed_container_ids"] == [member]
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("no-config", "Run-Gate lane 'member' is not declared"),
+    ("removed-checkout", None),
+    ("exec", "belongs to a exec-mode lane and is not removable"),
+    ("host", "belongs to a host-mode lane and is not removable"),
+])
+def test_retained_member_lane_refusal_keeps_the_charge(tmp_path, case, expected):
+    member, absent = "c" * 64, "d" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    try:
+        if case == "exec":
+            (checkout / "run-gate.toml").write_text(
+                "[lanes.member]\nenvironment = 'tester'\n\n[environments.tester]\n"
+                "mode = 'exec'\ncontainer_name = 'persistent-runner'\n",
+                encoding="utf-8",
+            )
+        elif case == "host":
+            (checkout / "run-gate.toml").write_text(
+                "[lanes.member]\nenvironment = 'tester'\n\n[environments.tester]\nmode = 'host'\n",
+                encoding="utf-8",
+            )
+        elif case == "removed-checkout":
+            pass
+        _write_events(event_path, [
+            *_starts(request, ("member", member, True)),
+            *_starts(request, (request["lane"], absent, None)),
+            _verdict(request),
+        ])
+        if case == "removed-checkout":
+            checkout.rmdir()
+        docker = _RetainedDocker({member: _retained_answer(worker, request, member, lane="member")})
+        result = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        reason = result[0]["reason"]
+        assert result[0]["status"] == "retained"
+        assert f"retained container {member} not removed" in reason
+        if expected is not None:
+            assert expected in reason
+        assert f"docker rm {member}" in reason
+        assert all(entry[0] == "inspect" for entry in docker.log)
+        assert member in docker.values
+        assert book._record_path(request["job_id"]).exists()
+        assert not (job_dir / "result.json").exists()
+        assert not book._terminal_path(request["job_id"]).exists()
+    finally:
+        _close_worker_fds(worker)
+
+
+def test_operator_clears_a_refused_retained_container_between_ticks(tmp_path):
+    ident = "a" * 64
+    worker, book, policy, request, job_dir, checkout, event_path = _retained_job(tmp_path)
+    try:
+        _write_events(event_path, [*_starts(request, (request["lane"], ident, True)), _verdict(request)])
+        values = {ident: _retained_answer(worker, request, ident)}
+        values[ident]["Mounts"][0]["Source"] = "/elsewhere/checkout"
+        docker = _RetainedDocker(values)
+        first = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        assert first[0]["status"] == "retained"
+        assert f"docker rm {ident}" in first[0]["reason"]
+        del docker.values[ident]
+        second = JobRecovery(book, worker.state_dir, policy, command=_systemd, docker=docker).recover_jobs()
+        assert second[0]["status"] == "recovered"
+        assert docker.log == [("inspect", ident), ("inspect", ident)]
+        assert json.loads((job_dir / "result.json").read_text())["verdict"] == "ERROR"
+        assert "removed_container_ids" not in second[0]
+    finally:
+        _close_worker_fds(worker)

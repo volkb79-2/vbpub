@@ -275,14 +275,35 @@ matches and its recorded reasons contain a string beginning
 file only when it is absent; a collision retains the charge and overwrites
 nothing. A stale `terminal-pending.json` is atomically replaced. The admission
 charge is released only by durable terminal completion. Recovery never signals
-or removes containers or checkouts. Failed proof leaves
-`recovery_blocked_reason`, updated only when the reason changes; checkouts and
-containers stay on disk, and any permitted running exec container is reported.
+containers or removes checkouts. Failed proof leaves
+`recovery_blocked_reason`, updated only when the reason changes; checkouts stay
+on disk, and any permitted running exec container is reported.
+
+A retained container is removed only when the job's own event file names it.
+The only ids recovery may remove are those carried by `lane-started` events
+whose `retain` is true; recovery uses no label, ancestor, name or pattern
+query, and never calls the job-container query or `docker ps`. An id the daemon
+reports as absent is absence, not proof: the job then completes as the ERROR it completes today.
+Every such id must first pass, for each of its event lanes, the same container
+observation conjunction the live worker uses, with an `ephemeral` mode, the
+request commit as the expected sha, and a stopped container; a lane of another
+mode, a running or restarting container, an unprovable checkout, or a failed
+observation retains the charge and prints the clearing hint, which tells the operator to confirm the container's `run-gate.job` label and checkout mount before stopping or removing it. Only after
+all named ids pass is each removed by its full 64-hex id with a plain, unforced
+`docker rm` (never a stop or a kill), and its absence from the following
+inspection is proven before the charge is released. A removal that fails or
+leaves the container present retains the charge. The tick that completes the job
+records the ids that tick removed as `recovery.removed_container_ids` in state
+and in the outcome (a tick that refuses after a removal records no such field,
+FD-087); `left_running_container_ids` and the ERROR verdict are unchanged. A
+container carrying the job's label that no `lane-started` event names stays on
+disk: `docker ps -a --filter label=run-gate.job=<job_id>` finds it, which a
+person runs and recovery never does.
 
 Slice 2 remains open for ambiguous lane starts, jobs without confirmed start,
 dead lanes without a verdict event, terminal records with unfinished result or
 state publication (the publication case is FD-081), remaining reboot cases,
-and cleanup of leftover containers and checkouts.
+and cleanup of checkouts and of containers no event line names.
 
 Local socket peers are authenticated from `SO_PEERCRED`'s UID and primary GID;
 the configured supplementary socket group only grants connect permission. The
@@ -432,7 +453,7 @@ no executor is wired and submit, status and cancel retain the C3a refusal before
 writing a request or charging admission. Keep it false until FD-067 and FD-068
 are closed and Run-Gate revision 78 is released and deployed.
 Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
-and the FD-s4 slice of FD-067. Host-mode
+and a fleetd that includes the FD-s4 slice of FD-067. Host-mode
 submissions additionally require FD-069 to close; exec-mode submissions require
 the live persistent-runner probe in FD-070. This package does not install or
 enable host services. Host-mode started lanes stay charged until FD-069 closes:
@@ -472,7 +493,8 @@ stopped container carrying the job's `run-gate.job` label, and it completes
 admission only after that exact-label enumeration came back empty. A failed
 removal, a running container or an inspection without the job's label keeps the
 job stopping and charged.
-Recovery removes none; recovery removal is FD-s4.
+Recovery removes only the retained containers its event file names, after the full
+container proof: see the dead-worker recovery section above.
 A container already gone at observation is an ERROR. The final binding uses the
 saved observation; each Run-Gate container must carry matching job, repo,
 project, lane and commit labels and mount this job's checkout. A short-lane race
