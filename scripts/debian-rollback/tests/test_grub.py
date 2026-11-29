@@ -284,6 +284,7 @@ class GrubTest(_support.TemporaryRootTest):
 class MarkerTest(_support.TemporaryRootTest):
     def setUp(self) -> None:
         super().setUp()
+        self.paths.esp.mkdir(parents=True, exist_ok=True)
         self.paths.esp_dir.mkdir(parents=True)
         self.storage = FakeStorage(())
 

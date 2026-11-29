@@ -226,6 +226,7 @@ class CoreTest(_support.TemporaryRootTest):
     def setUp(self) -> None:
         super().setUp()
         self.paths.top.mkdir()
+        self.paths.esp.mkdir(parents=True)
         self.paths.fstab.parent.mkdir(parents=True)
         self.paths.proc_osrelease.parent.mkdir(parents=True)
         self.paths.proc_osrelease.write_text("6.12.117+deb13-amd64\n", encoding="ascii")
@@ -786,8 +787,6 @@ class CoreTest(_support.TemporaryRootTest):
         self.assertIn(f"{self.apt.name} (default) kernel=", output)
 
     def test_install_grub_writes_the_marker_and_format(self) -> None:
-        self.paths.esp.mkdir(parents=True)
-
         class InstallRunner:
             def run(
                 self, argv: list[str], *, input: str | None = None
