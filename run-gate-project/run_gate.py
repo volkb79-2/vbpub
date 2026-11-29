@@ -7753,6 +7753,28 @@ def load_inflight_record(path: Path, fresh: bool = False,
     schema = data["schema"]
     if isinstance(schema, bool) or not isinstance(schema, int) \
             or schema != INFLIGHT_SCHEMA:
+        if "retained" in data:
+            # RG-s1: a record of THIS grammar hands its container to the job's
+            # consumer, and the marker is the whole fact. An unknown grammar's
+            # marker is UNREADABLE, not absent, so coping with `--fresh` by
+            # degrading this branch is exactly what would `docker rm -f` a
+            # container by NAME -- the loss the marker exists to end. Refuse
+            # for every `fresh` value and every runner: nothing here removes,
+            # attaches, collects or clears anything.
+            marker = data.get("retained")
+            marker_id = (recognised_container_id(marker.get("container_id"))
+                         if isinstance(marker, dict) else None)
+            where = (f"docker stop {marker_id}" if marker_id is not None
+                     else "the container's lifecycle owner stops it")
+            fail(f"the inflight record at {path} declares schema {schema!r} "
+                 f"and this run-gate ({installed_version()}) reads schema "
+                 f"{INFLIGHT_SCHEMA}, and the record is marked RETAINED — "
+                 f"this client removes nothing, attaches to nothing, collects "
+                 f"nothing and clears nothing from a retained record whose "
+                 f"grammar it does not know, and --fresh does not apply to it"
+                 f". That container belongs to the owning job's consumer, "
+                 f"which removes it by its exact id: {where}, then delete "
+                 f"this recovery record at {path}. Never remove it by name")
         container = data.get("container")
         named = container if isinstance(container, str) and container else None
         runner = data.get("runner")
@@ -19508,18 +19530,6 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                  f"container. Wait for pid {owner} to finish (a second "
                  f"invocation without --fresh FOLLOWS it), or re-run with "
                  f"--fresh once it has")
-        if retained_marker is not None:
-            # RG-s1 run 4 (FD-067 T4): a record of ANOTHER schema reaches
-            # this branch carrying the `retained` marker too, and
-            # `load_inflight_record` degraded its field set to the container
-            # name under `--fresh` -- so the marker cannot be matched against
-            # the record's own id, and a name is not an identity. The refusal
-            # is `self_retained_fresh_refusal`'s first condition: nothing is
-            # removed by a name other containers can wear.
-            message = self_retained_fresh_refusal(
-                docker, lane_name, pending, retained_marker,
-                inflight_path(project_dir, lane_name))
-            fail(message)
         print(f"run-gate: --fresh: removing inflight container {name} "
               f"(started {started}, {status}) and running anew", flush=True)
         subprocess.run([docker, "rm", "-f", name], capture_output=True)
