@@ -39,6 +39,12 @@
 # report check. Every active run also gets <run>.live (liveness/progress,
 # read by job-status.sh) and <run>.events (JSON lines, one per continue).
 #
+# E021_SOFT and E021_HARD set the two thresholds of that block (defaults
+# 120000 and 250000 context tokens): soft is the subtask-boundary yield point,
+# hard the unconditional cap. Both must be positive integers and soft must not
+# exceed hard; anything else refuses the launch before the run name is claimed.
+# An EMPTY-COMPLETION continuation carries the same two paragraphs.
+#
 # `PI_EXTRA_ARGS` adds pi arguments to this launch: ONE ARGV ELEMENT PER LINE
 # (newline separated, so a value may itself contain spaces; no word splitting
 # and no eval, so nothing in it is ever reinterpreted as shell syntax). It is
@@ -58,7 +64,11 @@
 #   implementer (the default) the implementer tool set pi supplies itself, and
 #                            every prompt this launch sends gets the fixed
 #                            implementer rule paragraph in
-#                            implementer-prompt-rules.md beside this script.
+#                            implementer-prompt-rules.md beside this script,
+#                            then the voluntary-YIELD block in
+#                            implementer-yield-block.md (experiment E-021,
+#                            rendered for this run name; see E021_SOFT and
+#                            E021_HARD below).
 #   review                   pi's argv ALWAYS carries the read-only set defined
 #                            ONCE in pi-review-argv beside this script (no tool
 #                            that can run a program and none that can write), a
@@ -791,6 +801,38 @@ if [[ ! -r $rules_file ]]; then
   echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
   exit 2
 fi
+# The implementer's voluntary-YIELD block (experiment E-021, block v3): a
+# tracked file beside this script, APPENDED after the rule paragraph of every
+# implementer prompt. Review mode never carries it. Its two thresholds are
+# rendered into the text, so an unusable value is refused HERE, before the run
+# name is claimed, instead of producing a prompt that states nonsense.
+yield_block_file=$SCRIPT_DIR/implementer-yield-block.md
+yield_block_enabled=0
+e021_soft=${E021_SOFT:-120000}
+e021_hard=${E021_HARD:-250000}
+if [[ $run_mode == implementer ]]; then
+  yield_block_enabled=1
+  if [[ ! -r $yield_block_file ]]; then
+    echo "pi implementer yield block is missing or unreadable: $yield_block_file" >&2
+    echo '  every implementer prompt carries the voluntary yield rule; a prompt without it is not the contract this wrapper promises' >&2
+    exit 2
+  fi
+  for e021_threshold in "$e021_soft" "$e021_hard"; do
+    # A positive decimal integer and nothing else: `10#` keeps a leading zero
+    # from being read as an octal prefix (and `08` from aborting the test).
+    if [[ ! $e021_threshold =~ ^[0-9]+$ ]] || (( 10#$e021_threshold <= 0 )); then
+      echo "E021_SOFT and E021_HARD must be positive integers (got soft '$e021_soft', hard '$e021_hard')" >&2
+      echo '  they are the yield thresholds rendered into the implementer prompt' >&2
+      exit 2
+    fi
+  done
+  unset e021_threshold
+  if (( 10#$e021_soft > 10#$e021_hard )); then
+    echo "E021_SOFT must not exceed E021_HARD (got soft '$e021_soft', hard '$e021_hard')" >&2
+    echo '  the soft threshold is the subtask-boundary yield point, the hard one the unconditional cap' >&2
+    exit 2
+  fi
+fi
 live_interval=${PI_LIVE_INTERVAL_SECONDS:-30}
 if [[ ! $live_interval =~ ^[0-9]+$ ]] || (( live_interval == 0 )); then
   echo 'PI_LIVE_INTERVAL_SECONDS must be a positive integer' >&2
@@ -1042,7 +1084,7 @@ retire_existing=0
 
 if [[ $mode == new ]]; then
   existing=()
-  for extension in 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log'; do
+  for extension in 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md'; do
     [[ -e $out/$name.$extension ]] && existing+=("$out/$name.$extension")
   done
   if (( ${#existing[@]} > 0 )); then
@@ -1174,6 +1216,39 @@ rules_text=''
 IFS= read -r -d '' rules_text < "$rules_file" || :
 printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
 printf -v continue_prompt '%s\n%s' "$continue_prompt" "$rules_text"
+# The voluntary-YIELD block goes LAST in every implementer prompt, after the rule
+# paragraph: the rule paragraph forbids experiments and kills, and the yield
+# block tells the agent when to stop and what to write when it does. Both
+# prompts of this launch carry it, the first one and the EMPTY-COMPLETION
+# continuation, exactly like the rule paragraph.
+#
+# A controller that rendered this run's YIELD block by hand (the E-021 chain
+# procedure) leaves exactly one copy: this wrapper appends its own only when the
+# caller's prompt does not already name THIS run together with its own
+# priming-brief path. A block naming any OTHER run is the caller's mistake and
+# is left alone, so it stays visible instead of being masked by a second copy.
+if (( yield_block_enabled == 1 )) && \
+  [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then
+  yield_block_enabled=0
+  printf 'pi-impl: the caller prompt already carries this run %s E-021 yield block; not appending a second copy\n' "$name" >&2
+fi
+if (( yield_block_enabled == 1 )); then
+  yield_block_text=''
+  IFS= read -r -d '' yield_block_text < "$yield_block_file" || :
+  # Every replacement is QUOTED: bash 5.2's pattern substitution replaces an
+  # unquoted `&` with the matched text, and a run name or a runs directory may
+  # contain one (the default runs dir is `$CONTROLLER_HOME/runs/`, and a caller
+  # may name any absolute one).
+  yield_block_text=${yield_block_text//@E021_RUN@/"$name"}
+  yield_block_text=${yield_block_text//@E021_PRIME@/"$out/$name.prime.md"}
+  yield_block_text=${yield_block_text//@E021_LIVE@/"$out/$name.live"}
+  yield_block_text=${yield_block_text//@E021_SOFT@/"$e021_soft"}
+  yield_block_text=${yield_block_text//@E021_HARD@/"$e021_hard"}
+  printf -v prompt_text '%s\n%s' "$prompt_text" "$yield_block_text"
+  printf -v continue_prompt '%s\n%s' "$continue_prompt" "$yield_block_text"
+  printf 'pi-impl: implementer prompt carries the E-021 yield block for %s (soft %s, hard %s)\n' \
+    "$name" "$e021_soft" "$e021_hard" >&2
+fi
 base_pi_args=(-p --mode json --model "$provider/$model" --thinking "$thinking" --session-dir "$session_dir")
 # Every implementer invocation carries the protected shell extension, including
 # the first launch, a resume and each automatic continuation. `--no-extensions`
