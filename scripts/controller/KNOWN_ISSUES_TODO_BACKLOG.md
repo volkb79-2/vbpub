@@ -86,6 +86,8 @@ together.
 | CTL-87 | pi implementers got no yield block unless the controller pasted an untracked file, so a run auto-compacted instead of yielding | Medium | FIXED 2026-11-29 (P-plat-CTX item 1) |
 | CTL-88 | A headless pi implementer cannot see its context size, so it spends tool calls reading `.live` or never yields | High | FIXED 2026-11-29 (extension); remainders in CTL-90 |
 | CTL-89 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2) |
+| CTL-90 | remainders of the pi context extension (CTL-88): preflight, docs ties, unused mutation targets | Low | OPEN 2026-11-29 |
+| CTL-91 | remainders of the review of P-plat-CTX items 1+2 (L2, L3, L5, L7, L9, L10, L11) | Low | OPEN 2026-11-29 |
 
 ---
 
@@ -2228,8 +2230,10 @@ longer renders an `@E021_LIVE@` placeholder (the placeholder is gone from the
 block, so a leftover replacement would be dead code), while the own-run dedupe
 literal it compares (`Your run name is <name>, your priming-brief path is
 <runs-dir>/<name>.prime.md`) still occurs verbatim in the rendered block. The
-wrapper's thinking default is `high`; an explicit `PI_THINKING` from a caller,
-`controller.local.env` or `pi-review.sh`'s account route still wins.
+wrapper's thinking default is `high`; what wins over it is a `PI_THINKING` from a
+caller, one from `controller.local.env`, or `start_job`'s `effort` argument.
+`pi-review.sh` sets only `PI_ROUTE` and `PI_REPORT`, so a review takes the same
+`high` default: reviews run at `high` too (P-plat-CTX item 2, rule of 2026-11-29).
 
 **Where:** `scripts/controller/implementer-yield-block.md`,
 `scripts/controller/pi-impl.sh` (the `@E021_LIVE@` replacement and
@@ -2239,13 +2243,15 @@ wrapper's thinking default is `high`; an explicit `PI_THINKING` from a caller,
 `scripts/controller/docs/DESIGN-GUIDE.md`, `scripts/controller/tests/test-pi-impl.sh`
 (the renamed `check_pi_default_thinking_high`, the rendered-block assertions)
 and `scripts/controller/tests/mutate-sources.py` (the `pi-default-thinking`
-mutant now mutates `high` -> `max`).
+mutant now mutates `high` -> `max`). `scripts/controller/tests/test-pi-review.sh`
+has the review-default case.
 
 **Closed when.** The rendered block names no `<run>.live` path and states the
 `[context]` note as its source, the wrapper's default argv carries
-`--thinking high`, an explicit `PI_THINKING` still reaches pi unchanged, and the
-`pi-default-thinking` mutant is killed by the focused `default-thinking` case
-in `tests/test-mutations.sh`.
+`--thinking high`, an explicit `PI_THINKING` still reaches pi unchanged, a review
+whose `controller.local.env` names no `PI_THINKING` launches with
+`--thinking high`, and the `pi-default-thinking` mutant is killed by the focused
+`default-thinking` case in `tests/test-mutations.sh`.
 
 ## CTL-90 — remainders of the pi context extension (CTL-88)
 
@@ -2266,5 +2272,62 @@ in `tests/test-mutations.sh`.
 - `tests/fixtures/README.md` has no rows for the two `pi-ctx-blocked*` fixtures.
 - The backlog row about run records repeats the extension list that
   `controller_run_record_extensions` defines.
+- L1 (CTL-88 review): `job-check.sh:4-5` opens "Completed pi runs carry their
+  terminal class in `.done` and in the stream", which its own `CONTEXT-BLOCKED`
+  entry (`:13-15`, "Only `.done` shows it") contradicts. Smallest fix: "...in
+  `.done`; most also show it in the stream".
+- L2 (CTL-88 review): the record-list loop at `pi-impl.sh:1161-1163` swallows a
+  failing `controller_run_record_extensions` through its process substitution
+  (fail-open: an empty `existing` launches as if the name had no evidence).
+  Smallest fix: capture the function into a variable with `|| exit 2` and loop
+  over that, or share the checked helper `lib.sh:246-251` already uses.
+- L4 (CTL-88 review): no docs check asserts `CONTEXT-BLOCKED`, although
+  `README.md`, `CHANGES.md`, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md` and
+  `pi-impl.sh` all name it; the docs focus in `tests/test-pi-impl.sh` asserts
+  only the pre-existing classes.
+- Medium (pre-existing, not introduced by CTL-88): `job-check.sh` prints
+  `JOB-CHECK: green` for `EXIT=0 OUTCOME=NO-REPORT` when the caller passes no
+  report path (`pi-impl.sh` writes that marker with the settled exit 0). Make
+  the marker's class authoritative: red unless `OUTCOME` is
+  `SUCCESS`/`UNCOMMITTED`/`CODE-EXIT`/`REVIEW-BUDGET`, keeping the stream check
+  as the corroborating reader.
+- `job-status.sh:336-350` and `ctl-status.sh:93-95` show a `CONTEXT-BLOCKED` run
+  as `FINISHED EXIT=0 OUTCOME=CONTEXT-BLOCKED` without leading the row with the
+  class, because only the four `REVIEW-*` words are promoted; one line each
+  would make the three readers agree on the rule they already share.
 
 **Where:** `scripts/controller/pi-ctx-extension.js`, `pi-impl.sh`, `tests/`.
+
+## CTL-91 — remainders of the review of P-plat-CTX items 1+2
+
+**Status:** OPEN 2026-11-29 (review of `59006efce`); severity: Low. Every item is
+in tracked docs or in the yield-block machinery; none blocks the yield rule.
+
+- **L2** — the documented successor command renders `@E021_PRED_PRIME@` with an
+  UNQUOTED `sed` replacement (`BRIEF-TEMPLATE.md:203`), while `pi-impl.sh` quotes
+  precisely because a runs directory may contain `&` (same shape in the ledger's
+  `e021_render`).
+- **L3** — the "replacements are quoted because bash 5.2 expands an unquoted
+  `&`" claim is untested: `assert_yield_block` (`tests/test-pi-impl.sh:499-536`)
+  repeats the wrapper's own substitution and no case uses a runs directory with
+  `&` or a space, so reverting to unquoted would survive.
+- **L5** — `<run>.prime.md` in the shared record list makes a leftover brief
+  refuse a REVIEW launch of that name too (`pi-impl.sh:1158-1170`), while a Codex
+  launch of the same name does not refuse it (`codex-impl.sh:131` still tests
+  only `done jsonl err`): one rule, two behaviours.
+- **L7** — the block is read at the point of use with a tolerated failure
+  (`pi-impl.sh:1320`, `|| :`), so a block file that becomes unreadable after the
+  pre-claim check yields an implementer prompt with no yield section and a
+  normal `.done`; the rule file has the same pre-existing shape.
+- **L9** — the cited experiment record still defines the E-021 arms as
+  "thinking (`max`, the pi-impl default, `pi-impl.sh:192`)", wrong in both the
+  value and the line.
+- **L10** — `BRIEF-TEMPLATE.md:179` makes a HARDCODED absolute path into an
+  operator's private state dir a mandatory step, so the step cannot run for any
+  other controller or checkout.
+- **L11** — `BRIEF-TEMPLATE.md:239-240` reads the digest with `jq` and `|| echo 0`,
+  so a host without `jq` degrades to a wait that only ends on `.done`, while
+  `job-status.sh` reads the same `.live` without it.
+
+**Where:** `scripts/controller/BRIEF-TEMPLATE.md`, `tests/test-pi-impl.sh`,
+`pi-impl.sh`, `codex-impl.sh`, `nyxloom/docs/design-context-lifecycle-experiments.md`.

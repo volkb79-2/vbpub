@@ -269,6 +269,29 @@ check_other_account_for_github2() {
   argv_has '--model opendesign_volker/' 'the reviewer model comes from the Volker provider'
 }
 
+# M2: pi-review.sh sets only PI_ROUTE and PI_REPORT -- it names NO thinking
+# level -- so a review whose controller.local.env names none runs at the
+# pi-impl.sh default `high`, the same as an implementer (rule of 2026-11-29,
+# P-plat-CTX item 2). The shared fixture pins PI_THINKING="max", which would
+# hide this, so this case swaps the file out and restores it afterwards.
+check_default_thinking_without_local_env() {
+  local env_file=$CONTROLLER_ROOT/controller.local.env saved=$ROOT/controller.local.env.saved rc=0
+  cp -- "$env_file" "$saved"
+  cat > "$env_file" <<'ENV'
+PI_ROUTE="deepseek-pi"
+PI_MODEL="deepseek-v4.1-flash-eco"
+PI_SESSION_DIR="$HOME/.pi/agent/sessions"
+ENV
+  launch rev-default-thinking none --implementer-run impl-volker || rc=$?
+  cp -- "$saved" "$env_file"
+  if (( rc != 0 )); then
+    cat "$ROOT/rev-default-thinking.launch.log" >&2
+    fail "a review without a local PI_THINKING exited $rc"
+  fi
+  argv_has '--thinking high' 'a review with no local PI_THINKING runs at the high default'
+  ! argv_has '--thinking max' 'a review with no local PI_THINKING does not run at max'
+}
+
 # An automatic implementer route records the account only on its session
 # thread; the reviewer must still land on the other one.
 check_other_account_from_thread() {
@@ -1167,6 +1190,7 @@ check_docs() {
 
 check_other_account_for_volker
 check_other_account_for_github2
+check_default_thinking_without_local_env
 check_other_account_from_thread
 check_other_account_for_codex_volker
 check_other_account_for_codex_github2

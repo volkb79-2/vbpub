@@ -182,6 +182,12 @@ untracked work is the point.
    never paste a hit; tell the operator to rotate each key it names (the value
    is also in the pi session JSONL), and start the successor cold from the
    chain's template alone.
+   A `PRIME REJECT` can also be a SIZE or SECTION rejection (over 24000 bytes,
+   or not the 8 headings in order). That arm is not a secret: the run is still
+   yielding correctly. Record `brief=REJECTED` for the check, and start the
+   successor cold the same way -- from the chain's template alone, with no part
+   of the rejected priming brief in its prompt. Do not send a brief the check
+   refused: its sections cannot be trusted to be complete.
 2. **Start the successor** in the SAME worktree, under a NEW run name
    `<chain>-y<k>`, in `new` mode. Never `resume <thread>`: continuing the same
    session is the measurement's comparison arm, not the recovery path. The
