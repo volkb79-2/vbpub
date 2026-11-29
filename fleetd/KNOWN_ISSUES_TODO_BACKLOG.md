@@ -1318,6 +1318,8 @@ Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, 
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
+Slice FD-s4 is implemented: dead-worker recovery removes the stopped retained containers its event file names, after the full container proof, before it releases the charge; a failed proof keeps the job blocked. Closing FD-067 is the main controller's decision.
+
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
 ## FD-068 Persistent exec cancellation cannot prove the in-runner process stopped
