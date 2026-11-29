@@ -14277,3 +14277,255 @@ def test_run_lane_continues_waiting_after_cancel_stop_refusal(tmp_path):
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
                 os.close(fd)
+
+
+_FDS3_CID = "7" * 64
+_FDS3_EPHEMERAL_CONFIG = (
+    "[lanes.r0-r1]\nenvironment = 'tester'\n\n"
+    "[environments.tester]\nmode = 'ephemeral'\nimage = 'tester:local'\n"
+)
+_FDS3_EXEC_CONFIG = (
+    "[lanes.r0-r1]\nenvironment = 'tester'\n\n"
+    "[environments.tester]\nmode = 'exec'\ncontainer_name = 'persistent-runner'\n"
+)
+
+
+class _StopRetry(BaseException):
+    """Abort the finalizer once a negative case has recorded its own attempt."""
+
+
+class _FinalizeDocker:
+    """Append every Docker call the finalizer makes, in order, to one shared log."""
+
+    def __init__(self, log, *, present=True, running=False, label_job=None, mount_source=None,
+                 rm_error=False, query_always_empty=False):
+        self.log = log
+        self.worker = None
+        self.present = present
+        self.running = running
+        self.label_job = label_job
+        self.mount_source = mount_source
+        self.rm_error = rm_error
+        self.query_always_empty = query_always_empty
+
+    def inspect(self, target):
+        self.log.append(("inspect", target))
+        if not self.present:
+            return None
+        source = self.mount_source if self.mount_source is not None else str(
+            self.worker.repo_root / self.worker.checkout_rel
+        )
+        job = self.worker.job_id if self.label_job is None else self.label_job
+        return {
+            "Id": _FDS3_CID,
+            "Name": "/persistent-runner",
+            "State": {"Running": self.running},
+            "Mounts": [{"Type": "bind", "Source": source, "Destination": "/workspace"}],
+            "Config": {"Labels": {
+                "run-gate.repo": "vbpub",
+                "run-gate.project": ".",
+                "run-gate.lane": "r0-r1",
+                "run-gate.commit": SHA,
+                "run-gate.name-schema": "2",
+                "run-gate.started": "2026-11-27T00:00:00Z",
+                "run-gate.job": job,
+            }},
+        }
+
+    def job_containers(self, job_id):
+        assert job_id == self.worker.job_id
+        self.log.append(("ps",))
+        if self.query_always_empty or not self.present:
+            return ()
+        return (_FDS3_CID,)
+
+    def remove_stopped(self, target):
+        self.log.append(("rm", target))
+        if self.rm_error:
+            raise AdmissionError(
+                ExitCode.QUEUED_WITHDRAWN, "Docker could not remove stopped container",
+            )
+        self.present = False
+
+
+def _finalize_scenario(tmp_path, *, retain, mode="ephemeral", present=True, running=False,
+                       label_job=None, mount_source=None, rm_error=False,
+                       query_always_empty=False, stop_on_wait=False):
+    log = []
+    docker = _FinalizeDocker(
+        log, present=present, running=running, label_job=label_job,
+        mount_source=mount_source, rm_error=rm_error, query_always_empty=query_always_empty,
+    )
+    worker, _runner, job_dir, checkout = _ready_worker(tmp_path, docker=docker)
+    docker.worker = worker
+    worker.request.update(sha=SHA, project=".", lane="r0-r1")
+    worker.runner_identity = RunnerIdentity("test-runner", os.getuid(), os.getgid(), (os.getgid(),))
+    (checkout / "run-gate.toml").write_text(
+        _FDS3_EXEC_CONFIG if mode == "exec" else _FDS3_EPHEMERAL_CONFIG, encoding="utf-8",
+    )
+    worker._save_state(
+        lane_mode=mode, runner_name="persistent-runner" if mode == "exec" else None,
+        checkout={"ready": True, "sha": SHA},
+    )
+    (job_dir / "job.log").write_text(
+        f"2026-11-27T00:00:00Z checkout {worker.repo_root / worker.checkout_rel} at {SHA}\n",
+        encoding="utf-8",
+    )
+    (job_dir / "lane.log").write_text(
+        "run-gate: lane 'r0-r1' verdict PASS; exit_code 0\n", encoding="utf-8",
+    )
+    event_dir = worker.repo_root.parent / ".fleetd-events" / "vbpub"
+    event_dir.mkdir(parents=True)
+    event_path = event_dir / f"{worker.job_id}.jsonl"
+    event_path.write_text(
+        json.dumps({
+            "api": "fleet-host-agent/1", "job_id": worker.job_id, "event": "lane-started",
+            "lane": "r0-r1", "container_id": _FDS3_CID, "image_id": None,
+            "adopted": False, "retain": retain,
+        }) + "\n" + json.dumps({
+            "api": "fleet-host-agent/1", "job_id": worker.job_id, "event": "lane-verdict",
+            "lane": "r0-r1", "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0,
+        }) + "\n",
+        encoding="utf-8",
+    )
+    event_path.chmod(0o600)
+    worker.event_rel = f".fleetd-events/vbpub/{worker.job_id}.jsonl"
+    worker.scope_process_reader = lambda _unit: log.append(("scope",)) or (os.getpid(),)
+
+    def collect():
+        log.append(("collect",))
+        return worker._save_state(collection={"collected_at": "2026-11-27T00:00:00Z"})
+
+    def helper(name, *_args, **_kwargs):
+        log.append(("helper", name))
+        return CommandResult(0, b"", b"")
+
+    def waiter(_seconds):
+        log.append(("wait",))
+        if stop_on_wait:
+            raise _StopRetry()
+
+    worker._collect = collect
+    worker._helper = helper
+    worker._complete_admission = lambda terminal: log.append(("release", terminal["verdict"]))
+    worker.waiter = waiter
+    return worker, job_dir, checkout, docker, log
+
+
+def _close_worker_fds(worker):
+    for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+        if fd >= 0:
+            os.close(fd)
+
+
+def test_live_worker_removes_a_retained_container_before_releasing_admission(tmp_path):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(tmp_path, retain=True)
+    try:
+        assert worker._finalize_lane(0) == 0
+        assert log == [
+            ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+            ("collect",), ("inspect", _FDS3_CID), ("rm", _FDS3_CID), ("ps",), ("scope",),
+            ("helper", "remove-tree"), ("scope",), ("ps",), ("release", "PASS"),
+        ]
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert result["verdict"] == "PASS"
+        assert result["containers"][0]["status"] == "verified"
+        assert result["containers"][0]["id"] == _FDS3_CID
+    finally:
+        _close_worker_fds(worker)
+
+
+def test_label_sweep_removes_an_unverified_retained_container_before_releasing_admission(tmp_path):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=True, mount_source="/elsewhere",
+    )
+    try:
+        assert worker._finalize_lane(0) == int(ExitCode.IDENTITY_OR_TRANSPORT)
+        assert log == [
+            ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+            ("collect",), ("ps",), ("inspect", _FDS3_CID), ("rm", _FDS3_CID), ("wait",),
+            ("ps",), ("scope",), ("helper", "remove-tree"), ("scope",), ("ps",),
+            ("release", "ERROR"),
+        ]
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert result["containers"][0]["status"] == "inspection-error"
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("case", ["rm-fails", "still-running", "foreign-label"])
+def test_live_worker_keeps_the_charge_while_a_retained_container_is_not_proven_removed(
+    tmp_path, case,
+):
+    arguments = {
+        "rm-fails": {"rm_error": True},
+        "still-running": {"running": True},
+        "foreign-label": {"label_job": "controller-run-2"},
+    }[case]
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=True, stop_on_wait=True, **arguments,
+    )
+    try:
+        with pytest.raises(_StopRetry):
+            worker._finalize_lane(0)
+        if case == "rm-fails":
+            assert log == [
+                ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+                ("collect",), ("inspect", _FDS3_CID), ("rm", _FDS3_CID), ("wait",),
+            ]
+        else:
+            assert log == [
+                ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+                ("wait",),
+            ]
+        assert not (job_dir / "result.json").exists()
+        assert not any(entry[0] == "release" for entry in log)
+        state = worker._state()
+        assert state["state"] == "stopping"
+        if case == "rm-fails":
+            assert "could not remove" in state["reason"]
+            assert (job_dir / "terminal-pending.json").is_file()
+        elif case == "still-running":
+            assert state["live_containers"] == [_FDS3_CID]
+        else:
+            assert "does not carry run-gate.job" in state["reason"]
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_container_gone_at_observation_is_error_with_or_without_retain(tmp_path, retain):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=retain, present=False,
+    )
+    try:
+        assert worker._finalize_lane(0) == int(ExitCode.IDENTITY_OR_TRANSPORT)
+        assert log == [
+            ("inspect", _FDS3_CID), ("scope",), ("ps",), ("collect",), ("ps",),
+            ("scope",), ("helper", "remove-tree"), ("scope",), ("ps",),
+            ("release", "ERROR"),
+        ]
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert any("gone at observation" in reason for reason in result["binding"]["reasons"])
+    finally:
+        _close_worker_fds(worker)
+
+
+def test_exec_lane_finalization_requests_no_removal(tmp_path):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=False, mode="exec", running=True, query_always_empty=True, stop_on_wait=True,
+    )
+    try:
+        assert worker._finalize_lane(0) == 0
+        assert log == [
+            ("inspect", _FDS3_CID), ("inspect", "persistent-runner"), ("scope",), ("ps",),
+            ("collect",), ("ps",), ("scope",), ("helper", "remove-tree"), ("scope",),
+            ("ps",), ("release", "PASS"),
+        ]
+        assert ("rm", _FDS3_CID) not in log
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert result["verdict"] == "PASS"
+        assert result["containers"][0]["mode"] == "exec"
+        assert result["containers"][0]["status"] == "verified"
+    finally:
+        _close_worker_fds(worker)

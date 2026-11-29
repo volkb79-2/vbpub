@@ -390,7 +390,7 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
 4. **FD-s2 — flag and floor:** pass the flag (`:2238`), the floor/flag-probe
    refusal moved before `_create_checkout` (`:3916-3921`); T8.
 5. **FD-s3 — closure proof and release duty:** T7, and the live-worker sweep
-   before `_publish_terminal`; T10.
+   before `_publish_terminal`; T10. Implemented as tests and docs only: the live sweep and `_teardown_containers` already ran before `_publish_terminal`. T10 rests on two facts: teardown skips exec bindings, and a persistent runner, created before the job, cannot carry the job's label; the label sweep is mode-agnostic.
 6. **FD-s4 — recovery removal:** derive the retained ids from the event file
    recovery already reads (`recovery.py:314-325`), report a stopped one in `left_running_container_ids`
    instead of silently skipping it (`:344`), and remove it by exact id only
