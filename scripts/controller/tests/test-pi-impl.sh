@@ -3005,8 +3005,11 @@ check_yield_block_threshold_override() {
 # not this run's block, so the wrapper still appends its own and both stay visible
 # in the launched prompt.
 check_yield_block_own_run_dedupe() {
-  local runs=$CONTROLLER_ROOT/runs hand=$ROOT/hand-rendered.md other=$ROOT/other-run-block.md
+  local runs hand=$ROOT/hand-rendered.md other=$ROOT/other-run-block.md
   local rendered='' line
+  # The hand-rendered block must name the paths the WRAPPER would render, or the
+  # dedupe would (correctly) see a different run's block.
+  runs=$(resolved_runs)
   while IFS= read -r line; do
     line=${line//@E021_RUN@/yield-block-hand}
     line=${line//@E021_PRIME@/"$runs/yield-block-hand.prime.md"}
