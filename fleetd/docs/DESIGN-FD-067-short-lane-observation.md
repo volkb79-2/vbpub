@@ -265,15 +265,18 @@ own tests (§3.6 slice 5). No label, ancestor or pattern query enters recovery:
 |---|---|---|---|
 | worker alive, Run-Gate gone | the in-flight record (`retained` marker) + the event line; the worker's own `run-gate.job` sweep | the worker, by exact id (existing paths) | this job's charge stays until the sweep proves absence (`:3007-3067`, `:3057-3061`) |
 | worker alive, observation succeeded | the durable observation + label sweep | the worker, by exact id | released after removal (`:3788` before `:3804`) |
-| worker died before observing | **today: nothing.** `recovery.py:242-345` builds the id set only from `lane_event_observations` (`:294-313`) and `lane-started` events (`:314-325`), inspects them (`:326-345`) and performs **no removal**; a retained unobserved container is not reported in `left_running_container_ids` (`:224`) because it was never in the set | **new slice:** the event's exact full id is persisted by the worker as `expected_container_ids` (written when the line is read, `:2540-2542`, before the inspect) and recovery removes only an id that (a) is in that durable set, (b) inspects to the same `Id`, (c) carries `run-gate.job == job_id`, `lane`, `repo`, `project` and the request `commit`, (d) mounts this job's checkout, (e) is `Running == false` — the same conjunction `_verify_container_observation` already applies (`:3109-3158`). Anything else stays retained and is reported, and the job stays blocked (`recovery.py:197-199`) | **unreleased** until that proof passes; exactly today's release point (`handle.complete`, `:216-222`) |
+| worker died before observing | **today: the leak is a skip, not a gap in the id set.** `recovery.py:294-313` adds observation ids and `:314-325` adds **every `lane-started` event's `container_id`** from the re-read event file, so a retained id **is** in the set and **is** inspected (`:326-345`); but only `Running is True` is collected into `running`, so a stopped one falls through, `_container_proof` returns `running, running` (`:344`), `left_running_container_ids` is empty (`:224`) and `handle.complete` (`:212`) releases the charge while the container survives. `recovery.py` performs no removal at all (no `remove_stopped`/`_ensure_job_containers_stopped` anywhere in it) | **FD-s4, no new durable key:** the ids are derived from the event file recovery must read anyway (`:258-269` require it and exactly one verdict). A stopped id that passes the conjunction is reported in `left_running_container_ids`/state and **removed by exact id**; one failing a clause stays, is reported, and blocks. The conjunction *calls* `HostJobWorker._verify_container_observation` (`executor_worker.py:3096-3158`) — today's recovery checks only `Id`/`State`/`Restarting`/`Running` (`recovery.py:326-345`), so the label, mount, lane, repo, project and commit checks are **new work the slice adds**, not something already applied; it is feasible because `recovery.py:167-180` builds a `HostJobWorker` and calls `worker._read_request()`, so `checkout_rel` (`executor_worker.py:1389`) and `repo_root` are available | **unreleased** until that proof passes; exactly today's release point (`handle.complete`, `:216-222`) |
 | worker died, container already removed by Run-Gate (no retention) | the event + absent inspect | none | released as today |
 | host / exec mode | recovery refuses outright (`recovery.py:248`, `:306`; FD-069) | none | retained, unchanged |
 | nobody answers (no worker, no reconciliation) | the record and the label | nobody | one stopped container per job; the label query in CONSUMERS.md `:3120-3128` finds it |
 
 No retained charge is released that today's rules keep: the host-mode and
 FD-069 retentions are untouched, every other row releases only after an exact-id
-removal or a proven absence, and the unreachable case is reported, not
-released.
+removal or a proven absence, and a container failing the proof is reported and
+blocked, not released (`recovery.py:197-199`). A missing container is **absence,
+not proof** (`:331-332` skips a `None` inspection): it never turns into a PASS.
+The operator escape in §3.2 is the only route for a record that would otherwise
+block a lane for ever, and it ends in an ERROR result as described there.
 
 ### 3.5 Failure and recovery table (live path)
 
@@ -281,9 +284,9 @@ released.
 |---|---|---|---|
 | normal short lane | retains, writes verdict, discloses | observes while present, verdict as the event, then removes by exact id via the label sweep | released after removal |
 | the worker reads the line only after the lane ended | container still present (retained) | inspects, records durably, proceeds | released after removal |
-| worker dies before observing | container retained, record retained | recovery: exact-id proof (§3.4) removes, or the job stays blocked and reports | unreleased until the proof passes |
+| worker dies before observing | container retained, record retained | recovery: the event-file id, proven by the §3.4 conjunction, is removed; failing that the job is blocked and reported | unreleased until the proof passes |
 | worker dies after PASS, before removal | container retained, record retained | next `serve` tick removes by label | stays charged until then |
-| Run-Gate killed mid-lane | container outlives its client, record names a dead pid (`:18930-18980`) | this job never adopts it (different `run-gate.job`) | this job stays charged; the lane's next invocation reconciles the record |
+| Run-Gate killed mid-lane | container outlives its client, record names a dead pid (`:18930-18980`) and stays retained | this job never adopts it (different `run-gate.job`); it is removed by the worker if the worker lives, else by the operator escape (§3.2) | this job stays charged until one of those proves the container gone |
 | consumer never answers | one stopped, labelled container per job | none | label query finds it |
 | failed `docker run` | removes as today (`:19512`) | ERROR (SPEC.md `:431-434`) | released with the ERROR result |
 | exec / host lane | unchanged | unchanged | unchanged (FD-068/069/070) |
