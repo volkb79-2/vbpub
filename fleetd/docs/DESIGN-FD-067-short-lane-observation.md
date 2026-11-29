@@ -54,7 +54,8 @@ interval closes it every time (`waiter` is `time.sleep` by default,
 
 ### 1.2 Run-Gate paths that remove a container, and when
 
-`grep '"rm"' run_gate.py` returns exactly four sites: `:18573` (the
+`grep '"rm"' run_gate.py` — re-confirmed in fix round 1 — returns exactly
+four sites: `:18573` (the
 `await_container` finally), `:18698` (`promote_follower`), `:18971`
 (`--fresh`) and `:19512` (failed `docker run`); `docker kill` (`:18396`,
 `:18408`) is budget expiry, not removal, and `run_exec_lane` (`:19800-20410`)
@@ -437,7 +438,8 @@ gate with FD-070.
   (`run_gate.py:22206-22209`), not run.
 - `_wait_for_lane_containers` (`executor_worker.py:2943`) has no production
   call site — the review's grep agrees (tests only:
-  `test_agent_executor.py:2453`, `:10456-10489`, `:11269-12864`); it should be
+  `test_agent_executor.py:2453`, `:10456-10489`, `:11269-11284`, `:11538`,
+  `:11840-11864`, `:12838`); it should be
   wired or deleted, and is left untouched by every slice above.
 - The interiors of the xdist/worker-dispatch paths (`run_gate.py:14252`,
   `:23362`, `:23600`): removal inside them is *assumed* to be `:18573` and was
