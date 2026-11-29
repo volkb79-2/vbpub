@@ -16786,7 +16786,7 @@ Source: pi review assay-b621-review1.
 
 ## B631 — The gate/tests lane coverage check misses `*_test.py` files
 
-**Status: FIXED 2026-11-29 in `7d3c368fd`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).**
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).**
 `gate/tests/test_gate_lane_coverage.py` collects only `test_*.py` files, but
 pytest also collects `*_test.py` and the `tester-unified` lane runs the whole
 tree (`pytest tests gate/tests`), so a `gate/tests/**/*_test.py` file would be
@@ -16799,7 +16799,7 @@ assay-b601-review1.
 
 ## B632 — The lane coverage check counts any gate/tests token in the script as run
 
-**Status: FIXED 2026-11-29 in `7d3c368fd`; registered gate evidence pending (filed 2026-11-29); severity: medium (false negative).**
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; registered gate evidence pending (filed 2026-11-29); severity: medium (false negative).**
 `gate/tests/test_gate_lane_coverage.py` splits the lane's whole `bash -c` script
 into words, so a `gate/tests` path after `--deselect` or `--ignore` counts as
 run, and so does a path in a shell comment; conversely `--ignore=<path>` is not
@@ -16814,7 +16814,7 @@ assay-b601-review1.
 
 ## B633 — Not-yet-evaluated lane exclusions need no tracking
 
-**Status: FIXED 2026-11-29 in `7d3c368fd`; registered gate evidence pending (filed 2026-11-29); severity: medium (process gap).** 15 of the 18
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; registered gate evidence pending (filed 2026-11-29); severity: medium (process gap).** 15 of the 18
 exclusion reasons in `gate/tests/test_gate_lane_coverage.py` are the identical
 string "not yet evaluated for this lane; collected by tester-unified", and the
 check only requires a non-empty one-line reason. The exclusion table therefore
@@ -16901,6 +16901,15 @@ a test.
 `gate/tests/test_gate_lane_coverage.py` carry the reason kind
 `not-yet-evaluated`: `tester-unified` collects them, and nobody has checked
 whether the `tooling-tests` lane should run them.
+
+The 15 files, all under `gate/tests/`: `test_analysis_r2_pilot.py`,
+`test_b105_report_check_real_plan.py`, `test_b110_pilot_report_check.py`,
+`test_b110_screen_report_check.py`, `test_dependency_purity.py`,
+`test_distribution_build_release.py`, `test_distribution_release_wheel.py`,
+`test_gate_failure_diagnostics.py`, `test_go_helper_is_packaged.py`,
+`test_qualify_sql.py`, `test_self_hosting.py`, `test_standalone.py`,
+`test_verdict_schema_wheel.py`, `qualification/test_go_r1_real.py`,
+`qualification/test_javascript_real_vitest.py`.
 
 **Close when.** Each of the 15 files is either listed in the lane or excluded
 with a specific reason kind. The coverage check fails if this entry is closed
