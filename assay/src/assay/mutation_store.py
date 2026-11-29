@@ -2452,37 +2452,25 @@ def _load_validated_state_record(
         # the new judge label intentionally makes it a cache miss.
         return _RECORD_REJECTED
     if "resources" in payload:
+        # (B186) `resources` is diagnostic only. A malformed value makes the
+        # record unusable (counted, re-executed), never the lane fatal.
         raw_resources = payload["resources"]
         if not isinstance(raw_resources, Mapping):
-            raise MutationStateError(
-                f"mutation-state record {identity} resources must be an object"
-            )
-        unknown_resource_keys = set(raw_resources) - (
-            _STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS
-        )
-        if unknown_resource_keys:
-            raise MutationStateError(
-                f"mutation-state record {identity} resources has unknown fields "
-                f"{sorted(unknown_resource_keys)}"
-            )
+            return _RECORD_REJECTED
+        if set(raw_resources) - (_STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS):
+            return _RECORD_REJECTED
         if (
             "cpu_seconds" in raw_resources
             and raw_resources["cpu_seconds"] is not None
         ):
             cpu_seconds = liveness._finite_number(raw_resources["cpu_seconds"])
             if cpu_seconds is None or cpu_seconds < 0:
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.cpu_seconds "
-                    "must be a non-negative number or null"
-                )
+                return _RECORD_REJECTED
         for field in ("peak_rss_bytes", "write_bytes", "judge_rss_bytes"):
             if field in raw_resources and raw_resources[field] is not None:
                 value = raw_resources[field]
                 if type(value) is not int or value < 0:
-                    raise MutationStateError(
-                        f"mutation-state record {identity} resources.{field} "
-                        "must be a non-negative integer or null"
-                    )
+                    return _RECORD_REJECTED
         for field, expected_keys, nullable_values in (
             ("phase_seconds", _STATE_RESOURCE_PHASE_KEYS, False),
             ("startup_seconds", _STATE_RESOURCE_STARTUP_KEYS, True),
@@ -2490,26 +2478,14 @@ def _load_validated_state_record(
             if field not in raw_resources or raw_resources[field] is None:
                 continue
             nested = raw_resources[field]
-            if not isinstance(nested, Mapping):
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.{field} "
-                    "must be an object or null"
-                )
-            if set(nested) != expected_keys:
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.{field} "
-                    "has missing or unknown fields"
-                )
-            for name, value in nested.items():
+            if not isinstance(nested, Mapping) or set(nested) != expected_keys:
+                return _RECORD_REJECTED
+            for value in nested.values():
                 if value is None and nullable_values:
                     continue
                 finite_value = liveness._finite_number(value)
                 if finite_value is None or finite_value < 0:
-                    nullable_suffix = " or null" if nullable_values else ""
-                    raise MutationStateError(
-                        f"mutation-state record {identity} resources.{field}.{name} "
-                        f"must be a non-negative number{nullable_suffix}"
-                    )
+                    return _RECORD_REJECTED
     resource_limit_evidence: ResourceLimitEvidence | None = None
     if "resource_limit_evidence" in payload:
         raw_resource_evidence = payload["resource_limit_evidence"]
