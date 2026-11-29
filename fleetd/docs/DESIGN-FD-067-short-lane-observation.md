@@ -154,7 +154,7 @@ brief forbids and forgeable by a same-uid host lane while FD-069 is open.
 | adopted ephemeral (owner dead, container present) | `:19004`, `:19007` | `false` | Run-Gate: it is *collecting* this container and owns the finish (`:18573`); the consumer only observes |
 | shard ephemeral | `:19536` under `<lane>.shard<K>of<N>` | as fresh | as fresh |
 | failed `docker run` | `:19491`, `:19497`, `:19502` | `false` | Run-Gate, immediately (`:19512`) |
-| `--fresh` discard | no own event for the discarded container | `false` on the new run's event | the DISCARDED container is removed by Run-Gate; the new run is a fresh ephemeral run and follows the fresh-ephemeral row above (it retains per the flag) |
+| `--fresh` discard | no own event for the discarded container | the new run's event follows the fresh-ephemeral row above | the DISCARDED container is removed by Run-Gate; the new run is a fresh ephemeral run and follows the fresh-ephemeral row above (it retains per the flag) |
 | exec (`mode = "exec"`) | `:19842`, `:19872`, `:19876` | **always `false`** | nobody: the persistent runner is never retained and never removed, by either side (`executor_worker.py:3215-3216`, `recovery.py:338-345`) |
 | sequence top lane | `:22833` | `false` (no container) | n/a |
 | host / `bare-host` | `:23202` | `false` (no container) | n/a |

@@ -3198,7 +3198,7 @@ passed.
 
 ## Retained lane containers (`--retain-lane-container`)
 
-A job that wants the lane's container to outlive Run-Gate's own cleanup adds the	hird member of the event pair:
+A job that wants the lane's container to outlive Run-Gate's own cleanup adds the third member of the event pair:
 
 ```bash
 run-gate suite --event-file /var/lib/fleetd/jobs/JOB/events.jsonl --job-id JOB \
@@ -3232,7 +3232,7 @@ those facts, then reduce the container to nothing yourself:
 4. Remove it by `docker rm <container_id>` — the exact id, never the name, and
    only after it is stopped; `docker rm -f` (or `docker rm` on a running
    container) is your decision about your own container, not a sanctioned way for
-the next gate to free a lane.
+   the next gate to free a lane.
 
 Run-Gate does not write `recorded: true` until the run's history entry exists, so
 a marker without it means this run's result may not have been recorded; Run-Gate
@@ -3250,6 +3250,20 @@ inspect by that full id answering the same id, the recorded name and
 name, never `-f`), clears the record and starts an ordinary fresh ephemeral run
 that retains per the flag. Anything unproven refuses (exit 2) and keeps the
 record; `--dry-run --fresh` names the same decision and removes nothing.
+
+**Without `--fresh`.** A present, ownerless retained container is refused (exit
+2), so a run that passes no escape request cannot remove one. `--dry-run` removes and
+clears nothing, with or without `--fresh`; without it the escape is not even
+considered, so a dry run cannot announce a removal
+(`SPEC.md` `R-39c`).
+
+**A record of an unknown schema that carries a `retained` key** is refused with
+and without `--fresh`: a marker under a grammar this client does not read is
+unreadable, not absent, so nothing is removed, attached to, collected or cleared
+and `--fresh` does not apply to it. **A `retained` value that cannot be read**
+(it is not a JSON object) is still a retention: a client that finishes or
+promotes that run keeps the container and the record, removes and clears nothing,
+and says the marker is unreadable rather than naming no id or job.
 
 ## Partner integration notes
 
