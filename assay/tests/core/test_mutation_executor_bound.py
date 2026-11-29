@@ -37,10 +37,11 @@ from assay import mutation as mutation_module, runner as runner_module
 from assay import mutation_store
 from assay import _window_host
 from assay.errors import AssayError, LaneConfigError, Outcome, ReasonCode
-from assay.process_tree import ProcessTreeError
+from assay.process_tree import ProcessTreeError, ProcessTreeEvidence
+from assay.termination import Termination, r2_bucket
 from assay.mutation import MutationTarget, candidate_id, collect_mutation_sites, run_mutation
-from assay.resource_limits import ResourceLimitCounters
-from assay.runner import execute_command
+from assay.resource_limits import CounterDelta, ResourceLimitCounters, ResourceLimitEvidence
+from assay.runner import CommandResult, execute_command
 
 #: Five independent mutable sites (one per line -- each an unrelated
 #: `Constant(bool)`), deliberately MORE than any `jobs` value used below,
@@ -2249,9 +2250,13 @@ def test_judged_buckets_never_retried(tmp_path, monkeypatch):
 # two admission-boundary tests below reach the ONE retry-admission read through
 # :class:`_RetryAdmissionDeadline`, because handing an attempt's own real Git
 # work a millisecond-numeric budget would make the test depend on host load.
-# (B583's armed-watch admission case is READ from
-# ``src/assay/mutation.py:4196-4213``/``4364-4382`` but not pinned here; see the
-# ``assay-b583`` report.)
+# (B583's armed-watch ADMISSION case is READ from
+# ``src/assay/mutation.py:4196-4213`` (a retry is admitted on any positive lane
+# remainder) and cannot be driven here short: nothing in this module builds an
+# armed liveness watch. Its CUT-OFF classification is PINNED at the end of this
+# file by
+# ``test_armed_watch_cut_off_attempt_is_budget_exceeded_never_killed_or_survived``
+# through ``_bucket_for_run``, on the run the runner returns for a lane timeout.)
 
 
 class _RetryAdmissionDeadline:
@@ -2684,3 +2689,70 @@ def test_progress_emits_candidate_retry(tmp_path, monkeypatch):
     assert retry_event["candidate_id"] == candidate_id(job)
     assert retry_event["first_bucket"] == "crashed"
     assert retry_event["final_bucket"] == "survived"
+
+
+_MOMENT_BOUND = datetime(2026, 11, 29, 0, 0, 0, tzinfo=timezone.utc)
+
+
+def _lane_timeout_run() -> mutation_store._MutantRun:
+    """The `_MutantRun` the runner builds for a candidate whose command came
+    back BUDGET_EXCEEDED/LANE_TIMEOUT with a clean, already-exited process tree.
+    """
+    lane = make_lane()
+    plan = make_plan(lane, project_prefix=".")
+    result = CommandResult(
+        plan=plan,
+        outcome=Outcome.BUDGET_EXCEEDED,
+        reason_code=ReasonCode.LANE_TIMEOUT,
+        returncode=None,
+        started=_MOMENT_BOUND.isoformat(),
+        ended=_MOMENT_BOUND.isoformat(),
+    )
+    return mutation_store._MutantRun(
+        result=result,
+        resource_limit_evidence=ResourceLimitEvidence(
+            pids_events_max=CounterDelta(before=0, after=0, delta=0),
+            memory_events_max=CounterDelta(before=0, after=0, delta=0),
+            memory_events_oom=CounterDelta(before=0, after=0, delta=0),
+            memory_events_oom_kill=CounterDelta(before=0, after=0, delta=0),
+            memory_events_oom_group_kill=CounterDelta(before=0, after=0, delta=0),
+        ),
+        process_tree_evidence=ProcessTreeEvidence(
+            leader_status="exited",
+            group_signalled_before_reap=False,
+            outliving_descendants=0,
+            descendants_signalled=0,
+            clean=True,
+        ),
+    )
+
+
+def test_armed_watch_cut_off_attempt_is_budget_exceeded_never_killed_or_survived():
+    """B583 T3: with the liveness watch ARMED and a per-candidate budget SMALLER
+    than the lane remainder, `lane_bound` is False (``src/assay/mutation.py``
+    ~4196-4213) while the attempt's command deadline IS the whole lane remainder
+    (armed attempts get no budget cap). A cut-off attempt is therefore NOT raised
+    at ~4364-4382: it becomes a run and is classified by `_bucket_for_run`
+    (``src/assay/mutation_store.py`` ~4958-5008).
+
+    It is pinned at the CLASSIFIER level, on the run the runner returns for a
+    lane timeout, because no helper in this module builds an armed liveness
+    watch. The bucket is `budget_exceeded` -- the lane deadline owns the
+    attempt -- and its reason is the lane timeout. Fails if a cut-off attempt
+    is ever counted as `killed` or `survived`, or if it is folded into
+    `crashed`/`hung`.
+    """
+    run = _lane_timeout_run()
+
+    assert run.result.reason_code is ReasonCode.LANE_TIMEOUT
+    bucket = mutation_store._bucket_for_run(
+        run,
+        equivalence_artifact=None,
+        baseline_equivalence=None,
+        kill_signal_artifact=None,
+    )
+    assert bucket == "budget_exceeded"
+    assert bucket not in {"killed", "survived", "crashed", "hung"}
+    # The same classification through the shared terminal row, so the bucket and
+    # the termination agree and neither can drift silently.
+    assert r2_bucket(Termination.TIMED_OUT) == bucket
