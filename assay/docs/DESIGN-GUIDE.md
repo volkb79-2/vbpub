@@ -3132,7 +3132,10 @@ file (`test_*.py` or `*_test.py`) the lane does not run must be listed in
 `gate/tests/test_gate_lane_coverage.py`, which fails when a file is in neither.
 Only a positional argument of the lane's `-m pytest` line counts as run; any
 other pytest option than `-q` and `-p` (`--ignore` and `--deselect` included)
-or a shell operator on that line fails the check. Each exclusion has a reason
+or a shell operator on that line fails the check. So does anything that would make
+that reading unreliable: a here-document, a shell block or function,
+`PYTEST_ADDOPTS`, any other form of pytest invocation, pytest `addopts` or an
+extra pytest configuration file, and a collection hook in a gate `conftest.py`. Each exclusion has a reason
 kind from a closed set and a one-line reason, and a file nobody has evaluated
 yet names the open backlog entry that owns the evaluation (B639). These are the
 three failure groups that
