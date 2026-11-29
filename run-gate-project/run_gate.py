@@ -535,10 +535,18 @@ def finish(result: LaneResult) -> int:
 
 
 def validate_job_event_options(event_file: str | None,
-                               job_id: str | None) -> None:
-    """Validate the paired opt-in flags without consulting the environment."""
+                               job_id: str | None,
+                               retain_lane_container: bool = False) -> None:
+    """Validate the paired opt-in flags without consulting the environment.
+
+    `--retain-lane-container` (RG-s1) is a fact about the job event pair, so
+    it is refused on its own rather than defaulted to something: no field, no
+    environment, no container kept.
+    """
     if (event_file is None) != (job_id is None):
         fail("--event-file and --job-id must be supplied together")
+    if retain_lane_container and (event_file is None or job_id is None):
+        fail("--retain-lane-container requires --event-file and --job-id")
     if job_id is None:
         return
     if (not isinstance(job_id, str)
@@ -700,6 +708,25 @@ def current_job_event_writer() -> JobEventWriter | None:
     return _ACTIVE_JOB_EVENT_WRITER or _NESTED_JOB_EVENT_WRITER
 
 
+RETAIN_LANE_CONTAINER_OPTION = "--retain-lane-container"
+
+
+def is_retain_lane_container_token(token: str) -> bool:
+    """Whether `token` names this option, in a form argparse accepts.
+
+    The parser does not refuse abbreviations of `--retain-lane-container`:
+    any unambiguous prefix (here `--ret` and longer, up to the exact name)
+    is accepted, and `--re` stays ambiguous only because other declared
+    options share it. So this check covers every spelling the parser could
+    resolve, and the `--retain-lane-container=value` shape as well (that one
+    the parser refuses on its own: this option takes no argument). The
+    point is that no spelling reaches an internal worker dispatch.
+    """
+    name = token.split("=", 1)[0]
+    return (len(name) >= len("--ret")
+            and RETAIN_LANE_CONTAINER_OPTION.startswith(name))
+
+
 def strip_job_event_options(argv: list[str]) -> list[str]:
     """Remove the caller's event flags before an internal worker dispatch."""
     output: list[str] = []
@@ -713,6 +740,13 @@ def strip_job_event_options(argv: list[str]) -> list[str]:
             index += 2
             continue
         if token.startswith("--event-file=") or token.startswith("--job-id="):
+            index += 1
+            continue
+        # RG-s1: the retain request belongs to the same host-owned event
+        # pair, so an internal worker dispatch must not inherit it. Its
+        # `=value` spelling is refused by the parser (it takes no argument)
+        # and is still removed here, so no spelling reaches the child.
+        if is_retain_lane_container_token(token):
             index += 1
             continue
         output.append(token)
@@ -21262,6 +21296,10 @@ def usage(lanes: dict, inherited: set[str] | None = None) -> str:
         "                    as one JSON object per line; flags are paired, the",
         "                    file stays outside the checkout and lane mounts,",
         "                    and --dry-run is refused with these flags",
+        "  --retain-lane-container  RG-s1: accepted alongside the pair above; it",
+        "                    has NO effect yet — no container is kept and no",
+        "                    event field is written. Refused on its own (without",
+        "                    both flags), with --dry-run, and on a non-lane verb",
         "  --json            `history`/`footprint`/`status`: emit one JSON",
         "                    document (history has latest + bounded history +",
         "                    duration stats; footprint has the manifest shape;",
@@ -22207,6 +22245,10 @@ def _dispatch(argv: list[str] | None = None, *,
                         help="append host-owned lane events to this absolute path")
     parser.add_argument("--job-id", metavar="ID",
                         help="job identifier paired with --event-file")
+    parser.add_argument("--retain-lane-container", action="store_true",
+                        help="RG-s1: accepted with --event-file/--job-id; "
+                             "keeping the lane container is not implemented "
+                             "yet, so this flag changes no behaviour")
     parser.add_argument("--base", help="RG-26: the comparison base for a lane "
                         "that delegates it (assay judge.base_source = "
                         "\"request\"), and for conjunction lanes carrying a "
@@ -22343,7 +22385,8 @@ def _dispatch(argv: list[str] | None = None, *,
         args.lane_args = lane_args
         args.jobs_request = parse_r2_jobs_cli(args.jobs)
         args.workers_request = parse_workers_cli(args.workers)
-        validate_job_event_options(args.event_file, args.job_id)
+        validate_job_event_options(args.event_file, args.job_id,
+                                   args.retain_lane_container)
         job_events_requested = args.event_file is not None
         if job_events_requested:
             validate_job_event_destination(args.event_file)
@@ -23529,6 +23572,7 @@ def main(argv: list[str] | None = None) -> int:
         token in ("--event-file", "--job-id")
         or token.startswith("--event-file=")
         or token.startswith("--job-id=")
+        or is_retain_lane_container_token(token)
         for token in option_argv)
     if is_pid1_without_init() and "--version" not in option_argv:
         print(f"{PROG}: run-gate is PID 1 with no init: start the container "

@@ -13,6 +13,8 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
 - run-gate: paired `--event-file` and `--job-id` flags emit host-owned
   `lane-started` and `lane-verdict` JSONL events for fleet runners (RG-329,
   rev 78).
+- run-gate: `--retain-lane-container` is accepted alongside that pair and has
+  no effect yet: no container is kept and no event field is written (RG-s1).
 
 ### Fixed
 - fix(run-gate): validate event container identities, protect event files,
