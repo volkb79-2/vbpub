@@ -48340,3 +48340,55 @@ class TestRetainedRecordReconcile:
                                       "job": self.JOB}
         assert "is RETAINED" in out, out
         assert (root / "events.jsonl").exists()
+
+
+def test_self_retained_fresh_refusal_refuses_a_bad_marker_before_docker(
+        tmp_path, monkeypatch):
+    """RG-s1 run 4/5 (`self_retained_fresh_refusal`): condition 1 answers from
+    the marker and the record ALONE, so a marker whose `retained.job` is empty
+    is refused before any docker call -- the name and the 64-hex id match the
+    record here, which is exactly the shape that would otherwise survive every
+    later check and authorise a removal whose owner cannot be named.
+
+    The returned string is the refusal (never None) and it says WHICH
+    condition failed and WHICH record it is about; `subprocess.run` is
+    replaced by a failure, so any docker argv at all would fail this test."""
+    name = "run-gate-retained"
+    container_id = "a" * 64
+    marker = {"container": name, "container_id": container_id, "job": ""}
+    pending = {"container": name, "container_id": container_id}
+    record_path = tmp_path / "inflight" / "suite.json"
+
+    def must_not_run(*_a, **_k):
+        pytest.fail("condition 1 must refuse before any `subprocess.run`")
+
+    monkeypatch.setattr(run_gate.subprocess, "run", must_not_run)
+    refusal = run_gate.self_retained_fresh_refusal(
+        "docker", "suite", pending, marker, record_path)
+    assert refusal is not None, refusal
+    assert "condition 1" in refusal, refusal
+    assert "retained.job` is empty" in refusal, refusal
+    assert "this client removes nothing and keeps the record" in refusal, \
+        refusal
+    assert str(record_path) in refusal, refusal
+
+
+def test_retained_owner_reading_reads_a_live_owner_as_live(monkeypatch):
+    """RG-s1 run 5 (`_retained_owner_reading`): a record whose owner triple
+    names THIS live process reads `'live'` from `live_owner_pid` alone.
+
+    Only "dead" may authorise a removal, so the early answer is asserted to
+    come from the pid reading: the `/proc`-based `_status_inflight_owner_liveness`
+    reader is made to fail, and the reading still says "live" -- the other
+    two readings are reserved for records whose pid cannot be looked up."""
+
+    def must_not_read(*_a, **_k):
+        pytest.fail("a live owner pid is answered before the /proc reader")
+
+    monkeypatch.setattr(run_gate, "_status_inflight_owner_liveness",
+                        must_not_read)
+    record = {"container": "run-gate-retained", "container_id": "a" * 64,
+              "retained": {"container": "run-gate-retained",
+                           "container_id": "a" * 64, "job": "job-retain"},
+              **live_owner_fields()}
+    assert run_gate._retained_owner_reading(record) == "live"
