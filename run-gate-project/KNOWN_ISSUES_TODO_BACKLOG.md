@@ -223,6 +223,7 @@ SPEC §9.
 | RG-334 | argparse accepts abbreviations of `--event-file`/`--job-id` that `strip_job_event_options` does not strip, so an internal worker dispatch inherits them | Minor | OPEN 2026-11-29 |
 | RG-335 | `--retain-lane-container` is accepted with no effect and no message on exec, host and bare-host lanes, which the design lets it be passed to | Minor | OPEN 2026-11-29 (RG-s1 review) |
 | RG-336 | `resolve_inflight`'s adopt/collect path does not hand its record to `run_record["_inflight"]`, so `recorded: true` would not be stamped if a marked record ever reached it | Minor | OPEN 2026-11-29 (RG-s1 review; unreachable today) |
+| RG-337 | a retained container its consumer `docker rename`s is not found by the reconcile's name lookup, so a `recorded: true` record is cleared while the container survives under the recorded full id | Minor | OPEN 2026-11-29 (RG-s1 review r2) |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -10510,3 +10511,30 @@ history entry and a record whose marker carries `recorded: true`; an adopt of
 an ordinary record issues no in-flight rewrite.
 
 Source: core-rgs1 (RG-s1 review, 2026-11-29).
+
+## RG-337 — a renamed retained container is not found by the reconcile's name lookup
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332, R-39b
+
+`resolve_inflight`'s retained branch decides presence from
+`container_state(docker, name)` — a lookup by the record's CONTAINER NAME. A
+retained container belongs to the job's consumer, and that consumer may
+`docker rename` it between the run and the next invocation. After a rename the
+name lookup answers "no such object" for a container that still exists, so the
+record reads GONE: with `recorded: true` it is cleared silently while the
+container survives under the full id the record named, and without it the run
+is recorded `aborted` and a second container is started for the lane — the
+duplicate `R-39` exists to prevent.
+
+Name-based reconciliation is pre-existing for unmarked records (`R-39b`): the
+name lookup has always been the presence question there, and a renamed
+container is equally invisible to it. The marker makes the loss worse, because
+the record is the only thing naming the container by its full id.
+
+**Wanted.** Optional probe by the recorded full id before absence is declared
+(tolerant: an id that answers means present, whatever name it now wears), so a
+`recorded: true` record is not cleared while the container survives. Not
+demonstrated live; the reconcile branch and the id lookup are both in
+existence (`inspect_container_identity` already asks by id).
+
+Source: core-rgs1 (RG-s1 review r2, 2026-11-29).
