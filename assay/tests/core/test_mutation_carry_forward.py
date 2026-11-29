@@ -713,6 +713,68 @@ def test_stored_hint_kill_with_a_witness_produces_a_hint_match(
     assert hint.source == "store"
 
 
+def test_stored_hint_kill_with_a_witness_is_a_hint_through_the_real_path(
+    git_repo: GitRepo, tmp_path: Path
+):
+    """B624: the real matcher and the real record loader reach `hint`.
+
+The sibling test above stubs `_carry_forward_match_candidates` and
+`_validate_carry_forward_match`, so it pins the ranking arithmetic only. Here
+every step is the production one: a REAL run writes the prior record (so its
+terminal and resource evidence really validate), the test only stamps the
+valid chained provenance and the witness such a judge would have stored, and
+`_carry_forward_records` is called with no stub at all.
+
+The stored match is `hint` and the current exact-id lookup of the SAME prior
+record is `exact-id`; a ranking that consulted only the current match would
+report `exact-id`, so `hint` can only come from `max()` over both.
+"""
+    _seed_method(git_repo, _KILL_METHOD)
+    source_store = git_repo.path / ".assay" / "prior"
+    _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
+    assert _event(first, "candidate")["outcome_bucket"] == "killed"
+    (prior_path,) = source_store.glob("*.json")
+    prior = json.loads(prior_path.read_text(encoding="utf-8"))
+    _stamp_hint_provenance(prior, from_candidate_id="e" * 64)
+    assert mutation.record_provenance(prior) == prior["provenance"]
+    # A shell judge records no witness; this prior record carries the failure
+    # report a witness-based judge would have stored for the same kill.
+    prior["execution"] = {
+        "mode": "full",
+        "witness": {
+            "node_id": "pkg/tests/test_flags.py::test_flag",
+            "when": "call",
+            "outcome": "failed",
+            "session_exit_status": 1,
+            "process_exit_status": 1,
+        },
+    }
+    prior_path.write_text(json.dumps(prior), encoding="utf-8")
+
+    result = mutation_store._carry_forward_records(
+        mutation.FlexOptions(carry_forward_sources=(source_store,)),
+        jobs=[_job(_METHOD)],
+        judge="j" * 64,
+        state_root=tmp_path / "target",
+        state_root_fd=None,
+        state_root_guard=None,
+        campaign_deadline_sha256=None,
+        context=mutation_store.RecordContext(),
+        rejudge_outcomes=frozenset(),
+        clock=lambda: datetime.now(timezone.utc),
+    )
+    # A prior kill is never carried: the candidate is re-run for a fresh
+    # verdict, and the hint carries the evidence to replay.
+    assert result.records == ()
+    assert result.kills_requeued == 1
+    (hint,) = result.hints
+    assert hint.match == "hint"
+    assert hint.from_candidate_id == "e" * 64
+    assert hint.from_judge_sha256 == prior["judge_sha256"]
+    assert hint.node_id == "pkg/tests/test_flags.py::test_flag"
+    assert hint.source == "store"
+
+
 def test_stored_hint_kill_record_leaves_the_candidate_pending_in_a_full_run(
     git_repo: GitRepo, tmp_path: Path
 ):
