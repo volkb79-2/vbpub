@@ -8352,6 +8352,150 @@ def container_state(docker: str, name: str) -> dict | None:
             "finished_at": parts[2], "started_at": parts[3], "id": parts[4]}
 
 
+def inspect_container_identity(docker: str, container_id: str) -> dict | None:
+    """RG-s1 (FD-067 3.5, run 4): `{id, name, running}` for a container asked
+    for BY ITS RECORDED FULL ID, or a refusal.
+
+    This is a DIFFERENT question from `container_state`'s, and asking it by
+    id instead of by name is the whole point: a later container that took the
+    lane's deterministic name answers a name lookup with a plausible shape,
+    while the recorded full id can only ever answer about the one container
+    that id belongs to. `running` is parsed as Docker's own lowercase JSON
+    boolean and is never defaulted — `"false"`, `0`, a missing key or
+    unparsable output all REFUSE (exit 3), because this answer is what
+    authorises a `docker rm` and "could not read it" must never read as "it
+    is stopped, remove it"."""
+    probe = subprocess.run(
+        [docker, "inspect", "-f",
+         "{{.Id}}|{{.Name}}|{{.State.Running}}",
+         container_id],
+        capture_output=True, text=True)
+    if probe.returncode != 0:
+        fail_infra(f"docker inspect could not answer for container "
+                   f"{container_id} (exit {probe.returncode}): "
+                   f"{(probe.stderr or '').strip() or '(no stderr)'} — the "
+                   f"record is kept and nothing was removed")
+    parts = probe.stdout.strip().split("|")
+    running = parts[2].strip().lower() if len(parts) == 3 else None
+    if len(parts) != 3 or not re.fullmatch(r"([0-9a-f]{64}|sha256:[0-9a-f]{64})",
+                                          parts[0]) \
+            or not parts[1].startswith("/") or running not in ("true", "false"):
+        fail_infra(f"could not read the identity of container {container_id}: "
+                   f"docker inspect answered {probe.stdout.strip()!r} — "
+                   f"refusing to act on an answer that does not name the "
+                   f"container's id, its name and whether it is running")
+    return {"id": parts[0], "name": parts[1], "running": running == "true"}
+
+
+def _retained_owner_reading(record: dict) -> str:
+    """The owner liveness of this record, read from `live_owner_pid`'s
+    answer.
+
+    None means no pid this client can look up, which is either "gone" or
+    "could never have seen it" -- a distinction only
+    `_status_inflight_owner_liveness` draws, and it reads `/proc` through
+    `RUN_GATE_PROC_ROOT`. Only "dead" ever authorises a removal here; the
+    other two readings are refusals, never "no live owner pid"."""
+    if live_owner_pid(record) is not None:
+        return "live"
+    try:
+        return _status_inflight_owner_liveness(
+            record, Path(os.environ.get(PROC_ROOT_ENV_VAR, "/proc")))
+    except Exception:       # noqa: BLE001 - any reader failure is "unknown"
+        return "unknown"
+
+
+def self_retained_fresh_refusal(docker: str, lane_name: str, pending: dict,
+                                marker: dict, record_path: Path) -> str | None:
+    """RG-s1 run 4 (FD-067 3.2/3.5, T4): why `--fresh` may NOT remove a
+    RETAINED record's container, or None when every condition is proven.
+
+    Called from both branches that know a retained container is present (the
+    owner-gone reconcile branch and the ordinary present-container branch).
+    The order of the checks is the brief's order and is load-bearing: the
+    marker first because its id is what any removal is decided from, then the
+    owner's liveness because a container someone still watches is never
+    removed, then the container's own identity and state because that is the
+    only question that proves what `rm` would destroy.
+
+    `record_path` is passed in: the caller holds the lane's real record path
+    and this helper must name it in every refusal."""
+    marker_id = marker["container_id"]
+    marker_job = marker["job"]
+    marker_name = marker["container"]
+    prefix = (f"the inflight record for lane {lane_name!r} marks container "
+              f"{marker_name} (id {marker_id}) as RETAINED for job "
+              f"{marker_job!r}, but ")
+
+    def refuse(reason: str, remedy: str) -> str:
+        return (f"{prefix}{reason} — this client removes nothing and keeps the "
+                f"record. {remedy} Record: {record_path}")
+
+    problem = retained_record_problem(marker, pending)
+    if problem is not None:
+        return refuse(f"{problem} (condition 1: the retained marker is not "
+                      f"well formed)",
+                      "Correct or delete the record by hand once you know its "
+                      "run is over.")
+    liveness = _retained_owner_reading(pending)
+    if liveness != "dead":
+        return refuse(f"its owner liveness reads {liveness!r}, not 'dead' "
+                      f"(condition 2: ownership is not proven gone)",
+                      f"Wait for pid {pending.get('owner_pid')} to finish, or "
+                      f"follow that run instead.")
+    # Condition 3: one inspect BY THE RECORDED FULL ID, which no other
+    # container can answer for. A failed or unparsable answer refuses (exit 3).
+    identity = inspect_container_identity(docker, marker_id)
+    escape = (f"docker stop {marker_id} then run-gate {lane_name} --fresh")
+    if identity["name"] != f"/{marker_name}":
+        return refuse(f"docker inspect by that exact id answers for "
+                      f"{identity['name']!r}, not for its recorded container "
+                      f"name (condition 3a: identity is not proven)",
+                      f"Nothing is ever removed by name; once the mismatch is "
+                      f"resolved: {escape}.")
+    if identity["id"] != marker_id:
+        return refuse(f"docker inspect by that exact id answered id "
+                      f"{identity['id']!r} (condition 3b: identity is not "
+                      f"proven)", f"Fix docker and re-run; then: {escape}.")
+    if identity["running"] is not False:
+        return refuse("docker says it is still running (condition 3c: the "
+                      "container is not proven stopped)",
+                      f"It is the job consumer's to stop: {escape}.")
+    return None
+
+
+def remove_self_retained_container(docker: str, lane_name: str,
+                                   project_dir: Path, marker: dict) -> None:
+    """RG-s1 run 4: remove a retained container this run PROVED it may
+    remove, then clear its record and say so in one line.
+
+    The `rm` names the full recorded id and nothing else: no `-f` (a removal
+    that has to force is a removal of something still running), no name (a
+    name can be re-worn by another container), no `stop`/`kill` (stopping a
+    container is the job consumer's decision). A FAILED `rm` refuses (exit 2)
+    and KEEPS the record: `docker rm` answers nothing about the container it
+    could not remove, and the record is the only thing on disk that can find
+    it again. Returns nothing; the caller starts the lane fresh."""
+    marker_id = marker["container_id"]
+    marker_name = marker["container"]
+    marker_job = marker["job"]
+    record_path = inflight_path(project_dir, lane_name)
+    removed = subprocess.run([docker, "rm", marker_id], capture_output=True,
+                             text=True)
+    if removed.returncode != 0:
+        fail(f"--fresh proved that the RETAINED container {marker_name} "
+             f"(id {marker_id}, job {marker_job!r}) is stopped and may be "
+             f"removed, but `docker rm {marker_id}` failed (exit "
+             f"{removed.returncode}): "
+             f"{(removed.stderr or '').strip() or '(no stderr)'} — the "
+             f"record is kept and nothing else was touched. Record: "
+             f"{record_path}")
+    print(f"run-gate: --fresh: removed RETAINED container {marker_name} "
+          f"(id {marker_id}, job {marker_job!r}) by its exact id, cleared "
+          f"its record at {record_path} and ran the lane anew", flush=True)
+    clear_inflight_record(project_dir, lane_name)
+
+
 def _fmt_age(epoch: object) -> str:
     if not isinstance(epoch, (int, float)) or isinstance(epoch, bool):
         return "for an unknown time"
@@ -19180,9 +19324,40 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                 # recorded full id. The container belongs to the job's consumer,
                 # and no owner is left to finish its run, so this client may
                 # neither start a second container for the lane nor take this
-                # one's result. `--fresh` is refused too (run 4 owns the
-                # escape), by the SAME refusal -- naming the two exact
-                # commands a person runs is the only way out.
+                # one's result. `--fresh` is the ONE exception (run 4): it is
+                # the operator's escape request, so a stopped container whose
+                # ownership and state are PROVEN is removed -- by its full id,
+                # never by name and never with `-f` -- and the record cleared.
+                # Every unproven condition refuses, and the record is then the
+                # only thing on disk that can still find the container.
+                refusal = self_retained_fresh_refusal(
+                    docker, lane_name, pending, retained_marker, record_path)
+                if refusal is not None:
+                    if dry_run:
+                        print(f"run-gate: DRY RUN: {refusal}; a live run would "
+                              f"REFUSE (exit 2)", flush=True)
+                        return None
+                    fail(refusal)
+                if fresh:
+                    remove_self_retained_container(docker, lane_name,
+                                                   project_dir, retained_marker)
+                    return None
+                if dry_run:
+                    # A dry run discloses the same removal and performs none of
+                    # it: same order as the live decision above.
+                    print(f"run-gate: DRY RUN: the inflight record for lane "
+                          f"{lane_name!r} marks container {marker_name} (id "
+                          f"{marker_id}) as RETAINED for job {marker_job!r}; "
+                          f"it is present and its ownership, its identity "
+                          f"and its stopped state are proven, so a live run "
+                          f"would remove {marker_name} (id {marker_id}) by "
+                          f"that exact id, clear its record and start the "
+                          f"lane fresh; --dry-run removes and clears "
+                          f"nothing", flush=True)
+                    return None
+                # WITHOUT `--fresh` a present, ownerless retained container is
+                # still the job consumer's: run 4 adds the `--fresh` escape and
+                # changes nothing else, so this is run 3's disclosure verbatim.
                 message = (f"the inflight record for lane {lane_name!r} marks "
                            f"container {marker_name} (id {marker_id}) as "
                            f"RETAINED for job {marker_job!r}, and it is still "
@@ -19326,6 +19501,18 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                  f"container. Wait for pid {owner} to finish (a second "
                  f"invocation without --fresh FOLLOWS it), or re-run with "
                  f"--fresh once it has")
+        if retained_marker is not None:
+            # RG-s1 run 4 (FD-067 T4): a record of ANOTHER schema reaches
+            # this branch carrying the `retained` marker too, and
+            # `load_inflight_record` degraded its field set to the container
+            # name under `--fresh` -- so the marker cannot be matched against
+            # the record's own id, and a name is not an identity. The refusal
+            # is `self_retained_fresh_refusal`'s first condition: nothing is
+            # removed by a name other containers can wear.
+            message = self_retained_fresh_refusal(
+                docker, lane_name, pending, retained_marker,
+                inflight_path(project_dir, lane_name))
+            fail(message)
         print(f"run-gate: --fresh: removing inflight container {name} "
               f"(started {started}, {status}) and running anew", flush=True)
         subprocess.run([docker, "rm", "-f", name], capture_output=True)
