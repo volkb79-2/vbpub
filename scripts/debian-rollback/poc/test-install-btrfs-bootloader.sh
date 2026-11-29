@@ -304,6 +304,9 @@ cases=$((cases + 1))
 [ "$left" = "$(printf '/mnt/drtop\n/mnt/drtarget\n/mnt/drtarget/boot/efi\n/mnt/drtarget/home')" ] \
   || bad "mounts_left selected '$left'"
 cases=$((cases + 1))
+grep -Fq "T=$T ; TOP=$TOP" "$INSTALL" \
+  || bad "the installer no longer uses T=$T and TOP=$TOP, which this file's helpers assume"
+cases=$((cases + 1))
 grep -Fq 'run unmount_targets' "$INSTALL" \
   || bad "the installer does not unmount through the shared helper"
 cases=$((cases + 1))
