@@ -1967,26 +1967,27 @@ there). Only with a budget set and the watch NOT armed does the retry need
 bounds the attempt, and any reserve would be a guessed host-specific number.
 
 **What a retry cut off by the lane remainder reports.** It is never a kill and
-never a survivor. Where the attempt is lane-bound (no per-candidate budget, or
-a budget at least as large as the remainder) the sweep raises the lane-deadline
-error (`BUDGET_EXCEEDED`/`LANE_TIMEOUT`) and writes no record for that attempt,
-so the first attempt's record is what stays on disk. Where it is not lane-bound
-because the watch is ARMED with a budget smaller than the remainder, the attempt
-is not raised, and its terminal row classifies it as `budget_exceeded` with the
-lane-timeout reason; that record is what the candidate keeps. Where it is not
-lane-bound because the watch is not armed, the command deadline is the
-per-candidate budget, so a cut-off there is the candidate's own
-`budget_exceeded`, unchanged.
+never a survivor. When the lane remainder stops the attempt, the sweep raises
+the lane-deadline error (`BUDGET_EXCEEDED`/`LANE_TIMEOUT`) and writes no record
+for that attempt, so the first attempt's record is what stays on disk. This
+holds with and without an armed watch. An attempt with no per-candidate budget,
+or with a budget at least as large as the remainder, is raised where its timeout
+is first seen. An armed attempt with a smaller budget also receives the whole
+remainder as its command deadline, so the lane is spent when that command times
+out and the next deadline check raises the same outcome and reason. Where the
+watch is not armed and the budget is smaller than the remainder, the command
+deadline is the budget, so that timeout is the candidate's own
+`budget_exceeded`, not a lane cut-off.
 
 **On resume**, a saved record is reused as it stands unless `--rejudge-outcome`
 selects its bucket or the resource settings changed (B529 re-executes
-`crashed`, `hung` and `budget_exceeded` when `resource_sha256` differs). A cut-off
-retry that wrote no record leaves the first attempt's record in place, so
-resume reuses it and starts no new retry; an armed cut-off attempt's saved
-`budget_exceeded` record is reused the same way. The lane-cut-off error's
-"will be retried on resume" is accurate for a first attempt cut off before any
-record exists, and it is not accurate for a tail retry whose first attempt
-already has one (backlog B637).
+`crashed`, `hung` and `budget_exceeded` when `resource_sha256` differs).
+A first attempt cut off by the lane has no record, so resume executes that
+candidate again. A cut-off retry that wrote no record leaves the first attempt's
+record in place, so resume reuses it and starts no new retry. The lane-cut-off
+error's "will be retried on resume" is accurate for a first attempt cut off
+before any record exists, and it is not accurate for a tail retry whose first
+attempt already has one (backlog B637).
 
 `--resume` reuses matching saved records, including records bucketed
 `crashed`; those records do not receive an automatic tail retry. To explicitly
