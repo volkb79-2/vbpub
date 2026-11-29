@@ -3773,7 +3773,7 @@ def _admit_real_controller_job(service, identity):
         policy=replace(
             base.policy,
             priority_classes_by_principal=Fact.known(
-                {"controller-devcontainer": ("merge-gate", "dev", "gate", "campaign")},
+                {identity.group: ("merge-gate", "dev", "gate", "campaign")},
             ),
         ),
     )
