@@ -594,6 +594,23 @@ def _stamp_hint_provenance(record: dict, *, from_candidate_id: str) -> dict:
     return record
 
 
+def test_provenance_match_order_covers_the_provenance_match_vocabulary() -> None:
+    """B623: the two hand-maintained provenance-match literals must agree.
+
+    `_PROVENANCE_MATCHES` is the closed vocabulary a record's `provenance.match`
+    must belong to; `_PROVENANCE_MATCH_ORDER` is the ONLY ranking of it. A value
+    added to the vocabulary alone would reach `_PROVENANCE_MATCH_ORDER.index()`
+    and raise `ValueError` inside carry-forward -- the B574 failure -- while the
+    vocabulary check accepted the record as well formed.
+    """
+    order = mutation_store._PROVENANCE_MATCH_ORDER
+    assert set(order) == set(mutation_store._PROVENANCE_MATCHES)
+    assert len(order) == len(set(order)), f"{order!r} repeats a match value"
+    # Weakest last: a chained carry keeps the weaker of the stored and the
+    # current match, so `hint` has to rank below every current lookup kind.
+    assert order[-1] == "hint"
+
+
 def test_stored_hint_survivor_is_carried_with_the_weaker_match(
     git_repo: GitRepo, tmp_path: Path
 ):
