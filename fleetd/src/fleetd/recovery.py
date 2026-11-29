@@ -14,9 +14,10 @@ from typing import Callable, Mapping, Sequence
 from .admission import AdmissionBook, AdmissionError, ExitCode
 from .executor_worker import (
     DockerClient, HostJobWorker, MAX_DOCKER_JOB_CONTAINER_IDS,
-    RunnerIdentity, _read_regular, _resolve_system_user,
+    RunnerIdentity, _close, _open_absolute_directory, _read_regular, _resolve_system_user,
 )
 from .executor_worker import _RUN_GATE_VERDICT_CODES
+from .hostside import open_beneath
 
 _ID = re.compile(r"[0-9a-f]{64}\Z")
 _JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -29,6 +30,14 @@ def _systemctl(argv: Sequence[str], timeout: float) -> subprocess.CompletedProce
 
 def _read_cgroup(path: Path) -> str:
     return path.read_text(encoding="ascii")
+
+
+def _clearing_hint(container_id: str) -> str:
+    return (
+        f"; to clear: check `docker inspect {container_id}`, stop it if running "
+        f"(`docker stop {container_id}`), remove it (`docker rm {container_id}`); "
+        "a later serve tick then completes the job as ERROR"
+    )
 
 
 def _scope_stopped(
@@ -189,8 +198,9 @@ class JobRecovery:
                 )
                 if not stopped:
                     reason = scope_reason
+        retained: dict[str, tuple[list[str], Mapping[str, object]]] = {}
         if reason is None:
-            containers, running = self._container_proof(worker, state)
+            containers, running = self._container_proof(worker, state, retained)
             if containers is None:
                 reason = running
         if reason is not None:
@@ -207,6 +217,10 @@ class JobRecovery:
             else:
                 os.replace(pending, superseded)
         detail = "recovered-dead-worker: scoped worker died after lane completion"
+        removed: list[str] = []
+        refusal = self._remove_retained(worker, job_id, handle, retained, removed)
+        if refusal is not None:
+            return refusal
         terminal = worker._simple_result("ERROR", int(ExitCode.IDENTITY_OR_TRANSPORT), detail)
         worker._persist_pending_terminal(terminal)
         handle.complete(terminal_details=terminal)
@@ -216,14 +230,93 @@ class JobRecovery:
             (worker.job_dir / "terminal-pending.json").unlink()
         except FileNotFoundError:
             pass
+        recovery_record: dict[str, object] = {
+            "left_running_container_ids": leftovers, "checkout": state.get("checkout"),
+        }
+        outcome: dict[str, object] = {
+            "job_id": job_id, "status": "recovered", "left_running_container_ids": leftovers,
+        }
+        if removed:
+            recovery_record["removed_container_ids"] = list(removed)
+            outcome["removed_container_ids"] = list(removed)
         worker._save_state(
             state="failed", verdict="ERROR", exit_code=int(ExitCode.IDENTITY_OR_TRANSPORT),
             result_sha256=terminal["result_sha256"], result_size=terminal["result_size"],
             lane=terminal["lane"], api=terminal["api"], collected_at=terminal["collected_at"],
             reason=detail, ended_utc=worker.clock(), retry_required=False,
-            recovery={"left_running_container_ids": leftovers, "checkout": state.get("checkout")},
+            recovery=recovery_record,
         )
-        return {"job_id": job_id, "status": "recovered", "left_running_container_ids": leftovers}
+        return outcome
+
+    def _remove_retained(
+        self, worker: HostJobWorker, job_id: str, handle: object,
+        retained: Mapping[str, tuple[list[str], Mapping[str, object]]], removed: list[str],
+    ) -> Mapping[str, object] | None:
+        """Verify every retained container, then remove each by its exact id."""
+
+        if not retained:
+            return None
+        target = min(retained)
+        worker.checkout_rel = f".fleetd-worktrees/{worker.job_id}"
+        originals = (worker.repo_root_fd, worker.checkout_fd)
+        root_fd = checkout_fd = -1
+        detail: str | None = None
+        try:
+            for ident in sorted(retained):
+                lanes = retained[ident][0]
+                for lane in lanes:
+                    target = ident
+                    if lane != worker.request.get("lane") and root_fd < 0:
+                        root_fd = _open_absolute_directory(worker.repo_root)
+                        checkout_fd = open_beneath(root_fd, worker.checkout_rel, directory=True)
+                        worker.repo_root_fd, worker.checkout_fd = root_fd, checkout_fd
+                    mode, _name = worker._container_mode(lane)
+                    if mode != "ephemeral":
+                        raise AdmissionError(
+                            ExitCode.IDENTITY_OR_TRANSPORT,
+                            f"retained container {ident} belongs to a {mode}-mode lane and is not removable",
+                        )
+                    worker._verify_container_observation(
+                        retained[ident][1], container_id=ident, event_lane=lane, mode="ephemeral",
+                        persistent_name=None, expected_sha=worker.request.get("sha"),
+                        require_stopped=True,
+                    )
+        except AdmissionError as exc:
+            detail = exc.reason
+        except Exception as exc:
+            detail = str(exc)
+        finally:
+            _close(root_fd, checkout_fd)
+            worker.repo_root_fd, worker.checkout_fd = originals
+        if detail is not None:
+            reason = f"retained container {target} not removed: {detail}{_clearing_hint(target)}"
+            self._blocked(job_id, handle.fileno(), reason)
+            return {"job_id": job_id, "status": "retained", "reason": reason}
+        for ident in sorted(retained):
+            target = ident
+            detail = None
+            try:
+                if self._query_budget_exhausted():
+                    raise AdmissionError(ExitCode.IDENTITY_OR_TRANSPORT, "proof time budget exhausted")
+                self.docker.remove_stopped(ident)
+                if self._query_budget_exhausted():
+                    raise AdmissionError(ExitCode.IDENTITY_OR_TRANSPORT, "proof time budget exhausted")
+                remaining = self.docker.inspect(ident)
+                if remaining is not None:
+                    raise AdmissionError(
+                        ExitCode.IDENTITY_OR_TRANSPORT, "container is still present after removal",
+                    )
+            except AdmissionError as exc:
+                detail = exc.reason
+            except Exception as exc:
+                detail = str(exc)
+            if detail is not None:
+                reason = f"retained container {target} not removed: {detail}{_clearing_hint(target)}"
+                self._blocked(job_id, handle.fileno(), reason)
+                return {"job_id": job_id, "status": "retained", "reason": reason}
+            removed.append(ident)
+            worker._log(f"recovery removed retained container {ident}")
+        return None
 
     @staticmethod
     def _is_own_recovery_pending(path: Path, job_id: str) -> bool:
@@ -239,7 +332,10 @@ class JobRecovery:
             isinstance(reason, str) and reason.startswith("recovered-dead-worker:") for reason in reasons
         )
 
-    def _container_proof(self, worker: HostJobWorker, state: Mapping[str, object]) -> tuple[set[str] | None, object]:
+    def _container_proof(
+        self, worker: HostJobWorker, state: Mapping[str, object],
+        retained: dict[str, tuple[list[str], Mapping[str, object]]],
+    ) -> tuple[set[str] | None, object]:
         may_live, pid, status = state.get("lane_may_be_live"), state.get("lane_pid"), state.get("lane_process_status")
         if may_live is not True and pid is None and status is None:
             return set(), set()
@@ -318,6 +414,11 @@ class JobRecovery:
                 return None, "lane container id is invalid"
         if len(ids) > MAX_DOCKER_JOB_CONTAINER_IDS or any(not _ID.fullmatch(ident) for ident in ids):
             return None, "lane container id set is invalid or exceeds limit"
+        retained_lanes: dict[str, set[str]] = {}
+        for event in lane_started:
+            if event.get("retain") is True:
+                ident = event.get("container_id")
+                retained_lanes.setdefault(str(ident), set()).add(str(event.get("lane")))
         running: set[str] = set()
         for ident in sorted(ids):
             if self._query_budget_exhausted():
@@ -325,25 +426,31 @@ class JobRecovery:
             inspection = self.docker.inspect(ident)
             if inspection is None:
                 continue
-            if not isinstance(inspection, Mapping) or inspection.get("Id") != ident or not isinstance(inspection.get("State"), Mapping):
-                return None, "container inspection shape is invalid"
+            hint = _clearing_hint(ident) if ident in retained_lanes else ""
+            if (
+                not isinstance(inspection, Mapping) or inspection.get("Id") != ident
+                or not isinstance(inspection.get("State"), Mapping)
+            ):
+                return None, "container inspection shape is invalid" + hint
             container_state = inspection["State"]
             if container_state.get("Restarting") is True:
-                return None, "container is running or restarting"
+                return None, "container is running or restarting" + hint
             if container_state.get("Running") is True:
                 runner_name = state.get("runner_name")
                 observation = observations_by_id.get(ident)
                 container_name = inspection.get("Name")
-                if (
+                in_exec_runner = (
                     lane_mode == "exec" and observation == ("exec", str(lane))
                     and isinstance(runner_name, str) and runner_name
                     and isinstance(container_name, str) and container_name.removeprefix("/") == runner_name
-                ):
-                    running.add(ident)
-                else:
-                    return None, "running container is not the recorded persistent runner"
+                )
+                if not in_exec_runner:
+                    return None, "running container is not the recorded persistent runner" + hint
+                running.add(ident)
             elif container_state.get("Running") is not False:
-                return None, "container is running or restarting"
+                return None, "container is running or restarting" + hint
+            if hint:
+                retained[ident] = (sorted(retained_lanes[ident]), inspection)
         return running, running
 
 
