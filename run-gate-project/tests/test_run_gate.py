@@ -47638,7 +47638,11 @@ class TestRetainedRecordReconcile:
         ]) == 0
         out = capsys.readouterr().out
         argvs = TestJobEventContainerEvents._argv_lines(calls)
-        assert ["rm", "-f", "run-gate-old"] in argvs, argvs   # discarded
+        # Rule 3's gone branch is what discards this UNMARKED record: the
+        # container is gone, so the run is recorded `aborted` FIRST and the
+        # record cleared -- and no `rm -f` names the old container, because
+        # an absent container is not removed by name.
+        assert [argv for argv in argvs if argv[:1] == ["rm"]] == [], argvs
         assert cleared == ["suite"], cleared
         assert payloads, "the fresh run wrote no re-attach record"
         record = payloads[0]
@@ -47647,7 +47651,5 @@ class TestRetainedRecordReconcile:
         assert record["retained"] == {"container": new_name,
                                       "container_id": self.CID,
                                       "job": self.JOB}
-        assert [argv for argv in argvs if argv[:1] == ["rm"]] == \
-            [["rm", "-f", "run-gate-old"]], argvs
         assert "is RETAINED" in out, out
         assert (root / "events.jsonl").exists()
