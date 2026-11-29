@@ -202,29 +202,43 @@ must hard-code `retain: false` when the resolved mode is `exec`, because
     explicit operator escape** below.
 
 **The escape (operator-invoked, never automatic).** A retained record must
-never block a lane for ever, so `--fresh` gains one deliberate, narrow meaning
-for a retained record, decided from three facts Run-Gate proves itself, in this
-order: (1) the record's owner is **provably dead** — the recorded
-`owner_pid`/`owner_start`/`boot_id`/`pid_ns` conjunction at `:18930-18980`
-reads "dead", not "unknown" (an unknown owner is treated as alive and the
-refusal stands); (2) `docker inspect` of the record's `container_id` reports
-the **same full `Id`** and `Running == false` (a container that is still running
-is refused by name and pid — Run-Gate does not `rm -f` a live lane's container,
-and `docker kill` at `:18396`/`:18408` is budget-only); (3) the record's name
-and id agree, the same identity check re-attach already makes (`:18960-18980`).
-With all three, `--fresh` prints the retained container's name, full id, owning
-job id and the record path, **removes by the exact id from the record** (never
-by name, never by label, never by pattern), and then clears the record and runs
-fresh; it removes nothing today's `--fresh` rules would keep — a live owner, an
-unknown owner, or a record whose id does not match still refuses. So both hard
-cases end at a command a person can run: a **still-running** retained container
-(reaching `:18967`'s existing live-owner refusal unless the owner is dead) and a
-**stopped container failing a §3.4 clause**. Reaching (2) proves the container
-is not in use; reaching (3) proves it is the one the record named, so the
-escape removes no container Run-Gate cannot identify. The escape destroys the
-job's evidence: fleetd recovery that later reads an absent container gets
-**absence, not proof** — it completes as today's `recovered-dead-worker` **ERROR**
-(`recovery.py:212-222`) and releases the charge there, never as PASS.
+never block a lane for ever, so `--fresh` gains one narrow meaning for a
+retained record, decided from three proved facts: (1) the record's owner is
+**provably dead** — the three-valued judgement `_status_inflight_owner_liveness`
+(`:7667-7705`) must return `"dead"`; `"unknown"` refuses. A bare `None` from
+`live_owner_pid` (`:7993-8024`) is **never** read as dead: it folds "another
+boot" (`:8017-8020`) and a foreign PID namespace (`:8011-8016`) into the same
+`None`, and the RW-29 disclosure (`:18840-18862`) turns exactly that case back
+into *treated as LIVE* — reading it as dead is how two clients sharing one
+worktree destroy each other's containers; (2) `docker inspect` of **the
+record's `container_id`** reports the same full `Id` and `Running == false`
+(today `container_state(docker, name)` `:18863` inspects by name and compares
+ids — inspecting by the recorded id is **new code in RG-s1**); (3) the
+record's name and id agree. With all three, `--fresh` prints the retained
+container's name, full id, owning job id and the record path, **removes by the
+exact id from the record** (never by name, never by label, never by pattern),
+then clears the record and runs fresh. It removes nothing today's `--fresh`
+rules would keep: a live owner, an `"unknown"` owner, a mismatched id, or a
+container still running all refuse.
+
+**The running case has its own escalation.** A retained container that is
+still running with a dead owner is refused by both `--fresh` and this escape,
+and Run-Gate stops and removes nothing automatically (no `docker stop`, no
+wall-clock limit). Its only ways out are: the **worker's** own removal if the
+worker lives (`executor_worker.py:3007-3067`, by exact id after the
+`run-gate.job` check), else **a person runs two exact commands**, which the
+refusal prints with the recorded full id and name:
+
+```
+docker stop <recorded full id>
+run-gate <lane> --fresh          # retries the escape; the container is now stopped
+```
+
+The record keeps the lane blocked — visibly, by name, id and pid — until one
+of those two happens. The escape destroys the job's evidence: fleetd recovery
+that later reads an absent container gets **absence, not proof** — it completes
+as today's `recovered-dead-worker` **ERROR** (`recovery.py:212-222`) and
+releases the charge there, never as PASS.
 - Run-Gate prints one disclosure line (name, full id, job id from
   `RUN_GATE_JOB`, exported by the worker at `executor_worker.py:1283` and
   labelled at `run_gate.py:19226`) and writes `lane-verdict` exactly as today
@@ -289,7 +303,7 @@ block a lane for ever, and it ends in an ERROR result as described there.
 | the worker reads the line only after the lane ended | container still present (retained) | inspects, records durably, proceeds | released after removal |
 | worker dies before observing | container retained, record retained | recovery: the event-file id, proven by the §3.4 conjunction, is removed; failing that the job is blocked and reported | unreleased until the proof passes |
 | worker dies after PASS, before removal | container retained, record retained | next `serve` tick removes by label | stays charged until then |
-| Run-Gate killed mid-lane | container outlives its client, record names a dead pid (`:18930-18980`) and stays retained | this job never adopts it (different `run-gate.job`); it is removed by the worker if the worker lives, else by the operator escape (§3.2) | this job stays charged until one of those proves the container gone |
+| Run-Gate killed mid-lane | container outlives its client, record names a dead pid (`:18930-18980`) and stays retained | this job never adopts it (different `run-gate.job`). If the worker lives it removes by exact id; if the container is stopped the §3.2 escape removes it; **if it is still running the escape and `--fresh` both refuse** and a person runs `docker stop <recorded full id>` then `run-gate <lane> --fresh` (the refusal prints both) | this job stays charged until one of those proves the container gone |
 | consumer never answers | one stopped, labelled container per job | none | label query finds it |
 | failed `docker run` | removes as today (`:19512`) | ERROR (SPEC.md `:431-434`) | released with the ERROR result |
 | exec / host lane | unchanged | unchanged | unchanged (FD-068/069/070) |
@@ -317,10 +331,15 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
 - **T4 (Run-Gate, reconciliation and escape):** a retained record whose
   container is present → a second invocation refuses by exit 2 and removes
   nothing; `--fresh` against it refuses while the owner may be live; with
-  owner provably dead + same full id + `Running == false`, `--fresh` removes
-  **by that exact id only**, prints name/id/job/record path, clears the
-  record and runs fresh; with the owner unknown, or the id mismatched, or the
-  container still running, it still refuses and removes nothing. `promote_follower`
+  owner `"dead"` by `_status_inflight_owner_liveness` (`:7667-7705`) + same full
+  id from the record + `Running == false`, `--fresh` removes **by that exact id
+  only**, prints name/id/job/record path, clears the record and runs fresh;
+  it still refuses and removes nothing when the owner is live, when liveness is
+  **unknown** (another boot or a foreign pid_ns, `:8007-8020`, `:18840-18862`
+  — a bare `None` is never dead), when the id mismatches, or when the container
+  is still running (that refusal must print the `docker stop <id>` + retry
+  escalation, and no removal happens). Inspecting by the recorded id rather
+  than by name (`:18863`) is new code in RG-s1. `promote_follower`
   (`:18698`/`:18699`) keeps the record when it retains and clears it when it
   removes. Amended-R-39c test: a non-retained run still clears the record in
   the same `finally` as `rm -f`. Schema test: `INFLIGHT_SCHEMA` stays 2 and a
@@ -470,8 +489,9 @@ gate with FD-070.
 
 - **Q1 — who removes a retained container?** *Recommend:* the job's consumer,
   by exact id after re-verifying `run-gate.job` (`:3007-3067`, `:3211-3247`),
-  and `recovery.py` for a dead worker only from `expected_container_ids`
-  (§3.4). No label sweep enters recovery.
+  and `recovery.py` for a dead worker only from the `lane-started` ids in the
+  event file recovery already reads (`recovery.py:314-325`); no new durable key.
+  No label sweep enters recovery.
 - **Q2 — which Run-Gate release?** *Recommend:* the next minor after 25.10.0
   carrying revision 78 plus RG-s1/s2, `_RG_VERSION_FLOOR`
   (`executor_worker.py:61`) pinned to it at release time. Deploy everywhere
