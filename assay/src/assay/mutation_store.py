@@ -587,7 +587,7 @@ SHARD_MANIFEST_SCHEMA = "assay-shard-store/1"
 # them along, while record scans under the root and `judges/` never see them.
 JUDGE_COMPONENTS_DIR = ".diagnostics"
 JUDGE_COMPONENTS_SUBDIR = "judge-components"
-JUDGE_COMPONENTS_SCHEMA = "assay-judge-components/2"
+JUDGE_COMPONENTS_SCHEMA = "assay-judge-components/3"
 _JUDGE_COMPONENTS_LIMIT = 256 * 1024
 _JUDGE_COMPONENTS_MAX_PASSTHROUGH_NAMES = 128
 _JUDGE_COMPONENTS_MAX_ENV_NAME_LENGTH = 128
@@ -1123,6 +1123,27 @@ def _open_judge_components_dir(root_fd: int, *, create: bool) -> int | None:
             os.close(descriptor)
 
 
+def judge_components_binding(
+    judge: str, components: Mapping[str, Any]
+) -> str:
+    """(B603) The digest binding a sidecar's components to its judge.
+
+    A sidecar is read only after its stored ``binding_sha256`` equals this
+    digest recomputed from the requested judge identity and the stored
+    components. It is a checksum against damage and mix-up (a damaged file,
+    a file copied from another judge, a file from an older writer), NOT
+    protection against a writer that recomputes it, and never a recomputation
+    of the judge identity itself -- that needs the environment values the
+    sidecar deliberately does not store.
+    """
+    payload = json.dumps(
+        {"judge_sha256": judge, "components": dict(components)},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(b"assay-judge-components-binding/1\0" + payload).hexdigest()
+
+
 def write_judge_components(
     state_root: Path | str,
     *,
@@ -1145,6 +1166,7 @@ def write_judge_components(
         "schema": JUDGE_COMPONENTS_SCHEMA,
         "judge_sha256": judge,
         "components": dict(components),
+        "binding_sha256": judge_components_binding(judge, components),
     }
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"
@@ -1261,7 +1283,8 @@ def read_judge_components(
         return None
     if (
         not isinstance(document, dict)
-        or set(document) != {"schema", "judge_sha256", "components"}
+        or set(document)
+        != {"schema", "judge_sha256", "components", "binding_sha256"}
         or document.get("schema") != JUDGE_COMPONENTS_SCHEMA
         or document.get("judge_sha256") != judge
         or not isinstance(document.get("components"), dict)
@@ -1318,6 +1341,8 @@ def read_judge_components(
             for value in values.values()
         )
     ):
+        return None
+    if document["binding_sha256"] != judge_components_binding(judge, components):
         return None
     return components
 
