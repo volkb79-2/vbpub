@@ -193,7 +193,7 @@ the C3a no-executor refusal before any durable request record or admission
 charge. Keep it false until FD-067 and FD-068 are closed and Run-Gate
 revision 78 is released and deployed.
 Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
-and the FD-s3 and FD-s4 slices of FD-067. The worker refuses an older or
+and the FD-s4 slice of FD-067. The worker refuses an older or
 unsupporting run-gate before checkout (PREREQUISITE_MISSING).
 `mode = "host"` also requires FD-069 to close;
 `mode = "exec"` requires the live persistent-runner probe in FD-070.

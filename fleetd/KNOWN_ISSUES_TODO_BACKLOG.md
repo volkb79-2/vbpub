@@ -86,6 +86,7 @@
 | FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
 | FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | OPEN | 2026-11-29 |
 | FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
+| FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1313,7 +1314,9 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slices FD-s3 and FD-s4.
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slice FD-s4.
+
+Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
@@ -1634,3 +1637,15 @@ Source: FD-067 slice 2 implementation (2026-11-29).
   while a job container is running. FD-s3 must not widen that with retention.
 
 Source: FD-s2 review (2026-11-29).
+
+## FD-086 — FD-s3 review lows: re-enumeration arm and test helper cleanup
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+- S3-L3: the fake Docker ties an empty enumeration to the removal, so no case
+  returns the id once more after a successful `rm` and checks the second removal
+  and re-query before admission completion.
+- S3-L4: `_finalize_scenario` can raise after `_ready_worker` opened the worker's
+  descriptors and has no cleanup of its own.
+
+Source: FD-s3 review (2026-11-29).
