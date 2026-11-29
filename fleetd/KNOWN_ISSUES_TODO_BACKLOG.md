@@ -57,7 +57,7 @@
 | FD-052 | An inspector ERROR at a fitting lease waiter blocks every later waiter until expiry | P2 | OPEN (known limit) | 2026-11-26 |
 | FD-053 | Prevent overlapping authenticated group prefixes in package C policy | P2 | FIXED IN THIS BRANCH (C3a) | 2026-11-26 |
 | FD-054 | Package C must bound every provider and inspector call made under the queue lock | P1 | FIXED IN THIS BRANCH (C3a) | 2026-11-26 |
-| FD-055 | A stray record after an unconfirmed rollback can leave a charge the waiter never claims | P2 | OPEN | 2026-11-26 |
+| FD-055 | A stray record after an unconfirmed rollback can leave a charge the waiter never claims | P2 | FIXED | 2026-11-26 |
 | FD-056 | The wait deadline is not rechecked after the queue lock is taken | P3 | OPEN | 2026-11-26 |
 | FD-057 | Admission subprocess tests have no timeout, and the two-process test is weak | P3 | OPEN | 2026-11-26 |
 | FD-058 | Aged-holder scan can skip queue-ordered merge-gate waiters | P1 | FIXED IN THIS BRANCH (C3a) | 2026-11-27 |
@@ -84,7 +84,7 @@
 | FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
 | FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow, subset test and retain observation test) | P3 | FIXED | 2026-11-29 |
 | FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
-| FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | OPEN | 2026-11-29 |
+| FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | FIXED | 2026-11-29 |
 | FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 | FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
@@ -1079,13 +1079,20 @@ Source: P-fd-05 C2 review r2 M-2.
 
 ## FD-055 Stray charged record after an unconfirmed rollback
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-26.
+**State:** FIXED. **Priority:** P2. **Filed:** 2026-11-26.
 
 `_atomic_new_json` unlinks the path even when the write failed before the rename,
 and the wait loop does not look for an existing record before admitting. If a
 rollback cannot be confirmed, the waiter counts the stray record against itself
 and expires with "never started" while the record stays charged. Unlink only
 after a successful rename, and check for the record inside the loop.
+
+Done: `_atomic_json` marks a failure that positively precedes the rename and
+`_atomic_new_json` re-raises it without unlinking or fsyncing, so an existing
+file is unchanged; every unmarked failure keeps its rollback. The wait loop and
+`_expire_waiter` look for an admission or lease record of the same request and
+return it as existing, reporting "never started" only when there is none; no
+record is released, completed or rewritten.
 
 Source: P-fd-05 C2 review r2 L-5.
 
@@ -1627,12 +1634,19 @@ Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
 
 ## FD-084 — `_select_run_gate` cannot fall back when a version query fails
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
 
 The real runner turns a timeout or OSError of `run-gate --version` into
 AdmissionError(QUEUED_WITHDRAWN), so `_select_run_gate`'s `except (OSError,
 SubprocessError)` never tries the fallback binary and the job does not report
 PREREQUISITE_MISSING. Found while building FD-067 slice 2; unchanged by it.
+
+Done: the `--version` query also catches `AdmissionError`; when its `__cause__`
+is an `OSError`, `subprocess.SubprocessError` or `DockerInspectionError`, that
+binary is recorded as rejected and the next candidate is tried, and an
+`AdmissionError` with any other cause is re-raised unchanged. The unreachable
+fallback and the missing PREREQUISITE_MISSING are both covered by tests, one of
+them through the real `SubprocessRunnerCommands`.
 
 Source: FD-067 slice 2 implementation (2026-11-29).
 

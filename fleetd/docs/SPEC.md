@@ -46,6 +46,12 @@ unreadable charged record refuses further admission with 75 and keeps its
 charge. Dead waiting entries are removed only after their waiter flock can be
 acquired; they cannot reserve capacity.
 
+A new charged record is written through a temporary file, a file fsync, and an
+atomic rename. Its rollback runs only when the rename can have happened: a
+failure raised before the rename, including the one `os.replace` itself raises,
+leaves the target path untouched rather than unlinking a record that was
+already there.
+
 The RAM fit is the minimum of physical RAM after host reserve and existing
 charges, gate-slice ceiling after warm use and unconsumed reservations, and the
 per-host planned-byte cap after existing charges. Static eligibility refuses
@@ -142,7 +148,10 @@ earlier-sorting waiters that are not aged and yields only to an earlier
 fitting `merge-gate`. Without a holder, a candidate waits only for an
 earlier-sorting waiter that fits. A request that cannot ever fit refuses with
 2. Expiry withdraws the waiter and confirms that it never started before
-returning 75. The injected clock controls queue aging and wait expiry; there is
+returning 75. A waiter that finds an admission or lease record for its own
+request, either while it polls the loop or at expiry, returns that record as
+existing with no handle; "never started" is reported only when there is none.
+The injected clock controls queue aging and wait expiry; there is
 no run wall-clock limit.
 
 Job ids use `^[A-Za-z0-9][A-Za-z0-9._-]*$`, with a maximum length of 128
