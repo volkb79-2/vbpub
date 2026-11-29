@@ -47,10 +47,11 @@ charge. Dead waiting entries are removed only after their waiter flock can be
 acquired; they cannot reserve capacity.
 
 A new charged record is written through a temporary file, a file fsync, and an
-atomic rename. Its rollback runs only when the rename can have happened: a
-failure raised before the rename, including the one `os.replace` itself raises,
-leaves the target path untouched rather than unlinking a record that was
-already there.
+atomic rename. A write failure that is positively known to precede the rename
+(an OSError, TypeError or ValueError raised up to and including `os.replace`)
+leaves the target path untouched; every other failure, including one where
+removing the temporary file also fails, keeps the rollback, which unlinks the
+target.
 
 The RAM fit is the minimum of physical RAM after host reserve and existing
 charges, gate-slice ceiling after warm use and unconsumed reservations, and the
@@ -147,10 +148,10 @@ itself and a strictly higher-priority `merge-gate`; the holder passes
 earlier-sorting waiters that are not aged and yields only to an earlier
 fitting `merge-gate`. Without a holder, a candidate waits only for an
 earlier-sorting waiter that fits. A request that cannot ever fit refuses with
-2. Expiry withdraws the waiter and confirms that it never started before
-returning 75. A waiter that finds an admission or lease record for its own
-request, either while it polls the loop or at expiry, returns that record as
-existing with no handle; "never started" is reported only when there is none.
+2. Expiry withdraws the waiter. If a record for the same request exists then, it
+is returned as existing with no handle; if that record cannot be read or has a
+different digest, that error is reported. Only when there is no record does
+expiry confirm that the request never started and return 75.
 The injected clock controls queue aging and wait expiry; there is
 no run wall-clock limit.
 
