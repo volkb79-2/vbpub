@@ -282,6 +282,41 @@ if ( PATH="$WORK/fake-find:$PATH"; hash -r; \
   bad "payload_members masked a find failure inside its child loop"
 fi
 
+# The unmount helpers must name exactly the installer's own mount points, so a failed run reports a leftover the
+# next run's guard would refuse, and never a look-alike path that belongs to something else.
+sed -n '/^# BEGIN unmount helpers$/,/^# END unmount helpers$/p' \
+  "$INSTALL" >"$WORK/unmount-helpers.sh"
+T=/mnt/drtarget ; TOP=/mnt/drtop   # the helpers' own values; the installer sets the same two
+# shellcheck disable=SC1091  # extracted from the installer under test
+source "$WORK/unmount-helpers.sh"
+mkdir -p "$WORK/fake-findmnt"
+cat >"$WORK/fake-findmnt/findmnt" <<'EOF'
+#!/bin/sh
+cat <<TABLE
+/mnt/drtop
+/mnt/drtarget
+/mnt/drtarget/boot/efi
+/mnt/drtarget/home
+/mnt/drtarget2
+/mnt/drtopx
+/var/tmp/mnt/drtarget
+TABLE
+EOF
+chmod +x "$WORK/fake-findmnt/findmnt"
+left=$(PATH="$WORK/fake-findmnt:$PATH" mounts_left)
+cases=$((cases + 1))
+[ "$left" = "$(printf '/mnt/drtop\n/mnt/drtarget\n/mnt/drtarget/boot/efi\n/mnt/drtarget/home')" ] \
+  || bad "mounts_left selected '$left'"
+cases=$((cases + 1))
+grep -Fq 'run unmount_targets' "$INSTALL" \
+  || bad "the installer does not unmount through the shared helper"
+cases=$((cases + 1))
+grep -Fq 'still mounted after unmounting the target' "$INSTALL" \
+  || bad "a finished install does not refuse a leftover mount"
+cases=$((cases + 1))
+grep -Fq 'still mounted after cleanup' "$INSTALL" \
+  || bad "a failed install does not report a leftover mount"
+
 for pair in \
   "etc/apt/apt.conf.d/80dr-state:644" \
   "etc/kernel/postinst.d/zz-dr-state:755" \

@@ -69,16 +69,26 @@ part() { case "$DEVICE" in *[0-9]) echo "${DEVICE}p$1" ;; *) echo "${DEVICE}$1" 
 ESP=$(part 1) ; ROOT=$(part 2)
 T=/mnt/drtarget ; TOP=/mnt/drtop
 PAYLOAD_ARCHIVE=""
+# BEGIN unmount helpers
+mounts_left() { # mount points that are $TOP or lie beneath $T, one per line
+  findmnt -rn -o TARGET 2>/dev/null | grep -E -- "^(${TOP}|${T})(/|$)" || true
+}
+unmount_targets() { # unmount the target and the top level; the caller decides what a leftover means
+  umount -R "$T" 2>/dev/null || true
+  umount "$TOP" 2>/dev/null || true
+}
+# END unmount helpers
 cleanup() { # a failed run must not leave the target mounted (the next run's guard would refuse)
-  local rc=$?
+  local rc=$? left
   [ "$DRY" = 1 ] && return 0
   [ -z "$PAYLOAD_ARCHIVE" ] || rm -f -- "$PAYLOAD_ARCHIVE"
   if [ "$rc" != 0 ] && [ -s "$T/debootstrap/debootstrap.log" ]; then
     echo "install-btrfs: failed (rc $rc); tail of debootstrap.log:" >&2
     tail -n 60 "$T/debootstrap/debootstrap.log" >&2 || true
   fi
-  umount -R "$T" 2>/dev/null || true
-  umount "$TOP" 2>/dev/null || true
+  unmount_targets
+  left=$(mounts_left)
+  [ -z "$left" ] || printf 'install-btrfs: still mounted after cleanup: %s\n' "$left" >&2
 }
 trap cleanup EXIT
 DATA_SUBVOLS="@home:/home @root:/root @srv:/srv @www:/var/www @log:/var/log @docker:/var/lib/docker @containers:/var/lib/containers @postgresql:/var/lib/postgresql @mysql:/var/lib/mysql @usr-local:/usr/local"
@@ -305,7 +315,15 @@ fi
 install_files_payload "$FILES_PAYLOAD/etc" "$T/etc"
 
 run rm -f "$T/run/dr-state.lock"   # the lock file must not be carried into the state (and its snapshots)
-run umount -R "$T"
-run umount "$TOP"
+if [ "$DRY" = 1 ]; then
+  run umount -R "$T"
+  run umount "$TOP"
+else
+  # A finished install must leave nothing mounted: a leftover would trip the next run's guard, and the
+  # target disk is about to be booted alone.
+  unmount_targets
+  left=$(mounts_left)
+  [ -z "$left" ] || die "still mounted after unmounting the target: $left"
+fi
 trap - EXIT
 echo "install-btrfs: done. Shut the guest down and boot from $DEVICE alone."
