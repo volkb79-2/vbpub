@@ -784,9 +784,16 @@ but existing callers in the same test process (for example `array_strings_accept
 and the hello parsing tests) spin on the mutated helper, so the whole suite ends only at the
 lane's timeout. Killing them would need a killable child-process harness per probe. Decision
 (controller, 2026-11-18): keep it simple, a documented known limit. The lane's timeout classifies
-both as TIMEOUT; today each costs the full 120-second floor (assay.toml), and assay B560 (timeout
-floor derived from the baseline, still OPEN) would make them cheap once implemented. The
-expected `assay-r2` result for `hostobs/crates/client` is 0 MISSED and 2 TIMEOUT.
+both as TIMEOUT, and that classification is unchanged by the floor below: cargo-mutants `Timeout`
+normalises to `budget_exceeded` in `assay/src/assay/mutation_parsers/cargo_mutants_outcomes.py`
+(`_STATUS_BUCKETS`), so a timeout is never a kill. The floor is now 25 s with the multiplier still
+10 (`assay.toml` `[lanes.assay-r2]`, `--timeout-multiplier 10 --minimum-test-timeout 25`), so each
+of the two hang mutants costs at most 25 s of the lane, not 120 s. The expected `assay-r2` result
+for `hostobs/crates/client` stays 0 MISSED and 2 TIMEOUT. The measurement that closes assay
+B560 itself is the controller's timed rerun of `assay-r2` on the same diff shape as the first run
+(base `0dd7230b1`, about 345 mutants) after this change merges; the arithmetic says its six 120 s
+timeouts become six 25 s ones, and only that rerun measures it (the 25 s itself is assay's
+consumer template floor, q399 `3eec6a78b`, not a hostobs measurement).
 
 **Exit criteria.** Either a child-process probe harness kills both loops with a fast FAIL, or the
 two mutants are listed as accepted timeouts in the lane's mutation policy so that the lane
