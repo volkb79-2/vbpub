@@ -5657,11 +5657,18 @@ A source test pins that no other module reads `/proc/*/io`, `/proc/*/statm`,
   wall_ratio: {p50, p95}, class_confusion, admission_overshoots} | null}`.
   A serial run reports `canonical`, with null thresholds and error.
 
-Every native `killed` mutant carries `first_failing_test` (B205): the node id of
-the first test the plugin reported as failed, or `null` when unknown (no plugin
-events, a collection error, a reused witness). It is also in the progress event
-and the state record, so a false kill can be attributed afterwards. It is
-forbidden on every other bucket and on ingested entries.
+Every native `killed` mutant carries `first_failing_test` (B205, B578): the node
+id of the first test the plugin reported as failed in its `setup`, `call` or
+`teardown` phase, in the order the plugin reported them, or `null` when unknown
+(no plugin events, a collection error, a crash before any report, a reused
+witness). It is also in the progress event and the state record, so a false
+kill can be attributed afterwards. When the candidate runs fail-fast
+(`judge.mutation.candidate_fail_fast`, or a fail-fast option in the lane argv)
+the name is also the failure that stopped the run; otherwise the suite may
+report further failures after it. A name from a `setup` or `teardown`
+phase says which test failed first, not that the mutant caused that failure --
+unattributed kills are B578's open question. It is forbidden on every other
+bucket and on ingested entries.
 
 A fragment of a parallel campaign that resumed at a different worker count:
 
