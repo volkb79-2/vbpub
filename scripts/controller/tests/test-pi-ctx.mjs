@@ -1,6 +1,6 @@
 // Unit tests for pi-ctx-extension.js with a fake pi API.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -87,6 +87,17 @@ test("at the hard limit a grace runs out, then only the yield calls work", () =>
   ]) assert.equal(h.call(252000, tool, input)?.block, true, `${tool} ${JSON.stringify(input)}`);
 });
 
+test("the long block reason is given once", () => {
+  const h = harness();
+  for (let i = 0; i < 8; i += 1) h.call(260000, "bash", { command: "make" });
+  const first = h.call(260000, "bash", { command: "make" }).reason;
+  const second = h.call(260000, "bash", { command: "make" }).reason;
+  assert.match(first, /^\[context\] Blocked.*## 7 Next 3 actions/s);
+  assert.match(second, /^\[context\] Blocked/);
+  assert.ok(second.includes(PRIME));
+  assert.ok(second.length < first.length / 2);
+});
+
 test("a run that keeps calling blocked tools is ended", () => {
   const h = harness();
   for (let i = 0; i < 8; i += 1) h.call(260000, "bash", { command: "make" });
@@ -105,14 +116,56 @@ test("a small window moves both limits below its end", () => {
   assert.match(h.result(88000), /forced yield/);
 });
 
-test("threshold compaction is cancelled, overflow recovery is not, and a compaction forces the yield", () => {
+test("threshold compaction is cancelled only after the yield instruction", () => {
   const h = harness();
+  h.result(200000);
+  assert.equal(h.handlers.session_before_compact({ reason: "threshold" }), undefined);
+  h.result(250000);
   assert.deepEqual(h.handlers.session_before_compact({ reason: "threshold" }), { cancel: true });
   assert.equal(h.handlers.session_before_compact({ reason: "overflow" }), undefined);
   h.handlers.session_compact({ reason: "overflow" });
   assert.match(h.result(30000), /compacted.*forced yield/s);
   for (let i = 0; i < 8; i += 1) h.call(30000, "bash", { command: "make" });
   assert.equal(h.call(30000, "bash", { command: "make" }).block, true);
+});
+
+test("a compaction restarts the grace and the blocked count", () => {
+  const h = harness();
+  for (let i = 0; i < 16; i += 1) h.call(260000, "bash", { command: "make" });
+  h.handlers.session_compact({ reason: "overflow" });
+  for (let i = 0; i < 8; i += 1) assert.equal(h.call(30000, "bash", { command: "make" }), undefined);
+  assert.equal(h.call(30000, "bash", { command: "make" }).terminate, false);
+});
+
+test("a window no larger than the reserve yields at half of it, not at once", () => {
+  const h = harness({ window: 32000 });
+  assert.equal(h.call(15999, "bash", { command: "make" }), undefined);
+  assert.match(h.result(16000), /forced yield/);
+});
+
+test("a result without a content list is left alone", () => {
+  const h = harness();
+  h.state.tokens = 30000;
+  const ctx = { getContextUsage: () => ({ tokens: 30000, contextWindow: 328000 }) };
+  assert.equal(h.handlers.tool_result({ toolName: "x" }, ctx), undefined);
+});
+
+test("the priming brief is recognised through a symlinked runs directory", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-ctx-"));
+  try {
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    const handlers = {};
+    createContextSignals({ on: (name, handler) => { handlers[name] = handler; } },
+      { policy: loadPolicy(POLICY_PATH, {}), run: "demo", prime: join(dir, "link", "demo.prime.md") });
+    const ctx = { cwd: dir, getContextUsage: () => ({ tokens: 260000, contextWindow: 328000 }) };
+    const call = (path) => handlers.tool_call({ toolName: "write", input: { path } }, ctx);
+    for (let i = 0; i < 8; i += 1) call("x");
+    assert.equal(call("real/demo.prime.md"), undefined);
+    assert.equal(call("real/other.md").block, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("an unknown size gives no note and structured content is kept", () => {
@@ -140,6 +193,8 @@ test("a broken policy is refused", () => {
     };
     refuse({ ...good, hard_tokens: "250000" }, /hard_tokens/);
     refuse({ ...good, step_tokens: 0 }, /step_tokens/);
+    refuse({ ...good, soft_tokens: 0, hard_tokens: 0 }, /hard_tokens must be positive/);
+    refuse({ ...good, texts: { ...good.texts, blocked_repeat: "stop" } }, /blocked_repeat must start with/);
     refuse({ ...good, soft_tokens: 300000 }, /soft_tokens/);
     refuse({ ...good, texts: { ...good.texts, soft: "" } }, /texts\.soft/);
     refuse({ ...good, texts: { ...good.texts, status: "{nope}" } }, /unknown field/);

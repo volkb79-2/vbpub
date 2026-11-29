@@ -6,14 +6,16 @@
 // after a compaction) only the calls needed to write the priming brief run.
 //
 // Thresholds and note texts live in context-policy.json beside this file.
-// E021_SOFT and E021_HARD override the two thresholds, as they do for the
-// brief's yield block. PI_CTX_RUN and PI_CTX_PRIME are set by the wrapper.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+// E021_SOFT and E021_HARD override the two thresholds. PI_CTX_RUN and
+// PI_CTX_PRIME are set by the wrapper.
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const NUMBERS = ["soft_tokens", "hard_tokens", "step_tokens", "window_reserve_tokens", "hard_grace_calls", "hard_max_blocked"];
-const TEXTS = ["status", "soft", "soft_repeat", "hard", "compacted", "blocked", "how"];
+const TEXTS = ["status", "soft", "soft_repeat", "hard", "compacted", "blocked", "blocked_repeat", "how"];
+// pi-impl.sh reads this prefix in the stream to classify a run the guard ended.
+const BLOCKED_PREFIX = "[context] Blocked";
 const FIELDS = ["used", "window", "soft", "hard", "left", "run", "prime", "how"];
 const READ_ONLY_BASH = /^[ \t]*(?:git[ \t]+(?:status|log|diff|rev-parse)(?:[ \t][^\n\r;&|`$<>()]*)?|wc[ \t]+-c[ \t][^\n\r;&|`$<>()]*)[ \t]*$/;
 
@@ -26,6 +28,7 @@ export function loadPolicy(path, env) {
     if (!Number.isInteger(policy[key]) || policy[key] < 0) throw new Error(`context policy: ${key} must be a non-negative integer`);
   }
   if (policy.step_tokens === 0) throw new Error("context policy: step_tokens must be positive");
+  if (policy.hard_tokens === 0) throw new Error("context policy: hard_tokens must be positive");
   if (policy.soft_tokens > policy.hard_tokens) throw new Error("context policy: soft_tokens must not exceed hard_tokens");
   for (const key of TEXTS) {
     const text = policy.texts?.[key];
@@ -34,7 +37,24 @@ export function loadPolicy(path, env) {
       if (!FIELDS.includes(field)) throw new Error(`context policy: texts.${key} names unknown field {${field}}`);
     }
   }
+  for (const key of ["blocked", "blocked_repeat"]) {
+    if (!policy.texts[key].startsWith(BLOCKED_PREFIX)) throw new Error(`context policy: texts.${key} must start with "${BLOCKED_PREFIX}"`);
+  }
   return policy;
+}
+
+// The runs directory may be reached through a symlink: compare real paths. The
+// file itself may not exist yet.
+function canonical(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch {
+      return path;
+    }
+  }
 }
 
 export function createContextSignals(pi, { policy, run, prime }) {
@@ -46,11 +66,12 @@ export function createContextSignals(pi, { policy, run, prime }) {
   let blockedCalls = 0;
 
   // The limits move down for a model whose window ends before the configured
-  // hard limit: the forced yield must come before the provider overflows.
+  // hard limit: the forced yield must come before the provider overflows. A
+  // window no larger than the reserve yields at half of it, never at zero.
   function measure(ctx) {
     const usage = ctx?.getContextUsage?.();
     const window = usage?.contextWindow > 0 ? usage.contextWindow : null;
-    const hard = window === null ? policy.hard_tokens : Math.min(policy.hard_tokens, Math.max(0, window - policy.window_reserve_tokens));
+    const hard = window === null ? policy.hard_tokens : Math.min(policy.hard_tokens, Math.max(window - policy.window_reserve_tokens, Math.floor(window / 2)));
     const soft = Math.min(policy.soft_tokens, hard);
     const tokens = Number.isFinite(usage?.tokens) ? usage.tokens : null;
     if (forced === null && tokens !== null && tokens >= hard) forced = "hard";
@@ -95,7 +116,7 @@ export function createContextSignals(pi, { policy, run, prime }) {
   function isYieldCall(event, ctx) {
     const input = event.input ?? {};
     if (["write", "edit", "read"].includes(event.toolName)) {
-      return typeof input.path === "string" && resolve(ctx?.cwd ?? process.cwd(), input.path) === prime;
+      return typeof input.path === "string" && canonical(resolve(ctx?.cwd ?? process.cwd(), input.path)) === canonical(prime);
     }
     if (event.toolName === "bash") {
       return typeof input.command === "string" && READ_ONLY_BASH.test(input.command) && !input.command.includes("--output");
@@ -110,25 +131,31 @@ export function createContextSignals(pi, { policy, run, prime }) {
     if (callsSinceForced <= policy.hard_grace_calls || isYieldCall(event, ctx)) return undefined;
     blockedCalls += 1;
     // A run that keeps calling blocked tools is stalled: let the batch end it.
-    return { block: true, reason: render("blocked", m), terminate: blockedCalls > policy.hard_max_blocked };
+    // The long reason once; later ones stay short, near the end of the window.
+    const reason = render(blockedCalls === 1 ? "blocked" : "blocked_repeat", m);
+    return { block: true, reason, terminate: blockedCalls > policy.hard_max_blocked };
   });
 
   pi.on("tool_result", (event, ctx) => {
+    // Without a content list the patch would replace the tool's output.
+    if (!Array.isArray(event.content)) return undefined;
     const text = note(measure(ctx));
     if (text === null) return undefined;
-    const patch = { content: [...(event.content ?? []), { type: "text", text }] };
+    const patch = { content: [...event.content, { type: "text", text }] };
     if (event.structuredContent !== undefined) patch.structuredContent = event.structuredContent;
     return patch;
   });
 
-  // A threshold compaction would replace the context the priming brief is
-  // written from. Overflow recovery stays: without it the run just dies.
-  pi.on("session_before_compact", (event) => (event.reason === "threshold" ? { cancel: true } : undefined));
+  // Once the agent was told to yield, a threshold compaction would replace the
+  // context the priming brief is written from. Before that pi keeps its normal
+  // compaction. Overflow recovery always stays: without it the run just dies.
+  pi.on("session_before_compact", (event) => (event.reason === "threshold" && forcedSaid ? { cancel: true } : undefined));
 
   pi.on("session_compact", () => {
     forced = "compacted";
     forcedSaid = false;
     callsSinceForced = 0;
+    blockedCalls = 0;
   });
 }
 
