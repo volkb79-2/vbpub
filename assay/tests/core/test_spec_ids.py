@@ -66,6 +66,8 @@ def validate_spec(
             # both put `](...)` after the id, and `SPEC [ABC-010][ref]` puts `][`.
             # The rule is about the label, so cut the token before the existing
             # right-strip rather than changing which names count as attempts.
+            # (B626) The destination itself is not validated: a link that points
+            # elsewhere passes.
             requirement_id = re.split(r"\]\(|\]\[", match[1], maxsplit=1)[0].rstrip("*`_])}.,;:!?")
             is_attempt = bool(re.match(r"^[A-Za-z]+(?:[-_]\d|\d)", requirement_id)) or any(
                 requirement_id.startswith(prefix + separator)
@@ -176,6 +178,14 @@ def test_synthetic_inputs_fail_each_rule() -> None:
     errors, counts = validate_spec(valid, linked_references, {"src/a.py": "one\n"})
     assert not errors
     assert counts["references"] == 3
+
+    # (B626) Only the label is checked; any destination is accepted.
+    other_destinations = {
+        "README.md": "SPEC [ABC-010](other.md) and SPEC [ABC-010](SPEC.md#other-id)."
+    }
+    errors, counts = validate_spec(valid, other_destinations, {"src/a.py": "one\n"})
+    assert not errors
+    assert counts["references"] == 2
 
     linked_must_fail = {
         "README.md": "SPEC [ABC-010x](SPEC.md#abc-010) and [SPEC ABC-010x](SPEC.md)"

@@ -432,7 +432,7 @@ no executor is wired and submit, status and cancel retain the C3a refusal before
 writing a request or charging admission. Keep it false until FD-067 and FD-068
 are closed and Run-Gate revision 78 is released and deployed.
 Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
-and the FD-s3 and FD-s4 slices of FD-067. Host-mode
+and the FD-s4 slice of FD-067. Host-mode
 submissions additionally require FD-069 to close; exec-mode submissions require
 the live persistent-runner probe in FD-070. This package does not install or
 enable host services. Host-mode started lanes stay charged until FD-069 closes:
@@ -465,10 +465,14 @@ must be 25.11.0 or later, and the bare call `--retain-lane-container` must exit
 2 with `--retain-lane-container requires --event-file and --job-id` on stderr
 within `query_timeout_s`. Anything else is PREREQUISITE_MISSING naming the
 binary, and the published verdict is NOT_RUN. The lane command carries
-`--retain-lane-container` before the event-file pair. A retained container has no
-retention-specific handling yet: the owning worker's generic cleanup removes
-stopped job-labelled containers by exact id, and recovery removes none.
-Retention-specific release and recovery are FD-s3 and FD-s4.
+`--retain-lane-container` before the event-file pair. A retained container
+needs no retention-specific step while its owning worker lives: after the verdict
+that worker removes, by exact id, the stopped containers it verified and every
+stopped container carrying the job's `run-gate.job` label, and it completes
+admission only after that exact-label enumeration came back empty. A failed
+removal, a running container or an inspection without the job's label keeps the
+job stopping and charged.
+Recovery removes none; recovery removal is FD-s4.
 A container already gone at observation is an ERROR. The final binding uses the
 saved observation; each Run-Gate container must carry matching job, repo,
 project, lane and commit labels and mount this job's checkout. A short-lane race

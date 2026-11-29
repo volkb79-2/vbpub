@@ -1987,10 +1987,14 @@ selects its bucket or the resource settings changed (B529 re-executes
 `crashed`, `hung` and `budget_exceeded` when `resource_sha256` differs).
 A first attempt cut off by the lane has no record, so resume executes that
 candidate again. A cut-off retry that wrote no record leaves the first attempt's
-record in place, so resume reuses it and starts no new retry. The lane-cut-off
-error's "will be retried on resume" is accurate for a first attempt cut off
-before any record exists, and it is not accurate for a tail retry whose first
-attempt already has one (backlog B637).
+record in place, so resume reuses it and starts no new retry.
+The lane-cut-off error says this (B637): the attempt saves no record, a
+candidate with no saved record runs again, and a record saved by an earlier
+attempt is kept and treated by these rules. Decided 2026-11-29 (B638): no
+record is written for a cut-off attempt, not even a `budget_exceeded` one,
+armed watch or not, because resume reuses a saved record and the candidate
+never produced that result. The lane result still lists a cut-off first
+attempt under `budget_exceeded`.
 
 `--resume` reuses matching saved records, including records bucketed
 `crashed`; those records do not receive an automatic tail retry. To explicitly
