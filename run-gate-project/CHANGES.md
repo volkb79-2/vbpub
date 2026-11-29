@@ -61,6 +61,23 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
   reading its facts) and this changelog. No run writes `retain: true` on a
   `lane-started` event yet (RG-s2), so a consumer must not rely on that
   field either way (RG-s1 run 5).
+- run-gate: RG-s1 review fixes. The retained-container escape is evaluated
+  ONLY under `--fresh`: without it a container present under the recorded name
+  with no live owner is refused (exit 2), and `--fresh`'s three proven
+  conditions are never asked — so an invocation that requested no escape can
+  reach no removal. `--dry-run` removes and clears nothing with or without
+  `--fresh`; its disclosure now sits inside the `--fresh` decision it describes,
+  so it can no longer announce a removal the live run would refuse. A record of
+  an unknown schema that carries a `retained` key is refused with and without
+  `--fresh`: the marker under an unread grammar is unreadable, not absent, and
+  that record never reaches the `--fresh` degradation to its container name —
+  the removal by a name other containers can wear — for any runner; nothing is
+  removed, attached to, collected or cleared for any `fresh` value or runner. And a
+  `retained` value that is not a JSON object is still a retention: the record's
+  KEY, never the parsed marker, now decides in `await_container` and
+  `promote_follower`, so a client finishing or promoting such a run keeps the
+  container and the record, removes and clears nothing, and says the marker is
+  unreadable rather than naming a `None` id or job (RG-s1).
 
 ### Fixed
 - fix(run-gate): validate event container identities, protect event files,

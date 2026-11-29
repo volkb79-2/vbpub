@@ -2345,6 +2345,32 @@ disagree, §8 amendments win, then README, then CONSUMERS.
       ephemeral start and retains per the flag, deciding its own fact from
       its own container. `--dry-run --fresh` walks the same checks, names
       the refusal or the removal, and removes and clears nothing.
+      - **`--fresh` is the ONLY evaluation of that escape.** Without the
+        flag the three conditions above are not even asked: a container
+        present under the recorded name with no live owner refuses (exit 2)
+        with the message above, so an invocation that requested no escape
+        can never reach a removal.
+      - **`--dry-run` removes and clears nothing, with or without `--fresh`.**
+        It names the decision a live run would take on the path that live
+        run would take it on, and every branch that performs a removal or a
+        `clear_inflight_record` is skipped.
+      - **A record of an UNKNOWN schema that carries a `retained` key is
+        refused, with and without `--fresh`** (`load_inflight_record`).
+        Under an unknown grammar the marker is unreadable, not absent, so
+        no `--fresh` degradation to the record's container name is allowed
+        — that degradation is how a container gets removed by a name other
+        containers can wear. Nothing is removed, attached to, collected or
+        cleared, for any `fresh` value and any runner; the refusal names the
+        recorded full id and the consumer's `docker stop <id>` when the marker
+        yields one (otherwise it says the container's lifecycle owner stops
+        it), names the record path, and says `--fresh` does not apply.
+      - **A `retained` value that cannot be read is still a retention.** The
+        test is the record's `retained` KEY, never the parsed marker: a marker
+        that is not a JSON object (`await_container`, `promote_follower`) keeps
+        the container and the record when a client finishes or promotes that
+        run — no `docker rm -f`, no `clear_inflight_record` — and one line says
+        the marker is unreadable (not a JSON object) instead of naming a
+        `None` id or job.
     - **What the invocation says about itself.** The usual `rev | lane | env
       | slice` header belongs to a run this client STARTED; a re-attach or a
       follow prints `rev | lane | re-attach` / `| follow` instead, because
