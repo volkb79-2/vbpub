@@ -2858,13 +2858,16 @@ class HostJobWorker:
             if document["event"] == "lane-started":
                 required = frozenset({"api", "event", "job_id", "lane", "container_id", "image_id", "adopted"})
                 keys = frozenset(document)
-                if keys not in {required, required | {"reason"}}:
+                if keys not in {
+                    required, required | {"reason"}, required | {"retain"}, required | {"reason", "retain"},
+                }:
                     raise AdmissionError(ExitCode.IDENTITY_OR_TRANSPORT, f"Run-Gate event line {line_number} has an unexpected lane-started shape")
                 if (
                     (document["container_id"] is not None and not isinstance(document["container_id"], str))
                     or (document["image_id"] is not None and not isinstance(document["image_id"], str))
                     or type(document["adopted"]) is not bool
                     or ("reason" in document and not isinstance(document["reason"], str))
+                    or ("retain" in document and type(document["retain"]) is not bool)
                 ):
                     raise AdmissionError(ExitCode.IDENTITY_OR_TRANSPORT, f"Run-Gate event line {line_number} has invalid lane-started fields")
             else:

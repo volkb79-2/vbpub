@@ -1682,6 +1682,11 @@ you're changing assay itself:
   pytest selectors after `--`. It is diagnostic only; see the
   [design rationale](docs/DESIGN-GUIDE.md#scoped-tooling-test-lanes) and
   [consumer instructions](docs/CONSUMERS.md#scoped-tooling-test-review).
+  `run-gate changed-tests --base origin/main` runs the test files the branch
+  added or changed, selected from git rather than from a hand-maintained list:
+  its limits are stated plainly in the
+  [design rationale](docs/DESIGN-GUIDE.md#the-changed-tests-lane-b573) and the
+  [consumer instructions](docs/CONSUMERS.md#changed-test-files-b573).
   `run-gate hang-test-contention` repeats the hung-Docker fixture test 20 times
   alongside a CPU burner in the same tester-unified container.
   The separately invoked `run-gate self-qualification` requires that receipt for

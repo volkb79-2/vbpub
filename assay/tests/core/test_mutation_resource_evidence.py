@@ -283,7 +283,7 @@ def test_the_sidecar_is_written_with_the_spawn_time_only(tmp_path: Path) -> None
 # --------------------------------------------------------------------------
 
 
-def _failed(nodeid: Any, pid: int = 9, outcome: str = "failed") -> dict[str, Any]:
+def _failed(nodeid: Any, pid: int | None = 9, outcome: str = "failed") -> dict[str, Any]:
     return {"event": "test", "when": "call", "nodeid": nodeid, "outcome": outcome,
             "duration_s": 1.0, "t": 1.0, "pid": pid}
 
@@ -315,6 +315,170 @@ def test_first_failing_test_is_none_when_unknown(tmp_path: Path) -> None:
         [{"event": "session_start", "t": 0.0, "pid": 9}, _failed(["a"]), _failed("")],
     )
     assert liveness.first_failing_test(nameless) is None
+    # B578: a collection error writes no hook record at all.
+    collected = _write(
+        tmp_path / "c.ndjson",
+        [{"event": "session_start", "t": 0.0, "pid": 9},
+         {"event": "session_finish", "exitstatus": 2, "t": 2.0, "pid": 9}],
+    )
+    assert liveness.first_failing_test(collected) is None
+
+
+def _failed_phase(nodeid: Any, when: str, pid: int = 9, outcome: str = "failed") -> dict[str, Any]:
+    return {"event": "phase", "when": when, "nodeid": nodeid, "outcome": outcome,
+            "duration_s": 1.0, "t": 1.0, "pid": pid}
+
+
+def test_first_failing_test_names_a_setup_failure(tmp_path: Path) -> None:
+    """B578: with `-x` the run stops on the first failed report of ANY phase.
+
+    A fixture that raises in setup writes a `phase` record and (for the
+    first item) no `test` record at all; reading only `test` records left the
+    kill unnamed.
+    """
+    events = _write(
+        tmp_path / "setup.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_breaks_in_fixture", "setup"),
+            _failed_phase("tests/a.py::test_never_runs", "setup", outcome="skipped"),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/a.py::test_breaks_in_fixture"
+
+
+def test_first_failing_test_names_a_teardown_failure_after_a_passed_call(
+    tmp_path: Path,
+) -> None:
+    events = _write(
+        tmp_path / "teardown.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_passes_then_breaks", "setup", outcome="passed"),
+            _failed("tests/a.py::test_passes_then_breaks", outcome="passed"),
+            _failed_phase("tests/a.py::test_passes_then_breaks", "teardown"),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/a.py::test_passes_then_breaks"
+
+
+def test_first_failing_test_is_the_first_failed_record_in_stream_order(
+    tmp_path: Path,
+) -> None:
+    call_first = _write(
+        tmp_path / "call-first.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed("tests/a.py::test_call_fails"),
+            _failed_phase("tests/b.py::test_setup_fails", "setup"),
+        ],
+    )
+    phase_first = _write(
+        tmp_path / "phase-first.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/b.py::test_setup_fails", "setup"),
+            _failed("tests/a.py::test_call_fails"),
+        ],
+    )
+    assert liveness.first_failing_test(call_first) == "tests/a.py::test_call_fails"
+    assert liveness.first_failing_test(phase_first) == "tests/b.py::test_setup_fails"
+
+
+def test_first_failing_test_does_not_name_passed_or_skipped_phase_records(
+    tmp_path: Path,
+) -> None:
+    events = _write(
+        tmp_path / "not-failed.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_one", "setup", outcome="passed"),
+            _failed_phase("tests/a.py::test_one", "teardown", outcome="skipped"),
+            _failed_phase("tests/a.py::test_two", "setup", outcome="passed"),
+            _failed("tests/a.py::test_two", outcome="passed"),
+        ],
+    )
+    assert liveness.first_failing_test(events) is None
+
+
+def test_first_failing_test_ignores_a_foreign_pid_phase_with_no_test_record(
+    tmp_path: Path,
+) -> None:
+    """B578 nested-process guard: with no `test` record `_owner_stream`
+    cannot apply its `test`-record pid rule and returns the merged stream, so
+    a foreign producer's failed `phase` record must be filtered here."""
+    events = _write(
+        tmp_path / "foreign.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/foreign.py::test_setup", "setup", pid=8),
+            _failed_phase("tests/mine.py::test_setup", "setup"),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/mine.py::test_setup"
+    unstamped = _write(
+        tmp_path / "unstamped.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_setup", "setup", pid=None),
+            _failed_phase("tests/a.py::test_setup", "setup", pid=8),
+        ],
+    )
+    assert liveness.first_failing_test(unstamped) == "tests/a.py::test_setup"
+    foreign_only = _write(
+        tmp_path / "foreign-only.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/foreign.py::test_setup", "setup", pid=8),
+        ],
+    )
+    assert liveness.first_failing_test(foreign_only) is None
+
+
+def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
+    tmp_path: Path,
+) -> None:
+    """B578 real behaviour: a real pytest process under the real materialized
+    plugin, whose ONLY failure is a fixture raising in setup, exits 1 and its
+    events file names that test."""
+    import subprocess as _subprocess
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "test_sample.py").write_text(
+        "import pytest\n\n"
+        "@pytest.fixture\ndef broken():\n"
+        "    raise RuntimeError('fixture setup failure')\n\n"
+        "def test_needs_broken_fixture(broken):\n"
+        "    assert True\n\n"
+        "def test_would_pass():\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    liveness_dir = tmp_path / "liveness"
+    plugin_path = liveness.materialize_liveness_plugin(liveness_dir)
+    assert plugin_path.is_file()
+    events_path = tmp_path / "events.ndjson"
+    child_env = dict(os.environ)
+    child_env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(events_path)
+    child_env.pop(liveness.ASSAY_LIVENESS_EXIT_ENV, None)
+    child_env.pop("PYTEST_XDIST_WORKER", None)
+    child_env["PYTHONPATH"] = os.pathsep.join(
+        [str(liveness_dir), child_env.get("PYTHONPATH", "")]
+    ).rstrip(os.pathsep)
+    result = _subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:pytest_cov",
+            "-p", liveness.LIVENESS_PLUGIN_MODULE_NAME, str(project / "test_sample.py"),
+        ],
+        cwd=project,
+        env=child_env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert liveness.first_failing_test(events_path) == "test_sample.py::test_needs_broken_fixture"
 
 
 # --------------------------------------------------------------------------

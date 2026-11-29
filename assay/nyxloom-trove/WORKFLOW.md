@@ -31,6 +31,23 @@ Run-Gate execution remains serialized by the operator's shared gate lock. A
 docs-only change touching the provisional policy and a one-file tooling change use
 the same trigger.
 
+### Changed test files: `run-gate changed-tests`
+
+When the branch adds or changes a test file under `assay/tests/`,
+`assay/gate/tests/` or `assay/analysis/tests/` (outside `tests/fixtures/`), run
+the `changed-tests` lane on the committed head, from the project root:
+
+```sh
+run-gate changed-tests --base origin/main
+```
+
+It selects, from git, every test file added or changed between the merge base of
+`--base` and `HEAD` — dropping only deletions and renames' old paths — and runs
+exactly those in the `tester-unified` image. An empty selection passes having run
+nothing and says so. It is diagnostic pre-merge evidence, not a qualification or
+release receipt, and it does not replace `tooling-tests` (its fixed list still
+covers the harness contract tests a branch edit can break elsewhere).
+
 ## Pre-merge coverage gate for judge and analysis sources (B534)
 
 Neither `tooling-tests` nor the tester-unified lane's main suite measures

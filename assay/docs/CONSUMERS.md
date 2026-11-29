@@ -221,6 +221,48 @@ That lane runs the hung-client test 20 times with a parallel CPU burner inside
 the same tester-unified container. It does not qualify Assay or create a
 release receipt.
 
+### Changed test files B573
+
+A test file the branch adds is in no `tooling-tests` selection at all: that lane
+runs a fixed list, and the lanes that run whole suites are the release-sized
+`tester-unified` (`assay/assay.toml` runs `pytest tests gate/tests`) and the host
+qualification lanes. So a new file was already exercised somewhere, but not by
+any short pre-merge lane. Run the selected files instead of guessing at a list:
+
+```sh
+run-gate changed-tests --base origin/main
+run-gate changed-tests --base origin/main -- -k test_cancel
+```
+
+The lane asks git for every file added or changed between the merge base of
+`--base` and `HEAD` (`<base>...HEAD`) whose name matches `test_*.py` under
+`assay/tests/`, `assay/gate/tests/` or `assay/analysis/tests/`, excluding
+`assay/tests/fixtures/`, and runs those files in `tester-unified`. Deletions are
+never selected and a rename is selected under its new path. The current head is
+what gets tested, so commit first; the lane keeps run-gate's default clean-tree
+check. Selectors after `--` are passed to pytest as well.
+
+An empty selection is a pass that ran nothing, and the lane says so
+(`changed-tests: no test file added or changed since <base>; nothing was run`).
+A git failure — an unknown `--base`, an unrelated history, a tree that is not a
+repository — fails the lane with no selection rather than reporting an empty one.
+Like `tooling-tests`, this is diagnostic pre-merge evidence: it creates no Assay
+verdict, coverage claim, or registered-gate receipt.
+
+Its limits are worth knowing before you rely on it:
+
+- It selects test FILES by name, so a change to a `conftest.py`, a helper module,
+a fixture, or any `src/assay` file selects nothing. Those stay with
+`tooling-tests` and the registered release lanes.
+- An empty selection passes having run nothing: a green `changed-tests` run on a
+branch that added no test file proves nothing about that branch.
+- It runs in `tester-unified`. A test that needs the host qualification
+environment (the real host filesystem, its slices, or its Docker socket) can
+behave differently there; the host qualification lanes remain the authority.
+- It does not replace `tooling-tests`: a branch that only edits a fixed-list test
+still needs that lane, and a branch edit can break a contract test in another
+file.
+
 ### Provisional release qualification B169 B170
 
 For any release, CMRU's isolated `run-tests` step runs `tester-unified` first and then
@@ -5615,11 +5657,18 @@ A source test pins that no other module reads `/proc/*/io`, `/proc/*/statm`,
   wall_ratio: {p50, p95}, class_confusion, admission_overshoots} | null}`.
   A serial run reports `canonical`, with null thresholds and error.
 
-Every native `killed` mutant carries `first_failing_test` (B205): the node id of
-the first test the plugin reported as failed, or `null` when unknown (no plugin
-events, a collection error, a reused witness). It is also in the progress event
-and the state record, so a false kill can be attributed afterwards. It is
-forbidden on every other bucket and on ingested entries.
+Every native `killed` mutant carries `first_failing_test` (B205, B578): the node
+id of the first test the plugin reported as failed in its `setup`, `call` or
+`teardown` phase, in the order the plugin reported them, or `null` when unknown
+(no plugin events, a collection error, a crash before any report, a reused
+witness). It is also in the progress event and the state record, so a false
+kill can be attributed afterwards. When the candidate runs fail-fast
+(`judge.mutation.candidate_fail_fast`, or a fail-fast option in the lane argv)
+the name is also the failure that stopped the run; otherwise the suite may
+report further failures after it. A name from a `setup` or `teardown`
+phase says which test failed first, not that the mutant caused that failure --
+unattributed kills are B578's open question. It is forbidden on every other
+bucket and on ingested entries.
 
 A fragment of a parallel campaign that resumed at a different worker count:
 
