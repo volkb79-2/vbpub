@@ -152,6 +152,15 @@ the single declared release directory from which publishing selects
 [packaging](docs/PACKAGING.md) for the format rationale and [consumer
 instructions](docs/CONSUMERS.md).
 
+An adopter needs three things, and all three are worked examples in
+[adopting the client: one run, one span, one event read](docs/CONSUMERS.md#adopting-the-client-one-run-one-span-one-event-read):
+`require_profiling("observer", required)` once at start, an `annotate` span written either through the
+`hostobs-mark` command or through `build_args`/`send_mark`, and an `events` read of the observer socket. The
+freeze-state reader in the same section is the shape fleetd, run-gate and assay use: the window must cover
+the guard's own `max_park_s`, and an incomplete or failed read answers `unknown`, never 0. The mechanism for
+the judges themselves is rule 2a in [`docs/CONSUMERS.md`](docs/CONSUMERS.md#boundaries) rule 2: assay and
+run-gate may make an optional, lazy `hostobs_client` import, and a span is still a raw annotate line.
+
 The probe serves `annotate` on the observer socket. `deploy/` installs the
 observer socket, and connecting to it needs membership in the `hostobs-observer`
 group. `hostobs-mark` takes the socket path from `HOSTOBS_OBSERVER_SOCKET` and
