@@ -84,11 +84,13 @@
 | FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
 | FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow, subset test and retain observation test) | P3 | FIXED | 2026-11-29 |
 | FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
-| FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | OPEN | 2026-11-29 |
+| FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | FIXED | 2026-11-29 |
 | FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 | FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
 | FD-088 | A cancel that lands during a prerequisite refusal reads ERROR; an allow-listed "--" in extra_argv would swallow the event flags | P3 | OPEN | 2026-11-29 |
+| FD-089 | Agent status and cancel refuse every admitted job | P1 | OPEN | 2026-11-29 |
+| FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1087,6 +1089,18 @@ rollback cannot be confirmed, the waiter counts the stray record against itself
 and expires with "never started" while the record stays charged. Unlink only
 after a successful rename, and check for the record inside the loop.
 
+**Partly done (2026-11-29):** a write failure positively before the rename leaves
+the target untouched, and at expiry a waiter returns a record for its own request
+instead of reporting "never started". **Still open:** the wait loop counts the
+request's own leftover record against it, so when the capacity fits the charge
+once but not twice the waiter expires, a job caller gets 70 ("executor has no
+state") and nothing in the product releases the charge. Returning the record from
+the loop was rejected in review: it removes the recovery that admits again over
+that record. Wanted: leave the request's own unlocked record out of the fit and
+admit over it. Also open: a BaseException before the rename, or a failed removal
+of the temporary file, still takes the rollback. Close when: a test with that
+capacity admits with a handle.
+
 Source: P-fd-05 C2 review r2 L-5.
 
 ## FD-056 Wait deadline is not rechecked under the lock
@@ -1627,12 +1641,19 @@ Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
 
 ## FD-084 — `_select_run_gate` cannot fall back when a version query fails
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
 
 The real runner turns a timeout or OSError of `run-gate --version` into
 AdmissionError(QUEUED_WITHDRAWN), so `_select_run_gate`'s `except (OSError,
 SubprocessError)` never tries the fallback binary and the job does not report
 PREREQUISITE_MISSING. Found while building FD-067 slice 2; unchanged by it.
+
+Done: the `--version` query also catches `AdmissionError`; when its `__cause__`
+is an `OSError`, `subprocess.SubprocessError` or `DockerInspectionError`, that
+binary is recorded as rejected and the next candidate is tried, and an
+`AdmissionError` with any other cause is re-raised unchanged. The unreachable
+fallback and the missing PREREQUISITE_MISSING are both covered by tests, one of
+them through the real `SubprocessRunnerCommands`.
 
 Source: FD-067 slice 2 implementation (2026-11-29).
 
@@ -1691,4 +1712,36 @@ Source: FD-s4 review (2026-11-29).
   arguments. Not a mode change; the allow-list is host-owned.
 
 Source: FD-068 review (2026-11-29).
+
+## FD-089 — Agent status and cancel refuse every admitted job
+
+**State:** OPEN. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-067.
+
+`AdmissionBook._admit_locked` writes schema `fleet-admission/1`
+(`admission.py:1224`), but `AgentAdmission.status` and `.cancel` accept only
+`fleet-admission-job/1` (`agent_admission.py:436` and `agent_admission.py:467`)
+and answer "is not an admitted job" for every record the book actually writes.
+The tests build fake records under the second name (`tests/test_agent_admission.py`,
+`tests/test_recovery.py:74`), so none of them sees the mismatch. Source read,
+not reproduced. Fix before `executor_enabled` is ever set.
+
+Close when: a test admits a job through `AdmissionBook` and `status` and `cancel`
+accept it.
+
+Source: FD-055 fix review (2026-11-29).
+
+## FD-090 — Run-Gate selection leftovers
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-084.
+
+- In `_prerequisites` (`executor_worker.py:1893`) the `admission show` query
+  catches only `OSError` and `subprocess.SubprocessError`, so the real runner's
+  `AdmissionError` (`executor_worker.py:261`) exits 75 instead of
+  `PREREQUISITE_MISSING`.
+- A candidate whose retain probe fails does not try the next candidate
+  (`executor_worker.py:1778`).
+- A runner failure on every candidate reads as `PREREQUISITE_MISSING`
+  (`executor_worker.py:1782`).
+
+Source: FD-084 review (2026-11-29).
 
