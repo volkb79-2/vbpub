@@ -101,18 +101,22 @@ if [[ -n ${HOME:-} && -f "$controller_lib" && (! -v REMOTE_GATE_HOSTS || ! -v RE
   # resolved values are read back.
   controller_stderr="$(mktemp "${TMPDIR:-/tmp}/assay-release-gate-controller.XXXXXX")" \
     || die 'cannot create a temporary file to read the controller configuration'
+  controller_values_file="$(mktemp "${TMPDIR:-/tmp}/assay-release-gate-controller-values.XXXXXX")" \
+    || { rm -f -- "$controller_stderr"; die 'cannot create a temporary file to read the controller configuration'; }
   # `set -uo pipefail`, without -e, is what scripts/controller/remote-gate.sh:24 runs:
   # a controller file whose bare probe fails (a `command -v` for a tool this cockpit
   # lacks, say) must not be reported as unreadable when the values it defines are
   # usable. The read fails only on a fatal error, and its last stderr line is kept.
-  if controller_config="$(env CONTROLLER_INIT_READONLY=1 bash -c '
+  # The four values are NUL-terminated and written to a file, so a newline inside one
+  # value, or output printed by the controller file, cannot shift another.
+  if env CONTROLLER_INIT_READONLY=1 bash -c '
       set -uo pipefail
       . "$1"
       controller_init
-      printf "%s\n%s\n%s\n%s\n" "${CONTROLLER_HOME:-}" "${CONTROLLER_HOSTS_FILE:-}" \
-        "${CONTROLLER_REMOTE_HOSTS_FILE:-}" "${CONTROLLER_REMOTE_OUT:-}"
-    ' controller-config "$controller_lib" 2>"$controller_stderr")"; then
-    mapfile -t controller_values <<<"$controller_config"
+      printf "%s\0" "${CONTROLLER_HOME:-}" "${CONTROLLER_HOSTS_FILE:-}" \
+        "${CONTROLLER_REMOTE_HOSTS_FILE:-}" "${CONTROLLER_REMOTE_OUT:-}" >"$2"
+    ' controller-config "$controller_lib" "$controller_values_file" >/dev/null 2>"$controller_stderr"; then
+    mapfile -d '' -t controller_values <"$controller_values_file"
     controller_home=${controller_values[0]:-}
     controller_hosts=${controller_values[1]:-}
     controller_remote_hosts=${controller_values[2]:-}
@@ -126,7 +130,7 @@ if [[ -n ${HOME:-} && -f "$controller_lib" && (! -v REMOTE_GATE_HOSTS || ! -v RE
     controller_read_error=${controller_read_error##*$'\n'}
     release_gate_problems+=("cannot read the controller configuration ($controller_lib controller_init${controller_read_error:+: $controller_read_error})")
   fi
-  rm -f -- "$controller_stderr"
+  rm -f -- "$controller_stderr" "$controller_values_file"
 fi
 
 # remote-gate.sh (scripts/controller/remote-gate.sh:102-103) resolves a configured
@@ -446,9 +450,24 @@ start_heartbeat_guarded() {
   fi
 }
 
+# True while this shell's job table still lists the pid as a running job. A reaped
+# child has left that list, so a trap that runs between a `wait` and the next
+# assignment does not signal the freed (and possibly reused) pid.
+is_running_job() {
+  local pid
+  local -a running=()
+  mapfile -t running < <(jobs -pr)
+  for pid in "${running[@]}"; do
+    [[ "$pid" == "$1" ]] && return 0
+  done
+  return 1
+}
+
 stop_heartbeat() {
   [[ -n "$heartbeat_pid" ]] || return 0
-  kill "$heartbeat_pid" 2>/dev/null || true
+  if is_running_job "$heartbeat_pid"; then
+    kill "$heartbeat_pid" 2>/dev/null || true
+  fi
   wait "$heartbeat_pid" 2>/dev/null || true
   heartbeat_pid=""
 }
@@ -465,7 +484,7 @@ handle_remote_signal() {
   exec 2>&"$gate_stderr"
   trap ':' INT TERM
   stop_heartbeat
-  if [[ -n "$remote_gate_pid" ]]; then
+  if [[ -n "$remote_gate_pid" ]] && is_running_job "$remote_gate_pid"; then
     kill -s "$signal_name" "$remote_gate_pid" 2>/dev/null || true
   fi
   if [[ -f "$run_dir/meta.json" ]]; then
@@ -505,9 +524,11 @@ if wait "$remote_gate_pid"; then
 else
   remote_status=$?
 fi
-# Bash may run a trap after wait returns but before this assignment; after it, a
-# signal cannot target the reaped client. If metadata exists, the handler still
-# requests remote cancellation because a failed client does not prove the host job ended.
+# Bash may run a trap after wait returns but before this assignment, so the handler
+# signals only a pid bash still lists as a running job: a reaped child has left the
+# job table, and the number may already name an unrelated process. If metadata
+# exists the handler still requests remote cancellation, because a failed client
+# does not prove the host job ended.
 remote_gate_pid=""
 stop_heartbeat
 
