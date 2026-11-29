@@ -3317,3 +3317,50 @@ def test_wait_that_expires_before_any_decision_names_no_refusal(tmp_path):
     assert raised.value.exit_code == 75
     assert raised.value.reason == "wait expired; waiter withdrawn and the book confirms the job never started"
     assert book.status("ops-late-start", "ops") is None
+
+
+def test_failure_before_the_rename_keeps_an_existing_file_byte_identical(tmp_path, monkeypatch):
+    path = tmp_path / "existing.json"
+    path.write_bytes(b'{"owner": "another record"}')
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        admission_module.os, "replace",
+        lambda *_args: (_ for _ in ()).throw(OSError("injected rename failure")),
+    )
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        admission_module._atomic_json(path, {"job_id": "ops-rename-failure"})
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is True
+    assert path.read_bytes() == before
+    assert list(path.parent.glob(".admission-*")) == []
+
+
+def test_unserialisable_value_precedes_the_rename_and_keeps_the_file(tmp_path):
+    path = tmp_path / "existing.json"
+    path.write_bytes(b"{\"owner\": \"another record\"}")
+    before = path.read_bytes()
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        admission_module._atomic_new_json(path, {"unsupported": object()})
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is True
+    assert path.read_bytes() == before
+
+
+def test_directory_fsync_failure_after_the_rename_still_rolls_the_new_record_back(tmp_path, monkeypatch):
+    book = _book(tmp_path / "post-rename")
+    real_fsync_dir = admission_module._fsync_dir
+    calls = 0
+
+    def fail_first_directory_fsync(path):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("injected directory fsync failure")
+        return real_fsync_dir(path)
+
+    monkeypatch.setattr(admission_module, "_fsync_dir", fail_first_directory_fsync)
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        _admit(book, _capacity(), job_id="ops-post-rename-fsync")
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is False
+    assert not book._record_path("ops-post-rename-fsync").exists()
