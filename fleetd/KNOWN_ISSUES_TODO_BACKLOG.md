@@ -1341,7 +1341,7 @@ covers a request whose `extra_argv` holds `--worktree` or `--project` (or an
 abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
 `GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
 project `.` that does not declare the lane and its environment in its own
-`run-gate.toml`, and an assay lane that inherits an `[assay]` command invoking
+`run-gate.toml` (an assay lane there without its own `assay_command` also needs an `[assay]` `command` in that file, because Run-Gate takes an inherited one for project `.` from a root config above the job checkout, which fleetd does not read), and an assay lane that inherits an `[assay]` command invoking
 run-gate, because Run-Gate could resolve another lane or mode. The global
 `executor_enabled` policy stays false until FD-067 is closed and Run-Gate
 revision 78 is released and deployed.
