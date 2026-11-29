@@ -641,6 +641,10 @@ _CARRY_OVER_V2_KEYS = frozenset(
 )
 _PROVENANCE_KINDS = frozenset({"imported", "carried", "replayed"})
 _PROVENANCE_MATCHES = frozenset({"exact-id", "locus", "window", "hint"})
+#: (B574) The provenance match values, strongest to weakest. A chained carry
+#: keeps the weaker of the stored and the current match, so a stored ``hint``
+#: ranks below every kind a current lookup can report.
+_PROVENANCE_MATCH_ORDER = ("exact-id", "locus", "window", "hint")
 _PROVENANCE_KEYS = frozenset(
     {"kind", "from_candidate_id", "from_judge_sha256", "match"}
 )
@@ -819,7 +823,7 @@ class Hint:
     source_ref: str
     from_candidate_id: str
     from_judge_sha256: str | None
-    match: Literal["exact-id", "locus", "window"]
+    match: Literal["exact-id", "locus", "window", "hint"]
 
 
 @record
@@ -1025,7 +1029,7 @@ def _set_carry_over_provenance(
     payload: dict[str, Any],
     *,
     kind: Literal["imported", "carried"],
-    match: Literal["exact-id", "locus", "window"],
+    match: Literal["exact-id", "locus", "window", "hint"],
     from_candidate_id: str,
     from_judge_sha256: str,
     into_judge_sha256: str,
@@ -3774,7 +3778,7 @@ def _carry_forward_records(
                     hint_match = max(
                         stored_provenance["match"],
                         hint_match,
-                        key=("exact-id", "locus", "window").index,
+                        key=_PROVENANCE_MATCH_ORDER.index,
                     )
                 else:
                     from_candidate_id = match.payload["candidate_id"]
@@ -3827,7 +3831,7 @@ def _carry_forward_records(
             provenance_match = max(
                 stored_provenance["match"],
                 provenance_match,
-                key=("exact-id", "locus", "window").index,
+                key=_PROVENANCE_MATCH_ORDER.index,
             )
         else:
             from_candidate_id = match.payload["candidate_id"]
