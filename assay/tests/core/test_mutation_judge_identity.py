@@ -1044,6 +1044,14 @@ def test_state_record_resources_roundtrip_with_unavailable_measurements(
             "resources.cpu_seconds must be a non-negative number or null",
         ),
         (
+            {"peak_rss_bytes": -1},
+            "resources.peak_rss_bytes must be a non-negative integer or null",
+        ),
+        (
+            {"judge_rss_bytes": 1.5},
+            "resources.judge_rss_bytes must be a non-negative integer or null",
+        ),
+        (
             {"write_bytes": 1.5},
             "resources.write_bytes must be a non-negative integer or null",
         ),
@@ -1083,6 +1091,7 @@ def test_state_record_resources_roundtrip_with_unavailable_measurements(
             "resources.startup_seconds.to_session_start must be a non-negative number or null",
         ),
     ],
+    ids=lambda value: value if isinstance(value, str) else None,
 )
 def test_state_record_with_malformed_resources_is_rejected(
     tmp_path: Path, resources, message: str
@@ -1099,6 +1108,37 @@ def test_state_record_with_malformed_resources_is_rejected(
         mutation_store._load_validated_state_record(root, job, judge="j" * 64)
         is mutation_store._RECORD_REJECTED
     )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        (
+            {
+                "outcome_bucket": "budget_exceeded",
+                "execution": {"mode": "full"},
+                "evidence": None,
+                "mutated_file_sha256": "f" * 64,
+            },
+            "stale mutated_file_sha256",
+        ),
+        ({"resource_observation": "bad"}, "invalid resource_observation"),
+        ({"worker_count": 0}, "worker_count must be a positive integer"),
+    ],
+)
+def test_malformed_resources_do_not_hide_a_fatal_record_defect(
+    tmp_path: Path, overrides: dict, message: str
+):
+    """(B186) The rejection comes after every fatal check."""
+    job = _job()
+    root = _store(
+        tmp_path,
+        job,
+        _record(job, judge="j" * 64, resources="not-an-object", **overrides),
+    )
+
+    with pytest.raises(MutationStateError, match=message):
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
 
 def test_a_record_with_malformed_resources_is_rejected_and_rerun(
