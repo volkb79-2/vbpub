@@ -573,6 +573,168 @@ def test_locus_carry_stays_locus_across_a_judge_only_change(
     assert mutation.record_provenance(third_record) == third_record["provenance"]
 
 
+def _stamp_hint_provenance(record: dict, *, from_candidate_id: str) -> dict:
+    """Seed a VALID chained record whose stored provenance match is ``hint``."""
+    judge = record["judge_sha256"]
+    record["carry_over"] = {
+        "schema_version": mutation_store.CARRY_OVER_SCHEMA_VERSION_V2,
+        "into_judge_sha256": "f" * 64,
+        "source": "/prior/store",
+        "reason": mutation_store.CARRY_FORWARD_REASON,
+        "imported_at": "2026-11-28T00:00:00Z",
+        "importer_version": "test",
+    }
+    record["provenance"] = {
+        "kind": "carried",
+        "from_candidate_id": from_candidate_id,
+        "from_judge_sha256": judge,
+        "match": "hint",
+        "reason": mutation_store.CARRY_FORWARD_REASON,
+    }
+    return record
+
+
+def test_stored_hint_survivor_is_carried_with_the_weaker_match(
+    git_repo: GitRepo, tmp_path: Path
+):
+    _seed_method(git_repo, _BLIND)
+    source_store = git_repo.path / ".assay" / "prior"
+    _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
+    assert _event(first, "candidate")["outcome_bucket"] == "survived"
+    (prior_path,) = source_store.glob("*.json")
+    prior = _stamp_hint_provenance(
+        json.loads(prior_path.read_text(encoding="utf-8")),
+        from_candidate_id="e" * 64,
+    )
+    # A stored ``hint`` provenance is well formed, not a malformed record.
+    assert mutation.record_provenance(prior) == prior["provenance"]
+    assert prior["provenance"]["match"] == "hint"
+    prior_path.write_text(json.dumps(prior), encoding="utf-8")
+
+    git_repo.write("pkg/other.py", "VALUE = 1\n")
+    git_repo.commit_all("change the judged tree outside the candidate")
+
+    final_state = tmp_path / "final-state"
+    code, final = _run(
+        git_repo,
+        final_state,
+        tmp_path / "final.jsonl",
+        "--carry-forward",
+        str(source_store),
+        verdict=tmp_path / "carried-verdict.json",
+    )
+    carry = _event(final, "carry_forward")
+    assert carry["survivors_carried"] == 1
+    (record,) = _records(final_state)
+    assert record["provenance"]["match"] == "hint"
+    assert record["provenance"]["from_candidate_id"] == "e" * 64
+    assert record["provenance"]["from_judge_sha256"] == prior["judge_sha256"]
+    assert record["outcome_bucket"] == "survived"
+    assert code == 1
+
+
+def test_stored_hint_kill_with_a_witness_produces_a_hint_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    job = _job(_METHOD)
+    source = tmp_path / "source"
+    source.mkdir()
+    payload = _stamp_hint_provenance(
+        {
+            "candidate_id": mutation.candidate_id(job),
+            "judge_sha256": "a" * 64,
+            "outcome_bucket": "killed",
+            "execution": {
+                "mode": "full",
+                "witness": {
+                    "node_id": "pkg/tests/test_flags.py::test_flag",
+                    "when": "call",
+                    "outcome": "failed",
+                    "session_exit_status": 1,
+                    "process_exit_status": 1,
+                },
+            },
+        },
+        from_candidate_id="e" * 64,
+    )
+    assert mutation.record_provenance(payload) == payload["provenance"]
+    match = mutation_store._CarryForwardMatch(
+        kind="locus",
+        source=source,
+        payload=payload,
+        effective_judge="f" * 64,
+    )
+    monkeypatch.setattr(
+        mutation_store,
+        "_carry_forward_match_candidates",
+        lambda *_args, **_kwargs: ({mutation.candidate_id(job): (match,)}, 0, 0, 0),
+    )
+    monkeypatch.setattr(
+        mutation_store,
+        "_validate_carry_forward_match",
+        lambda *_args, **_kwargs: match.payload,
+    )
+    result = mutation_store._carry_forward_records(
+        mutation.FlexOptions(carry_forward_sources=(source,)),
+        jobs=[job],
+        judge="j" * 64,
+        state_root=tmp_path / "target",
+        state_root_fd=None,
+        state_root_guard=None,
+        campaign_deadline_sha256=None,
+        context=mutation_store.RecordContext(),
+        rejudge_outcomes=frozenset(),
+        clock=lambda: datetime.now(timezone.utc),
+    )
+    assert result.records == ()
+    assert result.kills_requeued == 1
+    (hint,) = result.hints
+    assert hint.match == "hint"
+    assert hint.from_candidate_id == "e" * 64
+    assert hint.from_judge_sha256 == "a" * 64
+    assert hint.node_id == "pkg/tests/test_flags.py::test_flag"
+    assert hint.source == "store"
+
+
+def test_stored_hint_kill_record_leaves_the_candidate_pending_in_a_full_run(
+    git_repo: GitRepo, tmp_path: Path
+):
+    _seed_method(git_repo, _KILL_METHOD)
+    source_store = git_repo.path / ".assay" / "prior"
+    _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
+    assert _event(first, "candidate")["outcome_bucket"] == "killed"
+    (prior_path,) = source_store.glob("*.json")
+    prior = _stamp_hint_provenance(
+        json.loads(prior_path.read_text(encoding="utf-8")),
+        from_candidate_id="e" * 64,
+    )
+    assert mutation.record_provenance(prior) == prior["provenance"]
+    prior_path.write_text(json.dumps(prior), encoding="utf-8")
+
+    git_repo.write("pkg/other.py", "VALUE = 1\n")
+    git_repo.commit_all("change the judged tree outside the candidate")
+
+    final_state = tmp_path / "final-state"
+    code, err = _invoke_run(
+        git_repo,
+        final_state,
+        tmp_path / "final.jsonl",
+        "--carry-forward",
+        str(source_store),
+    )
+    final = [
+        json.loads(line)
+        for line in (tmp_path / "final.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    carry = _event(final, "carry_forward")
+    assert carry["kills_requeued"] == 1
+    candidate = _event(final, "candidate")
+    assert candidate is not None
+    assert candidate["outcome_bucket"] == "killed"
+    assert "provenance" not in _records(final_state)[0]
+    assert code == 0, err
+
+
 def test_f13_locus_collision_ignores_both_candidates_after_id_dedup(tmp_path: Path):
     source = "def flag():\n    return True\n"
     job = _job(source)
