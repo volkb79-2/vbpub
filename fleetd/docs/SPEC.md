@@ -226,8 +226,8 @@ group (C3c). C3b-2 implements opt-in upload object collection.
 
 Only the `fleetd-agent serve` periodic reconciliation tick attempts recovery;
 the forced-command path does not. Each pass lists admitted and completed
-record names, reads admitted records without terminal records, and sorts and
-rotates the list by `job_id`. Only `resume_job` attempts are capped at 16; the
+record names, reads readable admitted records without terminal records, and
+sorts and rotates the list by `job_id`. Only `resume_job` attempts are capped at 16; the
 listing and reads grow with job history. The cursor starts after its last ID and wraps
 at the end. A held job flock or terminal record discovered during resume is
 skipped; when 16 records are skipped, the cursor advances to the last tried
@@ -454,6 +454,10 @@ the request sha and required base is sufficient; retained uploads are consulted
 only when either commit is unavailable from that seed.
 The worker follows the event file during the lane, inspects each
 `lane-started` container while it is present, and durably saves that observation.
+The reader accepts exactly four `lane-started` key sets: the required fields
+alone, with `reason`, with `retain`, or with both. `retain` must be a real
+boolean when present (null is refused) and is validated only: no released
+Run-Gate writes it and nothing acts on its value yet (FD-067 slice 1).
 A container already gone at observation is an ERROR. The final binding uses the
 saved observation; each Run-Gate container must carry matching job, repo,
 project, lane and commit labels and mount this job's checkout. A short-lane race

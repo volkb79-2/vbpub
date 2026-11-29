@@ -394,7 +394,6 @@ def test_recovery_bounds_skipped_records_and_reaches_later_job():
     assert [cumulative_calls[0], cumulative_calls[1] - cumulative_calls[0],
             cumulative_calls[2] - cumulative_calls[1]] == [16, 16, 9]
     assert passes[2][-1] == {"job_id": "job-40-target", "status": "recovered"}
-    assert all(len(calls[index:index + 16]) <= 16 for index in range(0, len(calls), 16))
 
 
 def test_recovery_all_held_records_rotate_within_scan_limit():
