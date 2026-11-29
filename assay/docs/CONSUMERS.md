@@ -224,8 +224,10 @@ release receipt.
 ### Changed test files B573
 
 A test file the branch adds is in no `tooling-tests` selection at all: that lane
-runs a fixed list, and the only other lane covering the whole suite is the host
-qualification lane. Run the selected files instead of guessing at a list:
+runs a fixed list, and the lanes that run whole suites are the release-sized
+`tester-unified` (`assay/assay.toml` runs `pytest tests gate/tests`) and the host
+qualification lanes. So a new file was already exercised somewhere, but not by
+any short pre-merge lane. Run the selected files instead of guessing at a list:
 
 ```sh
 run-gate changed-tests --base origin/main

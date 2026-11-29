@@ -1,11 +1,11 @@
 """B573: the `changed-tests` non-host lane and its selection script.
 
 `tooling-tests` runs a hand-maintained file list plus ``"$@"``; a test file the
-branch ADDS is in no registration except the host full-suite qualification lane
-(B573: `tests/core/test_mutation_carry_forward.py` passed every tooling-tests run
-and failed 8 tests on its first self-qualification). `changed-tests` closes that
-gap by asking git which test files this branch added or changed and running
-exactly those.
+branch ADDS is in no `tooling-tests` selection, so no short pre-merge lane runs
+it, although the whole-suite lanes do (B573: `tests/core/test_mutation_carry_forward.py`
+passed every tooling-tests run and failed 8 tests on its first
+self-qualification). `changed-tests` closes that gap by asking git which test
+files this branch added or changed and running exactly those.
 
 These tests drive the REAL script (``tools/changed-tests-select.sh``) against a
 throwaway git repository materialised under ``tmp_path`` — a real ``git`` binary
