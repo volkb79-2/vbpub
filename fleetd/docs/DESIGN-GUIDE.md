@@ -360,8 +360,9 @@ The unimplemented Run-Gate plan client is tracked as
 
 The host agent's `serve` loop runs dead-worker recovery on its lease-reconcile
 tick; forced-command requests do not run recovery. Each pass lists admitted
-jobs and tries at most 16 records in sorted `job_id` order after a persistent
-cursor, wrapping at the end. Jobs whose flock is held or whose terminal record
+and completed record names, reads admitted records without terminal records,
+and sorts and rotates the list. Only `resume_job` attempts are limited to 16;
+listing and reads grow with job history. The cursor persists and wraps. Jobs whose flock is held or whose terminal record
 appeared are skipped; after 16 skipped records the cursor advances to the last
 tried record. A job that raises advances it. One job
 shares a proof budget of three times `query_timeout_s`, checked before the

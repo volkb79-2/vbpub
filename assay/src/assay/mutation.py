@@ -151,7 +151,7 @@ from .candidate_identity import candidate_id_from_fields
 from .diff import AddedLines
 from .errors import AssayError, LaneConfigError, Outcome, ReasonCode
 from .guards import is_finite_positive, is_int_at_least, is_strict_int
-from .isolation import SnapshotRepository, netstring
+from .isolation import SnapshotRepository, linked_directory_sha256, netstring
 from .mutation_parsers import MutationFormatSpec
 from .mutation_parsers.model import IngestedMutationReport
 from .mutation_store import (
@@ -1505,11 +1505,88 @@ def candidate_fail_fast_preflight_plan(
     )
 
 
+def _recorded_pythonpath_insertions_match(
+    plan: "CommandPlan", original_environment: Mapping[str, str]
+) -> bool:
+    """Whether recorded Assay insertions exactly explain the child's path."""
+    original_has_pythonpath = "PYTHONPATH" in original_environment
+    original_pythonpath = original_environment.get("PYTHONPATH")
+    insertions = getattr(plan, "assay_pythonpath_insertions", ())
+    insertions_are_valid = isinstance(insertions, tuple) and all(
+        isinstance(path, str) and path for path in insertions
+    )
+    if not insertions_are_valid or (
+        original_has_pythonpath and not isinstance(original_pythonpath, str)
+    ):
+        return False
+    if insertions:
+        expected_pythonpath = os.pathsep.join(insertions)
+        if original_pythonpath:
+            expected_pythonpath = os.pathsep.join(
+                (expected_pythonpath, original_pythonpath)
+            )
+        expected_has_pythonpath = True
+    else:
+        expected_pythonpath = original_pythonpath
+        expected_has_pythonpath = original_has_pythonpath
+    current_has_pythonpath = "PYTHONPATH" in plan.env_effective
+    return current_has_pythonpath == expected_has_pythonpath and (
+        not expected_has_pythonpath
+        or plan.env_effective.get("PYTHONPATH") == expected_pythonpath
+    )
+
+
+def _infrastructure_identity_digests(plan: "CommandPlan") -> dict[str, str]:
+    """Hash declared infrastructure values before assay adds run-local paths."""
+    required = set(plan.infrastructure_identity_names) - set(
+        plan.infrastructure_identity_opt_outs
+    )
+    environment = plan.pre_injection_env_effective
+    if environment is None and required:
+        raise ValueError(
+            "pre-injection environment is required for infrastructure identity"
+        )
+    values = {} if environment is None else environment
+    missing = required - set(values)
+    if missing:
+        raise ValueError(
+            "infrastructure identity names are absent from the pre-injection "
+            f"environment: {', '.join(sorted(missing))}"
+        )
+    # A required name absent from the effective environment stays out of
+    # `mismatched`; `judge_sha256` refuses that case on the same set, and the
+    # membership test keeps the lookup below from raising KeyError.
+    mismatched = {
+        name
+        for name in required
+        if name in plan.env_effective
+        and plan.env_effective[name] != values[name]
+        and not (
+            name == "PYTHONPATH"
+            and _recorded_pythonpath_insertions_match(plan, values)
+        )
+    }
+    if mismatched:
+        raise ValueError(
+            "infrastructure identity values do not match the effective "
+            f"environment: {', '.join(sorted(mismatched))}"
+        )
+    return {
+        name: hashlib.sha256(
+            values[name].encode("utf-8", errors="surrogateescape")
+        ).hexdigest()
+        for name in sorted(required)
+    }
+
+
 def judge_sha256(
     *,
     tree_sha256: str,
     plan: "CommandPlan",
     link_paths: Sequence[str] = (),
+    linked_content_sha256: Mapping[str, str] | None = None,
+    infrastructure_identity_sha256: Mapping[str, str] | None = None,
+    infrastructure_identity_opt_outs: Sequence[str] = (),
     tool_version: str | None = None,
     cold_witness_kills: bool = False,
     r2_transform: str | None = None,
@@ -1563,8 +1640,9 @@ def judge_sha256(
       value captured before its per-run liveness and cold-witness plugin
       paths are prepended; those injected paths remain in the child
       environment but do not change identity. The consumer's own
-      ``PYTHONPATH`` value remains part of the fingerprint. Infrastructure
-      values remain name-only under B088's existing rule;
+      ``PYTHONPATH`` value remains part of the fingerprint. Resolved
+      infrastructure values are SHA-256 hashed by default; only facts
+      explicitly marked ``identity = false`` remain name-only;
     * ``plan.cwd_declared`` and ``plan.project_prefix`` -- WHERE it runs,
       which decides what relative paths in argv even resolve to;
     * *link_paths* -- the lane's declared ``[isolation] link_paths``
@@ -1579,17 +1657,20 @@ def judge_sha256(
       (round-1 review finding 6). Consumers pin a released zipapp, so this
       moves on upgrade and not otherwise.
 
-    Three known residuals, named rather than left implicit:
+    Linked-directory bytes are folded when the lane declares ``link_paths``;
+    a missing digest or an undeclared digest is a caller error. Three residuals
+    remain: content can change while a campaign runs, including during the
+    digest scan. That can produce a digest for a state that never existed,
+    including a prior state, so a stored kill or survivor can be reused; a
+    linked directory can reach content through a symlink pointing outside that
+    directory; and a linked directory that tests themselves write into makes
+    the next resume miss.
 
-    * the CONTENT of a linked directory is outside this identity -- it is
-      untracked by construction (a `node_modules` closure, a mounted cache),
-      so there is no commit-addressed digest of it to fold in. This does not
-      widen an existing guarantee: CONSUMERS.md already states that a lane
-      declaring ``link_paths`` is only as reproducible as the linked
-      directory;
-    * the VALUES of B013 infrastructure names remain outside this identity
-      under B088's existing rule. A lane whose judgment depends on one of
-      those facts still needs a future explicit identity policy;
+    Other known residuals, named rather than left implicit:
+
+    * facts explicitly marked ``identity = false`` remain outside this
+      identity; their required reason is the lane owner's assertion that the
+      value cannot change the result;
     * the per-candidate budget is not folded in. Raising a budget and
       resuming still replays a stale ``budget_exceeded``; that is a real,
       separate defect of the same family, noted as a residual on B088 rather
@@ -1608,39 +1689,13 @@ def judge_sha256(
     # `plan.env_effective` below the identity boundary.
     identity_env_effective = dict(plan.env_effective)
     pre_injection_env = getattr(plan, "pre_injection_env_effective", None)
-    if isinstance(pre_injection_env, Mapping):
-        original_has_pythonpath = "PYTHONPATH" in pre_injection_env
-        original_pythonpath = pre_injection_env.get("PYTHONPATH")
-        insertions = getattr(plan, "assay_pythonpath_insertions", ())
-        insertions_are_valid = isinstance(insertions, tuple) and all(
-            isinstance(path, str) and path for path in insertions
-        )
-        if insertions_are_valid and (
-            not original_has_pythonpath or isinstance(original_pythonpath, str)
-        ):
-            if insertions:
-                expected_pythonpath = os.pathsep.join(insertions)
-                if original_pythonpath:
-                    expected_pythonpath = os.pathsep.join(
-                        (expected_pythonpath, original_pythonpath)
-                    )
-                expected_has_pythonpath = True
-            else:
-                expected_pythonpath = original_pythonpath
-                expected_has_pythonpath = original_has_pythonpath
-            current_has_pythonpath = "PYTHONPATH" in plan.env_effective
-            current_pythonpath = plan.env_effective.get("PYTHONPATH")
-            if (
-                current_has_pythonpath == expected_has_pythonpath
-                and (
-                    not expected_has_pythonpath
-                    or current_pythonpath == expected_pythonpath
-                )
-            ):
-                if original_has_pythonpath:
-                    identity_env_effective["PYTHONPATH"] = original_pythonpath
-                else:
-                    identity_env_effective.pop("PYTHONPATH", None)
+    if isinstance(pre_injection_env, Mapping) and _recorded_pythonpath_insertions_match(
+        plan, pre_injection_env
+    ):
+        if "PYTHONPATH" in pre_injection_env:
+            identity_env_effective["PYTHONPATH"] = pre_injection_env["PYTHONPATH"]
+        else:
+            identity_env_effective.pop("PYTHONPATH", None)
 
     parts: list[str] = [_JUDGE_DIGEST_LABEL, tree_sha256]
     parts.append(netstring("" if tool_version is None else tool_version))
@@ -1655,6 +1710,21 @@ def judge_sha256(
     parts.append(str(len(ambient)))
     passthrough = set(plan.env_passthrough)
     passthrough_value_digests: dict[str, str] = {}
+    infrastructure_digests = {} if infrastructure_identity_sha256 is None else dict(infrastructure_identity_sha256)
+    opted_out_infrastructure = set(infrastructure_identity_opt_outs)
+    required_infrastructure = set(plan.infrastructure_identity_names) - opted_out_infrastructure
+    missing_environment = required_infrastructure - set(plan.env_effective)
+    if missing_environment:
+        raise ValueError(
+            "infrastructure identity names are absent from the effective environment: "
+            f"{', '.join(sorted(missing_environment))}"
+        )
+    missing_digests = required_infrastructure - set(infrastructure_digests)
+    if missing_digests:
+        raise ValueError(
+            "infrastructure identity names are missing SHA-256 digests: "
+            f"{', '.join(sorted(missing_digests))}"
+        )
     for name in ambient:
         parts.append(netstring(name))
         if name in passthrough:
@@ -1665,6 +1735,11 @@ def judge_sha256(
             ).hexdigest()
             passthrough_value_digests[name] = value_sha256
             parts.extend((netstring("passthrough-value"), netstring(value_sha256)))
+        elif name in infrastructure_digests and name not in opted_out_infrastructure:
+            value_sha256 = infrastructure_digests[name]
+            if re.fullmatch(r"[0-9a-f]{64}", value_sha256) is None:
+                raise ValueError("infrastructure identity values must be SHA-256 hex digests")
+            parts.extend((netstring("infrastructure-value"), netstring(value_sha256)))
         else:
             parts.append(netstring("name-only"))
     parts.append(netstring("" if plan.cwd_declared is None else str(plan.cwd_declared)))
@@ -1672,8 +1747,26 @@ def judge_sha256(
         netstring("" if plan.project_prefix is None else str(plan.project_prefix))
     )
     links = sorted(link_paths)
+    linked_digests = {} if linked_content_sha256 is None else dict(linked_content_sha256)
+    if set(linked_digests) != set(links):
+        raise ValueError(
+            "linked_content_sha256 must contain exactly the declared link_paths"
+        )
+    if any(
+        not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+        for digest in linked_digests.values()
+    ):
+        raise ValueError("linked_content_sha256 values must be SHA-256 hex digests")
     parts.append(str(len(links)))
     parts.extend(netstring(path) for path in links)
+    if links:
+        parts.append(netstring("linked-content/1"))
+        parts.append(str(len(links)))
+        parts.extend(
+            field
+            for path in links
+            for field in (netstring(path), netstring(linked_digests[path]))
+        )
     parts.append(netstring("1" if cold_witness_kills else "0"))
     parts.extend(
         netstring("" if value is None else value)
@@ -1702,6 +1795,10 @@ def judge_sha256(
             ).hexdigest()
 
         passthrough_names = sorted(passthrough_value_digests)
+        infrastructure_names = sorted(
+            name for name in infrastructure_digests
+            if name in ambient and name not in passthrough and name not in opted_out_infrastructure
+        )
         special_passthrough_values = {
             name: digest
             for name, digest in sorted(passthrough_value_digests.items())
@@ -1760,6 +1857,25 @@ def judge_sha256(
                     ("" if plan.project_prefix is None else str(plan.project_prefix),)
                 ),
                 "link_paths": component_digest((str(len(links)), *links)),
+                **(
+                    {
+                        "linked_content": component_digest(
+                            (
+                                str(len(links)),
+                                *(field for path in links for field in (path, linked_digests[path])),
+                            )
+                        )
+                    }
+                    if links
+                    else {}
+                ),
+                **(
+                    {"infrastructure_values_sha256": component_digest(
+                        (str(len(infrastructure_names)), *(field for name in infrastructure_names for field in (name, infrastructure_digests[name])))
+                    )}
+                    if infrastructure_names
+                    else {}
+                ),
                 "tool_version": component_digest(
                     ("" if tool_version is None else tool_version,)
                 ),
@@ -1809,6 +1925,8 @@ def _judge_component_differences(
             "cwd",
             "project_prefix",
             "link_paths",
+            "linked_content",
+            "infrastructure_values_sha256",
             "tool_version",
             "tool_fingerprints",
             "cold_witness_kills",
@@ -3226,6 +3344,14 @@ def run_mutation(
                 ),
             )
         judge_components: dict[str, Any] = {}
+        linked_content_digests = (
+            {
+                raw: linked_directory_sha256(prepared.spec.repo_top, raw)
+                for raw in prepared.spec.snapshot_policy.link_paths
+            }
+            if state_root is not None
+            else None
+        )
         judge = (
             judge_sha256(
                 tree_sha256=(
@@ -3240,6 +3366,9 @@ def run_mutation(
                 ),
                 plan=plan,
                 link_paths=prepared.spec.snapshot_policy.link_paths,
+                linked_content_sha256=linked_content_digests,
+                infrastructure_identity_sha256=_infrastructure_identity_digests(plan),
+                infrastructure_identity_opt_outs=plan.infrastructure_identity_opt_outs,
                 tool_version=_tool_version(),
                 cold_witness_kills=cold_witness,
                 r2_transform=("assay-r2-pytest-nocov/1" if cold_witness else None),

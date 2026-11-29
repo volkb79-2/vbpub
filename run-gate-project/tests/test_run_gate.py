@@ -11202,12 +11202,19 @@ class TestShippedGateFullDeclaration:
             # Assay refuses the same name in both places.
             assert "TMPDIR" not in cfg["lanes"][name]["env_passthrough"]
             infrastructure = cfg["lanes"][name]["infrastructure"]
-            assert infrastructure["TMPDIR"] == "required-env:RUN_GATE_TMPDIR"
+            assert infrastructure["TMPDIR"] == {
+                "source": "required-env:RUN_GATE_TMPDIR",
+                "identity": False,
+                "reason": "host scratch location",
+            }
             assert set(infrastructure) == ({"TMPDIR"} if name == "r1" else {
                 "TMPDIR", "ASSAY_RESOURCE_OBSERVER_SOCKET"})
             if name == "r2":
-                assert infrastructure["ASSAY_RESOURCE_OBSERVER_SOCKET"] == (
-                    "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET")
+                assert infrastructure["ASSAY_RESOURCE_OBSERVER_SOCKET"] == {
+                    "source": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET",
+                    "identity": False,
+                    "reason": "host observer transport socket",
+                }
 
     def test_gate_full_forwards_base_only_to_assay_r1_in_order(self):
         cfg_path = RUN_GATE_DIR / "run-gate.toml"
@@ -11319,8 +11326,11 @@ class TestResourceObserverLane:
     def test_r2_judge_requires_the_mounted_observer_environment_fact(self):
         assay_cfg = tomllib.loads((RUN_GATE_DIR / "assay.toml").read_text())
         assert assay_cfg["lanes"]["r2"]["infrastructure"][
-            "ASSAY_RESOURCE_OBSERVER_SOCKET"] == (
-                "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET")
+            "ASSAY_RESOURCE_OBSERVER_SOCKET"] == {
+                "source": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET",
+                "identity": False,
+                "reason": "host observer transport socket",
+            }
 
     @pytest.mark.parametrize(("variable", "resolver"), [
         ("CGPROFILE_CONTROL_SOCKET", run_gate.control_socket_from_env),
