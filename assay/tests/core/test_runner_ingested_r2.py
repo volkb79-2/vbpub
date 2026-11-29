@@ -631,7 +631,7 @@ def test_an_absent_project_root_is_refused(git_repo: GitRepo, tmp_path: Path):
     assert claim.reason_code is ReasonCode.UNREADABLE_ARTIFACT
 
 
-def test_a_command_that_writes_no_report_is_no_measurement_not_a_pass(
+def test_a_command_that_writes_no_report_is_an_unreadable_artifact_not_a_pass(
     git_repo: GitRepo, tmp_path: Path
 ):
     """The silent green this whole project exists to remove: an ingested R2
@@ -652,9 +652,12 @@ def test_a_command_that_writes_no_report_is_no_measurement_not_a_pass(
     verdict = _run(git_repo, silent)
 
     claim = next(c for c in verdict.claims if c.rigor == "R2")
-    assert claim.status is Outcome.NO_MEASUREMENT
-    assert claim.reason_code is ReasonCode.EMPTY_COVERAGE
-    assert verdict.outcome is not Outcome.PASS
+    assert claim.status is Outcome.ERROR
+    assert claim.reason_code is ReasonCode.UNREADABLE_ARTIFACT
+    assert verdict.outcome is Outcome.ERROR
+    from assay.verify import verify_document
+
+    assert verify_document(verdict.to_dict()) == []
 
 
 # --------------------------------------------------------------------------

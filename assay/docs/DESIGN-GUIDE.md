@@ -763,7 +763,8 @@ abort. Validate the final candidate outcome before its first mutation-state
 write, so the crashed bucket and error evidence are committed together; resume
 never trusts a pre-projection bucket. Judge identity `/15` makes the known
 pre-fix `/14` completed-leak record a cache miss; current malformed records
-still fail structural checks.
+still fail structural checks. The one exception is a malformed diagnostic
+`resources` value, which alone makes a record a cache miss (B186).
 
 Assay samples `pids.events` and `memory.events` at the candidate cgroup, and
 samples `pids.events.local` and `memory.events.local` at every visible active
