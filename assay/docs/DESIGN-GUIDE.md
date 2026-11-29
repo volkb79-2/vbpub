@@ -1915,6 +1915,16 @@ without starting another retry. Use `--resume --rejudge-outcome crashed` when an
 operator intends to execute those saved candidates again; a rejudged candidate
 can receive the same one retry if its fresh result remains unresolved.
 
+A tail retry is admitted on the lane remainder, never on a reserve: with
+`budget_per_candidate_seconds` unset, or the liveness watch armed, any positive
+lane remainder admits it, while a set budget with an unarmed watch needs
+`remaining >= budget`. The lane deadline already bounds the attempt; a reserve
+would be a guessed host-specific number. A cut-off retry is never counted killed
+or survived: the sweep raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` and saves no record
+for that attempt, with or without an armed watch (an armed attempt's command
+deadline is the whole remainder, so a command that times out has spent the lane);
+pinned by `tests/core/test_mutation_executor_bound.py`.
+
 ### Non-qualifying candidate pilots (B118)
 
 `assay run --candidates-file` measures a selected subset of a native R2 plan.
@@ -3118,8 +3128,17 @@ probe tests, the changed-tests lane tests, the changelog fold preflight test and
 the lane coverage check itself, plus the public-docs waiver-window test in the
 declared `tester-unified` image, and accepts pytest selectors for faster
 diagnosis. The exact list is the lane's `argv` in `run-gate.toml`; a `gate/tests`
-file the lane does not run must be listed with a per-file reason in
-`gate/tests/test_gate_lane_coverage.py`, which fails when a file is in neither. These are the three failure groups that
+file (`test_*.py` or `*_test.py`) the lane does not run must be listed in
+`gate/tests/test_gate_lane_coverage.py`, which fails when a file is in neither.
+Only a positional argument of the lane's `-m pytest` line counts as run; any
+other pytest option than `-q` and `-p` (`--ignore` and `--deselect` included)
+or a shell operator on that line fails the check. So does anything that would make
+that reading unreliable: a here-document, a shell block or function,
+`PYTEST_ADDOPTS`, any other form of pytest invocation, pytest `addopts` or an
+extra pytest configuration file, and a collection hook in a gate `conftest.py`. Each exclusion has a reason
+kind from a closed set and a one-line reason, and a file nobody has evaluated
+yet names the open backlog entry that owns the evaluation (B639). These are the
+three failure groups that
 escaped the 12.1.0 pre-merge set and were caught only by the registered release
 gate. The lane emits ordinary pytest output only: it does not create an Assay
 verdict, coverage claim, or registered-gate receipt. This provides a supported

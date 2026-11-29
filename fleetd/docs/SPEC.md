@@ -227,12 +227,12 @@ group (C3c). C3b-2 implements opt-in upload object collection.
 Only the `fleetd-agent serve` periodic reconciliation tick attempts recovery;
 the forced-command path does not. Each pass lists admitted and completed
 record names, reads readable admitted records without terminal records, and
-sorts and rotates the list by `job_id`. Only `resume_job` attempts are capped at 16; the
-listing and reads grow with job history. The cursor starts after its last ID and wraps
-at the end. A held job flock or terminal record discovered during resume is
-skipped; when 16 records are skipped, the cursor advances to the last tried
-record so later jobs cannot be starved. A job that raises counts as examined
-and advances it. One examined job has a shared query budget of three times
+sorts and rotates the list by `job_id`. Only `resume_job` attempts are capped at
+16; the listing and reads grow with job history. The cursor starts after its last
+ID and wraps at the end. A held job flock or terminal record discovered during
+resume is skipped; when 16 records are skipped, the cursor advances to the last
+tried record so later jobs cannot be starved. A job that raises counts as
+examined and advances it. One examined job has a shared query budget of three times
 `query_timeout_s`: recovery checks it before the scope query and before every
 container inspect. A job that runs out of budget stays charged; the scope query
 and container queries together can block for about four query timeouts.
@@ -430,7 +430,9 @@ legacy-job and Docker inspection providers only when the optional boolean
 the value is `false`; a present non-boolean refuses policy loading. When false,
 no executor is wired and submit, status and cancel retain the C3a refusal before
 writing a request or charging admission. Keep it false until FD-067 and FD-068
-are closed and Run-Gate revision 78 is released and deployed. Host-mode
+are closed and Run-Gate revision 78 is released and deployed.
+Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
+and the FD-s3 and FD-s4 slices of FD-067. Host-mode
 submissions additionally require FD-069 to close; exec-mode submissions require
 the live persistent-runner probe in FD-070. This package does not install or
 enable host services. Host-mode started lanes stay charged until FD-069 closes:
@@ -456,8 +458,17 @@ The worker follows the event file during the lane, inspects each
 `lane-started` container while it is present, and durably saves that observation.
 The reader accepts exactly four `lane-started` key sets: the required fields
 alone, with `reason`, with `retain`, or with both. `retain` must be a real
-boolean when present (null is refused) and is validated only: no released
-Run-Gate writes it and nothing acts on its value yet (FD-067 slice 1).
+boolean when present (null is refused) and is validated only: nothing acts on
+its value yet (FD-067 slices 1 and 2).
+Before it creates a checkout, the worker selects a Run-Gate binary: its version
+must be 25.11.0 or later, and the bare call `--retain-lane-container` must exit
+2 with `--retain-lane-container requires --event-file and --job-id` on stderr
+within `query_timeout_s`. Anything else is PREREQUISITE_MISSING naming the
+binary, and the published verdict is NOT_RUN. The lane command carries
+`--retain-lane-container` before the event-file pair. A retained container has no
+retention-specific handling yet: the owning worker's generic cleanup removes
+stopped job-labelled containers by exact id, and recovery removes none.
+Retention-specific release and recovery are FD-s3 and FD-s4.
 A container already gone at observation is an ERROR. The final binding uses the
 saved observation; each Run-Gate container must carry matching job, repo,
 project, lane and commit labels and mount this job's checkout. A short-lane race

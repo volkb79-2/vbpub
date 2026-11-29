@@ -5,6 +5,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Fixed
+- B634/B635/B581/B592/B640 (gate shell and gate tests only; no `assay/src` change): `cgroup-parent.sh` reports a probe capture file it cannot remove, with its path and the captured inspect stderr, instead of an ownership failure; `release-gate.sh` reads the controller values NUL-separated, so a newline in one value no longer shifts the others, and signals the remote client or heartbeat only while bash still lists it as a running job; a teardown helper in the self-qualification container test also accepts a process that exits while it is being read.
+- B631/B632/B633 (gate tests only; no `assay/src` change): the lane coverage check now also collects `*_test.py` files, counts only pytest's positional arguments as run (and refuses `--ignore`, `--deselect`, other unknown options and shell operators on the pytest line), also fails on lane scripts or pytest configuration it cannot read reliably (here-documents, shell blocks, `PYTEST_ADDOPTS`, other invocation forms, `addopts`, collection hooks), and requires every exclusion to carry a reason kind from a closed set; the 15 not-yet-evaluated files are tracked by B639.
 - B576/B601/B608 (test- and tooling-only; no `assay/src` change): the import-contract walk of `mutation_store` now also reports `from assay import mutation` and `import_module("assay.mutation")`, each with a negative fixture; a new `gate/tests/test_gate_lane_coverage.py` fails when a `gate/tests` file is in neither the `tooling-tests` lane nor its exclusion table (with a per-file reason), and the lane now also runs `test_cgroup_parent.py`, `test_changed_tests_lane.py` and the new file; and `tools/cgroup-parent.sh` returns 3 when `rm -f -- "$stderr_file"` fails, so a failed capture-file removal no longer passes for an absent query container: there is no unmounted retry and the probe identity stays for the EXIT trap.
 - The changelog fold preflight test (`gate/tests/test_changes_fold_preflight.py`) now copies every `wheel_pyprojects` file a copied project config declares (resolved against that config's directory, as cmru does), so cmru's dependency preflight sees the repository's declared wheel pyprojects instead of reporting them missing (test-only).
 
@@ -23,6 +25,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - fix(assay): identify per-attempt canary budget expiry when it is the nearer deadline (4ee6a6c0c)
 
 ### Testing
+- test(assay): pin and document the existing native-R2 tail-retry admission (B583/B595; no behaviour change, gate evidence pending)
 - test(assay): accept canary progress after mutation end (8ab930f08; gate evidence pending)
 - test(assay): preflight two consecutive CMRU changelog folds against docs tests (B596)
 
