@@ -400,6 +400,188 @@ def test_component_digests_accept_surrogateescaped_passthrough_values():
     assert len(components["passthrough_other_values_sha256"]) == 64
 
 
+def test_infrastructure_values_are_hashed_unless_fact_opts_out():
+    lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
+    first = make_plan(lane, passthrough_source={})
+    first = replace(
+        first,
+        env_effective={"NETWORK": "secret-a"},
+        pre_injection_env_effective={"NETWORK": "secret-a"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    second = replace(
+        first,
+        env_effective={"NETWORK": "secret-b"},
+        pre_injection_env_effective={"NETWORK": "secret-b"},
+    )
+    a_components = {}
+    b_components = {}
+    a = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-a").hexdigest()},
+        _component_digests=a_components,
+    )
+    b = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-b").hexdigest()},
+        _component_digests=b_components,
+    )
+    assert a != b
+    assert "secret-a" not in repr(a_components)
+    assert "secret-b" not in repr(b_components)
+    assert "infrastructure_values_sha256" in a_components
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-a").hexdigest()},
+        infrastructure_identity_opt_outs=("NETWORK",),
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-b").hexdigest()},
+        infrastructure_identity_opt_outs=("NETWORK",),
+    )
+
+
+def test_declared_infrastructure_fact_requires_digest():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="missing SHA-256 digests: NETWORK"):
+        judge_sha256(tree_sha256="a" * 64, plan=plan)
+
+
+def test_declared_infrastructure_fact_requires_effective_environment_name():
+    plan = replace(
+        _plan(),
+        env_effective={},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="absent from the effective environment: NETWORK"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"x").hexdigest()},
+        )
+
+
+def test_infrastructure_identity_digest_must_be_sha256_hex():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="infrastructure identity values must be SHA-256 hex digests"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": "not-a-digest"},
+        )
+
+
+def test_infrastructure_digest_requires_pre_injection_environment():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        pre_injection_env_effective=None,
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="pre-injection environment is required"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_infrastructure_digest_requires_declared_value_before_injection():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "injected"},
+        pre_injection_env_effective={},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="absent from the pre-injection environment: NETWORK"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_infrastructure_digest_refuses_unrecorded_effective_value_rewrite():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "child-value"},
+        pre_injection_env_effective={"NETWORK": "saved-value"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="NETWORK") as error:
+        mutation._infrastructure_identity_digests(plan)
+    assert "saved-value" not in str(error.value)
+    assert "child-value" not in str(error.value)
+
+
+def test_infrastructure_digest_refuses_unrecorded_pythonpath_rewrite():
+    plan = replace(
+        _plan(),
+        env_effective={"PYTHONPATH": "/child/rewrite"},
+        pre_injection_env_effective={"PYTHONPATH": "/saved/path"},
+        infrastructure_identity_names=("PYTHONPATH",),
+    )
+    with pytest.raises(ValueError, match="PYTHONPATH"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_opted_out_infrastructure_digest_skips_environment_consistency_check():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "child-value"},
+        pre_injection_env_effective={"NETWORK": "saved-value"},
+        infrastructure_identity_names=("NETWORK",),
+        infrastructure_identity_opt_outs=("NETWORK",),
+    )
+    assert mutation._infrastructure_identity_digests(plan) == {}
+
+
+def test_infrastructure_pythonpath_identity_ignores_run_local_injections():
+    lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
+    first = make_plan(lane, passthrough_source={})
+    first = replace(
+        first,
+        env_effective={"PYTHONPATH": "/consumer/src"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/src"},
+        infrastructure_identity_names=("PYTHONPATH",),
+    )
+    second = replace(
+        first,
+        env_effective={"PYTHONPATH": "/liveness/two:/consumer/src"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/src"},
+        assay_pythonpath_insertions=("/liveness/two",),
+    )
+    other_user_value = replace(
+        second,
+        env_effective={"PYTHONPATH": "/liveness/two:/consumer/other"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/other"},
+    )
+    assert mutation._infrastructure_identity_digests(first) == mutation._infrastructure_identity_digests(second)
+    assert mutation._infrastructure_identity_digests(first) != mutation._infrastructure_identity_digests(other_user_value)
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(first),
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(second),
+    )
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(first),
+    ) != judge_sha256(
+        tree_sha256="a" * 64,
+        plan=other_user_value,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(other_user_value),
+    )
+
+
 def test_an_identical_passthrough_value_still_resumes_across_plans():
     first = _plan(passthrough=("SCHEMA_GATE_DSN",))
     second = make_plan(
@@ -498,19 +680,55 @@ def test_a_different_declared_cwd_is_a_different_judge():
 
 def test_declared_link_paths_are_part_of_the_judge_identity():
     """`[isolation] link_paths` (B041(b)) links directories into the snapshot
-    from the invoking checkout, so declaring, dropping or re-pointing one
-    changes what judges the mutant. Their CONTENT is a documented residual --
-    untracked by construction, and CONSUMERS.md already says a lane declaring
-    them is only as reproducible as the linked directory -- but the
-    DECLARATION is knowable and is folded in."""
+    from the invoking checkout, so declaring, dropping, re-pointing or
+    changing one changes what judges the mutant."""
     plan = _plan()
     bare = judge_sha256(tree_sha256="a" * 64, plan=plan)
     assert bare != judge_sha256(
-        tree_sha256="a" * 64, plan=plan, link_paths=("app/node_modules",)
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("app/node_modules",),
+        linked_content_sha256={"app/node_modules": "b" * 64},
     )
     assert judge_sha256(
-        tree_sha256="a" * 64, plan=plan, link_paths=("a", "b")
-    ) != judge_sha256(tree_sha256="a" * 64, plan=plan, link_paths=("a",))
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("a", "b"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    ) != judge_sha256(
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("a",),
+        linked_content_sha256={"a": "a" * 64},
+    )
+
+
+def test_linked_content_digest_is_required_and_must_match_declarations():
+    with pytest.raises(ValueError, match="exactly the declared"):
+        judge_sha256(tree_sha256="a" * 64, plan=_plan(), link_paths=("linked",))
+    with pytest.raises(ValueError, match="exactly the declared"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=_plan(),
+            linked_content_sha256={"linked": "b" * 64},
+        )
+
+
+def test_linked_content_digest_rejects_non_sha256_value():
+    with pytest.raises(ValueError, match="values must be SHA-256 hex digests"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=_plan(),
+            link_paths=("linked",),
+            linked_content_sha256={"linked": "not-a-digest"},
+        )
+
+
+def test_link_digest_argument_does_not_change_lanes_without_link_paths():
+    baseline = judge_sha256(tree_sha256="a" * 64, plan=_plan())
+    assert judge_sha256(
+        tree_sha256="a" * 64, plan=_plan(), linked_content_sha256={}
+    ) == baseline
 
 
 def test_link_path_declaration_order_does_not_reach_the_judge_identity():
@@ -518,8 +736,16 @@ def test_link_path_declaration_order_does_not_reach_the_judge_identity():
     agree, or the same lane digests two ways depending on how the list was
     spelled."""
     assert judge_sha256(
-        tree_sha256="a" * 64, plan=_plan(), link_paths=("b", "a")
-    ) == judge_sha256(tree_sha256="a" * 64, plan=_plan(), link_paths=("a", "b"))
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("b", "a"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("a", "b"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    )
 
 
 def test_the_judge_serialization_cannot_be_forged_by_field_injection():
@@ -1914,6 +2140,73 @@ def test_an_unchanged_suite_resumes_exactly_as_before(git_repo: GitRepo, tmp_pat
     assert _candidates(second) == [], "an unchanged suite must re-execute nothing"
 
 
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND_JUDGE, "survived"), (_STRICT_JUDGE, "killed")])
+def test_resume_reexecutes_after_linked_content_changes(
+    git_repo: GitRepo, tmp_path: Path, judge: str, bucket: str
+):
+    """Before linked bytes entered judge identity this resumed the old record:
+    the declared path name and Git tree stayed fixed, so combine accepted the
+    same-judge candidate. The changed bytes now produce a new judge identity."""
+    lane = _LANE.replace(
+        'snapshot_selection = "repository"\n',
+        'snapshot_selection = "repository"\nlink_paths = ["linked"]\n',
+    )
+    _seed(git_repo, judge, lane=lane)
+    git_repo.write(".gitignore", "linked\n")
+    git_repo.commit_all("ignore generated linked input")
+    linked_file = git_repo.write("linked/input.txt", "version one\n")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == [bucket]
+
+    linked_file.write_text("version two\n", encoding="utf-8")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert [event["outcome_bucket"] for event in _candidates(second)] == [bucket]
+
+
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND_JUDGE, "survived"), (_STRICT_JUDGE, "killed")])
+def test_resume_reexecutes_after_hashed_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    judge: str, bucket: str,
+):
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = "required-env:NETWORK_FOR_JUDGE"
+'''
+    _seed(git_repo, judge, lane=lane)
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == [bucket]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert [event["outcome_bucket"] for event in _candidates(second)] == [bucket]
+
+
+def test_resume_reuses_record_when_only_opted_out_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = { source = "required-env:NETWORK_FOR_JUDGE", identity = false, reason = "external network transport" }
+'''
+    _seed(git_repo, _STRICT_JUDGE, lane=lane)
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == ["killed"]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 1
+    assert _candidates(second) == []
+
+
 def test_relabelled_survivor_without_equivalence_artifact_reexecutes(
     git_repo: GitRepo,
     tmp_path: Path,
@@ -2332,6 +2625,41 @@ def _judge_components_for_sidecar(passthrough: tuple[str, ...] = ()):
         _component_digests=components,
     )
     return judge, components
+
+
+def test_linked_content_component_is_reported_and_old_sidecars_remain_readable(
+    tmp_path: Path,
+):
+    components = {}
+    judge = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("linked",),
+        linked_content_sha256={"linked": "b" * 64},
+        _component_digests=components,
+    )
+    previous = {**components, "linked_content": "c" * 64}
+    difference = mutation._judge_component_differences(
+        components, {"c" * 64: previous}
+    )
+    assert difference["components_available"] is True
+    assert difference["components"] == ["linked_content"]
+
+    state_dir = tmp_path / "state"
+    mutation_store.write_judge_components(
+        state_dir, judge=judge, components=components
+    )
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == components
+
+    # Simulate a valid pre-change components sidecar: all old required keys,
+    # with the new optional linked-content component removed.
+    sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
+    document = json.loads(sidecar.read_text(encoding="utf-8"))
+    document["components"].pop("linked_content")
+    sidecar.write_text(json.dumps(document), encoding="utf-8")
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == document[
+        "components"
+    ]
 
 
 def test_pythonpath_preinjection_snapshot_requires_valid_exact_insertions():

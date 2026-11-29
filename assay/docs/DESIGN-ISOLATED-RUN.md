@@ -105,15 +105,22 @@ replacement API checks the expected source bytes and receives a timeout
 
 Cache a passing P result, scoped to one campaign and keyed by
 `(judge_sha256, node_id)`, only for lanes whose isolated-run inputs are bound
-by judge identity. Lanes declaring `link_paths` or infrastructure names run
-a fresh P for every mutant. A cached pristine pass never counts toward either
+by judge identity. Every externally supplied input not bound by judge identity
+excludes the lane from the pristine-pass cache. A cached pristine pass never
+counts toward either
 of the two fresh confirmation pairs; its only use is to spare a fresh P run
 when the first mutant run of a hint passes (`not-killed`). A mutant failure
 after a cached pass is only a proposed kill and requires both fresh pairs.
-`judge_sha256` does not bind linked-directory contents or B013 infrastructure values
-(`src/assay/mutation.py:1580-1593`; see B617); the content-change and
-infrastructure-value controls must therefore prove those lanes never reuse a
-cached P pass. Do not cache failures or inconclusive results. The eligible
+`judge_sha256` binds linked-directory contents and resolved B013 infrastructure
+values by default. Per-fact `identity = false` opt-outs remain external inputs
+and exclude the lane from this cache; linked-directory changes during a campaign
+are not detected. A change during the digest scan can produce a digest of a
+state that never existed, including a prior state, so a stored kill or survivor
+can be reused. Symlinks leaving the linked directory are not followed
+(`src/assay/mutation.py:1580-1595`; B617). Run-Gate's R2 lane hashes
+`GIT_CEILING_DIRECTORIES`, its host scratch path, through `env_passthrough`;
+shard workers need the same effective value or cross-host merge refuses. Do not
+cache failures or inconclusive results. The eligible
 cache expires at campaign end. Keep the canonical passing-receipt digest with
 each replayed state record, as the v21 delta requires for later projection and
 verification (`docs/VERDICT-V21-DELTA.md:45-58,87-88`).
@@ -244,9 +251,9 @@ requires (`docs/VERDICT-V21-DELTA.md:55-58`). Store provenance already allows
 `replayed` and `replay_node_id` (`src/assay/mutation_store.py:642-648`), but
 the baseline receipt is new state-record data. Keep old records readable and
 make the receipt optional outside replayed kills; validate the node, digest
-and outcome whenever it is present. Whether this additive state-record field
-needs a state schema-version change is an open choice below: the current state
-schema is 1 and that constant also versions shard summaries
+and outcome whenever it is present. The controller ruled that this additive
+field stays in state schema 1, which also versions shard summaries; the shared
+version cannot distinguish record generations by itself (known limit B618).
 (`src/assay/mutation_store.py:97-111,3002-3018`).
 
 ### Measurement
@@ -261,9 +268,10 @@ Report the actual elapsed wall time and the model inputs separately; do not
 present the estimate as measured performance. The required acceptance is one
 measured release, not a synthetic microbenchmark.
 
-## Open choices for the main controller
+## Controller rulings
 
-- **Further cache exclusions:** decide whether externally supplied isolated-run inputs beyond `link_paths` and infrastructure names also require fresh P for every mutant; recommend excluding any such input unless judge identity binds its effective value. The cost is additional pristine runs for affected lanes.
-- **Top-k hints:** try 1, 3, or every eligible witness; recommend 3 to limit weak-hint overhead while allowing a few independent witnesses; cost: some candidates that a later hint would kill pay for the full judge.
-- **Probe cap:** use the remaining candidate budget or a fixed per-node cap; recommend `min(remaining candidate budget, 2 × measured node baseline)`; cost: long tests can fall back without being tried if that cap is too small.
-- **State-record version:** keep schema 1 with an optional validated node-baseline receipt or bump it; recommend additive optional data under schema 1, with old records remaining readable and missing receipts forcing full judge; cost: the shared shard-summary version cannot distinguish record generations by itself.
+- **Pristine-pass cache:** every externally supplied input not bound by judge identity excludes a lane from the cache.
+- **Top-3 hints:** try at most three eligible witnesses in stable rank order.
+- **Probe cap:** `min(remaining candidate budget, 2 × measured node baseline)`.
+- **State-record version:** stay on schema 1 with the optional validated node-baseline receipt; the shared shard-summary version cannot distinguish record generations (known limit B618).
+- **Kill confirmation:** the two-fresh-pairs rule above is confirmed as written.

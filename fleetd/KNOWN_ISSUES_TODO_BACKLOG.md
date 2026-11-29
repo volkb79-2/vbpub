@@ -81,6 +81,7 @@
 | FD-078 | Kernel-enforced quota for a hard checkout storage bound | P2 | OPEN | 2026-11-28 |
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 | FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
+| FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1388,9 +1389,10 @@ Source: P-fd-05 C3b-1 fix round 2 controller ruling F2 (2026-11-28).
 **State:** SLICE 1 DONE; slice 2a bounded scan DONE, publication recovery remains open. **Priority:** P1. **Filed:** 2026-11-28.
 
 Slice 1 recovers at most one eligible dead-worker job per `serve`
-reconciliation tick, trying at most 16 admitted records to find it, in rotating
-`job_id` order. FD-080 fixes the unbounded skipped-record scan. The pass still
-lists every admitted record each tick, as admission decisions already do. A
+reconciliation tick. A pass lists the admitted and completed record names,
+reads each admitted record that has no terminal record, and sorts and rotates
+that list by `job_id`; only `resume_job` attempts are capped at 16 per pass.
+Listing and reading still grow with job history. A
 null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
 with `expected_id=file stem`, so such a record is not listed. It reacquires the job flock,
 validates matching state/request records, proves the exact scope stopped, and
@@ -1401,11 +1403,10 @@ before the scope query and every inspect; a job that exceeds it stays charged.
 Preterminal finalization safely resumes after interruption, and only durable
 terminal completion releases the charge. Containers and checkouts remain on
 disk; failed proofs set `recovery_blocked_reason` only when it changes.
-Recovery does not run through forced-command. Publication after a durable
-terminal record remains for slice 2a. Slice 2 remains open for
+Recovery does not run through forced-command. Slice 2 remains open for
 ambiguous starts, jobs without confirmed start, dead lanes without verdict
-events, terminal records with unfinished result or state publication, remaining
-reboot cases, and cleanup of leftover containers and checkouts.
+events, terminal records with unfinished result or state publication (FD-081),
+remaining reboot cases, and cleanup of leftover containers and checkouts.
 
 Original filed scope, now split between completed slice 1 and open slice 2: If the worker process dies or the host reboots after a lane may have started,
 the durable admission charge can remain while the scope, lane process or
@@ -1429,16 +1430,33 @@ ruling C2 (2026-11-28).
 
 **State:** FIXED in FD-074 slice 2a. **Priority:** P2. **Filed:** 2026-11-28.
 
-`recover_jobs()` now calls `resume_job` for at most 16 admitted records per
-pass. If all 16 are held/skipped, the cursor advances to the last tried record,
-so later records receive a turn on a subsequent pass. A pass that tries fewer
+`recover_jobs()` calls `resume_job` for at most 16 admitted records per pass.
+If all 16 are held/skipped, the cursor advances to the last tried record, so
+later records receive a turn on a subsequent pass. A pass that tries fewer
 than 16 records keeps its prior behavior. A null `job_id` cannot stall the
 cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
 so such a record is not listed.
 
-The remaining accepted cost is that listing still reads every admitted record
-each tick; admission decisions already do this. FD-080 bounds the skipped-record
-resume work, not the history-sized listing.
+Each pass lists admitted and completed record names, reads each listed
+admitted record that has no terminal record, and sorts and rotates that list.
+Only the `resume_job` attempts are capped at 16; listing and admitted-record
+reads grow with job history. This is the accepted FD-080 cost.
+
+## FD-081 Finish unfinished publication after a durable terminal record
+
+**State:** OPEN, parked (not merged). **Priority:** P2. **Filed:** 2026-11-28.
+
+This was part (b) of FD-074 slice 2a. If the process dies between writing the
+durable terminal record and publication, `result-pending.json` stays unrenamed,
+`terminal-pending.json` may remain, and `state.json` keeps a non-final state;
+the admission charge is already released.
+
+An attempt is on the local, unmerged branch `core-fd074s2b`, head
+`fa91a9238a569afbd3bce17a74764a2297a3814a` (base `335b2ba57`). Open there: one
+new test fails with `NameError` (`tests/test_recovery.py` near line 687); branch
+194->196 of `recovery.py` is uncovered; the behavior is not documented. It has
+had no independent review, which must include the narrowed `except Exception`
+in `_scope_stopped` (also used by `recover_jobs`).
 
 ## FD-075 Bound total lane log bytes and summary scan
 

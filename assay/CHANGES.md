@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Fixed
+- B617: linked-directory contents and resolved infrastructure values now contribute to native-R2 judge identity by default. Every lane declaring `link_paths` or a hashed infrastructure fact gets a one-time cache miss and re-executes stored candidates; a release already does this through `tool_version`. Infrastructure facts can opt out per fact with `{ source = "required-env:NAME", identity = false, reason = "..." }` (a required, non-empty one-line reason). Run-Gate's R2 lane passes `GIT_CEILING_DIRECTORIES` through `env_passthrough` alongside the host scratch path, so that value is hashed; shard workers need the same effective value or cross-host merge refuses. Linked content can change during the digest scan, yielding a digest of a state that never existed, possibly a prior state, and allowing a stored kill or survivor to be reused.
 - fix(assay): disclose unwatched R3 canary halves and binding budgets (69942c7c0)
 - fix(assay): print a usable carried-survivor rejudge command with the lane and explicit state directory (9e90d160b)
 - fix(assay): identify per-attempt canary budget expiry when it is the nearer deadline (4ee6a6c0c)
@@ -12,6 +13,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ### Testing
 - test(assay): accept canary progress after mutation end (8ab930f08; gate evidence pending)
 - test(assay): preflight two consecutive CMRU changelog folds against docs tests (B596)
+
+### Documentation
+- docs(assay): lower the cargo-mutants lane template floor to 25 s (B560; multiplier 10 unchanged, consumers change their own lane argv, the timed hostobs rerun stays owed)
 
 <!-- cmru: release history -->
 

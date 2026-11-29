@@ -32,18 +32,183 @@ import os
 import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from conftest import GIT_MAINTENANCE_OFF, Project
 
+import assay.isolation as isolation_module
 from assay.config import IsolationConfig, LaneConfigError, load_lane_file
 from assay.errors import AssayError, Outcome, ReasonCode
 from assay.isolation import (
     DEFAULT_SNAPSHOT_LIMITS,
     SnapshotSpec,
     _remove_owned_tree,
+    linked_directory_sha256,
     prepare_snapshot,
 )
+
+
+def test_linked_directory_digest_tracks_content_shape_and_mode(tmp_path: Path):
+    root = tmp_path / "linked"
+    root.mkdir()
+    first = root / "a"
+    first.write_bytes(b"same")
+    original = linked_directory_sha256(tmp_path, "linked")
+    assert linked_directory_sha256(tmp_path, "linked") == original
+    os.utime(first, (first.stat().st_atime + 10, first.stat().st_mtime + 10))
+    assert linked_directory_sha256(tmp_path, "linked") == original
+
+    first.write_bytes(b"changed")
+    changed_bytes = linked_directory_sha256(tmp_path, "linked")
+    assert changed_bytes != original
+    first.write_bytes(b"same")
+    os.chmod(first, 0o755)
+    executable = linked_directory_sha256(tmp_path, "linked")
+    assert executable != original
+    os.chmod(first, 0o644)
+    (root / "b").write_bytes(b"added")
+    added = linked_directory_sha256(tmp_path, "linked")
+    assert added != original
+    (root / "b").unlink()
+    assert linked_directory_sha256(tmp_path, "linked") == original
+    first.rename(root / "renamed")
+    renamed = linked_directory_sha256(tmp_path, "linked")
+    assert renamed != original
+    (root / "renamed").rename(first)
+    first.unlink()
+    assert linked_directory_sha256(tmp_path, "linked") != original
+
+
+def test_linked_directory_digest_tracks_symlink_target_without_following_it(
+    tmp_path: Path,
+):
+    root = tmp_path / "linked"
+    root.mkdir()
+    (root / "entry").symlink_to("target-one")
+    first = linked_directory_sha256(tmp_path, "linked")
+    (root / "entry").unlink()
+    (root / "entry").symlink_to("target-two")
+    assert linked_directory_sha256(tmp_path, "linked") != first
+    (root / "loop").symlink_to("loop")
+    assert linked_directory_sha256(tmp_path, "linked")
+
+
+def test_linked_directory_digest_handles_surrogateescaped_names(tmp_path: Path):
+    root = tmp_path / "linked"
+    root.mkdir()
+    path = os.fsencode(root) + b"/bad-\xff"
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    os.write(descriptor, b"bytes")
+    os.close(descriptor)
+    assert linked_directory_sha256(tmp_path, "linked")
+
+
+@pytest.mark.parametrize("kind", ["fifo", "unreadable"])
+def test_linked_directory_digest_fails_closed_for_unreadable_kinds(
+    tmp_path: Path, kind: str
+):
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root can read mode-000 files, so this cannot test EACCES")
+    root = tmp_path / "linked"
+    root.mkdir()
+    entry = root / "entry"
+    if kind == "fifo":
+        os.mkfifo(entry)
+    else:
+        entry.write_bytes(b"secret")
+        os.chmod(entry, 0)
+    with pytest.raises(AssayError) as raised:
+        linked_directory_sha256(tmp_path, "linked")
+    assert raised.value.outcome is Outcome.NO_MEASUREMENT
+    assert raised.value.reason_code is ReasonCode.MISSING_EXTERNAL_TOOL
+    assert "entry" in str(raised.value)
+
+
+@pytest.mark.parametrize("operation", ["scandir", "root_open", "stat", "directory_open", "file_open", "fstat", "read", "readlink"])
+def test_linked_directory_digest_classifies_walk_oserrors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+):
+    root = tmp_path / "linked"
+    root.mkdir()
+    (root / "entry").write_bytes(b"content")
+    (root / "child").mkdir()
+    (root / "link").symlink_to("target")
+    original = {name: getattr(isolation_module.os, name) for name in ("scandir", "open", "stat", "fstat", "read", "readlink")}
+
+    def fail(*args, **kwargs):
+        raise OSError(f"injected {operation}")
+
+    if operation == "scandir":
+        monkeypatch.setattr(isolation_module.os, "scandir", fail)
+    elif operation == "root_open":
+        monkeypatch.setattr(isolation_module.os, "open", fail)
+    elif operation == "stat":
+        monkeypatch.setattr(isolation_module.os, "stat", fail)
+    elif operation == "directory_open":
+        def open_directory(path, flags, *args, **kwargs):
+            if path == "child":
+                return fail()
+            return original["open"](path, flags, *args, **kwargs)
+        monkeypatch.setattr(isolation_module.os, "open", open_directory)
+    elif operation == "file_open":
+        def open_file(path, flags, *args, **kwargs):
+            if path == "entry":
+                return fail()
+            return original["open"](path, flags, *args, **kwargs)
+        monkeypatch.setattr(isolation_module.os, "open", open_file)
+    elif operation == "fstat":
+        file_descriptors = set()
+        def open_file(path, flags, *args, **kwargs):
+            descriptor = original["open"](path, flags, *args, **kwargs)
+            if path == "entry":
+                file_descriptors.add(descriptor)
+            return descriptor
+        original_fstat = original["fstat"]
+        def fstat_file(descriptor):
+            if descriptor in file_descriptors:
+                return fail()
+            return original_fstat(descriptor)
+        monkeypatch.setattr(isolation_module.os, "open", open_file)
+        monkeypatch.setattr(isolation_module.os, "fstat", fstat_file)
+    elif operation == "read":
+        monkeypatch.setattr(isolation_module.os, "read", fail)
+    else:
+        monkeypatch.setattr(isolation_module.os, "readlink", fail)
+
+    with pytest.raises(AssayError) as raised:
+        linked_directory_sha256(tmp_path, "linked")
+    assert raised.value.outcome is Outcome.NO_MEASUREMENT
+    assert raised.value.reason_code is ReasonCode.MISSING_EXTERNAL_TOOL
+    assert f"injected {operation}" in str(raised.value)
+
+
+def test_linked_directory_digest_rejects_entry_changed_to_nonregular(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    root = tmp_path / "linked"
+    root.mkdir()
+    (root / "entry").write_bytes(b"content")
+    original_fstat = isolation_module.os.fstat
+    original_open = isolation_module.os.open
+    file_descriptors = set()
+
+    def open_file(path, flags, *args, **kwargs):
+        descriptor = original_open(path, flags, *args, **kwargs)
+        if path == "entry":
+            file_descriptors.add(descriptor)
+        return descriptor
+
+    def changed_kind(descriptor: int):
+        if descriptor in file_descriptors:
+            original_fstat(descriptor)
+            return SimpleNamespace(st_mode=0)
+        return original_fstat(descriptor)
+
+    monkeypatch.setattr(isolation_module.os, "open", open_file)
+    monkeypatch.setattr(isolation_module.os, "fstat", changed_kind)
+    with pytest.raises(AssayError, match="entry changed kind while opening"):
+        linked_directory_sha256(tmp_path, "linked")
 
 TIMEOUT = 600.0
 

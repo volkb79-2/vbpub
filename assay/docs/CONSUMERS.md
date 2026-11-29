@@ -335,7 +335,7 @@ fragment without them reads as "no level above R0 is judged, no declared paths")
 | Fragment field | Source |
 |---|---|
 | `claims` | the verified claim set: `[{rigor, outcome}]`, one per computed claim of the verdict that `verified_by_assay` marks, ordered R0..R3, `outcome` mapped as above. **The only source of R1, R2 and R3 for a consumer:** a section (`coverage`, `canary`, `r2`) is never evidence of a level on its own, and a claim whose level was not measured is listed with outcome `ERROR` while its section is `null`. An unverified claim is absent. R4 is outside this vocabulary and not carried. A consumer reads "the verdict proves level L" as: `L` is in `claims` with outcome `PASS` |
-| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Names only: the linked content is outside the verdict's identity, so a consumer that matches results by tree identity adds these paths to the judged targets |
+| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Their directory contents are included in native-R2 judge identity. Symlinks that leave a linked directory are not followed. A linked directory the tests write into changes identity and makes the next resume miss. Content can change during the digest scan, producing a digest of a state that never existed (possibly a prior state), so a stored kill or survivor can be reused. |
 | `judged_paths` | the project-relative paths the lane judges: `judge.source_roots`, sorted (`[]` for a lane without a judge) |
 
 This section and `analysis/tests/fixtures/rigor/schemas/rigor-fragment-1.json` are the normative text and the canonical
@@ -1991,7 +1991,7 @@ mutant was never re-executed against the assertion that kills it.
   `PYTHONPATH` receive per-name passthrough value digests.” All other present passthrough
   variables share one aggregate digest over their names and values, with the
   names retained for candidate diagnostics.
-  Infrastructure facts remain name-only under B088's existing rule;
+  Resolved infrastructure fact values are SHA-256 hashed into judge identity by default. A fact may opt out in `assay.toml` with `NAME = { source = "required-env:NAME", identity = false, reason = "..." }`; the non-empty single-line reason is required. A name also present in `env_passthrough` remains hashed by the passthrough rule.
 * **`cwd` and the project prefix** — which decide what the relative paths in
   `argv` resolve to;
 * **the declared `link_paths`** — declaring, dropping or re-pointing one
@@ -2061,10 +2061,14 @@ Three consequences worth planning around:
   fingerprints all match.
 * **An assay upgrade re-executes.** Records produced by an earlier version
   are not replayed by a later one.
-* **A `link_paths` directory's contents are still outside the identity.**
-  Only its declaration is folded in. This is the same limit already stated
-  above: a lane declaring `link_paths` is only as reproducible as the linked
-  directory, and that now applies to its resume records too.
+* **Linked content is identity-bound for native R2.** A content change in a
+  declared `link_paths` directory makes resume miss. Symlinks that leave that
+  directory are not followed, and tests that write into the linked directory
+  make the next resume miss as well. Content can change during the digest scan,
+  yielding a digest of a state that never existed, including a prior state, so
+  a stored kill or survivor can be reused. Run-Gate's R2 lane hashes
+  `GIT_CEILING_DIRECTORIES` (the host scratch path) through `env_passthrough`;
+  shard workers need the same effective value or cross-host merge refuses.
 
 ### Resource settings are not judge identity (B529)
 
@@ -2629,6 +2633,14 @@ declared `env` or `env_passthrough` name refuses at load time; the same
 collision is refused again at run time as defence-in-depth, so a `Lane`
 constructed directly (bypassing the loader) cannot reach it unprotected.
 
+Resolved values are SHA-256 hashed into native-R2 judge identity by default.
+To opt a fact out, use the table declaration
+`NAME = { source = "required-env:NAME", identity = false, reason = "..." }`;
+`reason` must be a non-empty single line. The legacy string declaration keeps
+the default hashed behavior. If the same name is also in `env_passthrough`,
+the passthrough value remains hashed even when the infrastructure declaration
+opts out.
+
 **An R3 canary's side-run sees the same facts.** A lane may declare
 `[lanes.<name>.infrastructure]` alongside `rigor = [..., "R3"]`; both halves
 of the canary — the known-good control and the transformed variant — run with
@@ -3170,7 +3182,7 @@ argv = [
   "--test-workspace=true",
   "--jobs", "1",
   "--timeout-multiplier", "10",
-  "--minimum-test-timeout", "120",
+  "--minimum-test-timeout", "25",
   "--cargo-arg=--locked",
   "--cargo-arg=--offline",
   "--in-diff", "{assay.changed_diff}",
@@ -3228,16 +3240,41 @@ above, with the comparison base from the gate request (`base_source =
   `--jobs` and `budget` only after measuring your workspace.
 - `--cargo-arg=--locked --cargo-arg=--offline`: the gate has no network and the
   lock file is the contract.
-- `--timeout-multiplier 10 --minimum-test-timeout 120` is the decided timeout
-  set (D8, `RUST-R3A-SPIKES.md`): the per-mutant limit scales with the baseline
-  test time, with a floor. Which flag sets were MEASURED: the D8 set was accepted
-  by cargo-mutants 27.1.0 in spike 5b (with `--jobs 2`); a fixed `--timeout 20
+- `--timeout-multiplier 10` is the decided timeout scaling (D8,
+  `RUST-R3A-SPIKES.md`): the per-mutant limit is ten times the unmutated
+  baseline's test time, so a slow suite keeps a proportionate limit with no
+  fixed constant. `--minimum-test-timeout 25` is the floor under that scaling,
+  lowered from 120 s for B560. Why the floor was lowered: the first real hostobs
+  run had a 2 s baseline, and its 6 timed-out mutants at the 120 s floor cost
+  6 x 120 s = 12 of the run's 17 minutes (`RUST-B245-U0-MEASUREMENTS.md`, "Cost");
+  six mutants at 25 s cost about 150 s (arithmetic, not measured). A suite whose
+  baseline takes 12 s or more gets the same limit as before; one below that now
+  gets a shorter limit (10 x baseline, at least 25 s). Which flag sets were MEASURED: the D8
+  set was accepted by cargo-mutants 27.1.0 in spike 5b (with `--jobs 2`), and it
+  used a 120 s floor; a floor of 25 s was NOT measured. A fixed `--timeout 20
   --jobs 1` was the set of the U0 capture (`rust-b245-u0/scripts/run-u0.sh`). A
   fixed `--timeout 120` was measured nowhere. A fixed `--timeout <seconds>` under
   `--test-workspace=true` is risky: if it is shorter than the workspace's test
   time every mutant becomes a `Timeout`, and `Timeout` outranks survivors, so the
   lane ends `BUDGET_EXCEEDED` (see the terminals below). A mutant that exceeds
   the limit is a `Timeout`.
+- The floor is a knob for your host, not a measurement of it. On a contended or
+  slow host, raise the floor with `--minimum-test-timeout <seconds>` in the lane
+  argv, or raise `--timeout-multiplier`, to make a load-induced `Timeout` less
+  likely. The classification is these facts in the code: a cargo-mutants
+  `Timeout` normalises to the `budget_exceeded` bucket and is never a kill
+  (`src/assay/mutation_parsers/cargo_mutants_outcomes.py`, `_STATUS_BUCKETS`); a
+  `CaughtMutant` whose test phase timed out is refused as unreadable rather than
+  read as a kill (same file, near line 488); `judge_mutation`
+  (`src/assay/mutation.py`) returns `BUDGET_EXCEEDED`/`LANE_TIMEOUT` for a
+  non-empty `budget_exceeded` bucket AHEAD of the survivor branch and of any
+  PASS, and a non-empty `crashed` ranks higher still and returns `ERROR`; and the
+  kill percentage counts only killed and survived (`mutation_pct`, same file). So
+  a timeout caused by host contention can make the lane `BUDGET_EXCEEDED`, never
+  PASS and never a kill. One caveat, independent of this floor: a test with its
+  own wall-clock deadline (or a nextest `slow-timeout` with `terminate-after`, if
+  your consumer configures one) that fails under load is a test failure, and a
+  test failure counts as killed.
 - `--in-diff {assay.changed_diff}` is the changed-lines restriction.
 - `--output <out>` is the directory assay reserves and reads; see below.
 
