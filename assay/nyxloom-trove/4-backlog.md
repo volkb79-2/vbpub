@@ -284,6 +284,7 @@ items:
   - {id: B642, title: "Rust adapter design documents still state the 120 s timeout floor", type: bugfix, component: docs, context_estimate: small}
   - {id: B643, title: "No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window", type: bugfix, component: gate, context_estimate: small}
   - {id: B644, title: "Two B630 changes and the B636 package keyword have no oracle", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B645, title: "SPEC line citations into mutation.py point at unrelated lines", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16744,25 +16745,25 @@ The CLI combine path consumes state records and admits same-judge records only a
 
 ## B625 — The B620 test stays green when judge_sha256 is given no infrastructure digests
 
-**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
 
 **Close when.** A control with the name present in `env_effective` shows the supplied digest changes the judge digest, or a paired assertion shows `None` gives the distinct "missing SHA-256 digests" message. Component mutation, small, severity medium (test gap). Source: pi review assay-b611-review1, finding 1.
 
 ## B626 — No test or statement pins that a linked SPEC reference's destination is ignored
 
-**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
 
 **Close when.** A test pins that accepted set and a comment states that destinations are not validated. Component docs, small, severity low (test gap). Source: pi review assay-b611-review1, finding 2.
 
 ## B627 — The paired-control comment in the campaign-deadline test sits above the wrong block
 
-**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
 
 **Close when.** The comment stands above that block. Component mutation, small, severity low (comment). Source: pi review assay-b611-review1, finding 3.
 
 ## B628 — The real-path B624 test rewrites the stored record in a shape the store writer does not produce
 
-**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** In
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: medium (test gap).** In
 `tests/core/test_mutation_carry_forward.py` the B624 test replaces the real run's
 `execution` block with only `mode` and `witness`, so the record validates but no
 longer has the shape the store writer produces. `_stamp_hint_provenance` sets
@@ -16778,7 +16779,7 @@ severity medium (test gap). Source: pi review assay-b621-review1, finding 3.
 
 ## B629 — No test pins the strength order of the first three provenance matches
 
-**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).**
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).**
 `_PROVENANCE_MATCH_ORDER` is documented strongest to weakest (`exact-id`,
 `locus`, `window`, `hint`) and both carry sites rank through it with
 `max(..., key=index)`. The B623 test compares the constant's values with
@@ -16790,7 +16791,7 @@ mutation, small, severity low (test gap). Source: pi review assay-b621-review1.
 
 ## B630 — The real-pytest child of the B578 test still sees ambient pytest channels
 
-**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).** In the B578 real-behaviour test the pytest child is built from the ambient environment:
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).** In the B578 real-behaviour test the pytest child is built from the ambient environment:
 entry-point plugin autoload stays on (`PYTEST_DISABLE_PLUGIN_AUTOLOAD` is never
 set), the inherited `PYTHONPATH` is kept, and only the four named `PYTEST_*`
 values are dropped (every other `PYTEST_*` name still passes through), so a
@@ -16883,7 +16884,7 @@ because a `rm` that keeps failing will not start succeeding.
 
 ## B636 — The mutation_store import walk over-reports and misses two import forms
 
-**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).**
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).**
 `tests/core/test_import_contracts.py` flags `from <any module> import mutation`
 and `import_module("mutation")`, including modules that are not assay's, and it
 misses `__import__("assay.mutation")` and `import_module(".mutation", "assay")`
@@ -17031,3 +17032,21 @@ what the child needs or the open channel is recorded as accepted;
 `import_module(".mutation", package="other")` is listed as not reported. Each
 new assertion is shown to fail against the removed behaviour.
 Source: pi review assay-b625-review1, findings 1, 2, 4 and 7.
+B630 stays marked FIXED (main controller, 2026-11-29), but its close condition
+has no test oracle: the change meets it in code only.
+
+## B645 — SPEC line citations into mutation.py point at unrelated lines
+
+**Status: OPEN (filed 2026-11-29); severity: low (documentation).**
+`docs/SPEC.md` cites source as `path:line`. At `89d0f2ea2` the LIV-145
+citations `src/assay/mutation.py:4164` and `src/assay/mutation.py:5131`
+already point at lines unrelated to the wall stop (a comment about arming
+reservations, and a `for event in events:` loop), and B637 adds 8 lines near
+line 245, which shifts later citations further. `tests/core/test_spec_ids.py`
+checks only that a cited line is inside the file, so nothing reports the drift.
+Other citations were not surveyed.
+
+**Close when.** The citations into `src/assay/mutation.py` are corrected or
+replaced by symbol names, and either a check covers future drift or the
+decision not to add one is recorded.
+Source: pi review assay-b637-review1, finding 2.

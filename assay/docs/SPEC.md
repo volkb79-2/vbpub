@@ -573,7 +573,8 @@ with `ERROR/BAD_LANE_CONFIG` on any other lane. `src/assay/cli.py:2394`,
   or an untargeted candidate has a cgroup resource-limit hit; either refuses
   it as `ERROR/EXEC_FAILED` instead. These fatal paths store no candidate
   bucket for the attempt; on resume a candidate with no earlier saved record
-  runs again. The wall stop never produces
+  runs again, and a record saved by an earlier attempt is kept and follows
+  the usual resume rules. The wall stop never produces
   `hung`. `src/assay/liveness.py:738`,
   `src/assay/liveness.py:2698`, `src/assay/liveness.py:2900`,
   `src/assay/liveness.py:2929`, `src/assay/mutation.py:4164`,
