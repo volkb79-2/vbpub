@@ -176,7 +176,7 @@ done <<<"$selected"
   # the caller's arguments to this argv, and `bash -c script a b` binds `a` to
   # `$0`: without a name here the FIRST argument after `--` is silently dropped,
   # so `-- -k test_cancel` would reach `$@` as `test_cancel`.
-  "changed-tests",,
+  "changed-tests",
 ]
 accepts_args = true
 budget = "30m"
