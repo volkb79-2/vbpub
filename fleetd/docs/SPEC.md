@@ -463,7 +463,7 @@ request whose `extra_argv` holds `--worktree` or `--project` (or an
 abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
 `GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
 project `.` that does not declare the lane and its environment in its own
-`run-gate.toml`, and an assay lane that inherits an `[assay]` command invoking
+`run-gate.toml` (an assay lane there without its own `assay_command` also needs an `[assay]` `command` in that file, because Run-Gate takes an inherited one for project `.` from a root config above the job checkout, which fleetd does not read), and an assay lane that inherits an `[assay]` command invoking
 run-gate. FD-068, FD-069 and FD-070 therefore block only `exec` and `host`
 modes. An ephemeral lane whose script calls run-gate indirectly cannot be
 detected before start. This package does not install or enable host services.
