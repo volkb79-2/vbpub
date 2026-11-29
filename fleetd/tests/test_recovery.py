@@ -1462,6 +1462,7 @@ def test_retained_container_proof_refusal_keeps_the_charge(tmp_path, case):
         assert result[0]["status"] == "retained"
         assert expected in reason
         assert f"docker rm {hinted}" in reason
+        assert "do not stop or remove it" in reason
         assert all(entry[0] == "inspect" for entry in docker.log)
         assert reason.endswith("a later serve tick then completes the job as ERROR")
         state = json.loads((job_dir / "state.json").read_text())

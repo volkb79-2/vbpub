@@ -34,9 +34,10 @@ def _read_cgroup(path: Path) -> str:
 
 def _clearing_hint(container_id: str) -> str:
     return (
-        f"; to clear: check `docker inspect {container_id}`, stop it if running "
-        f"(`docker stop {container_id}`), remove it (`docker rm {container_id}`); "
-        "a later serve tick then completes the job as ERROR"
+        f"; to clear: check `docker inspect {container_id}`; if its `run-gate.job` label is not this "
+        "job's id or it does not mount this job's checkout, do not stop or remove it and treat the event "
+        f"line as suspect; only otherwise stop it if running (`docker stop {container_id}`), remove it "
+        f"(`docker rm {container_id}`); a later serve tick then completes the job as ERROR"
     )
 
 
