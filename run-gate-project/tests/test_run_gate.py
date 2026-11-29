@@ -48576,7 +48576,7 @@ def test_adopted_inflight_event_retain_is_absent_without_the_flag(
     """T5.3 (RG-s2): an ADOPTED in-flight container is never retained, so
     the adopt start event says `retain: false` when the request was passed
     and nothing without it -- for the verified identity and for the
-    unverified one (the state id is not the record's)."""
+    unverified one (the record carries no id)."""
     event_file = tmp_path.parent / \
         f"{tmp_path.name}-adopt-retain-{retain}-{identity_verified}.jsonl"
     container_id = "d" * 64
@@ -48586,13 +48586,14 @@ def test_adopted_inflight_event_retain_is_absent_without_the_flag(
     previous = run_gate._ACTIVE_JOB_EVENT_WRITER
     run_gate._ACTIVE_JOB_EVENT_WRITER = writer
     state_id = "d" * 64
-    recorded_id = state_id if identity_verified else "e" * 64
     pending = {
         "runner": "container", "container": "lane-container",
-        "container_id": recorded_id, "commit": "head-sha",
+        "commit": "head-sha",
         "started_at": "2026-01-01T00:00:00Z",
         "started_epoch": 1767225600.0,
     }
+    if identity_verified:
+        pending["container_id"] = state_id
     state = {"id": state_id, "status": "running", "exit_code": 0,
              "finished_at": "", "started_at": "2026-01-01T00:00:00Z"}
     monkeypatch.setattr(run_gate, "load_inflight_record",
@@ -48714,14 +48715,10 @@ def test_a_retained_run_skips_the_xdist_recheck_and_an_unretained_one_rechecks(
         monkeypatch.delenv("RUN_GATE_JOB", raising=False)
     else:
         monkeypatch.setenv("RUN_GATE_JOB", job)
-    payloads = []
-    monkeypatch.setattr(
-        run_gate, "write_inflight_record",
-        lambda _p, _w, _l, payload: payloads.append(dict(payload)) or True)
+    # The record write FAILS: nothing is on disk, and the decision must still
+    # come from the run's own record.
+    monkeypatch.setattr(run_gate, "write_inflight_record", lambda *_a: False)
     monkeypatch.setattr(run_gate, "clear_inflight_record", lambda *_a: None)
-    monkeypatch.setattr(
-        run_gate, "load_inflight_record",
-        lambda *_a, **_k: dict(payloads[-1]) if payloads else None)
     real = run_gate.xdist_isolation_recheck
     reruns = []
 
@@ -48815,3 +48812,34 @@ def test_a_retaining_sequence_member_publishes_retain_true_and_removes_nothing(
     assert starts[1]["container_id"] == "a" * 64
     assert [argv for argv in TestJobEventContainerEvents._argv_lines(calls)
             if argv[:1] == ["rm"]] == [], out
+
+
+@pytest.mark.parametrize("on_disk", [True, False],
+                         ids=["marked-on-disk", "marked-in-snapshot"])
+def test_a_promoted_followers_keep_wording_follows_the_promotion_not_the_snapshot(
+        tmp_path, monkeypatch, capsys, on_disk):
+    """RG-s2 L1: the record on disk and the follower's pre-wait snapshot can
+    differ (another client rewrote it during the wait). The failure line
+    follows what the promotion decided from disk."""
+    helper = TestOwnerLivenessAndFollowEdges()
+    path = helper._dead_owner_record(tmp_path)
+    unmarked = json.loads(path.read_text())
+    unmarked["container_id"] = "a" * 64
+    marked = {**unmarked,
+              "retained": {"container": "run-gate-x",
+                           "container_id": "a" * 64,
+                           "job": "job-retain"}}
+    path.write_text(json.dumps(marked if on_disk else unmarked))
+    code = helper._follow(
+        tmp_path, monkeypatch,
+        "#!/bin/sh\ncase $1 in wait) echo 7;; logs) exit 1;; esac\nexit 0\n",
+        recorded=unmarked if on_disk else marked)
+    assert code == 7
+    out = capsys.readouterr().out
+    if on_disk:
+        assert "the container was KEPT for the owning job" in out, out
+        assert path.exists()
+    else:
+        assert "container logs could NOT be captured before removal" in out, out
+        assert "KEPT" not in out, out
+        assert not path.exists()
