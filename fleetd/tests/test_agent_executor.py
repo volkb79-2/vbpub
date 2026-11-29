@@ -15058,10 +15058,9 @@ def test_require_enabled_lane_mode_skips_the_scan_when_every_mode_is_enabled():
 def _runner_query_failure(cause):
     """An AdmissionError raised `from` a runner failure, as SubprocessRunnerCommands.run does."""
 
-    try:
-        raise cause
-    except BaseException:
-        raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"runner query failed: {cause}") from cause
+    failure = AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"runner query failed: {cause}")
+    failure.__cause__ = cause
+    return failure
 
 
 @pytest.mark.parametrize("cause", [
@@ -15108,10 +15107,7 @@ def test_run_gate_selection_reraises_an_admission_error_without_a_query_cause(tm
 
     failure = AdmissionError(ExitCode.REFUSAL, "agent.toml refused the query environment")
     if cause is not None:
-        try:
-            raise cause
-        except BaseException:
-            raise failure from cause
+        failure.__cause__ = cause
     runner = _VersionRunner({
         "/usr/bin/run-gate": failure,
         _RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n"),
