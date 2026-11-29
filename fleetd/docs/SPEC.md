@@ -459,8 +459,9 @@ not use that deadline.
 legacy-job and Docker inspection providers only when the optional boolean
 `executor_enabled` key in `agent.toml` is exactly `true`. If the key is absent,
 the value is `false`; a present non-boolean refuses policy loading. When false,
-no executor is wired and submit, status and cancel retain the C3a refusal before
-writing a request or charging admission. Keep it false until FD-067 is closed
+no executor is wired and submit refuses with exit 2 before writing a request or
+charging admission, while status and cancel of an admitted job answer exit 70
+(`RUNNER_FAILURE`, executor unavailable). Keep it false until FD-067 is closed
 and run-gate 25.11.0 or later (revision 78) is released and deployed on the
 host, with a fleetd that includes the FD-s4 slice of FD-067 and the lane mode
 refusal described here. The worker runs `ephemeral` lanes only. Before any lane
@@ -639,6 +640,12 @@ Status of a durable `fleet-admission-terminal/1` record returns its recorded
 `job_id`, state and completion time, plus C3b-1's seven executor result fields
 when present. C2 terminal records remain readable without those fields, which
 are unknown. Cancel of a finished job refuses with exit 2.
+
+Status and cancel also accept the charged job record the admission book writes
+(schema `fleet-admission/1`); a lease record is refused with exit 2. Without a
+configured executor both exit 70 for an admitted job. Cancel records stop intent
+through the executor (`request_stop` writes the `stopping` state) and releases no
+charge itself; the worker releases the charge only at terminal completion.
 
 ## Contracts
 
