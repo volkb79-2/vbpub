@@ -240,7 +240,9 @@ artifact = "lcov.info"
 #   `--output`, `result_report.path`, `judge.mutation.artifact`) and all three name
 #   ONE directory. The lane's cwd is the project root, which holds the
 #   `[workspace]` manifest the changed-diff anchoring needs.
-# - cargo-mutants flags are the decided D8 set (assay/docs/RUST-R3A-SPIKES.md):
+# - cargo-mutants flags are the D8 flag set (assay/docs/RUST-R3A-SPIKES.md) AS AMENDED by assay
+#   B560's consumer-template floor: `--minimum-test-timeout 25` is B560's, not D8's (D8 records
+#   120 and carries no note of the amendment; the lane's `argv` below is the executed truth):
 #   `--test-tool nextest` (REQUIRED: a failing test must read as killed, not
 #   crashed), `--jobs 1`, `--timeout-multiplier 10 --minimum-test-timeout 25`,
 #   `--cargo-arg=--locked --cargo-arg=--offline` (the gate has no network; the lock
