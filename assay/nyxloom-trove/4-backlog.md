@@ -257,6 +257,8 @@ items:
   - {id: B615, title: "SPEC reference validation treats linked-reference destinations as part of the token", type: bugfix, component: docs, context_estimate: small}
   - {id: B616, title: "PUR-030 has no code citation and is exempted by the SPEC id test", type: bugfix, component: docs, context_estimate: small}
   - {id: B617, title: "Same-judge mutation verdicts survive changed linked content and B013 infrastructure values", type: bugfix, component: mutation, context_estimate: medium}
+  - {id: B618, title: "Isolated-run state schema 1 cannot distinguish record generations through the shared shard-summary version", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B619, title: "Linked-directory digest scan can bind a state that never existed", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16612,12 +16614,20 @@ not establish the whole claim.
 
 ## B617 — Same-judge mutation verdicts survive changed linked content and B013 infrastructure values
 
-**Status: OPEN; severity: high (a stored R2 candidate verdict can be reused after an input outside judge identity changed, making the current verdict stale).** `judge_sha256` includes link path declarations but not their directory contents, and records only the names—not values—of injected B013 infrastructure facts (`src/assay/mutation.py:1554-1560,1580-1593`). The ordinary resume loader accepts the candidate's flat or same-judge generation record under the current judge (`src/assay/mutation_store.py:4505-4535,4552-4586`); `combine` uses those records as its resumed set (`src/assay/mutation_store.py:4770-4781`). Thus a candidate verdict can be reused when the linked content or infrastructure value has changed without changing `judge_sha256`.
+**Status: FIXED in this wave; severity was high.** `judge_sha256` now includes digests of linked-directory contents and SHA-256 digests of resolved infrastructure values by default (`src/assay/mutation.py:1512-1515,1662-1700,3283-3313`). A per-fact `identity = false` table declaration with a required non-empty reason opts out. The release's `tool_version` component causes the one-time cache miss for existing records; every lane with `link_paths` or hashed infrastructure facts re-executes stored candidates once.
 
-**Reproduction sketch.** The implicit same-judge reuse also occurs through `--merge-state`/shard-source copying (`src/assay/mutation_store.py:4115-4150,4770-4781`). Explicit `--carry-over` can import a prior-judge kill or survivor; `--carry-forward` instead requeues prior kills and may carry survivors (`src/assay/mutation_store.py:3718-3787,4115-4280`).
+The CLI combine path consumes state records and admits same-judge records only after validating them against the current judge (`src/assay/mutation.py:3364-3388`; `src/assay/mutation_store.py:4676-4705,4505-4535`). End-to-end tests prove changed hashed infrastructure values are refused through `--merge-state` for both KILL and SURVIVOR (`tests/core/test_flex_r2_campaigns.py:719-748`), and changed linked content is refused through `--resume` (`tests/core/test_mutation_judge_identity.py:1988-2021`) and `--merge-state` for both outcomes (`tests/core/test_flex_r2_campaigns.py:751-778`). These controls would have reused the stale records before the new identity components because the Git tree and linked path declaration stayed fixed.
 
-**Affected lanes.** Potentially affected R2 lanes declare `link_paths` or infrastructure facts whose effective values are not otherwise included in judge identity. In this checkout, `assay-r2`, `analysis-r2`, and `run-gate-project` `r2` declare such infrastructure names (`assay/assay.toml:250-251,686-687`; `run-gate-project/assay.toml:100-105`); the ciu demo's host/port source values are also passthrough values and are identity-bound (`ciu/docs/v8-dstdns-demo/assay.toml:60-70`; `src/assay/mutation.py:1650-1675`). No TOML lane here declares `link_paths`. Consumers outside this repository and past resumes are not checked.
+**Residuals.** Linked content can still change during a campaign; a change during the digest scan can produce a digest of a state that never existed, including a prior state, allowing a stored kill or survivor to be reused (`src/assay/isolation.py:381-442`; B619). Symlinks leading outside the linked directory are not followed; writing into a linked directory makes the next resume miss. Facts explicitly opted out remain outside identity by owner assertion. The separate per-candidate-budget residual remains: increasing the budget can still replay `budget_exceeded` records. Run-Gate's R2 lane hashes `GIT_CEILING_DIRECTORIES` (the host scratch path) through `env_passthrough`; shard workers need the same effective value or cross-host merge refuses (`run-gate-project/assay.toml:95`; `run-gate-project/run_gate.py:16032`).
 
-**Already documented.** The `judge_sha256` docstring names both omissions as residuals (`src/assay/mutation.py:1580-1593`), but it does not say that a stored candidate verdict can consequently be reused.
+## B618 — Isolated-run state schema 1 cannot distinguish record generations through the shared shard-summary version
 
-**Close when.** Add identity coverage for linked content and B013 infrastructure values, or make same-judge reuse refuse/rejudge when either can affect the lane; tests for stored kills and survivors prove changed-input controls cannot reuse a stale candidate result, including resume, merge-state and combine.
+**Status: OPEN (known limit); severity: low.** The controller ruled that isolated-run node-baseline receipts remain optional additions to state-record schema 1. The shared shard-summary version therefore cannot distinguish record generations. The note records the optional receipt and shared version at `docs/DESIGN-ISOLATED-RUN.md:241-250`; the governing constants and shard-summary validation are `src/assay/mutation_store.py:97-111,3002-3018`.
+
+**Close when.** A future state-format design gives record generations an unambiguous version boundary without breaking reads of existing schema-1 records.
+
+## B619 — Linked-directory digest scan can bind a state that never existed
+
+**Status: OPEN (known limit); severity: medium.** `linked_directory_sha256` reads linked files while building the judge identity. If linked content changes during that scan, the digest can combine bytes from different states and can equal a state from before the campaign; a stored kill or survivor can then be reused (`src/assay/isolation.py:381-442`; `judge_sha256` consumes it at `src/assay/mutation.py:3324-3346`). The operator ruled out a second scan and a seed copy for this wave.
+
+**Close when.** A future design detects mutation during digesting or provides a stable linked-content snapshot without doubling the scan or copying the seed for every campaign.
