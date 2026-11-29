@@ -1553,22 +1553,17 @@ def _infrastructure_identity_digests(plan: "CommandPlan") -> dict[str, str]:
             "infrastructure identity names are absent from the pre-injection "
             f"environment: {', '.join(sorted(missing))}"
         )
-    missing_effective = required - set(plan.env_effective)
-    if missing_effective:
-        raise ValueError(
-            "infrastructure identity names are absent from the effective "
-            f"environment: {', '.join(sorted(missing_effective))}"
-        )
+    # A required name absent from the effective environment stays out of
+    # `mismatched`; `judge_sha256` refuses that case on the same set, and the
+    # membership test keeps the lookup below from raising KeyError.
     mismatched = {
         name
         for name in required
-        if (
-            plan.env_effective[name] != values[name]
-            and not (
-                name == "PYTHONPATH"
-                and isinstance(values, Mapping)
-                and _recorded_pythonpath_insertions_match(plan, values)
-            )
+        if name in plan.env_effective
+        and plan.env_effective[name] != values[name]
+        and not (
+            name == "PYTHONPATH"
+            and _recorded_pythonpath_insertions_match(plan, values)
         )
     }
     if mismatched:
