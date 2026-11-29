@@ -313,8 +313,16 @@ thresholds. Three decisions follow from it:
   NEW name in new mode, never a resumed thread, because continuing the same
   session is the comparison arm.
 
-Review mode never carries the block: a review is read and bounded, and its
-budget is its turn cap rather than a context gauge.
+Review mode never carries the block: a review gets no turn cap either, and its
+wall budget (`PI_REVIEW_MAX_SECONDS`, default 7200) is only a runaway guard, not
+a bound on the work.
+
+An implementer run also gets a start check: once at about 25 tool calls (do its
+first reads match the brief's start priming, and is there a first edit or a
+stated finding), then a digest about every 50 tool calls, both on counts read
+from `<run>.live` rather than by reading the session. A run that starts wrong is
+cheapest to catch early, and counts keep the controller's own cost low; the
+session is opened only on an anomaly, and only a real stall is stopped.
 
 ### Why a run name is owned by one live wrapper
 
