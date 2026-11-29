@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+### Fixed
+- The changelog fold preflight test (`gate/tests/test_changes_fold_preflight.py`) now copies every `wheel_pyprojects` file a copied project config declares (resolved against that config's directory, as cmru does), so cmru's dependency preflight sees the repository's declared wheel pyprojects instead of reporting them missing (test-only).
+
 ### Added
 - B573: `run-gate changed-tests --base <ref>` runs the test files the branch added or changed. `tools/changed-tests-select.sh` selects them from git (`<base>...HEAD`, `test_*.py` under `tests/`, `gate/tests/` or `analysis/tests/` outside `tests/fixtures/`, deletions and renamed-from paths excluded) and the lane runs exactly those in `tester-unified`. A new test file was in no `tooling-tests` selection, so no short pre-merge lane ran it; the release-sized `tester-unified` and host qualification lanes, which run whole suites (`assay.toml` runs `pytest tests gate/tests`), already ran it: `tests/core/test_mutation_carry_forward.py` passed every `tooling-tests` run and failed 8 tests on its first host qualification. The lane selects by FILE ONLY, so a change to a conftest, helper, fixture or source file selects nothing, and an empty selection passes having run nothing. It fails closed on any git error rather than reporting an empty selection, and it is diagnostic pre-merge evidence, not a qualification or release receipt.
 
