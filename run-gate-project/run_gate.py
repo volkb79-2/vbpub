@@ -18835,10 +18835,15 @@ def promote_follower(docker: str, name: str, lane_name: str,
               f"removes nothing and keeps its re-attach record at "
               f"{inflight_path(project_dir, lane_name)}; it records this "
               f"completed run for its caller (exit {code})", flush=True)
-    print(f"run-gate: the owning client (pid {pending.get('owner_pid')}) is "
-          f"gone; this client is finishing its cleanup — removing {name}, "
-          f"clearing its record and returning the completed run to its "
-          f"caller for result/history recording (exit {code})", flush=True)
+    else:
+        # The generic line below CLAIMS a removal and a cleared record, so it
+        # is printed only where both are true: a retained record's container
+        # is the job consumer's to remove and its record is kept on purpose.
+        print(f"run-gate: the owning client (pid {pending.get('owner_pid')}) "
+              f"is gone; this client is finishing its cleanup — removing "
+              f"{name}, clearing its record and returning the completed "
+              f"run to its caller for result/history recording "
+              f"(exit {code})", flush=True)
     saved_log = save_container_logs(docker, name) if code != 0 else None
     # RG-55/contract Sec 4 obligation 2: the owner's OWN `finally` never ran
     # (it is gone) — THIS client is now the one finishing the session, using
