@@ -719,7 +719,10 @@ the first source that supplies it:
 3. `remote-gate.py`'s own defaults, unchanged from before.
 
 A value you set is never silently replaced when it is unusable: the wrapper
-refuses. A `controller.local.env` it cannot read is likewise a refusal, not a
+refuses. One exception: a `CONTROLLER_HOSTS_FILE` that resolves to
+`$CONTROLLER_HOME/hosts.local.json` (the controller's default, also when written
+relative) and does not exist means the controller configures no host table, even
+when you stated it. `remote-gate.py`'s default then applies. A `controller.local.env` it cannot read is likewise a refusal, not a
 fall-through, and the refusal quotes that file's own last error line. The
 controller configuration is read only while one of `REMOTE_GATE_HOSTS` and
 `REMOTE_GATE_OUT` is unset, so an explicit pair still runs on a machine whose
