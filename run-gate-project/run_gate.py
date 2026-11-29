@@ -1010,16 +1010,15 @@ def inspect_container_id_best_effort_with_status(
 def emit_lane_started(container_id: str | None, image_id: str | None,
                       adopted: bool, *, reason: str | None = None,
                       lane: str | None = None,
-                      retain: bool | None = None) -> None:
+                      retain: bool | None = None,
+                      exec_mode: bool = False) -> None:
     """Write the lane's container identity before its output is relayed.
 
-    RG-s1: `retain` (FD-067 3.1) is written ONLY by the emitters that carry
-    the flag's decision -- today the three failed-`docker run` shapes, which
-    always say `false` even with the flag (there is no container to keep).
-    `None` means "this emitter has no retain fact to state" and writes the
-    pre-change key set byte for byte; the fresh-start and adopted shapes learn
-    the field in RG-s2. An exec-mode emitter must never say `true` (that
-    per-emitter contract is RG-s2's), and this function does not decide it.
+    `retain` (FD-067 3.1) is written only when the caller passed
+    `--retain-lane-container`; `None` keeps the pre-change key set byte for
+    byte. Only a fresh ephemeral start with a retained fact says `true`;
+    `exec_mode=True` forces `false`, because a persistent exec runner is
+    never retained.
     """
     writer = _ACTIVE_JOB_EVENT_WRITER or _NESTED_JOB_EVENT_WRITER
     if writer is None:
@@ -1038,6 +1037,8 @@ def emit_lane_started(container_id: str | None, image_id: str | None,
         fields["reason"] = reason_override
     elif published is None:
         fields["reason"] = "container-id-unavailable"
+    if exec_mode and retain is not None:
+        retain = False          # a persistent exec runner is never retained
     if retain is not None:
         fields[LANE_STARTED_RETAIN_KEY] = bool(retain)
     writer.emit("lane-started", lane=lane, **fields)
@@ -19245,7 +19246,8 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                      project_dir: Path, repo: Path, worktree: Path,
                      fresh: bool, dry_run: bool,
                      run_record: dict | None,
-                     ksm_monitor: KsmPageSharingMonitor | None = None
+                     ksm_monitor: KsmPageSharingMonitor | None = None,
+                     retain_requested: bool = False
                      ) -> int | None:
     """RG-35 / R-39. Decide what to do about a container this lane left
     behind, BEFORE anything is built or started. Returns the lane's exit code
@@ -19606,13 +19608,14 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
             reason = (f"image-id-unavailable: {image_error}"
                       if image_id is None else None)
             emit_lane_started(container_id, image_id, True,
-                              reason=reason, lane=lane_name)
+                              reason=reason, lane=lane_name,
+                              retain=False if retain_requested else None)
         else:
             emit_lane_started(
                 None, None, True,
                 reason=("container-id-unrecognised" if unrecognised_id else
                         "inflight-container-identity-unverified"),
-                lane=lane_name)
+                lane=lane_name, retain=False if retain_requested else None)
     # A lost container or a `--fresh` discard starts under today's config and
     # must keep the fresh run's mode. Arm the recorded identity only after
     # this call has committed to following, re-attaching to, or collecting
@@ -19886,11 +19889,14 @@ def run_container_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path
     # going to start.
     if ksm_monitor is None:
         attached = resolve_inflight(docker, lane, lane_name, project_dir, repo,
-                                    worktree, fresh, dry_run, run_record)
+                                    worktree, fresh, dry_run, run_record,
+                                    **({"retain_requested": True}
+                                       if retain_requested else {}))
     else:
         attached = resolve_inflight(
             docker, lane, lane_name, project_dir, repo, worktree, fresh,
-            dry_run, run_record, ksm_monitor)
+            dry_run, run_record, ksm_monitor,
+            **({"retain_requested": True} if retain_requested else {}))
     if attached is not None:
         disclose_r2_jobs(
             lane_name,
@@ -20176,23 +20182,25 @@ def run_container_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path
               f"--retain-lane-container had no effect — {retain_off_reason}; "
               f"this client removes it as usual", flush=True)
     if event_writer is not None:
+        fresh_retain = retained_fact if retain_requested else None
         if started_container_id:
             reason = (f"image-id-unavailable: {image_error}"
                       if image_id is None else None)
             emit_lane_started(started_container_id, image_id, False,
-                              reason=reason, lane=lane_name)
+                              reason=reason, lane=lane_name,
+                              retain=fresh_retain)
         elif unrecognised_id:
             # Neither Docker's stdout nor a nonempty inspect fallback gave a
             # full id, so the event names the rejected identity source.
             emit_lane_started(
                 None, None, False,
                 reason="container-id-unrecognised",
-                lane=lane_name)
+                lane=lane_name, retain=fresh_retain)
         else:
             emit_lane_started(
                 None, None, False,
                 reason="docker-run-succeeded-without-container-id",
-                lane=lane_name)
+                lane=lane_name, retain=fresh_retain)
     if isinstance(selection, dict):
         selection["image_id"] = image_id
         selection["image_id_status"] = "observed" if image_id else "unavailable"
@@ -20464,7 +20472,8 @@ def run_exec_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path,
                   profile_plan: dict | None = None,
                   budget_deadline: float | None = None,
                   budget_started_epoch: float | None = None,
-                  resource_settings: dict | None = None) -> int:
+                  resource_settings: dict | None = None,
+                  retain_lane_container: bool = False) -> int:
     """Exec into a PERSISTENT runner (started externally by CIU).
 
     project_dir arrives already relocated into the judged worktree (RG-15).
@@ -20497,7 +20506,9 @@ def run_exec_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path,
         if current_job_event_writer() is not None:
             emit_lane_started(
                 None, None, False, reason="exec-environment-not-running",
-                lane=lane_name)
+                lane=lane_name,
+                retain=False if retain_lane_container else None,
+                exec_mode=True)
         raise GateNotRunError(
             "environment-down",
             f"persistent runner '{name}' ({name_src}) is not running — "
@@ -20526,14 +20537,18 @@ def run_exec_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path,
             reason = (f"image-id-unavailable: {image_error}"
                       if image_id is None else None)
             emit_lane_started(container_id, image_id, True,
-                              reason=reason, lane=lane_name)
+                              reason=reason, lane=lane_name,
+                              retain=False if retain_lane_container else None,
+                              exec_mode=True)
             exec_target = container_id
         else:
             emit_lane_started(
                 None, None, True,
                 reason=("container-id-unrecognised" if unrecognised_id else
                         "exec-runner-inspect-returned-no-container-id"),
-                lane=lane_name)
+                lane=lane_name,
+                retain=False if retain_lane_container else None,
+                exec_mode=True)
             exec_target = name
     else:
         exec_target = name
@@ -23520,7 +23535,9 @@ def _dispatch(argv: list[str] | None = None, *,
                      "one assay member, not a sequence")
             emit_lane_started(None, None, False,
                               reason="composite-sequence-has-no-container",
-                              lane=args.lane)
+                              lane=args.lane,
+                              retain=False if args.retain_lane_container
+                              else None)
             return _dispatch_sequence(
                 args.lane, lane, args, lanes, cfg, cfg_path, central,
                 central_path, cfg_sha256, central_cfg_sha256, project_dir,
@@ -23889,7 +23906,9 @@ def _dispatch(argv: list[str] | None = None, *,
                          # run_container_lane() below like any named env.
                 emit_lane_started(None, None, False,
                                   reason="bare-host-lane-has-no-container",
-                                  lane=args.lane)
+                                  lane=args.lane,
+                                  retain=False if args.retain_lane_container
+                                  else None)
                 disclose_r2_jobs(args.lane, r2_jobs_selection)
                 budget_started_epoch, budget_started_monotonic = admit_now()
                 budget_deadline = (budget_started_monotonic
@@ -23947,7 +23966,9 @@ def _dispatch(argv: list[str] | None = None, *,
                         profile_plan=profile_plan,
                         budget_deadline=budget_deadline,
                         budget_started_epoch=budget_started_epoch,
-                        resource_settings=resource_settings),
+                        resource_settings=resource_settings,
+                        **({"retain_lane_container": True}
+                           if args.retain_lane_container else {}))
                     enabled=not args.dry_run)
             else:
                 budget_started_epoch, budget_started_monotonic = admit_now()
