@@ -37,7 +37,7 @@ commands = [
 [steps.build]
 quiet = true
 commands = [
-  { label = "hostobs: build client wheel", argv = ["cmru", "handler", "wheel-build", "--cwd", "."], cwd = "." },
+  { label = "hostobs: build client wheel from python/", argv = ["cmru", "handler", "wheel-build", "--cwd", "python"], cwd = "." },
   { label = "hostobs: build source tarball with computed pins", argv = ["bash", "-c", "python3 tools/build-tarball.py --version \"${CMRU_RELEASE_TAG#hostobs-v}\""], cwd = "." },
 ]
 
