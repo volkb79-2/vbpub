@@ -109,8 +109,8 @@ removes by full id after re-verifying `run-gate.job` (`executor_worker.py:3007-3
 label check `:3038`, exact-id removal `:3051`) and through `_teardown_containers`
 (`:3211-3247`). *Crash:* a retained stopped container must still be findable
 after BOTH sides die — that needs the in-flight record kept (§3.2) and a
-recovery removal by exact id from fleetd's own durable state (§3.4), neither of
-which exists today (`recovery.py` performs no removal at all). *Composite/nested:*
+recovery removal by exact id from the event file recovery already reads (§3.4);
+neither exists today (`recovery.py` performs no removal at all). *Composite/nested:*
 one extra flag must survive into `member_argv` (`:22100-22130`)
 (`strip_job_event_options` `:704-721` strips only the two event flags) —
 mechanical. *Compatibility:* identical without the flags. *Size:* moderate plus
@@ -290,10 +290,8 @@ own tests (§3.6 slice 5). No label, ancestor or pattern query enters recovery:
 No retained charge is released that today's rules keep: the host-mode and
 FD-069 retentions are untouched, every other row releases only after an exact-id
 removal or a proven absence, and a container failing the proof is reported and
-blocked, not released (`recovery.py:197-199`). A missing container is **absence,
-not proof** (`:331-332` skips a `None` inspection): it never turns into a PASS.
-The operator escape in §3.2 is the only route for a record that would otherwise
-block a lane for ever, and it ends in an ERROR result as described there.
+blocked (`recovery.py:197-199`). A missing container is **absence, not proof**
+(`:331-332` skips a `None` inspection) and never turns into a PASS.
 
 ### 3.5 Failure and recovery table (live path)
 
@@ -374,10 +372,10 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
 ### 3.7 Implementation slices (each one ~40 tool-turn run, in this order)
 
 1. **FD-s1 — consumer tolerance (ships first):** widen `_read_events`
-   (`:2858-2874`) to accept `retain` present or absent and validate it; no
-   emitter writes it yet; T1. An old fleetd refuses a new line (that is
-   why this ships first); an old fleetd never sees one, because Run-Gate
-   writes the field only under the new flag.
+   (`:2858-2874`) to the four key sets of §3.1; no emitter writes the field
+   yet; T1. An old fleetd refuses a new line (that is why this ships first);
+   an old fleetd never sees one, because Run-Gate writes the field only under
+   the new flag.
 2. **RG-s1 — flag and retained removal:** the flag, parse/refuse rules, the
    conditional at `:18573`, the record retention and `resolve_inflight`/`--fresh`
    reconciliation (§3.2), the disclosure line, `retain: false` on the two error
