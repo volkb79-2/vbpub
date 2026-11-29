@@ -1305,18 +1305,42 @@ def count_test_events(events_path: "Path | None") -> int:
 
 
 def first_failing_test(events_path: "Path | None") -> str | None:
-    """B205: the node id of the first `test` event the plugin recorded with a
-    ``failed`` outcome, in the owner stream's order, or ``None`` when the file
-    is absent or no failed test was reported (a collection error, a crash
-    before any test, a lane without the plugin).
+    """B205/B578: the node id of the first `test` or `phase` record the plugin
+    recorded with a ``failed`` outcome, in the owner stream's order -- i.e. the
+    first test that failed in ``setup``, ``call`` or ``teardown``.
 
-    It is the first failure the suite REPORTED, which is what a kill is
-    attributed to; with ``-x`` it is also the failure that stopped the run.
+    A candidate is run with ``-x`` (B205: fail fast), so the first failed
+    report of ANY phase is also the report that stopped the run. The ``call``
+    phase arrives as a `test` event and the other two as `phase` records;
+    reading only `test` records made a suite that fails in a fixture's setup
+    or teardown exit 1 with no name at all (B578).
+
+    ``None`` when the file is absent, when no failed record was reported
+    (a collection error -- no hook records it -- or a crash before any
+    report), and for a lane without the plugin.
+
+    Nested-process guard: a fail-fast run whose FIRST failure is a setup one
+    writes no `test` record at all, so :func:`_owner_stream` has no `test`
+    records to establish the owner and returns the merged stream. In exactly
+    that case a record stamped with a pid other than the session owner's is
+    ignored when the owner pid is stamped; a record without a usable pid
+    stays eligible.
     """
-    for record in _selected_test_events(events_path):
+    stream = _owner_stream(events_path)
+    if not stream:
+        return None
+    owner_pid = None
+    if not any(record.get("event") == TEST_EVENT for record in stream):
+        owner_pid = _session_owner_pid(list(_iter_events(events_path)))
+    for record in stream:
         nodeid = record.get("nodeid")
-        if record.get("outcome") == "failed" and isinstance(nodeid, str) and nodeid:
-            return nodeid
+        if record.get("outcome") != "failed" or not isinstance(nodeid, str) or not nodeid:
+            continue
+        if owner_pid is not None:
+            pid = _record_pid(record)
+            if pid is not None and pid != owner_pid:
+                continue
+        return nodeid
     return None
 
 
