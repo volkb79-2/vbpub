@@ -981,6 +981,10 @@ def cmd_prune(context: Context, command: Sequence[str]) -> int:
         else:
             raise UsageError(f"prune: {option}")
     running = _running_for_required_verb(context, "prune")
+    # The boot selectors are read through the storage's own listing, so the top level must be readable
+    # first: otherwise an unmounted /.top answers every selector question with a refusal about the
+    # selector instead of about the mount. Every other verb already ensures it before reading states.
+    _ensure_top(context)
     boot = _require_boot(context)
     default = boot.default(strict=True)
     oneshot = boot.oneshot(strict=True)
