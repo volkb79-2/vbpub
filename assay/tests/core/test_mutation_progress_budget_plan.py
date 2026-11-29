@@ -3295,6 +3295,7 @@ def test_a_resume_that_runs_out_of_lane_time_masks_exactly_the_undispatched_cand
 
 _WALL_STOP_BAD_DOCUMENTS = {
     "bad-json": (b"\xff\xfe", ("not UTF-8 JSON",)),
+    "too-deeply-nested": (b"[" * 100_000, ("not UTF-8 JSON",)),
     "top-level-list": (b"[]\n", ("wrong schema",)),
     "wrong-schema": (
         b'{"schema": "assay-wall-stops/2", "stops": {}}\n',
