@@ -25,6 +25,7 @@ from dr_state.storage.btrfs import BtrfsStorage
 INSTALL = "@os-000001-20261129-071029Z-install"
 STAMP = "20261129071029"
 KERNEL = "6.12.117+deb13-amd64"
+LIVE_KERNEL = "6.12.107+deb13-amd64\n"   # the Live ISO's kernel, as /proc/sys/kernel/osrelease reports in a chroot
 FSTAB = "UUID=11111111-2222-3333-4444-555555555555 / btrfs defaults 0 0\n"
 SHARED_DEVICE = 100
 OWN_DEVICE = 101
@@ -244,6 +245,17 @@ class VerbEntryTest(_support.TemporaryRootTest):
         self.assertFalse(self.paths.control_dir.exists())
         self.assertFalse(self.paths.counter_file.exists())
         self.assertEqual(sorted(item.name for item in self.paths.top.iterdir()), [])
+
+    def test_initialize_state_records_the_state_kernel_not_the_installers(self) -> None:
+        """The chroot's ``uname -r`` is the Live kernel, never the state's one."""
+
+        self.paths.proc_osrelease.write_text(LIVE_KERNEL, encoding="ascii")
+        self.assertEqual(execute(self.context(), ("initialize-state", INSTALL, STAMP)), 0)
+        parsed = ids.parse(INSTALL)
+        self.assertIsNotNone(parsed)
+        sidecar = metadata.load_sidecar(metadata.sidecar_path(self.paths, parsed))
+        self.assertIsNotNone(sidecar)
+        self.assertEqual(sidecar.kernel, KERNEL)
 
     def test_initialize_state_leaves_an_already_mounted_top_alone(self) -> None:
         add_state(self.paths.top)

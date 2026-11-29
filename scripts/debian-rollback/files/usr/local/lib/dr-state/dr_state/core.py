@@ -1091,7 +1091,12 @@ def cmd_initialize(context: Context, command: Sequence[str]) -> int:
     )
     sidecar = replace(
         sidecar,
-        kernel=_kernel_at_snapshot(context) or kernels[0].version,
+        # This verb runs inside the installer's chroot, where
+        # /proc/sys/kernel/osrelease is the Live system's kernel and not the
+        # one the installed state carries. The removed shell runtime therefore
+        # passed latest_kernel as an explicit override; record the state's own
+        # newest complete pair, never the installer's kernel.
+        kernel=kernels[0].version,
         kind="live",
         pinned=True,
     )
