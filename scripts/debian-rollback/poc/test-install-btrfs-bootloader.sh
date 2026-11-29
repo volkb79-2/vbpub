@@ -319,7 +319,7 @@ cases=$((cases + 1))
 # A mount table that cannot be read must never look like "nothing is mounted": that would report a finished install
 # as verified while nothing was checked.
 # shellcheck disable=SC2329  # the sourced helper calls it by name
-findmnt() { return 1 ; }  # the program fails, as it would with an unreadable table
+findmnt() { return 1; }  # the program fails, as it would with an unreadable table
 left=$(mounts_left); left_rc=$?
 cases=$((cases + 1))
 [ "$left_rc" != 0 ] || bad "mounts_left reported success when findmnt failed, so nothing was verified"
@@ -336,28 +336,21 @@ sed -n '/^cleanup() {/,/^}$/p' "$INSTALL" >"$WORK/cleanup-body.sh"
 cases=$((cases + 1))
 grep -qx '  unmount_targets' "$WORK/cleanup-body.sh" \
   || bad "the EXIT trap cleanup does not unmount through the shared helper"
-# The range runs from the comment (two-space indented, inside the `else`) to the unindented `trap - EXIT` line that
-# disarms the trap, so the extract carries the real calls and an empty extract cannot make a case below pass on
-# nothing.
-sed -n '/^  # A finished install must leave nothing mounted/,/^trap - EXIT$/p' "$INSTALL" >"$WORK/finish-body.sh"
+# The range is the top-level dry-run branch through the `trap - EXIT` line that disarms the trap: it carries the
+# dry-run trace, the real call and the refusal, and an empty extract cannot make a case below pass on nothing.
+sed -n '/^if \[ "\$DRY" = 1 \]; then$/,/^trap - EXIT$/p' "$INSTALL" >"$WORK/finish-body.sh"
 cases=$((cases + 1))
-grep -q '^  unmount_targets$' "$WORK/finish-body.sh" \
+grep -qx '  unmount_targets' "$WORK/finish-body.sh" \
   || bad "a finished install does not unmount through the shared helper"
 # Neither path may go back to inlining `umount`: the helper is then the only place that unmounts, so both paths
-# always reach the verification that follows it.
+# always reach the verification that follows it. Exactly two such lines must live there.
 cases=$((cases + 1))
-grep -qxF '  umount -R "$T" 2>/dev/null || true' "$WORK/unmount-helpers.sh" \
-  || bad "the shared helper no longer unmounts the target"
+[ "$(grep -c '^  umount ' "$WORK/unmount-helpers.sh")" = 2 ] \
+  || bad "the shared helper no longer unmounts the target and the top level"
+# The dry-run branch prints both unmounts because it runs neither of them; the real branch calls the helper.
 cases=$((cases + 1))
-grep -qxF '  umount "$TOP" 2>/dev/null || true' "$WORK/unmount-helpers.sh" \
-  || bad "the shared helper no longer unmounts the top level"
-# The dry-run branch prints both unmounts because it may not run either of them; the real branch calls the helper.
-cases=$((cases + 1))
-grep -qxF '  run umount -R "$T"' "$WORK/finish-body.sh" \
-  || bad "the dry-run trace no longer unmounts the target"
-cases=$((cases + 1))
-grep -qxF '  run umount "$TOP"' "$WORK/finish-body.sh" \
-  || bad "the dry-run trace no longer unmounts the top level"
+[ "$(grep -c '^  run umount ' "$WORK/finish-body.sh")" = 2 ] \
+  || bad "the dry-run trace no longer prints both unmounts"
 cases=$((cases + 1))
 grep -Fq 'still mounted after unmounting the target' "$INSTALL" \
   || bad "a finished install does not refuse a leftover mount"
