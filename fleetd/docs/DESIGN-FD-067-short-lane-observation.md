@@ -307,7 +307,7 @@ blocked (`recovery.py:197-199`). A missing container is **absence, not proof**
 | Run-Gate killed mid-lane | container outlives its client, record names a dead pid (`:18930-18980`) and stays retained | this job never adopts it (different `run-gate.job`). If the worker lives it removes by exact id; if the container is stopped the §3.2 escape removes it; **if it is still running the escape and `--fresh` both refuse** and a person runs `docker stop <recorded full id>` then `run-gate <lane> --fresh` (the refusal prints both) | this job stays charged until one of those proves the container gone |
 | consumer never answers | one stopped, labelled container per job | none | label query finds it |
 | failed `docker run` | removes as today (`:19512`) | ERROR (SPEC.md `:431-434`) | released with the ERROR result |
-| exec / host lane | unchanged | unchanged | unchanged (FD-068/069/070) |
+| exec / host lane | refused before start (FD-068 narrowed) | refused before start | refused before start (FD-068/069/070 block these modes) |
 
 No wall-clock limit is added: retention is bounded by the consumer's teardown
 and the charge by the existing sweep and the §3.4 proof, never by a timer.
@@ -397,7 +397,8 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    after calling `_verify_container_observation` (§3.4); T9; fleetd
    CHANGES/SPEC/CONSUMERS.
 7. **Enablement (not this note's work):** `executor_enabled = true` plus
-   `runner_user`, only after FD-068 is resolved, FD-067 closed, and the release
+   `runner_user`, only after FD-067 is closed (FD-068 blocks only exec mode
+   since the 2026-11-29 ruling), and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
 
@@ -461,6 +462,11 @@ requirement in prose; nothing compares a fact to it.
   are not missing verdicts.
 
 ### 4.3 Classification
+
+**Superseded 2026-11-29 (main controller ruling):** fleetd refuses exec- and
+host-mode lanes, composite members included, before runner start, so FD-068
+blocks only those modes. The text below records the state at design time;
+FD-068-s1..s3 are not implemented.
 
 **FD-068 stays a common blocker** for FD-067: (i) is unmet — nothing refuses an
 exec-mode submission mechanically, only the global `executor_enabled` switch
