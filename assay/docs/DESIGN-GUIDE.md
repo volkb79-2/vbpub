@@ -3103,9 +3103,13 @@ test enforces that.
 ### Scoped tooling-test lanes
 
 The `tooling-tests` Run-Gate lane runs the B105 checker, release-gate,
-distribution and self-qualification launcher tests plus the public-docs
-waiver-window test in the declared `tester-unified` image, and accepts pytest
-selectors for faster diagnosis. These are the three failure groups that
+distribution, self-qualification and self-lane launcher tests, the cgroup-parent
+probe tests, the changed-tests lane tests, the changelog fold preflight test and
+the lane coverage check itself, plus the public-docs waiver-window test in the
+declared `tester-unified` image, and accepts pytest selectors for faster
+diagnosis. The exact list is the lane's `argv` in `run-gate.toml`; a `gate/tests`
+file the lane does not run must be listed with a per-file reason in
+`gate/tests/test_gate_lane_coverage.py`, which fails when a file is in neither. These are the three failure groups that
 escaped the 12.1.0 pre-merge set and were caught only by the registered release
 gate. The lane emits ordinary pytest output only: it does not create an Assay
 verdict, coverage claim, or registered-gate receipt. This provides a supported
