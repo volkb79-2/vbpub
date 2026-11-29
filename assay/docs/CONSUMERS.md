@@ -2603,9 +2603,11 @@ carries `rejected_total` alongside `resumed_total` and is emitted whenever
 records were found *or refused* — so a store that is being rejected on every
 run is visible, rather than looking exactly like an empty one.
 
-A record whose diagnostic `resources` value is malformed is a cache miss too: it
-is counted in `rejected_total` and the candidate is re-executed. A record that
-contradicts the identity it is filed under still fails the lane.
+A record whose diagnostic `resources` value is malformed is a cache miss too: on
+a resume it is counted in `rejected_total` and the candidate is re-executed. A
+carry-over import does not take such a record, and a shard-store or
+owner-manifest merge refuses it. A record that contradicts the identity it is
+filed under still fails the lane, also when its `resources` value is malformed.
 
 A judge mismatch is a **cache miss, not an error**: the candidate is
 re-executed silently and the lane is not failed. The same applies to a
