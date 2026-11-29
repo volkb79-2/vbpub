@@ -1886,9 +1886,11 @@ def test_ephemeral_prerequisites_use_lane_environment_image_override_and_admissi
             self.calls = []
 
         def run(self, argv, *, cwd_fd, env, timeout=None):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             self.calls.append((list(argv), cwd_fd, dict(env), timeout))
             if argv[1:] == ["--version"]:
-                return CommandResult(0, b"run-gate 25.0.2\n")
+                return CommandResult(0, b"run-gate 25.11.0\n")
             if argv[1:] == ["admission", "show"]:
                 return CommandResult(0, b"admission: enabled=true max_concurrent=2\n")
             return CommandResult(1, b"", b"unexpected command")
@@ -2116,7 +2118,9 @@ def test_worker_run_checks_out_runs_and_publishes_only_after_terminal_record(tmp
 
         def run(self, argv, *, cwd_fd, env, timeout=None):
             if argv[0] == "/usr/bin/run-gate":
-                return CommandResult(0, b"run-gate 25.0.1\n", b"")
+                if argv[1:] == ["--retain-lane-container"]:
+                    return _RETAIN_PROBE
+                return CommandResult(0, b"run-gate 25.11.0\n", b"")
             if argv[0] == "git":
                 answer = subprocess.run(argv, capture_output=True, check=False)
                 return CommandResult(answer.returncode, answer.stdout, answer.stderr)
@@ -2255,14 +2259,23 @@ def test_worker_run_checks_out_runs_and_publishes_only_after_terminal_record(tmp
     assert not (policy.repo_roots["vbpub"] / ".fleetd-worktrees" / request["job_id"]).exists()
 
 
+_RETAIN_PROBE = CommandResult(2, b"", b"run-gate: --retain-lane-container requires --event-file and --job-id\n")
+
+
 class _VersionRunner:
-    def __init__(self, responses):
+    def __init__(self, responses, probes=None):
         self.responses = responses
         self.calls = []
+        self.probes = {} if probes is None else probes
+        self.probe_calls = []
 
-    def run(self, argv, **_kwargs):
-        self.calls.append(list(argv))
-        response = self.responses[argv[0]]
+    def run(self, argv, **kwargs):
+        if list(argv[1:]) == ["--retain-lane-container"]:
+            self.probe_calls.append((list(argv), kwargs))
+            response = self.probes.get(argv[0], _RETAIN_PROBE)
+        else:
+            self.calls.append(list(argv))
+            response = self.responses[argv[0]]
         if isinstance(response, BaseException):
             raise response
         return response
@@ -2283,11 +2296,11 @@ def test_run_gate_selection_uses_supported_fallback_and_refuses_old_tools(tmp_pa
 
     runner = _VersionRunner({
         "/usr/bin/run-gate": CommandResult(0, b"run-gate 24.3.0\n"),
-        _RG_FALLBACK: CommandResult(0, b"run-gate 25.0.2\n"),
+        _RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n"),
     })
     worker = _worker(tmp_path, runner)
     try:
-        assert worker._select_run_gate() == (_RG_FALLBACK, "25.0.2")
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
         assert [call[0] for call in runner.calls] == ["/usr/bin/run-gate", _RG_FALLBACK]
     finally:
         os.close(worker.repo_root_fd)
@@ -2299,10 +2312,100 @@ def test_run_gate_selection_uses_supported_fallback_and_refuses_old_tools(tmp_pa
     })
     worker = _worker(no_tools_dir, runner, finder=lambda _name: None)
     try:
-        with pytest.raises(AdmissionError, match="no usable run-gate >= 25.0.1"):
+        with pytest.raises(AdmissionError, match="no usable run-gate >= 25.11.0"):
             worker._select_run_gate()
     finally:
         os.close(worker.repo_root_fd)
+
+
+@pytest.mark.parametrize(("version", "probe"), [
+    ("25.10.0", None),
+    ("25.10.3", None),
+    ("25.11.0", CommandResult(2, b"", b"usage: run-gate ... error: unrecognized arguments: --verbose\n")),
+    ("25.11.0", CommandResult(0, b"", b"run-gate: --retain-lane-container requires --event-file and --job-id\n")),
+    ("25.11.0", CommandResult(1, b"", b"run-gate: --retain-lane-container requires --event-file and --job-id\n")),
+    ("25.11.0", CommandResult(2, b"run-gate: --retain-lane-container requires --event-file and --job-id\n", b"")),
+    ("25.11.0", AdmissionError(ExitCode.QUEUED_WITHDRAWN, "runner query failed: timed out")),
+    ("25.11.0", subprocess.TimeoutExpired(["run-gate", "--retain-lane-container"], 1)),
+    ("25.11.0", OSError("probe executable disappeared")),
+])
+def test_worker_run_refuses_an_unusable_run_gate_before_checkout(tmp_path, version, probe):
+    from fleetd.executor_worker import _RG_FALLBACK
+
+    responses = {
+        "/usr/bin/run-gate": CommandResult(0, f"run-gate {version}\n".encode()),
+        _RG_FALLBACK: CommandResult(0, f"run-gate {version}\n".encode()),
+    }
+    probes = {} if probe is None else {"/usr/bin/run-gate": probe}
+    runner = _VersionRunner(responses, probes)
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path, runner)
+    worker.request["sha"] = SHA
+    worker._read_request = lambda: None
+    worker._await_scope_confirmation = lambda: True
+    finalized = []
+    worker._finish_unstarted = lambda code, reason: finalized.append((code, reason)) or int(code)
+    worker._create_checkout = lambda: pytest.fail("an unusable run-gate must be refused before checkout")
+    worker._helper = lambda *_args, **_kwargs: pytest.fail("an unusable run-gate must be refused before any helper call")
+    result = worker.run()
+    assert result == int(ExitCode.PREREQUISITE_MISSING)
+    assert [code for code, _reason in finalized] == [ExitCode.PREREQUISITE_MISSING]
+    reason = finalized[0][1]
+    assert "/usr/bin/run-gate" in reason
+    assert "Run-Gate" not in reason  # _finish_unstarted then publishes NOT_RUN, as for the earlier below-floor refusal
+    if version == "25.10.0" or version == "25.10.3":
+        assert "25.11.0" in reason and runner.probe_calls == []
+    else:
+        assert len(runner.probe_calls) == 1
+        assert [call[0] for call in runner.probe_calls] == [["/usr/bin/run-gate", "--retain-lane-container"]]
+
+
+def test_worker_check_run_gate_stores_the_probed_selection(tmp_path):
+    runner = _VersionRunner({"/usr/bin/run-gate": CommandResult(0, b"run-gate 25.11.0\n")})
+    worker = _worker(tmp_path, runner)
+    try:
+        worker.request = {"repo": "vbpub", "sha": SHA}
+        worker._check_run_gate()
+        assert worker.run_gate_selection == ("/usr/bin/run-gate", "25.11.0")
+        assert len(runner.probe_calls) == 1
+        argv, kwargs = runner.probe_calls[0]
+        assert argv == ["/usr/bin/run-gate", "--retain-lane-container"]
+        assert kwargs["timeout"] == worker.policy.query_timeout_s
+        assert kwargs["cwd_fd"] == worker.repo_root_fd
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+def test_require_retain_probe_passes_a_policy_refusal_through(tmp_path):
+    runner = _VersionRunner({})
+    worker = _worker(tmp_path, runner)
+
+    def refuse():
+        raise AdmissionError(ExitCode.REFUSAL, "policy refusal")
+
+    worker._environment = refuse
+    with pytest.raises(AdmissionError) as caught:
+        worker._require_retain_probe("/usr/bin/run-gate")
+    assert caught.value.exit_code == ExitCode.REFUSAL
+    assert runner.probe_calls == []
+
+
+def test_prerequisites_use_the_stored_run_gate_selection_for_a_host_lane(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "run-gate.toml").write_text("[lanes.r0-r1]\nenvironment='host'\n[environments.host]\nmode='host'\n", encoding="utf-8")
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker._select_run_gate = lambda: pytest.fail("a stored selection must not be selected again")
+    worker.run_gate_selection = ("/usr/bin/run-gate", "25.11.0")
+    worker.request = {"repo": "vbpub", "project": ".", "lane": "r0-r1"}
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        binary, mode, facts = worker._prerequisites()
+    finally:
+        os.close(worker.checkout_fd)
+        os.close(worker.repo_root_fd)
+    assert (binary, mode) == ("/usr/bin/run-gate", "host")
+    assert facts["run_gate_version"] == "25.11.0"
+    assert facts["environment"]["mode"] == "host"
 
 
 def test_collection_streams_and_verifies_artifacts_and_one_store_archive(tmp_path):
@@ -6296,7 +6399,7 @@ def test_run_lane_builds_argv_environment_and_records_child_status(tmp_path, mod
     assert status == 0
     assert captured["argv"] == [
         "/usr/bin/run-gate", request["lane"], "--verbose", "--base", "refs/remote-gate/base",
-        "--event-file", str(worker.event_path), "--job-id", request["job_id"],
+        "--retain-lane-container", "--event-file", str(worker.event_path), "--job-id", request["job_id"],
     ]
     assert captured["env"]["RUN_GATE_JOB"] == request["job_id"]
     assert "RUN_GATE_EXPECTED_RUNNER" not in captured["env"]
@@ -6506,6 +6609,7 @@ def test_worker_keeps_charge_if_lane_start_outcome_is_uncertain(tmp_path):
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6577,6 +6681,7 @@ def test_worker_retries_transient_finalization_failure_after_lane_exit(tmp_path)
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6609,6 +6714,7 @@ def test_worker_baseexception_after_lane_exit_finalizes_before_reraising(tmp_pat
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6636,6 +6742,7 @@ def test_worker_retries_finalization_if_baseexception_interrupts_the_terminal_wr
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6666,6 +6773,7 @@ def test_worker_baseexception_while_lane_live_stops_and_proves_exit_before_rerai
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6738,6 +6846,7 @@ def test_worker_run_routes_pre_lane_refusal_to_terminal_completion(tmp_path):
     worker._read_request = lambda: None
     worker.request["kind"] = "dev"
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     finalized = []
     worker._finish_unstarted = lambda code, reason: finalized.append((code, reason)) or int(code)
     assert worker.run() == int(executor_module.ExitCode.REFUSAL)
@@ -7379,8 +7488,10 @@ def test_worker_host_and_exec_prerequisites_bind_the_persistent_runner(tmp_path,
 
     class _Runner:
         def run(self, argv, **_kwargs):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             if argv[1:] == ["--version"]:
-                return CommandResult(0, b"run-gate 25.0.2\n")
+                return CommandResult(0, b"run-gate 25.11.0\n")
             return CommandResult(0)
 
     class _Docker:
@@ -7422,8 +7533,10 @@ def test_worker_admission_show_failures_refuse_prerequisites(tmp_path, result, m
 
     class _Runner:
         def run(self, argv, **_kwargs):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             if argv[1:] == ["--version"]:
-                return CommandResult(0, b"run-gate 25.0.2\n")
+                return CommandResult(0, b"run-gate 25.11.0\n")
             if result == "raise":
                 raise OSError("admission provider offline")
             if result == "missing-cap":
@@ -7487,6 +7600,8 @@ def test_worker_select_run_gate_retries_bad_discovery_and_rejects_unusable_tools
             self.calls = []
 
         def run(self, argv, **_kwargs):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             self.calls.append(list(argv))
             response = self.responses.pop(0)
             if isinstance(response, BaseException):
@@ -7495,11 +7610,11 @@ def test_worker_select_run_gate_retries_bad_discovery_and_rejects_unusable_tools
 
     runner = _Runner([
         OSError("discovered executable disappeared"),
-        CommandResult(0, b"run-gate 25.0.2\n"),
+        CommandResult(0, b"run-gate 25.11.0\n"),
     ])
     worker = _worker(tmp_path, runner, finder=lambda _name: "/discovered/run-gate")
     try:
-        assert worker._select_run_gate() == (_RG_FALLBACK, "25.0.2")
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
         assert [call[0] for call in runner.calls] == [
             "/discovered/run-gate", "/home/vscode/.venvs/gate-tools2502/bin/run-gate",
         ]
@@ -7814,6 +7929,35 @@ def test_event_reader_refuses_unknown_lane_started_key(tmp_path, extra):
     worker.event_rel = ".fleetd-events/vbpub/controller-run-1.jsonl"
     try:
         with pytest.raises(AdmissionError, match="unexpected lane-started shape"):
+            worker._read_events()
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+@pytest.mark.parametrize(("retain", "invalid"), [
+    (True, {"reason": 7}),
+    (False, {"reason": 7}),
+    (True, {"adopted": 1}),
+    (False, {"adopted": 1}),
+    (True, {"image_id": 7}),
+    (False, {"image_id": 7}),
+    (True, {"container_id": 7}),
+    (False, {"container_id": 7}),
+])
+def test_event_reader_refuses_retain_beside_invalid_field(tmp_path, retain, invalid):
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    event_dir = tmp_path / ".fleetd-events" / "vbpub"
+    event_dir.mkdir(parents=True)
+    path = event_dir / "controller-run-1.jsonl"
+    path.write_text(json.dumps(dict(_BASE_LANE_STARTED, retain=retain, **invalid)) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    worker.repo_root = repo
+    worker.event_rel = ".fleetd-events/vbpub/controller-run-1.jsonl"
+    try:
+        with pytest.raises(AdmissionError, match="invalid lane-started fields"):
             worker._read_events()
     finally:
         os.close(worker.repo_root_fd)
@@ -9700,17 +9844,17 @@ def test_run_lane_refuses_non_string_extra_arguments_before_child_start(tmp_path
 def test_run_gate_selection_deduplicates_the_fallback_and_handles_bad_version_parser(tmp_path, monkeypatch):
     from fleetd.executor_worker import _RG_FALLBACK
 
-    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.0.2\n", b"")})
+    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n", b"")})
     worker = _worker(tmp_path, runner, finder=lambda _name: _RG_FALLBACK)
     try:
-        assert worker._select_run_gate() == (_RG_FALLBACK, "25.0.2")
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
         assert len(runner.calls) == 1
     finally:
         os.close(worker.repo_root_fd)
 
     bad_version_dir = tmp_path / "bad-version"
     bad_version_dir.mkdir()
-    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.0.2\n", b"")})
+    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n", b"")})
     worker = _worker(bad_version_dir, runner, finder=lambda _name: _RG_FALLBACK)
     monkeypatch.setattr(executor_worker_module, "_version_from_output", lambda _output: "unsupported-version")
     try:
@@ -11111,6 +11255,7 @@ def test_worker_run_routes_setup_failures_to_pre_lane_terminal_path(tmp_path, fa
     worker._create_checkout = lambda: None
     worker.request["kind"] = "lane"
     worker._finish_unstarted = lambda code, _reason: int(code)
+    worker._check_run_gate = lambda: None
     if failure == "unknown-user":
         worker.user_resolver = lambda _name: (_ for _ in ()).throw(KeyError("missing account"))
     else:
@@ -11139,6 +11284,7 @@ def test_worker_run_keeps_charge_after_lane_start_or_recorded_exit(tmp_path, fai
     worker._read_request = lambda: None
     worker._create_checkout = lambda: None
     worker.request.update(kind="lane", sha=SHA)
+    worker._check_run_gate = lambda: None
     worker.runner_factory = lambda _identity: object()
     worker._prerequisites = lambda: ("run-gate", "host", {"runner_name": None})
     worker._wait_for_psi = lambda: None
@@ -12870,28 +13016,6 @@ def test_saved_collection_discards_a_store_archive_that_cannot_be_reopened(tmp_p
                 os.close(fd)
 
 
-def test_event_reader_rejects_an_extra_lane_started_field(tmp_path):
-    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
-    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
-    event_dir = worker.repo_root.parent / ".fleetd-events" / "vbpub"
-    event_dir.mkdir(parents=True)
-    event_path = event_dir / f"{worker.job_id}.jsonl"
-    event_path.write_text(json.dumps({
-        "api": "fleet-host-agent/1", "job_id": worker.job_id, "event": "lane-started",
-        "lane": "r0-r1", "container_id": None, "image_id": None, "adopted": False,
-        "unreviewed": True,
-    }) + "\n", encoding="utf-8")
-    event_path.chmod(0o600)
-    worker.event_rel = f".fleetd-events/vbpub/{worker.job_id}.jsonl"
-    try:
-        with pytest.raises(AdmissionError, match="unexpected lane-started shape"):
-            worker._read_events()
-    finally:
-        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
-            if fd >= 0:
-                os.close(fd)
-
-
 @pytest.mark.parametrize("mode,event,answer,message", [
     ("host", {"event": "lane-started", "container_id": "a" * 64}, None, "has no lane"),
     ("ephemeral", {"event": "lane-started", "lane": "r0-r1", "container_id": "short"}, None, "non-full container id"),
@@ -14153,3 +14277,255 @@ def test_run_lane_continues_waiting_after_cancel_stop_refusal(tmp_path):
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
                 os.close(fd)
+
+
+_FDS3_CID = "7" * 64
+_FDS3_EPHEMERAL_CONFIG = (
+    "[lanes.r0-r1]\nenvironment = 'tester'\n\n"
+    "[environments.tester]\nmode = 'ephemeral'\nimage = 'tester:local'\n"
+)
+_FDS3_EXEC_CONFIG = (
+    "[lanes.r0-r1]\nenvironment = 'tester'\n\n"
+    "[environments.tester]\nmode = 'exec'\ncontainer_name = 'persistent-runner'\n"
+)
+
+
+class _StopRetry(BaseException):
+    """Abort the finalizer once a negative case has recorded its own attempt."""
+
+
+class _FinalizeDocker:
+    """Append every Docker call the finalizer makes, in order, to one shared log."""
+
+    def __init__(self, log, *, present=True, running=False, label_job=None, mount_source=None,
+                 rm_error=False, query_always_empty=False):
+        self.log = log
+        self.worker = None
+        self.present = present
+        self.running = running
+        self.label_job = label_job
+        self.mount_source = mount_source
+        self.rm_error = rm_error
+        self.query_always_empty = query_always_empty
+
+    def inspect(self, target):
+        self.log.append(("inspect", target))
+        if not self.present:
+            return None
+        source = self.mount_source if self.mount_source is not None else str(
+            self.worker.repo_root / self.worker.checkout_rel
+        )
+        job = self.worker.job_id if self.label_job is None else self.label_job
+        return {
+            "Id": _FDS3_CID,
+            "Name": "/persistent-runner",
+            "State": {"Running": self.running},
+            "Mounts": [{"Type": "bind", "Source": source, "Destination": "/workspace"}],
+            "Config": {"Labels": {
+                "run-gate.repo": "vbpub",
+                "run-gate.project": ".",
+                "run-gate.lane": "r0-r1",
+                "run-gate.commit": SHA,
+                "run-gate.name-schema": "2",
+                "run-gate.started": "2026-11-27T00:00:00Z",
+                "run-gate.job": job,
+            }},
+        }
+
+    def job_containers(self, job_id):
+        assert job_id == self.worker.job_id
+        self.log.append(("ps",))
+        if self.query_always_empty or not self.present:
+            return ()
+        return (_FDS3_CID,)
+
+    def remove_stopped(self, target):
+        self.log.append(("rm", target))
+        if self.rm_error:
+            raise AdmissionError(
+                ExitCode.QUEUED_WITHDRAWN, "Docker could not remove stopped container",
+            )
+        self.present = False
+
+
+def _finalize_scenario(tmp_path, *, retain, mode="ephemeral", present=True, running=False,
+                       label_job=None, mount_source=None, rm_error=False,
+                       query_always_empty=False, stop_on_wait=False):
+    log = []
+    docker = _FinalizeDocker(
+        log, present=present, running=running, label_job=label_job,
+        mount_source=mount_source, rm_error=rm_error, query_always_empty=query_always_empty,
+    )
+    worker, _runner, job_dir, checkout = _ready_worker(tmp_path, docker=docker)
+    docker.worker = worker
+    worker.request.update(sha=SHA, project=".", lane="r0-r1")
+    worker.runner_identity = RunnerIdentity("test-runner", os.getuid(), os.getgid(), (os.getgid(),))
+    (checkout / "run-gate.toml").write_text(
+        _FDS3_EXEC_CONFIG if mode == "exec" else _FDS3_EPHEMERAL_CONFIG, encoding="utf-8",
+    )
+    worker._save_state(
+        lane_mode=mode, runner_name="persistent-runner" if mode == "exec" else None,
+        checkout={"ready": True, "sha": SHA},
+    )
+    (job_dir / "job.log").write_text(
+        f"2026-11-27T00:00:00Z checkout {worker.repo_root / worker.checkout_rel} at {SHA}\n",
+        encoding="utf-8",
+    )
+    (job_dir / "lane.log").write_text(
+        "run-gate: lane 'r0-r1' verdict PASS; exit_code 0\n", encoding="utf-8",
+    )
+    event_dir = worker.repo_root.parent / ".fleetd-events" / "vbpub"
+    event_dir.mkdir(parents=True)
+    event_path = event_dir / f"{worker.job_id}.jsonl"
+    event_path.write_text(
+        json.dumps({
+            "api": "fleet-host-agent/1", "job_id": worker.job_id, "event": "lane-started",
+            "lane": "r0-r1", "container_id": _FDS3_CID, "image_id": None,
+            "adopted": False, "retain": retain,
+        }) + "\n" + json.dumps({
+            "api": "fleet-host-agent/1", "job_id": worker.job_id, "event": "lane-verdict",
+            "lane": "r0-r1", "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0,
+        }) + "\n",
+        encoding="utf-8",
+    )
+    event_path.chmod(0o600)
+    worker.event_rel = f".fleetd-events/vbpub/{worker.job_id}.jsonl"
+    worker.scope_process_reader = lambda _unit: log.append(("scope",)) or (os.getpid(),)
+
+    def collect():
+        log.append(("collect",))
+        return worker._save_state(collection={"collected_at": "2026-11-27T00:00:00Z"})
+
+    def helper(name, *_args, **_kwargs):
+        log.append(("helper", name))
+        return CommandResult(0, b"", b"")
+
+    def waiter(_seconds):
+        log.append(("wait",))
+        if stop_on_wait:
+            raise _StopRetry()
+
+    worker._collect = collect
+    worker._helper = helper
+    worker._complete_admission = lambda terminal: log.append(("release", terminal["verdict"]))
+    worker.waiter = waiter
+    return worker, job_dir, checkout, docker, log
+
+
+def _close_worker_fds(worker):
+    for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+        if fd >= 0:
+            os.close(fd)
+
+
+def test_live_worker_removes_a_retained_container_before_releasing_admission(tmp_path):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(tmp_path, retain=True)
+    try:
+        assert worker._finalize_lane(0) == 0
+        assert log == [
+            ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+            ("collect",), ("inspect", _FDS3_CID), ("rm", _FDS3_CID), ("ps",), ("scope",),
+            ("helper", "remove-tree"), ("scope",), ("ps",), ("release", "PASS"),
+        ]
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert result["verdict"] == "PASS"
+        assert result["containers"][0]["status"] == "verified"
+        assert result["containers"][0]["id"] == _FDS3_CID
+    finally:
+        _close_worker_fds(worker)
+
+
+def test_label_sweep_removes_an_unverified_retained_container_before_releasing_admission(tmp_path):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=True, mount_source="/elsewhere",
+    )
+    try:
+        assert worker._finalize_lane(0) == int(ExitCode.IDENTITY_OR_TRANSPORT)
+        assert log == [
+            ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+            ("collect",), ("ps",), ("inspect", _FDS3_CID), ("rm", _FDS3_CID), ("wait",),
+            ("ps",), ("scope",), ("helper", "remove-tree"), ("scope",), ("ps",),
+            ("release", "ERROR"),
+        ]
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert result["containers"][0]["status"] == "inspection-error"
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("case", ["rm-fails", "still-running", "foreign-label"])
+def test_live_worker_keeps_the_charge_while_a_retained_container_is_not_proven_removed(
+    tmp_path, case,
+):
+    arguments = {
+        "rm-fails": {"rm_error": True},
+        "still-running": {"running": True},
+        "foreign-label": {"label_job": "controller-run-2"},
+    }[case]
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=True, stop_on_wait=True, **arguments,
+    )
+    try:
+        with pytest.raises(_StopRetry):
+            worker._finalize_lane(0)
+        if case == "rm-fails":
+            assert log == [
+                ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+                ("collect",), ("inspect", _FDS3_CID), ("rm", _FDS3_CID), ("wait",),
+            ]
+        else:
+            assert log == [
+                ("inspect", _FDS3_CID), ("scope",), ("ps",), ("inspect", _FDS3_CID),
+                ("wait",),
+            ]
+        assert not (job_dir / "result.json").exists()
+        assert not any(entry[0] == "release" for entry in log)
+        state = worker._state()
+        assert state["state"] == "stopping"
+        if case == "rm-fails":
+            assert "could not remove" in state["reason"]
+            assert (job_dir / "terminal-pending.json").is_file()
+        elif case == "still-running":
+            assert state["live_containers"] == [_FDS3_CID]
+        else:
+            assert "does not carry run-gate.job" in state["reason"]
+    finally:
+        _close_worker_fds(worker)
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_container_gone_at_observation_is_error_with_or_without_retain(tmp_path, retain):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=retain, present=False,
+    )
+    try:
+        assert worker._finalize_lane(0) == int(ExitCode.IDENTITY_OR_TRANSPORT)
+        assert log == [
+            ("inspect", _FDS3_CID), ("scope",), ("ps",), ("collect",), ("ps",),
+            ("scope",), ("helper", "remove-tree"), ("scope",), ("ps",),
+            ("release", "ERROR"),
+        ]
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert any("gone at observation" in reason for reason in result["binding"]["reasons"])
+    finally:
+        _close_worker_fds(worker)
+
+
+def test_exec_lane_finalization_requests_no_removal(tmp_path):
+    worker, job_dir, _checkout, _docker, log = _finalize_scenario(
+        tmp_path, retain=False, mode="exec", running=True, query_always_empty=True, stop_on_wait=True,
+    )
+    try:
+        assert worker._finalize_lane(0) == 0
+        assert log == [
+            ("inspect", _FDS3_CID), ("inspect", "persistent-runner"), ("scope",), ("ps",),
+            ("collect",), ("ps",), ("scope",), ("helper", "remove-tree"), ("scope",),
+            ("ps",), ("release", "PASS"),
+        ]
+        assert ("rm", _FDS3_CID) not in log
+        result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        assert result["verdict"] == "PASS"
+        assert result["containers"][0]["mode"] == "exec"
+        assert result["containers"][0]["status"] == "verified"
+    finally:
+        _close_worker_fds(worker)

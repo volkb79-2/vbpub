@@ -242,7 +242,7 @@ artifact = "lcov.info"
 #   `[workspace]` manifest the changed-diff anchoring needs.
 # - cargo-mutants flags are the decided D8 set (assay/docs/RUST-R3A-SPIKES.md):
 #   `--test-tool nextest` (REQUIRED: a failing test must read as killed, not
-#   crashed), `--jobs 1`, `--timeout-multiplier 10 --minimum-test-timeout 120`,
+#   crashed), `--jobs 1`, `--timeout-multiplier 10 --minimum-test-timeout 25`,
 #   `--cargo-arg=--locked --cargo-arg=--offline` (the gate has no network; the lock
 #   file is the contract), plus an EXPLICIT `--test-workspace=false`: every crate
 #   here carries its own unit and integration tests, so a mutant is judged by the
@@ -262,6 +262,12 @@ artifact = "lcov.info"
 # - `fail_under = 100.0`: every mutant must be killed; a survivor is `FAIL`.
 #   cargo-mutants' `Timeout` outranks survivors (`BUDGET_EXCEEDED`) and a crashed
 #   mutant is `ERROR`; an empty diff is `INCONCLUSIVE/NO_MUTANTS`, never a PASS.
+# - The 25 s floor follows assay B560 (merged as q399, `3eec6a78b`, which lowered the
+#   consumer template's floor from 120 s): the first real run's six hung mutants at
+#   the 120 s floor cost 6 x 120 s = 12 of that run's 17 minutes, while the hostobs
+#   baseline test time is seconds, not minutes. The 25 s figure is NOT measured here;
+#   it is the consumer template's floor, and the timed rerun of `assay-r2` on the
+#   same diff shape is what measures it (arithmetic alone says six 25 s timeouts).
 # ---------------------------------------------------------------------------
 [lanes.assay-r2]
 scope = "S1"
@@ -273,7 +279,7 @@ argv = [
   "--test-workspace=false",
   "--jobs", "1",
   "--timeout-multiplier", "10",
-  "--minimum-test-timeout", "120",
+  "--minimum-test-timeout", "25",
   "--cargo-arg=--locked",
   "--cargo-arg=--offline",
   "--in-diff", "{assay.changed_diff}",

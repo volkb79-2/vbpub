@@ -719,7 +719,10 @@ the first source that supplies it:
 3. `remote-gate.py`'s own defaults, unchanged from before.
 
 A value you set is never silently replaced when it is unusable: the wrapper
-refuses. A `controller.local.env` it cannot read is likewise a refusal, not a
+refuses. One exception: a `CONTROLLER_HOSTS_FILE` that resolves to
+`$CONTROLLER_HOME/hosts.local.json` (the controller's default, also when written
+relative) and does not exist means the controller configures no host table, even
+when you stated it. `remote-gate.py`'s default then applies. A `controller.local.env` it cannot read is likewise a refusal, not a
 fall-through, and the refusal quotes that file's own last error line. The
 controller configuration is read only while one of `REMOTE_GATE_HOSTS` and
 `REMOTE_GATE_OUT` is unset, so an explicit pair still runs on a machine whose
@@ -1957,6 +1960,42 @@ The retry uses the same classification rules and updates the candidate's saved
 state. Progress emits
 `candidate_retry` with the candidate ID and its first and final buckets.
 
+**Which retries are admitted (B583/B595, decided 2026-11-29; no behaviour
+change).** The retry phase spends only lane time that is still left, and the
+lane remainder is the only gate in two cases: `budget_per_candidate_seconds` is
+unset, or the liveness watch is ARMED (an armed attempt receives the whole lane
+remainder as its command deadline, so the per-candidate budget is advisory
+there). Only with a budget set and the watch NOT armed does the retry need
+`remaining >= budget`. There is no reserve constant: the lane deadline already
+bounds the attempt, and any reserve would be a guessed host-specific number.
+
+**What a retry cut off by the lane remainder reports.** It is never a kill and
+never a survivor. When the lane remainder stops the attempt, the sweep raises
+the lane-deadline error (`BUDGET_EXCEEDED`/`LANE_TIMEOUT`) and writes no record
+for that attempt, so the first attempt's record is what stays on disk. This
+holds with and without an armed watch. An attempt with no per-candidate budget,
+or with a budget at least as large as the remainder, is raised where its timeout
+is first seen. An armed attempt with a smaller budget also receives the whole
+remainder as its command deadline, so the lane is spent when that command times
+out and the next deadline check raises the same outcome and reason. Where the
+watch is not armed and the budget is smaller than the remainder, the command
+deadline is the budget, so that timeout is the candidate's own
+`budget_exceeded`, not a lane cut-off.
+
+**On resume**, a saved record is reused as it stands unless `--rejudge-outcome`
+selects its bucket or the resource settings changed (B529 re-executes
+`crashed`, `hung` and `budget_exceeded` when `resource_sha256` differs).
+A first attempt cut off by the lane has no record, so resume executes that
+candidate again. A cut-off retry that wrote no record leaves the first attempt's
+record in place, so resume reuses it and starts no new retry.
+The lane-cut-off error says this (B637): the attempt saves no record, a
+candidate with no saved record runs again, and a record saved by an earlier
+attempt is kept and treated by these rules. Decided 2026-11-29 (B638): no
+record is written for a cut-off attempt, not even a `budget_exceeded` one,
+armed watch or not, because resume reuses a saved record and the candidate
+never produced that result. The lane result still lists a cut-off first
+attempt under `budget_exceeded`.
+
 `--resume` reuses matching saved records, including records bucketed
 `crashed`; those records do not receive an automatic tail retry. To explicitly
 execute cached crashes again, pass `--resume --rejudge-outcome crashed`:
@@ -2053,7 +2092,13 @@ environment value or its fingerprint. When the aggregate digest changes, the
 diagnostic names “one or more of” its shared candidate variables; variables
 that appear or disappear are named exactly. Older stores without usable
 component metadata still use the same resume rules and report that component
-digests are unavailable.
+digests are unavailable. The sidecar also carries a checksum binding its
+components to the judge it is named for. A sidecar that is damaged, copied
+from another judge, written by an older assay (schema
+`assay-judge-components/2`) or lacking the checksum is read as absent, so its
+component digests are reported unavailable rather than trusted; the checksum
+is against damage and mix-up, not protection against a writer that recomputes
+it, and record acceptance never depends on it.
 
 **Resume migration.** On the first resume using the pre-injection identity,
 records whose old judge included run-local assay-injected `PYTHONPATH` entries

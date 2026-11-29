@@ -2461,7 +2461,7 @@ def test_no_progress_wall_stop_is_unclassified_and_retried_on_resume(
             else "wall time before comparable pressure data"
         ) in str(error)
         assert "attempt is unclassified" in str(error)
-        assert "retried on resume" in str(error)
+        assert "a candidate with no saved record runs again" in str(error)
         # A second resume reaches the same command because the interrupted
         # attempt wrote no candidate result or budget/hung bucket.
         assert not list(state_root.rglob("*.json"))

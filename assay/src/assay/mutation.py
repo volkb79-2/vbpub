@@ -241,6 +241,14 @@ from .vocabulary import (
 )
 
 
+# B637: a cut-off attempt saves nothing itself; an earlier record may exist.
+_CUT_OFF_ATTEMPT_RESUME_RULE = (
+    "the attempt is unclassified and saves no record; on resume a candidate with "
+    "no saved record runs again, and a record saved by an earlier attempt is kept "
+    "and treated by the usual resume rules"
+)
+
+
 class _UnclassifiedLivenessWallStop(AssayError):
     """A candidate wall backstop ends the sweep without a stored outcome."""
 
@@ -2649,8 +2657,10 @@ def run_mutation(
     #: caller's own per-run decision (`runner._run_prepared_lane`: liveness
     #: injected, the baseline produced plugin events, the candidate's CPU is
     #: readable). Armed, `budget_per_candidate` is advisory while candidate CPU
-    #: is readable and the event stream intact; it binds if CPU becomes unreadable
-    #: or the stream breaks (see `assay.liveness.LivenessRunner.advisory_budget_s`).
+    #: has been read and the event stream is intact; it binds when candidate
+    #: CPU was never readable, or when a previously observed event stream
+    #: breaks -- a later CPU read failure with an intact stream leaves it
+    #: advisory (see `assay.liveness.LivenessRunner.advisory_budget_s`).
     #: CPU/per-test/no-progress bounds stop an intact watched run; NOT armed, it
     #: binds as before -- one switch names the regime for this run.
     liveness_watch_armed: bool = False,
@@ -3213,7 +3223,8 @@ def run_mutation(
             **`dispatched` is the honest word, not `attempted`.** A
             candidate killed by the lane deadline is dispatched but
             deliberately UNCLASSIFIED (`_run_attempt` raises rather than
-            record an outcome, so it is retried on resume) and its verdict
+            record an outcome; `_CUT_OFF_ATTEMPT_RESUME_RULE` says what
+            resume then does) and its verdict
             record therefore still carries not-started process-tree
             evidence. "Dispatched" is the fact both statements agree on;
             "attempted" would be a claim the candidate's own record denies.
@@ -4341,8 +4352,8 @@ def _execute_mutation_jobs(
                             f"eligible seconds since the last re-date (a "
                             f"completed event, session_finish or spawn; bound "
                             f"{execution_error.wall_bound_s:.1f}s in "
-                            f"{'pressure-credited eligible time' if execution_error.pressure_credit_active else 'wall time before comparable pressure data'}); the attempt "
-                            "is unclassified and will be retried on resume",
+                            f"{'pressure-credited eligible time' if execution_error.pressure_credit_active else 'wall time before comparable pressure data'}); "
+                            f"{_CUT_OFF_ATTEMPT_RESUME_RULE}",
                             outcome=Outcome.BUDGET_EXCEEDED,
                             reason_code=ReasonCode.LANE_TIMEOUT,
                         ) from execution_error
@@ -4366,7 +4377,7 @@ def _execute_mutation_jobs(
                 _close_attempt_reservations()
                 raise AssayError(
                     "native R2 candidate reached the lane or campaign deadline; "
-                    "the attempt is unclassified and will be retried on resume",
+                    f"{_CUT_OFF_ATTEMPT_RESUME_RULE}",
                     outcome=Outcome.BUDGET_EXCEEDED,
                     reason_code=ReasonCode.LANE_TIMEOUT,
                 )
