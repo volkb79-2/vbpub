@@ -744,9 +744,9 @@ def test_the_rust_r2_consumer_template_loads_and_carries_the_documented_flags(
     assert lane.judge.language == "rust"
     argv = list(lane.argv)
     assert argv[:2] == ["cargo", "mutants"]
-    # the decided D8 timeout set, and no fixed --timeout (measured nowhere)
+    # D8's multiplier 10 and B560's 25 s floor, and no fixed --timeout (measured nowhere)
     assert argv[argv.index("--timeout-multiplier") + 1] == "10"
-    assert argv[argv.index("--minimum-test-timeout") + 1] == "120"
+    assert argv[argv.index("--minimum-test-timeout") + 1] == "25"
     assert "--timeout" not in argv
     assert argv[argv.index("--test-tool") + 1] == "nextest"
     assert "--test-workspace=true" in argv
