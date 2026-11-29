@@ -19161,6 +19161,10 @@ def promote_follower(docker: str, name: str, lane_name: str,
         # Keep the CONTAINER's start, never this invocation's (RW-3).
         run_record.pop("_flushed", None)
         adopt_inflight_start(run_record, pending)
+        # RG-s2: later decisions (the xdist-recheck skip) read the run record,
+        # so it carries the record this promotion decided from, not the
+        # snapshot taken before the wait.
+        run_record["_inflight"] = pending
     return True, saved_log
 
 
@@ -19889,7 +19893,7 @@ def run_container_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path
     # FACT is `lane_retain_fact()` below, computed once for this fresh start
     # from it plus the container id and the `run-gate.job` label -- and it is
     # what is written into the record and handed to `await_container`.
-    # Sequence members do not forward it in this slice (RG-s2).
+    # A sequence passes the request in each member's argv.
     retain_requested = bool(retain_lane_container)
     resource_settings = resource_settings or {}
     validate_resource_mount_inputs(resource_settings, "ephemeral", repo,

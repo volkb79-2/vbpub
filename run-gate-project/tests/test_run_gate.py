@@ -48843,3 +48843,29 @@ def test_a_promoted_followers_keep_wording_follows_the_promotion_not_the_snapsho
         assert "container logs could NOT be captured before removal" in out, out
         assert "KEPT" not in out, out
         assert not path.exists()
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "unmarked"])
+def test_a_promotion_publishes_the_disk_record_into_the_run_record(
+        tmp_path, monkeypatch, marked):
+    """RG-s2: the xdist-recheck skip reads the run record, so a promoted
+    follower carries the record the promotion decided from, not its pre-wait
+    snapshot."""
+    path = TestOwnerLivenessAndFollowEdges()._dead_owner_record(tmp_path)
+    on_disk = json.loads(path.read_text())
+    on_disk["container_id"] = "a" * 64
+    if marked:
+        on_disk["retained"] = {"container": "run-gate-x",
+                               "container_id": "a" * 64,
+                               "job": "job-retain"}
+    path.write_text(json.dumps(on_disk))
+    fake_docker(tmp_path, monkeypatch)
+    shim = shim_dir_of(monkeypatch) / "docker"
+    shim.write_text("#!/bin/sh\nexit 0\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    run_record = {"_inflight": {} if marked else {"retained": {}}}
+    promoted, _saved = run_gate.promote_follower(
+        str(shim), "run-gate-x", "suite", tmp_path, 0, run_record)
+    assert promoted is True
+    assert run_record["_inflight"] == on_disk
+    assert ("retained" in run_record["_inflight"]) is marked
