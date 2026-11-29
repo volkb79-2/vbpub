@@ -1771,9 +1771,10 @@ class HostJobWorker:
         """A version string alone is not proof: the bare flag must draw Run-Gate's own parse-time refusal."""
 
         assert self.runner is not None
+        env = self._environment()  # outside the try: a policy refusal keeps its own exit code
         try:
             answer = self.runner.run(
-                [binary, _RG_RETAIN_FLAG], cwd_fd=self.repo_root_fd, env=self._environment(),
+                [binary, _RG_RETAIN_FLAG], cwd_fd=self.repo_root_fd, env=env,
                 timeout=self.policy.query_timeout_s,
             )
         except (AdmissionError, OSError, subprocess.SubprocessError) as exc:

@@ -85,6 +85,7 @@
 | FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow, subset test and retain observation test) | P3 | FIXED | 2026-11-29 |
 | FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
 | FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | OPEN | 2026-11-29 |
+| FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1615,3 +1616,21 @@ SubprocessError)` never tries the fallback binary and the job does not report
 PREREQUISITE_MISSING. Found while building FD-067 slice 2; unchanged by it.
 
 Source: FD-067 slice 2 implementation (2026-11-29).
+
+## FD-085 — FD-s2 review lows: `--` in extra_argv, repo-root re-open, probe sentence coupling
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+- S2-L2 (predates FD-s2): `agent.toml.extra_argv` is checked for allow-list
+  membership only. An allowed `--` token makes Run-Gate read the retain flag and
+  the event pair as lane arguments, so the lane runs without job events and the
+  executor fails it afterwards.
+- S2-L3: `_open_repo_root` runs twice per job. The second open is a new path
+  lookup, not an identity check against the directory the probe used, and a
+  failing close of the previous descriptor would leak the new one.
+- S2-L4: the probe matches Run-Gate's refusal sentence byte for byte. Rewording
+  it in Run-Gate makes every host refuse although the version floor is met.
+- S2-L1 residual: the generic job-container cleanup waits without a deadline
+  while a job container is running. FD-s3 must not widen that with retention.
+
+Source: FD-s2 review (2026-11-29).

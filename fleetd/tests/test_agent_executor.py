@@ -2351,6 +2351,7 @@ def test_worker_run_refuses_an_unusable_run_gate_before_checkout(tmp_path, versi
     assert [code for code, _reason in finalized] == [ExitCode.PREREQUISITE_MISSING]
     reason = finalized[0][1]
     assert "/usr/bin/run-gate" in reason
+    assert "Run-Gate" not in reason  # _finish_unstarted then publishes NOT_RUN, as for the earlier below-floor refusal
     if version == "25.10.0" or version == "25.10.3":
         assert "25.11.0" in reason and runner.probe_calls == []
     else:
@@ -2374,6 +2375,20 @@ def test_worker_check_run_gate_stores_the_probed_selection(tmp_path):
         os.close(worker.repo_root_fd)
 
 
+def test_require_retain_probe_passes_a_policy_refusal_through(tmp_path):
+    runner = _VersionRunner({})
+    worker = _worker(tmp_path, runner)
+
+    def refuse():
+        raise AdmissionError(ExitCode.REFUSAL, "policy refusal")
+
+    worker._environment = refuse
+    with pytest.raises(AdmissionError) as caught:
+        worker._require_retain_probe("/usr/bin/run-gate")
+    assert caught.value.exit_code == ExitCode.REFUSAL
+    assert runner.probe_calls == []
+
+
 def test_prerequisites_use_the_stored_run_gate_selection_for_a_host_lane(tmp_path):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
@@ -2384,11 +2399,12 @@ def test_prerequisites_use_the_stored_run_gate_selection_for_a_host_lane(tmp_pat
     worker.request = {"repo": "vbpub", "project": ".", "lane": "r0-r1"}
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        binary, version, facts = worker._prerequisites()
+        binary, mode, facts = worker._prerequisites()
     finally:
         os.close(worker.checkout_fd)
         os.close(worker.repo_root_fd)
-    assert (binary, version) == ("/usr/bin/run-gate", "25.11.0")
+    assert (binary, mode) == ("/usr/bin/run-gate", "host")
+    assert facts["run_gate_version"] == "25.11.0"
     assert facts["environment"]["mode"] == "host"
 
 
