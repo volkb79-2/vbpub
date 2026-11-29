@@ -130,7 +130,7 @@ is: the priming list makes it shorter, not optional.
 An implementer brief gets no turn or tool-call budget. The agent cannot count
 its turns, so a number it cannot check reads as an invitation to stop early or
 to keep going. The budget is the context gauge (9d) and the subtask boundaries.
-A **review** keeps its turn cap: reviews are read, bounded critiques.
+A **review** gets no turn cap either (9h).
 
 Write "Commit per item": one commit per subtask in the brief, so a yield or a
 rework always lands on a checkable state.
@@ -218,3 +218,41 @@ and only these conditions qualify:
 
 Signalling stays under the exact-PID rule of [`rules.md`](rules.md) and
 `AGENTS.md`: the controller names the PID it started, and never a pattern.
+
+### 9g. Start check and digest
+
+Check once that a new run starts as intended, at about 25 tool calls: its first
+reads match the brief's start priming, and there is a first edit or a stated
+finding. After that check about every 50 tool calls. Use counts only, from one
+background wait that returns at the threshold or when the run ends:
+
+```bash
+R=<runs-dir>; until [ -f $R/<run>.done ] || [ "$(jq .tool_calls $R/<run>.live 2>/dev/null || echo 0)" -ge <N> ]; do sleep 60; done
+jq -c '{tool_calls,commits_ahead,uncommitted_files,latest_total_tokens}' $R/<run>.live
+```
+
+Read the session only on an anomaly (for example: no edit by the second check,
+the same command repeated, a path outside the worktree, a command the brief
+forbids). Stop only a real stall (9f). A run ceiling counts a yield chain as one
+run.
+
+### 9h. Review briefs
+
+- No turn cap in the brief: the model cannot count turns, and a run stopped from
+  outside loses its report, which is only the final message.
+- Ask narrow questions, and ask for each finding in plain text as soon as it is
+  confirmed.
+- The wrapper's wall budget (`PI_REVIEW_MAX_SECONDS`, default 7200) is only a
+  runaway guard: do not set it lower.
+- If a review is stopped without a report, recover its findings from the
+  session, or resume it once for the report.
+- Paste this block into every review brief, verbatim:
+
+```text
+## Beyond the questions
+The questions say where to start; they are not a fence. Report everything else you notice that you consider important: bugs,
+risks, wrong assumptions, doc errors, test gaps, a simpler design, a problem in code the change only touches, or advice for
+the next step. Put it under "Beyond the questions", with file:line and why it matters; say in plain text when you notice it,
+so it survives a stopped run. Do not drop something because it was not asked or is outside the contract: the controller decides
+what to fix and what to file. Items there change the verdict only if they break the contract or are defects of this change.
+```

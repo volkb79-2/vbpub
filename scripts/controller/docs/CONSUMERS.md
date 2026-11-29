@@ -178,7 +178,10 @@ and a launch with a missing block file or an unusable threshold pair is refused
 with exit 2. When a run yields, `.done` reads `OUTCOME=NO-REPORT` or
 `UNCOMMITTED` and the last line of `<run>.last.txt` starts `YIELD run=`: that is
 the expected shape, not a failure. The successor command, the priming-brief
-secret check, the 3-yield chain cap and the STALL-only stop backstop are in
+secret check, the 3-yield chain cap, the STALL-only stop backstop, the start
+check and ~50-tool-call digest, and the review-brief rules (no turn cap, narrow
+questions answered in plain text as they are confirmed, a verbatim "Beyond the
+questions" block) are in
 [`BRIEF-TEMPLATE.md`](../BRIEF-TEMPLATE.md) section 9; the rationale is in the
 [design guide](DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller).
 
