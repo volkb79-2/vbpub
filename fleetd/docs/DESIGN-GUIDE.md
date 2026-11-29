@@ -361,11 +361,11 @@ The unimplemented Run-Gate plan client is tracked as
 The host agent's `serve` loop runs dead-worker recovery on its lease-reconcile
 tick; forced-command requests do not run recovery. Each pass lists admitted
 and completed record names, reads readable admitted records without terminal
-records,
-and sorts and rotates the list. Only `resume_job` attempts are limited to 16;
-listing and reads grow with job history. The cursor persists and wraps. Jobs whose flock is held or whose terminal record
-appeared are skipped; after 16 skipped records the cursor advances to the last
-tried record. A job that raises advances it. One job
+records, and sorts and rotates the list. Only `resume_job` attempts are limited
+to 16; listing and reads grow with job history. The cursor persists and wraps.
+Jobs whose flock is held or whose terminal record appeared are skipped; after 16
+skipped records the cursor advances to the last tried record. A job that raises
+advances it. One job
 shares a proof budget of three times `query_timeout_s`, checked before the
 scope query and before each container inspect. If it runs out, the job stays
 charged; one scope query and the Docker queries can block for about four query
@@ -408,7 +408,7 @@ disk. A failed proof updates `recovery_blocked_reason` only when it changes.
 
 Slice 2 covers ambiguous starts, jobs without confirmed start, dead lanes
 without a verdict event, a terminal record with unfinished result/state
-publication, remaining reboot cases, and cleanup of leftover containers and
+publication (FD-081), remaining reboot cases, and cleanup of leftover containers and
 checkouts.
 
 Each planned batch name is

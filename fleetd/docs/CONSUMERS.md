@@ -108,7 +108,7 @@ leaves the checkout and containers on disk; any permitted running exec-mode
 container is listed in recovery state. Restart-safe finalization resumes before
 terminal completion. Slice 2 retains ambiguous starts, jobs without confirmed
 start, dead lanes without a verdict, terminal records with unfinished result
-or state publication, remaining reboot cases, and cleanup of leftover
+or state publication (FD-081), remaining reboot cases, and cleanup of leftover
 containers and checkouts. Upload object collection is available but disabled
 by default.
 

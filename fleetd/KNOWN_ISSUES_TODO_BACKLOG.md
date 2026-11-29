@@ -82,8 +82,8 @@
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 | FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
 | FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
-| FD-082 | FD-s1 review lows: reflow the "readable" paragraphs, a now-subset reader test, and no retain-bearing event through observation/proof/binding | P3 | OPEN | 2026-11-29 |
-| FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | OPEN | 2026-11-29 |
+| FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow and retain observation test fixed) | P3 | OPEN | 2026-11-29 |
+| FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1402,7 +1402,8 @@ reads each readable admitted record that has no terminal record, and sorts and r
 that list by `job_id`; only `resume_job` attempts are capped at 16 per pass.
 Listing and reading still grow with job history. A
 null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
-with `expected_id=file stem`, so such a record is not listed. It reacquires the job flock,
+that has no terminal record with `expected_id=file stem` and skips unreadable or
+invalid ones silently, so such a record is not listed. It reacquires the job flock,
 validates matching state/request records, proves the exact scope stopped, and
 uses the worker's strict final event reader to require one last verdict for the
 request lane plus consistent observations and read-only inspections of exact
@@ -1442,8 +1443,9 @@ ruling C2 (2026-11-28).
 If all 16 are held/skipped, the cursor advances to the last tried record, so
 later records receive a turn on a subsequent pass. A pass that tries fewer
 than 16 records keeps its prior behavior. A null `job_id` cannot stall the
-cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
-so such a record is not listed.
+cursor: `admitted_job_records` reads each record that has no terminal record with
+`expected_id=file stem` and skips unreadable or invalid ones silently, so such a
+record is not listed.
 
 Each pass lists admitted and completed record names, reads each listed
 readable admitted record that has no terminal record, and sorts and rotates that list.
@@ -1560,7 +1562,7 @@ Source: P-fd-05 FD-077 review ruling (2026-11-28).
 
 ## FD-082 — FD-s1 review lows: prose reflow and two missing test neighbours
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29.
+**State:** OPEN (S1-L1 and S1-L3 fixed; S1-L2 awaits a main ruling). **Priority:** P3. **Filed:** 2026-11-29.
 **Links:** FD-067, FD-074, FD-080, FD-081.
 
 From the FD-s1 review (`/home/vscode/core-runs/fd067-s1-review.md`; file these
@@ -1571,17 +1573,18 @@ with the next fleetd CODE branch):
   ~1400/~1447 neighbour sentences still say "reads each record", and two
   edited lines are over-long. The wording must keep the fact that
   `admitted_job_records` skips unreadable or invalid admitted records silently.
+  Fixed.
 - **S1-L2:** `test_event_reader_rejects_an_extra_lane_started_field` is now a
   subset of `test_event_reader_refuses_unknown_lane_started_key`; whether to
   remove the subset needs a main ruling before it is touched.
 - **S1-L3:** no test carries a retain-bearing `lane-started` event through
-  observation save, `_container_proof` and `_bind_container_events`.
+  observation save, `_container_proof` and `_bind_container_events`. Fixed.
 
 Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
 
 ## FD-083 — FD-s1 review low: `retain` is never paired with an invalid neighbour field
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-082, FD-067.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-082, FD-067.
 
 From the same FD-s1 review:
 
@@ -1589,5 +1592,9 @@ From the same FD-s1 review:
   `image_id`, so the accepted key sets in
   `docs/DESIGN-FD-067-short-lane-observation.md` 3.1 are not all exercised
   against a bad neighbour value. Add one case per neighbour.
+
+Fixed by `test_event_reader_refuses_retain_beside_invalid_field`, which pairs
+`retain=True` and `retain=False` with each of the invalid `reason`, `adopted`
+and `image_id` values.
 
 Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
