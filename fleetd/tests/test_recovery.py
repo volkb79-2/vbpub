@@ -385,8 +385,14 @@ def test_recovery_bounds_skipped_records_and_reaches_later_job():
 
     recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
     recovery._recover_one = lambda job_id, _record, _handle: {"job_id": job_id, "status": "recovered"}
-    passes = [recovery.recover_jobs() for _ in range(3)]
-    assert [len(calls[:16]), len(calls[16:32]), len(calls[32:])] == [16, 16, 9]
+    passes = []
+    cumulative_calls = []
+    for _ in range(3):
+        passes.append(recovery.recover_jobs())
+        cumulative_calls.append(len(calls))
+    assert cumulative_calls == [16, 32, 41]
+    assert [cumulative_calls[0], cumulative_calls[1] - cumulative_calls[0],
+            cumulative_calls[2] - cumulative_calls[1]] == [16, 16, 9]
     assert passes[2][-1] == {"job_id": "job-40-target", "status": "recovered"}
     assert all(len(calls[index:index + 16]) <= 16 for index in range(0, len(calls), 16))
 
@@ -403,13 +409,48 @@ def test_recovery_all_held_records_rotate_within_scan_limit():
             return SimpleNamespace(handle=None)
 
     recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
-    assert len(recovery.recover_jobs()) == 16
+    first = recovery.recover_jobs()
+    assert len(first) == 16
+    assert calls == job_ids[:16]
     assert recovery._last_examined_job_id == "job-15"
-    assert len(recovery.recover_jobs()) == 16
-    assert len(recovery.recover_jobs()) == 16
+    second = recovery.recover_jobs()
+    assert len(second) == 16
+    assert calls == job_ids[:32]
+    assert recovery._last_examined_job_id == "job-31"
+    third = recovery.recover_jobs()
+    assert len(third) == 16
+    assert calls == job_ids[:32] + job_ids[32:] + job_ids[:8]
+    assert recovery._last_examined_job_id == "job-07"
     assert set(calls) == set(job_ids)
     assert len(calls) == 48
-    assert all(len(calls[index:index + 16]) <= 16 for index in range(0, len(calls), 16))
+
+
+def test_recovery_finds_seventeenth_record_in_second_pass():
+    job_ids = [f"job-{index:02d}" for index in range(16)] + ["target"]
+    calls = []
+
+    class Book:
+        def admitted_job_records(self):
+            return tuple({"job_id": job_id, "group": "g"} for job_id in job_ids)
+        def resume_job(self, job_id, _group):
+            calls.append(job_id)
+            return SimpleNamespace(handle=Handle() if job_id == "target" else None)
+
+    class Handle:
+        live = True
+        def fileno(self): return 20
+        def close(self): self.live = False
+
+    recovery = JobRecovery(Book(), Path("/unused"), SimpleNamespace(query_timeout_s=1), docker=_Docker())
+    recovery._recover_one = lambda job_id, _record, _handle: {"job_id": job_id, "status": "recovered"}
+    first = recovery.recover_jobs()
+    assert len(first) == 16
+    assert len(calls) == 16
+    assert recovery._last_examined_job_id == "job-15"
+    second = recovery.recover_jobs()
+    assert second == ({"job_id": "target", "status": "recovered"},)
+    assert len(calls) == 17
+    assert recovery._last_examined_job_id == "target"
 
 
 def test_agent_service_keeps_recovery_cursor_instance_between_calls(monkeypatch):
