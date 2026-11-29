@@ -72,7 +72,7 @@ _SHARD_EVENT_RE = re.compile(r"(.+)\.shard[1-9][0-9]*of[1-9][0-9]*\Z")
 # until FD-068, FD-069 and FD-070 are closed.
 _DEFAULT_LANE_MODES = frozenset({"ephemeral"})
 _NESTED_RUN_GATE_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?:(?:\./)?(?:run-gate(?:\.py)?|run_gate\.py)|-m\s*run_gate)(?![A-Za-z0-9_./-])"
+    r"(?<![A-Za-z0-9_.-])(?:(?:\./)?(?:run-gate(?:\.py)?|run_gate\.py)|-m\s*run_gate(?:\.[A-Za-z0-9_]+)*)(?![A-Za-z0-9_./-])"
 )
 _RELEASE_TAG_RE = re.compile(r"[^/\s]+-v[0-9][^\s]*\Z")
 _PSI_LIMIT = 25.0
@@ -1849,8 +1849,11 @@ class HostJobWorker:
             if str(parent) != "." and _parse_toml_fd(self.checkout_fd, candidate) is not None:
                 self._refuse_resolution(f"Run-Gate would read {candidate!r}, not the checkout-root config")
         if lane.get("kind") == "assay" and "assay_command" not in lane:
-            defaults = project_config.get("assay", root_config.get("assay"))
+            # For project "." Run-Gate's fallback [assay] table lies above the checkout and is not read here.
+            defaults = project_config.get("assay", None if project == "." else root_config.get("assay"))
             command = defaults.get("command") if isinstance(defaults, Mapping) else None
+            if project == "." and command is None:
+                self._refuse_resolution(f"lane {lane_name!r} could inherit an [assay] command from above the checkout")
             words = command if isinstance(command, list) else [command]
             if _NESTED_RUN_GATE_RE.search("\n".join(str(word) for word in words)) is not None:
                 self._refuse_resolution(f"lane {lane_name!r} inherits an [assay] command that invokes run-gate")
