@@ -164,12 +164,20 @@ must hard-code `retain: false` when the resolved mode is `exec`, because
 
 ### 3.2 Run-Gate change
 
-- **Removal becomes conditional** at `:18573` and `:18698` on `not retain`.
+- **Removal becomes conditional** at `:18573`, `:18698` and their record
+  side `:18594`/`:18699` on the same `not retain` fact. `promote_follower`
+  (`:18630-18705`) promotes a run whose owner died; under this design its
+  `clear_inflight_record` at `:18699` obeys exactly the `:18694` rule — the
+  record is kept when the container is retained, otherwise the follower's
+  removal and its record clear stay simultaneous.
 - **The in-flight record is NOT cleared when the container is retained.** It
   stays, with a `"retained": {"container": <name>, "container_id": <id>,
   "job": <RUN_GATE_JOB>}` marker, because the record is the only place Run-Gate
   or a later invocation can learn that a container it reported still exists
-  (`:18588-18594` says exactly that). This replaces the invariant
+  (`:18588-18594` says exactly that). `INFLIGHT_SCHEMA` (`:1096`) **stays 2**:
+  the key is additive, an older reader ignores it, and a record without it
+  means "not retained" (`load_inflight_record` `:7544-7630` and the schema
+  refusal `:7581-7630` are untouched). This replaces the invariant
   **SPEC.md `:2257-2262` (R-39c)** — "record cleared in the SAME `finally` that
   removes the container" — with: *the record is cleared when the container is
   removed by Run-Gate, or when a later invocation proves the container absent;*
@@ -182,12 +190,39 @@ must hard-code `retain: false` when the resolved mode is `exec`, because
   - container **present** and marked retained → Run-Gate removes nothing;
     it prints one line naming the container, the id and the owning job and
     **refuses to start a second container** for that lane (exit 2, naming the
-    record path and the remedy). Starting a second container is the one-gate
-    rule broken by the tool itself.
+    record path and the operator escape below). Starting a second container is
+    the one-gate rule broken by the tool itself.
   - container **absent** → today's gone branch (`:18945-18956`):
     `record_lost_run` + clear, run fresh. Unchanged.
-  - `--fresh` against a retained record → **refused** (exit 2, naming the job),
-    instead of `rm -f` at `:18971`.
+  - `--fresh` against a retained record → **refused** while the record's owner
+    may be live (the existing rule repeated for retained records: Run-Gate
+    never removes another client's container), and **permitted only under the
+    explicit operator escape** below.
+
+**The escape (operator-invoked, never automatic).** A retained record must
+never block a lane for ever, so `--fresh` gains one deliberate, narrow meaning
+for a retained record, decided from three facts Run-Gate proves itself, in this
+order: (1) the record's owner is **provably dead** — the recorded
+`owner_pid`/`owner_start`/`boot_id`/`pid_ns` conjunction at `:18930-18980`
+reads "dead", not "unknown" (an unknown owner is treated as alive and the
+refusal stands); (2) `docker inspect` of the record's `container_id` reports
+the **same full `Id`** and `Running == false` (a container that is still running
+is refused by name and pid — Run-Gate does not `rm -f` a live lane's container,
+and `docker kill` at `:18396`/`:18408` is budget-only); (3) the record's name
+and id agree, the same identity check re-attach already makes (`:18960-18980`).
+With all three, `--fresh` prints the retained container's name, full id, owning
+job id and the record path, **removes by the exact id from the record** (never
+by name, never by label, never by pattern), and then clears the record and runs
+fresh; it removes nothing today's `--fresh` rules would keep — a live owner, an
+unknown owner, or a record whose id does not match still refuses. So both hard
+cases end at a command a person can run: a **still-running** retained container
+(reaching `:18967`'s existing live-owner refusal unless the owner is dead) and a
+**stopped container failing a §3.4 clause**. Reaching (2) proves the container
+is not in use; reaching (3) proves it is the one the record named, so the
+escape removes no container Run-Gate cannot identify. The escape destroys the
+job's evidence: fleetd recovery that later reads an absent container gets
+**absence, not proof** — it completes as today's `recovered-dead-worker` **ERROR**
+(`recovery.py:212-222`) and releases the charge there, never as PASS.
 - Run-Gate prints one disclosure line (name, full id, job id from
   `RUN_GATE_JOB`, exported by the worker at `executor_worker.py:1283` and
   labelled at `run_gate.py:19226`) and writes `lane-verdict` exactly as today
