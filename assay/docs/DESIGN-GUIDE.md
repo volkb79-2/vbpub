@@ -1921,8 +1921,9 @@ lane remainder admits it, while a set budget with an unarmed watch needs
 `remaining >= budget`. The lane deadline already bounds the attempt; a reserve
 would be a guessed host-specific number. A cut-off retry is never counted killed
 or survived: the sweep raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` and saves no record
-for that attempt, an armed cut-off under a budget smaller than the remainder is
-`budget_exceeded` with the lane-timeout reason; pinned by `tests/core/test_mutation_executor_bound.py`.
+for that attempt, with or without an armed watch (an armed attempt's command
+deadline is the whole remainder, so a command that times out has spent the lane);
+pinned by `tests/core/test_mutation_executor_bound.py`.
 
 ### Non-qualifying candidate pilots (B118)
 
