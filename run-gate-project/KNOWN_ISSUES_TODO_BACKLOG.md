@@ -10538,3 +10538,58 @@ demonstrated live; the reconcile branch and the id lookup are both in
 existence (`inspect_container_identity` already asks by id).
 
 Source: core-rgs1 (RG-s1 review r2, 2026-11-29).
+
+## RG-338 — a retained run loses the xdist isolation reason
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+When this run's container is retained (`--retain-lane-container`, `R-39c`) the
+xdist serial recheck is skipped, because the first container and its record are
+kept for the owning job and cannot be started beside. A command lane at N > 1
+that exits 1 therefore keeps its plain `FAIL` rather than being re-run serially,
+so a failure that would have passed at `{workers} = 1` is never reported
+`XDIST_ISOLATION`.
+
+**Wanted.** A serial re-run that can start beside a retained container, or
+another way to establish the reason, so the retained path keeps the isolation
+diagnosis it loses today.
+
+Source: core-rgs2 (RG-s2, 2026-11-29).
+
+## RG-339 — nested sequences can run one lane twice under --retain-lane-container
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+Direct duplicate members of a sequence are refused at load. A lane reachable
+twice through a NESTED sequence is not: with `--retain-lane-container` the
+second run of that lane meets the first run's retained in-flight record, and the
+first run's container is kept for the owning job rather than removed.
+
+Not demonstrated; read from the code. **Wanted.** Refuse that shape when the
+flag is given, or give the second run its own record.
+
+Source: core-rgs2 (RG-s2, 2026-11-29).
+
+## RG-340 — a skipped xdist recheck leaves no field in the run record
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-338
+
+When a retained run skips the serial recheck, only the printed line says so: the
+run record carries no `xdist_recheck` field, so a reader of the record cannot
+tell a failure that was never rechecked from one that did not qualify.
+
+**Wanted.** Record the skip and its reason, and describe the field in SPEC R-54.
+
+Source: core-rgs2 (RG-s2 review, 2026-11-29).
+
+## RG-341 — the retained keep line names a record that may not have been written
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+When the in-flight record write returns false (an un-ignored `.run-gate/`,
+R-36g), the lane continues and keeps the container, but the line about a retained
+container can still say the re-attach record is kept at its path.
+
+Read from the code, not demonstrated. **Wanted.** Say that no record exists.
+
+Source: core-rgs2 (RG-s2 review, 2026-11-29).
