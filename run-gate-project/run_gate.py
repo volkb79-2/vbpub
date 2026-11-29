@@ -536,18 +536,22 @@ def finish(result: LaneResult) -> int:
 
 def validate_job_event_options(event_file: str | None,
                                job_id: str | None,
-                               retain_lane_container: bool = False) -> None:
+                               retain_lane_container: bool = False,
+                               forwarded_member: bool = False) -> None:
     """Validate the paired opt-in flags without consulting the environment.
 
     `--retain-lane-container` (RG-s1) is a fact about the job event pair, so
     it is refused on its own rather than defaulted to something. It is a
     REQUEST: whether a container is actually kept is decided later, once, from
     this flag plus the recognised container id and the `run-gate.job` label
-    (`lane_retain_fact`).
+    (`lane_retain_fact`). An in-process sequence member carries the flag
+    without the pair, because its start events reach the parent's sink
+    (`suppress_job_events(forward_starts=True)`).
     """
     if (event_file is None) != (job_id is None):
         fail("--event-file and --job-id must be supplied together")
-    if retain_lane_container and (event_file is None or job_id is None):
+    if (retain_lane_container and not forwarded_member
+            and (event_file is None or job_id is None)):
         fail("--retain-lane-container requires --event-file and --job-id")
     if job_id is None:
         return
@@ -1010,16 +1014,15 @@ def inspect_container_id_best_effort_with_status(
 def emit_lane_started(container_id: str | None, image_id: str | None,
                       adopted: bool, *, reason: str | None = None,
                       lane: str | None = None,
-                      retain: bool | None = None) -> None:
+                      retain: bool | None = None,
+                      exec_mode: bool = False) -> None:
     """Write the lane's container identity before its output is relayed.
 
-    RG-s1: `retain` (FD-067 3.1) is written ONLY by the emitters that carry
-    the flag's decision -- today the three failed-`docker run` shapes, which
-    always say `false` even with the flag (there is no container to keep).
-    `None` means "this emitter has no retain fact to state" and writes the
-    pre-change key set byte for byte; the fresh-start and adopted shapes learn
-    the field in RG-s2. An exec-mode emitter must never say `true` (that
-    per-emitter contract is RG-s2's), and this function does not decide it.
+    `retain` (FD-067 3.1) is written only when the caller passed
+    `--retain-lane-container`; `None` keeps the pre-change key set byte for
+    byte. Only a fresh ephemeral start with a retained fact says `true`;
+    `exec_mode=True` forces `false`, because a persistent exec runner is
+    never retained.
     """
     writer = _ACTIVE_JOB_EVENT_WRITER or _NESTED_JOB_EVENT_WRITER
     if writer is None:
@@ -1038,6 +1041,8 @@ def emit_lane_started(container_id: str | None, image_id: str | None,
         fields["reason"] = reason_override
     elif published is None:
         fields["reason"] = "container-id-unavailable"
+    if exec_mode and retain is not None:
+        retain = False          # a persistent exec runner is never retained
     if retain is not None:
         fields[LANE_STARTED_RETAIN_KEY] = bool(retain)
     writer.emit("lane-started", lane=lane, **fields)
@@ -8443,7 +8448,9 @@ def self_retained_fresh_refusal(docker: str, lane_name: str, pending: dict,
     only question that proves what `rm` would destroy.
 
     `record_path` is passed in: the caller holds the lane's real record path
-    and this helper must name it in every refusal."""
+    and this helper must name it in every refusal.
+    No invocation can reach condition 1 today: `resolve_inflight`'s marker
+    check refuses first."""
     marker_id = marker["container_id"]
     marker_job = marker["job"]
     marker_name = marker["container"]
@@ -14377,6 +14384,11 @@ def xdist_isolation_recheck(result: "LaneResult", lane: dict,
             or options.get("no_recheck") or result.verdict != "FAIL"
             or result.exit_code != 1):
         return result
+    if options.get("retained_record"):
+        print("run-gate: xdist recheck SKIPPED: this run's container is "
+              "KEPT for the owning job, so a second run of the lane cannot "
+              "start beside it; the verdict stands", flush=True)
+        return result
     failed = failed_tests_from_log(record.get("log_path"))
     print(f"run-gate: xdist recheck: {len(failed) or 'some'} test(s) failed "
           f"at N={selection['workers']}; re-running once with 1 worker and "
@@ -19039,7 +19051,9 @@ def disown_run_record(run_record: dict | None) -> None:
 
 def promote_follower(docker: str, name: str, lane_name: str,
                      project_dir: Path, code: int,
-                     run_record: dict | None) -> tuple[bool, Path | None]:
+                     run_record: dict | None,
+                     facts: dict | None = None
+                     ) -> tuple[bool, Path | None]:
     """RW-28 (review round 2, G2). The follower's contract is that the OWNER
     does all three duties — `rm -f`, clear the record, write the one history
     entry. Nothing re-checked that the owner was still there when the run
@@ -19076,6 +19090,8 @@ def promote_follower(docker: str, name: str, lane_name: str,
     # does not parse is an unreadable retention, not an absent one, and `rm -f`
     # by an ordinary name is exactly what such a record must not reach.
     retain_marked = "retained" in pending
+    if facts is not None:
+        facts["kept"] = retain_marked
     retained_marker = record_retained_container(pending)
     if retain_marked:
         if retained_marker is not None:
@@ -19145,6 +19161,10 @@ def promote_follower(docker: str, name: str, lane_name: str,
         # Keep the CONTAINER's start, never this invocation's (RW-3).
         run_record.pop("_flushed", None)
         adopt_inflight_start(run_record, pending)
+        # RG-s2: later decisions (the xdist-recheck skip) read the run record,
+        # so it carries the record this promotion decided from, not the
+        # snapshot taken before the wait.
+        run_record["_inflight"] = pending
     return True, saved_log
 
 
@@ -19191,19 +19211,20 @@ def follow_container(docker: str, name: str, lane: dict, lane_name: str,
                        f"recorded here")
         # RW-28: BEFORE the failure disclosure — "the owning client preserves the
         # evidence" stops being true the moment this client becomes the owner.
+        facts: dict = {}
         promoted, saved_log = promote_follower(docker, name, lane_name,
-                                               project_dir, code, run_record)
+                                               project_dir, code, run_record,
+                                               facts=facts)
         if promoted and ksm_monitor is not None:
             report_ksm_measurement(ksm_monitor, run_record)
         if code != 0 and promoted:
             # RG-s1 review round 2: a promoted follower of a RETAINED record
             # keeps the container (`promote_follower` removes nothing there),
             # so the pre-change wording -- which says the logs were not
-            # captured "before removal" -- would be false. The retained fact
-            # comes from the SAME record `promote_follower` read: the one the
-            # follower holds in `recorded`.
-            retained = isinstance(recorded, dict) and "retained" in recorded
-            if retained:
+            # captured "before removal" -- would be false. The wording comes
+            # from the promotion's own decision (`facts`), not from the
+            # pre-wait snapshot this follower holds in `recorded`.
+            if facts.get("kept"):
                 where = (f"; full container logs preserved at {saved_log}"
                          if saved_log else
                          "; container logs could NOT be captured")
@@ -19245,7 +19266,8 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                      project_dir: Path, repo: Path, worktree: Path,
                      fresh: bool, dry_run: bool,
                      run_record: dict | None,
-                     ksm_monitor: KsmPageSharingMonitor | None = None
+                     ksm_monitor: KsmPageSharingMonitor | None = None,
+                     retain_requested: bool = False
                      ) -> int | None:
     """RG-35 / R-39. Decide what to do about a container this lane left
     behind, BEFORE anything is built or started. Returns the lane's exit code
@@ -19606,13 +19628,14 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
             reason = (f"image-id-unavailable: {image_error}"
                       if image_id is None else None)
             emit_lane_started(container_id, image_id, True,
-                              reason=reason, lane=lane_name)
+                              reason=reason, lane=lane_name,
+                              retain=False if retain_requested else None)
         else:
             emit_lane_started(
                 None, None, True,
                 reason=("container-id-unrecognised" if unrecognised_id else
                         "inflight-container-identity-unverified"),
-                lane=lane_name)
+                lane=lane_name, retain=False if retain_requested else None)
     # A lost container or a `--fresh` discard starts under today's config and
     # must keep the fresh run's mode. Arm the recorded identity only after
     # this call has committed to following, re-attaching to, or collecting
@@ -19870,7 +19893,7 @@ def run_container_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path
     # FACT is `lane_retain_fact()` below, computed once for this fresh start
     # from it plus the container id and the `run-gate.job` label -- and it is
     # what is written into the record and handed to `await_container`.
-    # Sequence members do not forward it in this slice (RG-s2).
+    # A sequence passes the request in each member's argv.
     retain_requested = bool(retain_lane_container)
     resource_settings = resource_settings or {}
     validate_resource_mount_inputs(resource_settings, "ephemeral", repo,
@@ -19886,11 +19909,14 @@ def run_container_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path
     # going to start.
     if ksm_monitor is None:
         attached = resolve_inflight(docker, lane, lane_name, project_dir, repo,
-                                    worktree, fresh, dry_run, run_record)
+                                    worktree, fresh, dry_run, run_record,
+                                    **({"retain_requested": True}
+                                       if retain_requested else {}))
     else:
         attached = resolve_inflight(
             docker, lane, lane_name, project_dir, repo, worktree, fresh,
-            dry_run, run_record, ksm_monitor)
+            dry_run, run_record, ksm_monitor,
+            **({"retain_requested": True} if retain_requested else {}))
     if attached is not None:
         disclose_r2_jobs(
             lane_name,
@@ -20176,23 +20202,25 @@ def run_container_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path
               f"--retain-lane-container had no effect — {retain_off_reason}; "
               f"this client removes it as usual", flush=True)
     if event_writer is not None:
+        fresh_retain = retained_fact if retain_requested else None
         if started_container_id:
             reason = (f"image-id-unavailable: {image_error}"
                       if image_id is None else None)
             emit_lane_started(started_container_id, image_id, False,
-                              reason=reason, lane=lane_name)
+                              reason=reason, lane=lane_name,
+                              retain=fresh_retain)
         elif unrecognised_id:
             # Neither Docker's stdout nor a nonempty inspect fallback gave a
             # full id, so the event names the rejected identity source.
             emit_lane_started(
                 None, None, False,
                 reason="container-id-unrecognised",
-                lane=lane_name)
+                lane=lane_name, retain=fresh_retain)
         else:
             emit_lane_started(
                 None, None, False,
                 reason="docker-run-succeeded-without-container-id",
-                lane=lane_name)
+                lane=lane_name, retain=fresh_retain)
     if isinstance(selection, dict):
         selection["image_id"] = image_id
         selection["image_id_status"] = "observed" if image_id else "unavailable"
@@ -20464,7 +20492,8 @@ def run_exec_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path,
                   profile_plan: dict | None = None,
                   budget_deadline: float | None = None,
                   budget_started_epoch: float | None = None,
-                  resource_settings: dict | None = None) -> int:
+                  resource_settings: dict | None = None,
+                  retain_lane_container: bool = False) -> int:
     """Exec into a PERSISTENT runner (started externally by CIU).
 
     project_dir arrives already relocated into the judged worktree (RG-15).
@@ -20497,7 +20526,9 @@ def run_exec_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path,
         if current_job_event_writer() is not None:
             emit_lane_started(
                 None, None, False, reason="exec-environment-not-running",
-                lane=lane_name)
+                lane=lane_name,
+                retain=False if retain_lane_container else None,
+                exec_mode=True)
         raise GateNotRunError(
             "environment-down",
             f"persistent runner '{name}' ({name_src}) is not running — "
@@ -20526,14 +20557,18 @@ def run_exec_lane(lane: dict, lane_name: str, project_dir: Path, repo: Path,
             reason = (f"image-id-unavailable: {image_error}"
                       if image_id is None else None)
             emit_lane_started(container_id, image_id, True,
-                              reason=reason, lane=lane_name)
+                              reason=reason, lane=lane_name,
+                              retain=False if retain_lane_container else None,
+                              exec_mode=True)
             exec_target = container_id
         else:
             emit_lane_started(
                 None, None, True,
                 reason=("container-id-unrecognised" if unrecognised_id else
                         "exec-runner-inspect-returned-no-container-id"),
-                lane=lane_name)
+                lane=lane_name,
+                retain=False if retain_lane_container else None,
+                exec_mode=True)
             exec_target = name
     else:
         exec_target = name
@@ -21930,9 +21965,11 @@ def usage(lanes: dict, inherited: set[str] | None = None) -> str:
         "                    `retained` marker) and prints one disclosure line",
         "                    giving the name, the id, the job and the record path.",
         "                    A failed `docker run` still removes its container and",
-        "                    says `retain: false` in its lane-started event. Refused",
-        "                    on its own (without both flags), with --dry-run, and on",
-        "                    a non-lane verb",
+        "                    says `retain: false` in its lane-started event.",
+        "                    lane-started then carries `retain`, true only for a",
+        "                    fresh ephemeral start whose container is kept.",
+        "                    Refused on its own (without both flags), with --dry-run,",
+        "                    and on a non-lane verb",
         "  --json            `history`/`footprint`/`status`: emit one JSON",
         "                    document (history has latest + bounded history +",
         "                    duration stats; footprint has the manifest shape;",
@@ -22765,6 +22802,8 @@ def _dispatch_sequence(name: str, lane: dict, args: argparse.Namespace,
                 member_argv.append("--allow-dirty")
             if args.dry_run:
                 member_argv.append("--dry-run")
+            if getattr(args, "retain_lane_container", False):
+                member_argv.append(RETAIN_LANE_CONTAINER_OPTION)
             if args.io_sync is not None:
                 member_argv += ["--io-sync", args.io_sync]
             if args.cow is not None:
@@ -23030,8 +23069,10 @@ def _dispatch(argv: list[str] | None = None, *,
         args.lane_args = lane_args
         args.jobs_request = parse_r2_jobs_cli(args.jobs)
         args.workers_request = parse_workers_cli(args.workers)
-        validate_job_event_options(args.event_file, args.job_id,
-                                   args.retain_lane_container)
+        validate_job_event_options(
+            args.event_file, args.job_id, args.retain_lane_container,
+            forwarded_member=(_ACTIVE_JOB_EVENT_WRITER is None
+                              and _NESTED_JOB_EVENT_WRITER is not None))
         job_events_requested = args.event_file is not None
         if job_events_requested:
             validate_job_event_destination(args.event_file)
@@ -23520,7 +23561,9 @@ def _dispatch(argv: list[str] | None = None, *,
                      "one assay member, not a sequence")
             emit_lane_started(None, None, False,
                               reason="composite-sequence-has-no-container",
-                              lane=args.lane)
+                              lane=args.lane,
+                              retain=False if args.retain_lane_container
+                              else None)
             return _dispatch_sequence(
                 args.lane, lane, args, lanes, cfg, cfg_path, central,
                 central_path, cfg_sha256, central_cfg_sha256, project_dir,
@@ -23889,7 +23932,9 @@ def _dispatch(argv: list[str] | None = None, *,
                          # run_container_lane() below like any named env.
                 emit_lane_started(None, None, False,
                                   reason="bare-host-lane-has-no-container",
-                                  lane=args.lane)
+                                  lane=args.lane,
+                                  retain=False if args.retain_lane_container
+                                  else None)
                 disclose_r2_jobs(args.lane, r2_jobs_selection)
                 budget_started_epoch, budget_started_monotonic = admit_now()
                 budget_deadline = (budget_started_monotonic
@@ -23947,7 +23992,9 @@ def _dispatch(argv: list[str] | None = None, *,
                         profile_plan=profile_plan,
                         budget_deadline=budget_deadline,
                         budget_started_epoch=budget_started_epoch,
-                        resource_settings=resource_settings),
+                        resource_settings=resource_settings,
+                        **({"retain_lane_container": True}
+                           if args.retain_lane_container else {})),
                     enabled=not args.dry_run)
             else:
                 budget_started_epoch, budget_started_monotonic = admit_now()
@@ -23975,10 +24022,9 @@ def _dispatch(argv: list[str] | None = None, *,
                         resource_settings=resource_settings,
                         ksm_settings=ksm_settings,
                         # RG-s1: the CLI's retain REQUEST reaches the
-                        # container runner only. Sequence members and the
-                        # exec/bare-host runners start no container of
-                        # run-gate's own, so they are not forwarded this
-                        # slice (RG-s2).
+                        # container runner only: the exec and bare-host
+                        # runners start no container of run-gate's own.
+                        # A sequence passes it in each member's argv.
                         retain_lane_container=args.retain_lane_container),
                     enabled=not args.dry_run)
         finally:
@@ -24061,9 +24107,16 @@ def _dispatch(argv: list[str] | None = None, *,
                         _workers_options={**workers_options, "workers": 1,
                                           "lf": True, "no_recheck": True})
 
+            # Decided from THIS run's own record, not the file on disk: that
+            # write may fail while the container is still kept (R-36g), and a
+            # read could refuse after the lane has already finished.
+            inflight = (record or {}).get("_inflight")
+            first_run_retained = bool(args.retain_lane_container) and \
+                isinstance(inflight, dict) and "retained" in inflight
             result = xdist_isolation_recheck(
                 command_lane_result(code, lane), lane, record,
-                workers_options,
+                {**workers_options, "retained_record": True}
+                if first_run_retained else workers_options,
                 recheck_without_parent_events)
         if (lane["kind"] == "assay" and not args.dry_run
                 and result.verdict != "PASS"):
