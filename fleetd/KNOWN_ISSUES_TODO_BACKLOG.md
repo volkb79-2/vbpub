@@ -89,8 +89,9 @@
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 | FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
 | FD-088 | A cancel that lands during a prerequisite refusal reads ERROR; an allow-listed "--" in extra_argv would swallow the event flags | P3 | OPEN | 2026-11-29 |
-| FD-089 | Agent status and cancel refuse every admitted job | P1 | OPEN | 2026-11-29 |
+| FD-089 | Agent status and cancel refuse every admitted job | P1 | FIXED | 2026-11-29 |
 | FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
+| FD-091 | Unused admitted-job schema name still accepted | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1715,18 +1716,27 @@ Source: FD-068 review (2026-11-29).
 
 ## FD-089 — Agent status and cancel refuse every admitted job
 
-**State:** OPEN. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-067.
+**State:** FIXED. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-067.
 
 `AdmissionBook._admit_locked` writes schema `fleet-admission/1`
 (`admission.py:1224`), but `AgentAdmission.status` and `.cancel` accept only
 `fleet-admission-job/1` (`agent_admission.py:436` and `agent_admission.py:467`)
 and answer "is not an admitted job" for every record the book actually writes.
 The tests build fake records under the second name (`tests/test_agent_admission.py`,
-`tests/test_recovery.py:74`), so none of them sees the mismatch. Source read,
-not reproduced. Fix before `executor_enabled` is ever set.
+`tests/test_recovery.py:74`), so none of them sees the mismatch. Reproduced on a
+gate host by the tests of commit a7387a7ef. Fix before `executor_enabled` is ever
+set.
 
 Close when: a test admits a job through `AdmissionBook` and `status` and `cancel`
 accept it.
+
+**Done (2026-11-29):** `admission.py` writes the module constant
+`ADMITTED_JOB_SCHEMA` (`"fleet-admission/1"`) and `_admit_locked` uses it; `agent_admission.py`
+imports it and refuses a record only when its schema is in
+`_ADMITTED_JOB_SCHEMAS` (`ADMITTED_JOB_SCHEMA` plus `fleet-admission-job/1`, kept
+for existing tests, FD-091), so the two new tests of a7387a7ef pass and status
+and cancel still refuse a lease record with exit 2 and answer exit 70 without a
+configured executor. No charge is released by either verb.
 
 Source: FD-055 fix review (2026-11-29).
 
@@ -1744,4 +1754,20 @@ Source: FD-055 fix review (2026-11-29).
   (`executor_worker.py:1782`).
 
 Source: FD-084 review (2026-11-29).
+
+## FD-091 — Unused admitted-job schema name still accepted
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-089.
+
+Production writes only `fleet-admission/1` (`admission.py`'s
+`ADMITTED_JOB_SCHEMA`). `fleet-admission-job/1` is accepted only because
+`tests/test_agent_admission.py` and `tests/test_recovery.py` build fake records
+with it, so `AgentAdmission.status`/`.cancel` keep a second name
+(`agent_admission.py:36`) that no writer produces.
+
+Close when: those tests build records with `fleet-admission/1` (needs the main
+controller's approval to edit existing tests) and the name is removed from
+`_ADMITTED_JOB_SCHEMAS`.
+
+Source: FD-089 fix (2026-11-29).
 
