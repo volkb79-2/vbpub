@@ -144,8 +144,11 @@ The `hostobs-client` distribution contains the standard-library `hostobs_client`
 package and the `hostobs-mark` command. The CMRU release contract is present and
 parses, but no tag has been cut. After A3, the planned first release is
 `hostobs-v0.1.0` (M3 ruling A). Its artifacts are a wheel and a source tarball
-with a computed `_pins.json`; CMRU's `wheel-build` handler builds the wheel and
-[`tools/build-tarball.py`](tools/build-tarball.py) builds the tarball. See
+with a computed `_pins.json`; CMRU's `wheel-build` handler builds the wheel from
+`hostobs/python`, [`tools/build-tarball.py`](tools/build-tarball.py) takes a
+required `--outdir` and builds the tarball, and both land in `hostobs/python/dist`,
+the single declared release directory from which publishing selects
+`hostobs_client-*.whl` and the `hostobs-v*.tar.gz` pair. See
 [packaging](docs/PACKAGING.md) for the format rationale and [consumer
 instructions](docs/CONSUMERS.md).
 

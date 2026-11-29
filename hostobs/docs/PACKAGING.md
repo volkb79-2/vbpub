@@ -18,8 +18,12 @@ not build or install a wheel.
 
 The conformance zipapp is lane evidence; it is not a release wheel. The A1
 contract is present: `steps.build` builds the wheel with CMRU's `wheel-build`
-handler, while `steps.run-tests` runs the `lint`, `selftest`, `conformance` and
-`assay-r1` lanes. No tag has been cut yet, so no release wheel has been built.
+handler from `hostobs/python`, and `tools/build-tarball.py --outdir python/dist`
+writes the tarball and its `.sha256` beside it, so `python/dist` is the single
+declared release directory; publishing selects `hostobs_client-*.whl` and the
+`hostobs-v*.tar.gz` pair from it. `steps.run-tests` runs the `lint`, `selftest`,
+`conformance` and `assay-r1` lanes. No tag has been cut yet, so no release wheel
+has been built.
 
 `pyproject.toml` declares the version as dynamic and configures
 `setuptools-scm` to recognize matching `hostobs-v*` Git tags. The release wheel
