@@ -435,6 +435,46 @@ def test_first_failing_test_ignores_a_foreign_pid_phase_with_no_test_record(
     assert liveness.first_failing_test(foreign_only) is None
 
 
+def test_first_failing_test_names_the_relayed_twin_of_a_worker_setup_failure(
+    tmp_path: Path,
+) -> None:
+    """B622: the xdist shape with NO `test` record at all.
+
+    The owner (pid 9) wrote `session_start`; a worker (pid 8) wrote the failed
+    `setup` phase record and the controller RELAYED it as its own report
+    stamped with the owner pid. Because no `test` record exists,
+    `_owner_stream` cannot establish the owner from `test` records and returns
+    the merged stream, so the pid rule inside `first_failing_test` decides: the
+    worker's record is ignored and the controller's relayed twin is named.
+
+    The two records carry different node ids here (a relayed nested-process
+    report can name a different node from the worker's own record), so the
+    assertion can tell the relayed record from the worker record; in a real
+    xdist run the ids coincide and the pid decides alone.
+    """
+    events = _write(
+        tmp_path / "relayed.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/worker.py::test_setup", "setup", pid=8),
+            _failed_phase("tests/relayed.py::test_setup", "setup", pid=9),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/relayed.py::test_setup"
+    # Not merely "a name came back": the worker's own record is what the
+    # merged (unstamped) view would have named first.
+    assert liveness.first_failing_test(
+        _write(
+            tmp_path / "worker-first.ndjson",
+            [
+                {"event": "session_start", "t": 0.0, "pid": 9},
+                _failed_phase("tests/worker.py::test_setup", "setup", pid=None),
+                _failed_phase("tests/relayed.py::test_setup", "setup", pid=9),
+            ],
+        )
+    ) == "tests/worker.py::test_setup"
+
+
 def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
     tmp_path: Path,
 ) -> None:
@@ -455,6 +495,11 @@ def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
         "    assert True\n",
         encoding="utf-8",
     )
+    # B621: pin config discovery to THIS temporary project, so an ambient
+    # pytest configuration (a parent `pytest.ini`/`tox.ini`/`pyproject.toml`
+    # section with `addopts` or a `testpaths`) cannot change what the child
+    # collects or how it reports.
+    (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     liveness_dir = tmp_path / "liveness"
     plugin_path = liveness.materialize_liveness_plugin(liveness_dir)
     assert plugin_path.is_file()
@@ -462,21 +507,38 @@ def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
     child_env = dict(os.environ)
     child_env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(events_path)
     child_env.pop(liveness.ASSAY_LIVENESS_EXIT_ENV, None)
-    child_env.pop("PYTEST_XDIST_WORKER", None)
+    for _ambient in (
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PYTEST_DEBUG",
+        "PYTEST_CURRENT_TEST",
+        "PYTEST_XDIST_WORKER",
+    ):
+        child_env.pop(_ambient, None)
     child_env["PYTHONPATH"] = os.pathsep.join(
         [str(liveness_dir), child_env.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
-    result = _subprocess.run(
-        [
-            sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:pytest_cov",
-            "-p", liveness.LIVENESS_PLUGIN_MODULE_NAME, str(project / "test_sample.py"),
-        ],
-        cwd=project,
-        env=child_env,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = _subprocess.run(
+            [
+                sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:pytest_cov",
+                "-p", liveness.LIVENESS_PLUGIN_MODULE_NAME,
+                "-c", str(project / "pytest.ini"), "--rootdir", str(project),
+                str(project / "test_sample.py"),
+            ],
+            cwd=project,
+            env=child_env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except _subprocess.TimeoutExpired as expired:
+        raise AssertionError(
+            "the real pytest child for B578 did not finish within 120s "
+            f"(argv kept in cwd {project}); stdout={expired.stdout!r} "
+            f"stderr={expired.stderr!r}"
+        ) from expired
     assert result.returncode == 1, result.stdout + result.stderr
     assert liveness.first_failing_test(events_path) == "test_sample.py::test_needs_broken_fixture"
 
