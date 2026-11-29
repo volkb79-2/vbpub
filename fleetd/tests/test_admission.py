@@ -3317,3 +3317,206 @@ def test_wait_that_expires_before_any_decision_names_no_refusal(tmp_path):
     assert raised.value.exit_code == 75
     assert raised.value.reason == "wait expired; waiter withdrawn and the book confirms the job never started"
     assert book.status("ops-late-start", "ops") is None
+
+
+def test_failure_before_the_rename_keeps_an_existing_file_byte_identical(tmp_path, monkeypatch):
+    path = tmp_path / "existing.json"
+    path.write_bytes(b'{"owner": "another record"}')
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        admission_module.os, "replace",
+        lambda *_args: (_ for _ in ()).throw(OSError("injected rename failure")),
+    )
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        admission_module._atomic_json(path, {"job_id": "ops-rename-failure"})
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is True
+    assert path.read_bytes() == before
+    assert list(path.parent.glob(".admission-*")) == []
+
+
+def test_unserialisable_value_precedes_the_rename_and_keeps_the_file(tmp_path):
+    path = tmp_path / "existing.json"
+    path.write_bytes(b"{\"owner\": \"another record\"}")
+    before = path.read_bytes()
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        admission_module._atomic_new_json(path, {"unsupported": object()})
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is True
+    assert path.read_bytes() == before
+
+
+def test_directory_fsync_failure_after_the_rename_still_rolls_the_new_record_back(tmp_path, monkeypatch):
+    book = _book(tmp_path / "post-rename")
+    real_fsync_dir = admission_module._fsync_dir
+    calls = 0
+
+    def fail_first_directory_fsync(path):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("injected directory fsync failure")
+        return real_fsync_dir(path)
+
+    monkeypatch.setattr(admission_module, "_fsync_dir", fail_first_directory_fsync)
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        _admit(book, _capacity(), job_id="ops-post-rename-fsync")
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is False
+    assert not book._record_path("ops-post-rename-fsync").exists()
+
+
+def _queued_record(request, *, digest=None, **overrides):
+    record = {
+        "schema": "fleet-admission/1",
+        "job_id": request.job_id,
+        "group": "ops",
+        "digest": request.digest() if digest is None else digest,
+        "priority": "gate",
+        "footprint": "small",
+        "planned_cores": 1.0,
+        "charged_bytes": GIB,
+        "current_warm_bytes": 0,
+        "state": "admitted",
+        "created_at": 1.0,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_a_record_that_appears_while_a_job_waits_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "loop-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-appears-in-loop")
+    written: dict[str, object] = {}
+
+    def write_record_then_advance(seconds):
+        if not written:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request)), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now += min(seconds, 0.1)
+
+    clock.on_wait = write_record_then_advance
+    result = book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                         legacy_jobs_provider=lambda: (), wait_s=10)
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["job_id"] == request.job_id
+    assert result.record["state"] == "admitted"
+    path = book._record_path(request.job_id)
+    assert path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+    assert book.status(request.job_id, "ops") is not None
+
+
+def test_a_record_that_appears_at_expiry_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "expiry-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-appears-at-expiry")
+    written: dict[str, object] = {}
+
+    def write_record_then_reach_the_deadline(seconds):
+        if not written:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request)), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now = 0.6
+
+    clock.on_wait = write_record_then_reach_the_deadline
+    result = book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                         legacy_jobs_provider=lambda: (), wait_s=0.5)
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["job_id"] == request.job_id
+    path = book._record_path(request.job_id)
+    assert path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+
+
+def test_a_lease_record_that_appears_while_a_lease_waits_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "lease-state", clock=clock, waiter=clock.wait)
+    request = _lease_request(lease_id="ops-lease-waited", container_name="rg-lease-1")
+    written: dict[str, object] = {}
+
+    def write_lease_record_then_advance(seconds):
+        if not written:
+            path = book._lease_path(request.lease_id)
+            record = {
+                "schema": "fleet-admission-lease/1",
+                "lease_id": request.lease_id,
+                "group": "ops",
+                "digest": request.digest(),
+                "container_name": request.container_name,
+                "container_id": None,
+                "priority": "gate",
+                "footprint": "small",
+                "planned_cores": 1.0,
+                "charged_bytes": GIB,
+                "current_warm_bytes": 0,
+                "state": "pending",
+                "released": False,
+                "created_at": 1.0,
+            }
+            path.write_text(json.dumps(record), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now += seconds
+
+    clock.on_wait = write_lease_record_then_advance
+    result = book.reserve_lease(
+        request, authenticated_group="ops", capacity_provider=lambda: blocked,
+        legacy_jobs_provider=lambda: (), inspector=lambda _name: InspectorAnswer.NO_SUCH_OBJECT, wait_s=10,
+    )
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["lease_id"] == request.lease_id
+    lease_path = book._lease_path(request.lease_id)
+    assert lease_path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+
+
+def test_a_record_with_a_different_digest_refuses_and_withdraws_the_waiter(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "digest-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-other-digest")
+
+    def write_a_conflicting_record_then_advance(seconds):
+        if not clock.now:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request, digest="b" * 64)), encoding="utf-8")
+        clock.now += seconds
+
+    clock.on_wait = write_a_conflicting_record_then_advance
+    with pytest.raises(AdmissionError, match="different request digest") as raised:
+        book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                    legacy_jobs_provider=lambda: (), wait_s=10)
+    assert raised.value.exit_code == ExitCode.REFUSAL
+    assert list(book.waiting_dir.glob("*.json")) == []
+    assert book._record_path(request.job_id).exists()
+
+
+def test_a_waiter_admits_again_over_its_own_record_left_by_an_unconfirmed_rollback(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    book = _book(tmp_path / "own-stray-state", clock=clock, waiter=clock.wait)
+    real_write = admission_module._atomic_new_json
+    writes: list[object] = []
+
+    def leave_the_first_record_behind(path, value):
+        real_write(path, value)
+        writes.append(path)
+        if len(writes) == 1:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "injected unconfirmed rollback")
+
+    monkeypatch.setattr(admission_module, "_atomic_new_json", leave_the_first_record_behind)
+    result = book.submit(_request(job_id="ops-own-stray"), authenticated_group="ops",
+                         capacity_provider=lambda: _capacity(), legacy_jobs_provider=lambda: (), wait_s=10)
+    assert result.existing is False
+    assert result.handle is not None
+    assert len(writes) == 2
+    assert list(book.waiting_dir.glob("*.json")) == []
+    result.handle.complete()

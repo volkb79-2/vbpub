@@ -374,7 +374,7 @@ must read the stream to tell those apart from a finished job.
 The classification compares facts the run itself left behind, in this order: the final
 assistant `stopReason` and 402 code (`USAGE-LIMIT`, `ERROR`), the pi exit status
 (`ERROR`), the stream's settling (`INCOMPLETE`), a `length` stop
-(`CONTEXT-FULL`), any other non-`stop` reason (`INCOMPLETE`), the final message's
+(`CONTEXT-FULL`), a run ended by the context guard (`CONTEXT-BLOCKED`), any other non-`stop` reason (`INCOMPLETE`), the final message's
 text and tool calls (`TOOL-CALL-NO-TEXT`, then `EMPTY-COMPLETION`), the
 worktree's own porcelain (`UNCOMMITTED`), and the expected report file
 (`NO-REPORT`). `SUCCESS` is what survives all of them.
@@ -410,6 +410,29 @@ demand and only after someone remembers, and a caller who reads only `.done`
 gets the wrong answer. The classes are additive: the first `.done` line keeps
 its historical `EXIT=<n> OUTCOME=<word>` shape, so `job-check.sh` and every
 consumer that matches on `EXIT=0` keep working.
+
+### Why a pi implementer hears its context size from the harness
+
+A headless pi agent cannot see its context size. Reading a gauge file cost tool
+calls (about one in 25), some runs never read it, and a run briefed without the
+instruction heard nothing. An extension that appends notes to tool results
+costs no call, needs nothing in the brief and no controller watching. Its
+defaults (yield from 120k, forced at 250k, and 40k below a smaller window)
+leave room to finish a subtask and write the priming brief.
+
+After the forced yield and a short grace, only the brief and a few read-only git
+commands run. That is a guard against losing work, not a security boundary. A
+run that keeps calling blocked tools is ended and classified
+`CONTEXT-BLOCKED`, because its last message can look like a finished one. The
+wrapper recognises it by the text prefix of a failed tool result, so a failing
+command whose output starts with that prefix, as the very last event, would be
+read the same way. If the last message was also cut off at the window's end, the
+run is `CONTEXT-FULL`, which names the harder limit.
+
+Threshold compaction is cancelled only once the agent has been told to yield, so
+that the brief is written from the full context. Before that pi compacts as
+usual and the compaction itself forces the yield. Overflow recovery is never
+cancelled: without it the run just dies.
 
 ### Why liveness is a file, not a poll of the process
 
@@ -508,7 +531,7 @@ not carry, so it is documented rather than built.
 Continuation is bounded and class-specific on purpose. Only `EMPTY-COMPLETION`
 is continued, because only that class is a provider/model anomaly: the session
 is intact and the same conversation can finish the work. `UNCOMMITTED`,
-`NO-REPORT`, `ERROR`, `TOOL-CALL-NO-TEXT`, `CONTEXT-FULL` and `INCOMPLETE`
+`NO-REPORT`, `ERROR`, `TOOL-CALL-NO-TEXT`, `CONTEXT-FULL`, `CONTEXT-BLOCKED` and `INCOMPLETE`
 describe real states of the worktree, the provider or the context window, and a
 blind resume would either loop or mask them. The limit is
 two attempts (measured: two store-crate stalls needed one continuation, a

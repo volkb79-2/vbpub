@@ -185,6 +185,25 @@ Use this order for each implementation task.
    starts a successor after a yield is in
    [`BRIEF-TEMPLATE.md`](BRIEF-TEMPLATE.md) section 9.
 
+   **Context signals (implementer mode, CTL-88).** The wrapper also loads
+   `pi-ctx-extension.js`, so the agent learns its context size without a tool
+   call and no controller watches the session. The extension appends a
+   `[context]` line to a tool result on the first result, at each growth step
+   and on crossing the soft threshold, where it tells the agent to yield at the
+   next subtask boundary: write `<runs-dir>/<run>.prime.md` and end with a
+   `YIELD run=...` line. At the hard limit (or after a compaction) every
+   result of a short grace repeats that instruction; after the grace only
+   `write`/`edit`/`read` of the priming brief, `git status|log|diff|rev-parse`
+   and `wc -c` run, and a run that keeps calling blocked tools is ended
+   (`CONTEXT-BLOCKED`). Once the yield instruction is out, threshold compaction
+   is cancelled; overflow recovery never is. Thresholds, the
+   grace and every note text live in `context-policy.json`; `E021_SOFT` and
+   `E021_HARD` override the two thresholds. For a model with a small window both
+   limits move below its end, never under half of it. The wrapper does not start the successor: the
+   controller does, on the `YIELD` line. Review runs load no extension and get
+   no note. A missing extension or policy file refuses the launch (exit 2); the
+   shell allow list is a work-loss guard, not a security boundary.
+
    Use `CODEX_ROUTE=deepseek` to select an Open Design account automatically,
    or pin one with `CODEX_ROUTE=deepseek-volker` or
    `CODEX_ROUTE=deepseek-github2`. OpenCode is available through
@@ -215,9 +234,9 @@ Use this order for each implementation task.
    tool-call text, report completeness and HEAD binding, worktree cleanliness,
    final-head gate evidence, and the route trailer on every commit, including
    merges. For a pi stream it also names `CONTEXT-FULL` (assistant
-   `stopReason=length`) and `TOOL-CALL-NO-TEXT` (a settled stop ending on a tool
-   call with no text), so neither reads as an ordinary running or finished
-   job. The last lane verdict in a bound gate log must be
+   `stopReason=length`), `TOOL-CALL-NO-TEXT` (a settled stop ending on a tool
+   call with no text) and, from the `.done` marker, `CONTEXT-BLOCKED`, so none
+   of them reads as an ordinary running or finished job. The last lane verdict in a bound gate log must be
    `run-gate: lane ... verdict PASS`; an earlier PASS line cannot override a
    final FAIL. The prototype's `any`
    route remains supported for the accepted Codex and Claude trailers;
@@ -648,6 +667,7 @@ line keeps its historical shape `EXIT=<n> OUTCOME=<word>`, where the word is:
 | `USAGE-LIMIT` | a provider 402 `insufficient_balance` stop; the account is blocked until its reset. |
 | `TOOL-CALL-NO-TEXT` | a settled `stop` whose final assistant message is a tool call with no text: the run ended mid-work. Not a success, and not the continued `EMPTY-COMPLETION` class. A message carrying TEXT **and** a trailing tool call is `SUCCESS` instead: the text is the run's final message and the call is bookkeeping pi emits in the same message. |
 | `CONTEXT-FULL` | a settled `stopReason` of `length`: the context window filled. The work is intact; start a FRESH successor from the run's forward-oriented state file. The wrapper never continues it. |
+| `CONTEXT-BLOCKED` | the context guard ended a run that kept calling blocked tools after the forced yield; the work is unfinished. |
 | `ERROR` | a provider error stop, or a nonzero pi exit. |
 | `INCOMPLETE` | a stream the classifier cannot attribute (unsettled, aborted, a `stopReason` it does not know), or a finish whose worktree status cannot be read (never read as clean). |
 

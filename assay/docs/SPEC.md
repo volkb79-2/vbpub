@@ -574,7 +574,10 @@ with `ERROR/BAD_LANE_CONFIG` on any other lane. `src/assay/cli.py:2394`,
   it as `ERROR/EXEC_FAILED` instead. These fatal paths store no candidate
   bucket for the attempt; on resume a candidate with no earlier saved record
   runs again, and a record saved by an earlier attempt is kept and follows
-  the usual resume rules. The wall stop never produces
+  the usual resume rules. Assay records a wall-stopped candidate in the state
+  directory as ordering advice, never as a result; a resume that can read it
+  dispatches such candidates after every other pending candidate, fewer
+  recorded stops first. The wall stop never produces
   `hung`. `src/assay/liveness.py:738`,
   `src/assay/liveness.py:2698`, `src/assay/liveness.py:2900`,
   `src/assay/liveness.py:2929`, `src/assay/mutation.py:4164`,
