@@ -1844,6 +1844,16 @@ both its absence (a pre-B088 record) and a mismatch are cache misses, checked
 A new Assay build re-executes resumed campaign state because the Assay version
 is part of the judge identity. Each `candidate` progress event also carries
 `resource_limit_changes`, including an empty list when unchanged.
+
+The judge-component sidecar at `.diagnostics/judge-components/<judge>.json`
+only explains a judge mismatch; a missing, unreadable or malformed sidecar
+never decides record acceptance, and only degrades that explanation. Schema
+`/3` binds the stored components to the judge with a checksum, so damage or a
+sidecar copied from another judge cannot name a false cause. It is a checksum,
+not a recomputation of the judge identity, because that would need the
+environment values the sidecar deliberately never stores (B602, B603).
+Older sidecars -- a `/2` document, or a `/1` file at the legacy
+`judges/<judge>/judge-components.json` path -- are read as absent.
 The decoded JSON root is validated before required fields are read: only an
 object can be a state record. A present `null`, scalar, or array is an
 `ERROR`/`UNREADABLE_ARTIFACT`, preserving a structured refusal instead of
@@ -3103,9 +3113,13 @@ test enforces that.
 ### Scoped tooling-test lanes
 
 The `tooling-tests` Run-Gate lane runs the B105 checker, release-gate,
-distribution and self-qualification launcher tests plus the public-docs
-waiver-window test in the declared `tester-unified` image, and accepts pytest
-selectors for faster diagnosis. These are the three failure groups that
+distribution, self-qualification and self-lane launcher tests, the cgroup-parent
+probe tests, the changed-tests lane tests, the changelog fold preflight test and
+the lane coverage check itself, plus the public-docs waiver-window test in the
+declared `tester-unified` image, and accepts pytest selectors for faster
+diagnosis. The exact list is the lane's `argv` in `run-gate.toml`; a `gate/tests`
+file the lane does not run must be listed with a per-file reason in
+`gate/tests/test_gate_lane_coverage.py`, which fails when a file is in neither. These are the three failure groups that
 escaped the 12.1.0 pre-merge set and were caught only by the registered release
 gate. The lane emits ordinary pytest output only: it does not create an Assay
 verdict, coverage claim, or registered-gate receipt. This provides a supported

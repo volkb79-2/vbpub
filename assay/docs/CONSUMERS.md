@@ -2053,7 +2053,13 @@ environment value or its fingerprint. When the aggregate digest changes, the
 diagnostic names “one or more of” its shared candidate variables; variables
 that appear or disappear are named exactly. Older stores without usable
 component metadata still use the same resume rules and report that component
-digests are unavailable.
+digests are unavailable. The sidecar also carries a checksum binding its
+components to the judge it is named for. A sidecar that is damaged, copied
+from another judge, written by an older assay (schema
+`assay-judge-components/2`) or lacking the checksum is read as absent, so its
+component digests are reported unavailable rather than trusted; the checksum
+is against damage and mix-up, not protection against a writer that recomputes
+it, and record acceptance never depends on it.
 
 **Resume migration.** On the first resume using the pre-injection identity,
 records whose old judge included run-local assay-injected `PYTHONPATH` entries
