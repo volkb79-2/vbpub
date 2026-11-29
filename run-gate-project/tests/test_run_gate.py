@@ -44968,10 +44968,12 @@ class TestJobEventContainerEvents:
         events_after = [json.loads(line) for line in
                         (with_retain / "events.jsonl").read_text().splitlines()]
         assert code_after == code_before
-        # The event stream is byte-identical: no `retain` field, no order
-        # change, and today's `rm -f` still happens (it is in the argv).
-        assert events_after == events_before
-        assert "retain" not in events_after[0]
+        # The event stream carries `retain: false` and is otherwise
+        # identical: no other key change, no order change, and today's `rm -f`
+        # still happens (it is in the argv).
+        assert events_after[0]["retain"] is False
+        assert [{k: v for k, v in event.items() if k != "retain"} for event in events_after] == events_before
+        assert "retain" not in events_before[0]
         assert [event["event"] for event in events_after] == [
             "lane-started", "lane-verdict"]
         # The docker argv sequence is the same shape call for call (the two
@@ -45041,7 +45043,7 @@ class TestJobEventContainerEvents:
         the `retained` marker (schema stays 2), and one line discloses the
         name, the full id, the owning job and the record path. The event
         order stays `lane-started` before `lane-verdict`, and the fresh-start
-        event publishes no `retain` field (RG-s2)."""
+        event says `retain: true`."""
         container_id = "a" * 64
         code, calls, payloads, cleared = self._run_retain_lane(
             tmp_path / "retained", monkeypatch, retain=True)
@@ -45050,7 +45052,7 @@ class TestJobEventContainerEvents:
         events = self._event_lines(tmp_path / "retained" / "events.jsonl")
         assert [event["event"] for event in events] == [
             "lane-started", "lane-verdict"]
-        assert "retain" not in events[0]
+        assert events[0]["retain"] is True
         assert events[0]["container_id"] == container_id
         assert payloads, "the fresh start wrote no re-attach record"
         record = payloads[0]
