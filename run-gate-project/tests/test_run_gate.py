@@ -47925,6 +47925,9 @@ class TestRetainedRecordReconcile:
         monkeypatch.setattr(run_gate, "write_inflight_record", rewrite)
         assert run_gate.flush_run_record(rec, exit_code=0) is None
         assert len(written) == 1, written
+        # The payload it tried IS the stamped one: the refusal lost the flag,
+        # not the intent behind it.
+        assert written[0]["retained"]["recorded"] is True, written[0]
 
     def test_fresh_discards_an_unmarked_record_and_still_retains_the_new_one(
             self, tmp_path, monkeypatch, capsys):
