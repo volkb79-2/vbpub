@@ -587,7 +587,6 @@ SHARD_MANIFEST_SCHEMA = "assay-shard-store/1"
 # them along, while record scans under the root and `judges/` never see them.
 JUDGE_COMPONENTS_DIR = ".diagnostics"
 JUDGE_COMPONENTS_SUBDIR = "judge-components"
-JUDGE_COMPONENTS_NAME = "judge-components.json"
 JUDGE_COMPONENTS_SCHEMA = "assay-judge-components/2"
 _JUDGE_COMPONENTS_LIMIT = 256 * 1024
 _JUDGE_COMPONENTS_MAX_PASSTHROUGH_NAMES = 128
@@ -1234,19 +1233,12 @@ def read_judge_components(
         else:
             descriptor = -1
         if descriptor < 0:
-            # Read stores written before B577's sidecar was moved out of the
-            # generation namespace. New writes never use this legacy path.
-            generation_fd = _open_generation_dir(root_fd, judge, create=False)
-            if generation_fd is None:
-                return None
-            try:
-                descriptor = os.open(
-                    JUDGE_COMPONENTS_NAME,
-                    os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
-                    dir_fd=generation_fd,
-                )
-            finally:
-                os.close(generation_fd)
+            # (B602) Only `.diagnostics/judge-components/<judge>.json` is read.
+            # The legacy `judges/<judge>/judge-components.json` path was
+            # written only by unreleased intermediate commits; the released
+            # 12.4.1 writer never produced it, so a sidecar there is
+            # unavailable.
+            return None
         try:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode) or info.st_size > _JUDGE_COMPONENTS_LIMIT:

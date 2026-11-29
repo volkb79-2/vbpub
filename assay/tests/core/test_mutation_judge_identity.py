@@ -2845,23 +2845,28 @@ def test_read_sidecar_reports_invalid_or_missing_sources_as_unavailable(
 
 
 def test_legacy_v1_generation_sidecar_is_unavailable(tmp_path: Path):
-    judge = "a" * 64
-    legacy_dir = tmp_path / "state" / "judges" / judge
-    legacy_dir.mkdir(parents=True)
-    (legacy_dir / mutation_store.JUDGE_COMPONENTS_NAME).write_text(
-        json.dumps(
-            {
-                "schema": "assay-judge-components/1",
-                "judge_sha256": judge,
-                "components": {},
-            }
-        ),
-        encoding="utf-8",
+    # (B602) A fully VALID current sidecar document, written by the real
+    # writer, is unavailable when it sits at the legacy generation path.
+    judge, components = _judge_components_for_sidecar()
+    source_state = tmp_path / "source-state"
+    mutation_store.write_judge_components(
+        source_state, judge=judge, components=components
     )
+    written = (
+        source_state / ".diagnostics" / "judge-components" / f"{judge}.json"
+    ).read_bytes()
+    state_dir = tmp_path / "state"
+    legacy_dir = state_dir / "judges" / judge
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "judge-components.json").write_bytes(written)
 
-    assert mutation_store.read_judge_components(
-        tmp_path / "state", judge=judge
-    ) is None
+    assert mutation_store.read_judge_components(state_dir, judge=judge) is None
+    # The same bytes at the current path ARE readable, so the refusal above
+    # is about the legacy location, not about the document.
+    current_dir = state_dir / ".diagnostics" / "judge-components"
+    current_dir.mkdir(parents=True)
+    (current_dir / f"{judge}.json").write_bytes(written)
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == components
 
 
 @pytest.mark.parametrize("sidecar_kind", ["directory", "oversized"])
