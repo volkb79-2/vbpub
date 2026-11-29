@@ -13704,7 +13704,7 @@ raised on) is proven for every bucket.
 
 ## B186 — malformed diagnostic resources make R2 state resume fatal
 
-**Status: OPEN.** In `mutation.py:2428-2484`, malformed diagnostic-only
+**Status: FIXED on branch assay-20261129_175258-b555, gate evidence pending.** Was: in the record loader (now `mutation_store._load_validated_state_record`), malformed diagnostic-only
 `resources` fields raise `MutationStateError` before judge-identity
 revalidation. Treat these fields as a cache miss so the candidate is re-run.
 
@@ -15919,7 +15919,7 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B555 — a file-kind ingested mutation lane whose command writes no report and exits 0 yields a payload-free R2 claim that `assay verify` rejects
 
-**Status: OPEN (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence: `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` in `tests/core/test_runner_ingested_r2.py` asserts the claim but never round-trips the verdict through `verify_document`. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
+**Status: FIXED on branch assay-20261129_175258-b555, gate evidence pending (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence at filing: the test then named `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` asserted the claim but never round-tripped the verdict through `verify_document`; it is now `test_a_command_that_writes_no_report_is_an_unreadable_artifact_not_a_pass` in `tests/core/test_runner_ingested_r2.py` and does. The fix covers the ABSENT report only; an empty, `{}` or wrong-format report is B646. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
 
 ## B556 — a non-git `OSError` during snapshot preparation or cleanup is reported as `ERROR/GIT_FAILED` without the failing call or path
 
@@ -17066,3 +17066,19 @@ Other citations were not surveyed.
 replaced by symbol names, and either a check covers future drift or the
 decision not to add one is recorded.
 Source: pi review assay-b637-review1, finding 2.
+
+## B646 — an empty, `{}` or wrong-format ingested mutation report yields a verdict `assay verify` rejects
+
+**Status: OPEN (filed 2026-11-29); severity: medium (a defect, not by design: the runner emits a verdict its own verifier refuses; red, never a silent green).**
+For a file-kind ingested mutation lane, a report that exists but is empty, is
+`{}` or does not match the declared format gives `ERROR`/`FORMAT_MISMATCH`.
+`src/assay/verify.py` lists `FORMAT_MISMATCH` in neither R2 terminal set, so
+`verify_document` rejects the document. Older than the B555 fix, which covers
+the absent report only. Reported by review; no test reproduces it yet.
+
+**Open decision.** Fail closed in the runner as `ERROR`/`UNREADABLE_ARTIFACT`,
+or have `verify` accept `FORMAT_MISMATCH` as an R2 terminal.
+
+**Close when.** Each of the three report shapes produces a verdict that passes
+`verify_document`, with a test per shape.
+Source: pi review assay-b555-review1, finding 1.

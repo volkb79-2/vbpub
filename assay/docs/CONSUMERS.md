@@ -2603,6 +2603,12 @@ carries `rejected_total` alongside `resumed_total` and is emitted whenever
 records were found *or refused* — so a store that is being rejected on every
 run is visible, rather than looking exactly like an empty one.
 
+A record whose diagnostic `resources` value is malformed is a cache miss too: on
+a resume it is counted in `rejected_total` and the candidate is re-executed. A
+carry-over import does not take such a record, and a shard-store or
+owner-manifest merge refuses it. A record that contradicts the identity it is
+filed under still fails the lane, also when its `resources` value is malformed.
+
 A judge mismatch is a **cache miss, not an error**: the candidate is
 re-executed silently and the lane is not failed. The same applies to a
 record written before `judge_sha256` existed — it recorded nothing about
@@ -4366,7 +4372,7 @@ with their own message. **Assay reads `mutation-testing-report-schema` major
 as unproven rather than as broken: assay has no report in that shape to have
 been measured against, and reading one as if the shape had held is the
 assumption the version field exists to prevent. And a command that writes no report at all is
-`NO_MEASUREMENT`, never a pass.
+`ERROR`/`UNREADABLE_ARTIFACT`, never a pass.
 
 **And, new in this release: the report's embedded `source` must be the text
 the judged commit actually carries.** For every measured file, assay reads the

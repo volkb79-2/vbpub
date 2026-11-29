@@ -5,6 +5,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Fixed
+- B186: a mutation-state record whose diagnostic-only `resources` value is malformed is now a rejected record, not a fatal error: a resume counts it in `rejected_total` and re-executes the candidate. A record that contradicts the identity it is filed under still fails the lane.
+- B555: an ingested mutation lane whose command exits 0 but writes no report at all now reads as `ERROR`/`UNREADABLE_ARTIFACT` instead of a payload-free `NO_MEASUREMENT`/`EMPTY_COVERAGE` that `assay verify` rejects. This changes the outcome consumers see for a missing report; it is still never a pass.
 - B571: judge temporary directories carry a locked owner marker, and the start of a run or plan removes marked, unlocked directories directly under the temporary root that are older than their recorded lane budget. Directories without a marker, including earlier leftovers, are left in place.
 - B597: a candidate stopped by the armed no-progress wall stop is dispatched after the other pending candidates on the next resume, so a repeated stall no longer keeps later candidates from running. The run still ends at the stop and saves no candidate record.
 - B637/B638: the lane cut-off and no-progress wall-stop messages no longer promise a retry on resume. They state that the cut-off attempt saves no record, that a candidate with no saved record runs again, and that a record saved by an earlier attempt is kept under the usual resume rules. Resume behaviour is unchanged; B638 records the decision to write no record, not even a `budget_exceeded` one, for a cut-off attempt (the lane result still lists a cut-off first attempt as `budget_exceeded`).
