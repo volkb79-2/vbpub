@@ -1886,9 +1886,11 @@ def test_ephemeral_prerequisites_use_lane_environment_image_override_and_admissi
             self.calls = []
 
         def run(self, argv, *, cwd_fd, env, timeout=None):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             self.calls.append((list(argv), cwd_fd, dict(env), timeout))
             if argv[1:] == ["--version"]:
-                return CommandResult(0, b"run-gate 25.0.2\n")
+                return CommandResult(0, b"run-gate 25.11.0\n")
             if argv[1:] == ["admission", "show"]:
                 return CommandResult(0, b"admission: enabled=true max_concurrent=2\n")
             return CommandResult(1, b"", b"unexpected command")
@@ -2116,7 +2118,9 @@ def test_worker_run_checks_out_runs_and_publishes_only_after_terminal_record(tmp
 
         def run(self, argv, *, cwd_fd, env, timeout=None):
             if argv[0] == "/usr/bin/run-gate":
-                return CommandResult(0, b"run-gate 25.0.1\n", b"")
+                if argv[1:] == ["--retain-lane-container"]:
+                    return _RETAIN_PROBE
+                return CommandResult(0, b"run-gate 25.11.0\n", b"")
             if argv[0] == "git":
                 answer = subprocess.run(argv, capture_output=True, check=False)
                 return CommandResult(answer.returncode, answer.stdout, answer.stderr)
@@ -2255,14 +2259,23 @@ def test_worker_run_checks_out_runs_and_publishes_only_after_terminal_record(tmp
     assert not (policy.repo_roots["vbpub"] / ".fleetd-worktrees" / request["job_id"]).exists()
 
 
+_RETAIN_PROBE = CommandResult(2, b"", b"run-gate: --retain-lane-container requires --event-file and --job-id\n")
+
+
 class _VersionRunner:
-    def __init__(self, responses):
+    def __init__(self, responses, probes=None):
         self.responses = responses
         self.calls = []
+        self.probes = {} if probes is None else probes
+        self.probe_calls = []
 
-    def run(self, argv, **_kwargs):
-        self.calls.append(list(argv))
-        response = self.responses[argv[0]]
+    def run(self, argv, **kwargs):
+        if list(argv[1:]) == ["--retain-lane-container"]:
+            self.probe_calls.append((list(argv), kwargs))
+            response = self.probes.get(argv[0], _RETAIN_PROBE)
+        else:
+            self.calls.append(list(argv))
+            response = self.responses[argv[0]]
         if isinstance(response, BaseException):
             raise response
         return response
@@ -2283,11 +2296,11 @@ def test_run_gate_selection_uses_supported_fallback_and_refuses_old_tools(tmp_pa
 
     runner = _VersionRunner({
         "/usr/bin/run-gate": CommandResult(0, b"run-gate 24.3.0\n"),
-        _RG_FALLBACK: CommandResult(0, b"run-gate 25.0.2\n"),
+        _RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n"),
     })
     worker = _worker(tmp_path, runner)
     try:
-        assert worker._select_run_gate() == (_RG_FALLBACK, "25.0.2")
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
         assert [call[0] for call in runner.calls] == ["/usr/bin/run-gate", _RG_FALLBACK]
     finally:
         os.close(worker.repo_root_fd)
@@ -2299,10 +2312,84 @@ def test_run_gate_selection_uses_supported_fallback_and_refuses_old_tools(tmp_pa
     })
     worker = _worker(no_tools_dir, runner, finder=lambda _name: None)
     try:
-        with pytest.raises(AdmissionError, match="no usable run-gate >= 25.0.1"):
+        with pytest.raises(AdmissionError, match="no usable run-gate >= 25.11.0"):
             worker._select_run_gate()
     finally:
         os.close(worker.repo_root_fd)
+
+
+@pytest.mark.parametrize(("version", "probe"), [
+    ("25.10.0", None),
+    ("25.10.3", None),
+    ("25.11.0", CommandResult(2, b"", b"usage: run-gate ... error: unrecognized arguments: --verbose\n")),
+    ("25.11.0", CommandResult(0, b"", b"run-gate: --retain-lane-container requires --event-file and --job-id\n")),
+    ("25.11.0", CommandResult(1, b"", b"run-gate: --retain-lane-container requires --event-file and --job-id\n")),
+    ("25.11.0", CommandResult(2, b"run-gate: --retain-lane-container requires --event-file and --job-id\n", b"")),
+    ("25.11.0", AdmissionError(ExitCode.QUEUED_WITHDRAWN, "runner query failed: timed out")),
+    ("25.11.0", subprocess.TimeoutExpired(["run-gate", "--retain-lane-container"], 1)),
+    ("25.11.0", OSError("probe executable disappeared")),
+])
+def test_worker_run_refuses_an_unusable_run_gate_before_checkout(tmp_path, version, probe):
+    from fleetd.executor_worker import _RG_FALLBACK
+
+    responses = {
+        "/usr/bin/run-gate": CommandResult(0, f"run-gate {version}\n".encode()),
+        _RG_FALLBACK: CommandResult(0, f"run-gate {version}\n".encode()),
+    }
+    probes = {} if probe is None else {"/usr/bin/run-gate": probe}
+    runner = _VersionRunner(responses, probes)
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path, runner)
+    worker.request["sha"] = SHA
+    worker._read_request = lambda: None
+    worker._await_scope_confirmation = lambda: True
+    finalized = []
+    worker._finish_unstarted = lambda code, reason: finalized.append((code, reason)) or int(code)
+    worker._create_checkout = lambda: pytest.fail("an unusable run-gate must be refused before checkout")
+    worker._helper = lambda *_args, **_kwargs: pytest.fail("an unusable run-gate must be refused before any helper call")
+    result = worker.run()
+    assert result == int(ExitCode.PREREQUISITE_MISSING)
+    assert [code for code, _reason in finalized] == [ExitCode.PREREQUISITE_MISSING]
+    reason = finalized[0][1]
+    assert "/usr/bin/run-gate" in reason
+    if version == "25.10.0" or version == "25.10.3":
+        assert "25.11.0" in reason and runner.probe_calls == []
+    else:
+        assert len(runner.probe_calls) == 1
+        assert [call[0] for call in runner.probe_calls] == [["/usr/bin/run-gate", "--retain-lane-container"]]
+
+
+def test_worker_check_run_gate_stores_the_probed_selection(tmp_path):
+    runner = _VersionRunner({"/usr/bin/run-gate": CommandResult(0, b"run-gate 25.11.0\n")})
+    worker = _worker(tmp_path, runner)
+    try:
+        worker.request = {"repo": "vbpub", "sha": SHA}
+        worker._check_run_gate()
+        assert worker.run_gate_selection == ("/usr/bin/run-gate", "25.11.0")
+        assert len(runner.probe_calls) == 1
+        argv, kwargs = runner.probe_calls[0]
+        assert argv == ["/usr/bin/run-gate", "--retain-lane-container"]
+        assert kwargs["timeout"] == worker.policy.query_timeout_s
+        assert kwargs["cwd_fd"] == worker.repo_root_fd
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+def test_prerequisites_use_the_stored_run_gate_selection_for_a_host_lane(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "run-gate.toml").write_text("[lanes.r0-r1]\nenvironment='host'\n[environments.host]\nmode='host'\n", encoding="utf-8")
+    worker = _worker(tmp_path, _VersionRunner({}))
+    worker._select_run_gate = lambda: pytest.fail("a stored selection must not be selected again")
+    worker.run_gate_selection = ("/usr/bin/run-gate", "25.11.0")
+    worker.request = {"repo": "vbpub", "project": ".", "lane": "r0-r1"}
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        binary, version, facts = worker._prerequisites()
+    finally:
+        os.close(worker.checkout_fd)
+        os.close(worker.repo_root_fd)
+    assert (binary, version) == ("/usr/bin/run-gate", "25.11.0")
+    assert facts["environment"]["mode"] == "host"
 
 
 def test_collection_streams_and_verifies_artifacts_and_one_store_archive(tmp_path):
@@ -6296,7 +6383,7 @@ def test_run_lane_builds_argv_environment_and_records_child_status(tmp_path, mod
     assert status == 0
     assert captured["argv"] == [
         "/usr/bin/run-gate", request["lane"], "--verbose", "--base", "refs/remote-gate/base",
-        "--event-file", str(worker.event_path), "--job-id", request["job_id"],
+        "--retain-lane-container", "--event-file", str(worker.event_path), "--job-id", request["job_id"],
     ]
     assert captured["env"]["RUN_GATE_JOB"] == request["job_id"]
     assert "RUN_GATE_EXPECTED_RUNNER" not in captured["env"]
@@ -6506,6 +6593,7 @@ def test_worker_keeps_charge_if_lane_start_outcome_is_uncertain(tmp_path):
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6577,6 +6665,7 @@ def test_worker_retries_transient_finalization_failure_after_lane_exit(tmp_path)
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6609,6 +6698,7 @@ def test_worker_baseexception_after_lane_exit_finalizes_before_reraising(tmp_pat
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6636,6 +6726,7 @@ def test_worker_retries_finalization_if_baseexception_interrupts_the_terminal_wr
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6666,6 +6757,7 @@ def test_worker_baseexception_while_lane_live_stops_and_proves_exit_before_rerai
     worker._read_request = lambda: None
     worker._await_scope_confirmation = lambda: True
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     worker._prerequisites = lambda: ("/usr/bin/run-gate", "25.0.1", {
         "lane": {}, "environment": {"mode": "host"}, "runner_name": None,
     })
@@ -6738,6 +6830,7 @@ def test_worker_run_routes_pre_lane_refusal_to_terminal_completion(tmp_path):
     worker._read_request = lambda: None
     worker.request["kind"] = "dev"
     worker._create_checkout = lambda: None
+    worker._check_run_gate = lambda: None
     finalized = []
     worker._finish_unstarted = lambda code, reason: finalized.append((code, reason)) or int(code)
     assert worker.run() == int(executor_module.ExitCode.REFUSAL)
@@ -7379,8 +7472,10 @@ def test_worker_host_and_exec_prerequisites_bind_the_persistent_runner(tmp_path,
 
     class _Runner:
         def run(self, argv, **_kwargs):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             if argv[1:] == ["--version"]:
-                return CommandResult(0, b"run-gate 25.0.2\n")
+                return CommandResult(0, b"run-gate 25.11.0\n")
             return CommandResult(0)
 
     class _Docker:
@@ -7422,8 +7517,10 @@ def test_worker_admission_show_failures_refuse_prerequisites(tmp_path, result, m
 
     class _Runner:
         def run(self, argv, **_kwargs):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             if argv[1:] == ["--version"]:
-                return CommandResult(0, b"run-gate 25.0.2\n")
+                return CommandResult(0, b"run-gate 25.11.0\n")
             if result == "raise":
                 raise OSError("admission provider offline")
             if result == "missing-cap":
@@ -7487,6 +7584,8 @@ def test_worker_select_run_gate_retries_bad_discovery_and_rejects_unusable_tools
             self.calls = []
 
         def run(self, argv, **_kwargs):
+            if argv[1:] == ["--retain-lane-container"]:
+                return _RETAIN_PROBE
             self.calls.append(list(argv))
             response = self.responses.pop(0)
             if isinstance(response, BaseException):
@@ -7495,11 +7594,11 @@ def test_worker_select_run_gate_retries_bad_discovery_and_rejects_unusable_tools
 
     runner = _Runner([
         OSError("discovered executable disappeared"),
-        CommandResult(0, b"run-gate 25.0.2\n"),
+        CommandResult(0, b"run-gate 25.11.0\n"),
     ])
     worker = _worker(tmp_path, runner, finder=lambda _name: "/discovered/run-gate")
     try:
-        assert worker._select_run_gate() == (_RG_FALLBACK, "25.0.2")
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
         assert [call[0] for call in runner.calls] == [
             "/discovered/run-gate", "/home/vscode/.venvs/gate-tools2502/bin/run-gate",
         ]
@@ -9729,17 +9828,17 @@ def test_run_lane_refuses_non_string_extra_arguments_before_child_start(tmp_path
 def test_run_gate_selection_deduplicates_the_fallback_and_handles_bad_version_parser(tmp_path, monkeypatch):
     from fleetd.executor_worker import _RG_FALLBACK
 
-    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.0.2\n", b"")})
+    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n", b"")})
     worker = _worker(tmp_path, runner, finder=lambda _name: _RG_FALLBACK)
     try:
-        assert worker._select_run_gate() == (_RG_FALLBACK, "25.0.2")
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
         assert len(runner.calls) == 1
     finally:
         os.close(worker.repo_root_fd)
 
     bad_version_dir = tmp_path / "bad-version"
     bad_version_dir.mkdir()
-    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.0.2\n", b"")})
+    runner = _VersionRunner({_RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n", b"")})
     worker = _worker(bad_version_dir, runner, finder=lambda _name: _RG_FALLBACK)
     monkeypatch.setattr(executor_worker_module, "_version_from_output", lambda _output: "unsupported-version")
     try:
@@ -11140,6 +11239,7 @@ def test_worker_run_routes_setup_failures_to_pre_lane_terminal_path(tmp_path, fa
     worker._create_checkout = lambda: None
     worker.request["kind"] = "lane"
     worker._finish_unstarted = lambda code, _reason: int(code)
+    worker._check_run_gate = lambda: None
     if failure == "unknown-user":
         worker.user_resolver = lambda _name: (_ for _ in ()).throw(KeyError("missing account"))
     else:
@@ -11168,6 +11268,7 @@ def test_worker_run_keeps_charge_after_lane_start_or_recorded_exit(tmp_path, fai
     worker._read_request = lambda: None
     worker._create_checkout = lambda: None
     worker.request.update(kind="lane", sha=SHA)
+    worker._check_run_gate = lambda: None
     worker.runner_factory = lambda _identity: object()
     worker._prerequisites = lambda: ("run-gate", "host", {"runner_name": None})
     worker._wait_for_psi = lambda: None
@@ -12893,28 +12994,6 @@ def test_saved_collection_discards_a_store_archive_that_cannot_be_reopened(tmp_p
     worker._archive_saved = archive_saved
     try:
         assert worker._saved_collection("stores/cache") is None
-    finally:
-        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
-            if fd >= 0:
-                os.close(fd)
-
-
-def test_event_reader_rejects_an_extra_lane_started_field(tmp_path):
-    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
-    worker.runner_identity = RunnerIdentity("runner", os.getuid(), os.getgid(), (os.getgid(),))
-    event_dir = worker.repo_root.parent / ".fleetd-events" / "vbpub"
-    event_dir.mkdir(parents=True)
-    event_path = event_dir / f"{worker.job_id}.jsonl"
-    event_path.write_text(json.dumps({
-        "api": "fleet-host-agent/1", "job_id": worker.job_id, "event": "lane-started",
-        "lane": "r0-r1", "container_id": None, "image_id": None, "adopted": False,
-        "unreviewed": True,
-    }) + "\n", encoding="utf-8")
-    event_path.chmod(0o600)
-    worker.event_rel = f".fleetd-events/vbpub/{worker.job_id}.jsonl"
-    try:
-        with pytest.raises(AdmissionError, match="unexpected lane-started shape"):
-            worker._read_events()
     finally:
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:

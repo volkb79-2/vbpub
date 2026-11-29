@@ -82,8 +82,9 @@
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 | FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
 | FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
-| FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow and retain observation test fixed) | P3 | OPEN | 2026-11-29 |
+| FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow, subset test and retain observation test) | P3 | FIXED | 2026-11-29 |
 | FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
+| FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1311,6 +1312,8 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slices FD-s3 and FD-s4.
+
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
 ## FD-068 Persistent exec cancellation cannot prove the in-runner process stopped
@@ -1562,7 +1565,7 @@ Source: P-fd-05 FD-077 review ruling (2026-11-28).
 
 ## FD-082 — FD-s1 review lows: prose reflow and two missing test neighbours
 
-**State:** OPEN (S1-L1 and S1-L3 fixed; S1-L2 awaits a main ruling). **Priority:** P3. **Filed:** 2026-11-29.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29.
 **Links:** FD-067, FD-074, FD-080, FD-081.
 
 From the FD-s1 review (`/home/vscode/core-runs/fd067-s1-review.md`; file these
@@ -1576,7 +1579,8 @@ with the next fleetd CODE branch):
   Fixed.
 - **S1-L2:** `test_event_reader_rejects_an_extra_lane_started_field` is now a
   subset of `test_event_reader_refuses_unknown_lane_started_key`; whether to
-  remove the subset needs a main ruling before it is touched.
+  remove the subset needs a main ruling before it is touched. Ruled by main 2026-11-29: removed; covered by case `{"retain_extra": True}` of
+  `test_event_reader_refuses_unknown_lane_started_key`. Fixed.
 - **S1-L3:** no test carries a retain-bearing `lane-started` event through
   observation save, `_container_proof` and `_bind_container_events`. Fixed. The
   new test does not exercise removal ownership of a retained container (FD-067
@@ -1600,3 +1604,14 @@ Fixed by `test_event_reader_refuses_retain_beside_invalid_field`, which pairs
 `reason`, `adopted` and `image_id` values.
 
 Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
+
+## FD-084 — `_select_run_gate` cannot fall back when a version query fails
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+The real runner turns a timeout or OSError of `run-gate --version` into
+AdmissionError(QUEUED_WITHDRAWN), so `_select_run_gate`'s `except (OSError,
+SubprocessError)` never tries the fallback binary and the job does not report
+PREREQUISITE_MISSING. Found while building FD-067 slice 2; unchanged by it.
+
+Source: FD-067 slice 2 implementation (2026-11-29).
