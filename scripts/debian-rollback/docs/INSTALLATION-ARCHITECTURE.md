@@ -139,6 +139,13 @@ window, an apt post-invoke hook that refreshes boot entries, and kernel
 post-install/post-remove hooks that refresh entries after kernel changes. This
 is not an immutable OS or an alternate package manager.
 
+`dr-state` mounts `/.top` itself from its `/etc/fstab` entry whenever a verb
+reads or writes states there, and it refuses to publish a boot menu into an
+unmounted `/boot/efi`; a `--sysroot DIR` tree that an operator assembled is only
+checked, never mounted. `poc/install-btrfs.sh` therefore does not need to mount
+`/.top` inside the chroot, and it verifies after unmounting the target that
+nothing of it is still mounted.
+
 State names use the same schema with either bootloader. The sequence is first,
 so lexical order matches creation order even if the guest clock moves backward
 or a state is deleted. The timestamp is UTC and readable at a glance. Examples:
@@ -169,7 +176,10 @@ dr-state snapshot --reason before-upgrade --note "Before testing graphics driver
 Each initialized install state and new snapshot has a report sidecar under
 `/.top/.dr-state/metadata/`, outside the OS subvolumes. It records the sequence
 and slug as well as the full reason, optional note, OS release, kernel, selected
-package versions, and APT plan. `dr-state list` gives a compact inventory,
+package versions, and APT plan. For the initial install state that kernel is the
+state's own newest complete kernel/initrd pair, not the kernel of the environment
+that ran `initialize-state` (inside the installer chroot `uname -r` reports the
+Live ISO's kernel). `dr-state list` gives a compact inventory,
 `dr-state list --long` expands every state, and `dr-state show STATE` reports
 the captured UTC creation time, source, reason, note, parent state, OS release,
 running kernel, selected core package versions, and any APT package actions.
