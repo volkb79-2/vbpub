@@ -169,6 +169,26 @@ def _copy_docs_test_tree(repo_root: Path, destination: Path) -> Path:
     return copied_assay
 
 
+def _copy_declared_wheel_pyprojects(source_config: Path, copied_config: Path) -> None:
+    """Copy each ``wheel_pyprojects`` file the copied project config declares.
+
+    cmru resolves them against the project config's own directory
+    (``config.py``: ``project_root=config_path.parent.resolve()``) and its
+    dependency preflight reports every declared path that does not exist
+    (``dependencies.py``). The copy mirrors that resolution and copies only paths
+    that exist in the repository, so a declared path missing in the repository
+    stays missing here and cmru still reports it.
+    """
+    project = tomllib.loads(copied_config.read_text(encoding="utf-8")).get("project", {})
+    for relative in project.get("wheel_pyprojects", []) or []:
+        source = source_config.parent / relative
+        if not source.is_file():
+            continue
+        target = copied_config.parent / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
 def _load_release_config_copy(
     repo_root: Path, destination: Path, load_config, project_scope_names,
     env: Mapping[str, str],
@@ -183,6 +203,7 @@ def _load_release_config_copy(
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(repo_root / relative, target)
+        _copy_declared_wheel_pyprojects(repo_root / relative, target)
     private_env = dict(env)
     private_env["CGROUP_PARENT_DEV_GATES"] = "assay-preflight-fake.slice"
     with _isolated_process_environment(private_env):
