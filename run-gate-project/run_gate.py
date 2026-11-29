@@ -23988,7 +23988,7 @@ def _dispatch(argv: list[str] | None = None, *,
                         budget_started_epoch=budget_started_epoch,
                         resource_settings=resource_settings,
                         **({"retain_lane_container": True}
-                           if args.retain_lane_container else {}))
+                           if args.retain_lane_container else {})),
                     enabled=not args.dry_run)
             else:
                 budget_started_epoch, budget_started_monotonic = admit_now()
