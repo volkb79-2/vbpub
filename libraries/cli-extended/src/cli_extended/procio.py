@@ -249,12 +249,13 @@ def process_tree(pid: int) -> list[ProcessEntry]:
 class _SignalScope:
     """Turn termination signals into exceptions so ``finally`` cleanup (the group reap) runs.
 
-    SIGTERM and SIGHUP become ``SystemExit(128 + signum)``; SIGINT (only when it still has
-    Python's default handler) becomes ``KeyboardInterrupt``. Handlers are installed from the
-    main thread only. A signal that is ``SIG_IGN`` when the scope starts, such as the SIGHUP
-    ``nohup`` sets, stays ignored, for the caller and, since the disposition survives exec, for
-    the child. Only what was installed here is restored on exit, even when a later install
-    fails.
+    SIGTERM and SIGHUP become ``SystemExit(128 + signum)`` and SIGINT becomes
+    ``KeyboardInterrupt``; each is taken over only while its disposition is the default
+    (``SIG_DFL``, for SIGINT Python's default handler) or an enclosing scope's handler. A
+    handler the caller installed stays, and so does ``SIG_IGN`` (the SIGHUP ``nohup`` sets),
+    for the caller and, since the disposition survives exec, for the child. Handlers are
+    installed from the main thread only. Only what was installed here is restored on exit,
+    even when a later install fails.
 
     While :meth:`spawn` runs, a signal is *deferred* instead of raised and delivered as soon as
     the new process is recorded in :attr:`process`, so a signal can never land between the fork
@@ -276,11 +277,11 @@ class _SignalScope:
             try:
                 for signum in self._signals:
                     current = signal.getsignal(signum)
-                    if signum == signal.SIGINT:
-                        skip = current is not signal.default_int_handler
-                    else:
-                        skip = current == signal.SIG_IGN
-                    if not skip:
+                    # Take over only the default disposition, or an enclosing scope's handler
+                    # (so a nested call keeps its own spawn deferral). A caller's own handler,
+                    # SIG_IGN and a handler not installed from Python (None) stay.
+                    unowned = signal.default_int_handler if signum == signal.SIGINT else signal.SIG_DFL
+                    if current == unowned or isinstance(current, _SignalScope):
                         self._previous[signum] = signal.signal(signum, self)
             except BaseException:
                 self._restore()
@@ -355,7 +356,8 @@ def terminate_as_exit() -> Iterator[None]:
     instead takes the caller's ``finally``/reap path. ``signal.signal`` only works in the main
     thread: in any other thread nothing is installed and the caller's signal policy stands. A
     signal that is ``SIG_IGN`` at entry (a SIGHUP set by ``nohup``) stays ignored, for the
-    caller and for children. Only what was installed here is restored, even when a later
+    caller and for children. A handler the caller installed for either signal is left in place
+    (CLI-EXT-51). Only what was installed here is restored, even when a later
     install fails. :func:`run_streaming` and :func:`run_capture` already do this (and the same
     for SIGINT) around their own work.
     """
