@@ -48699,3 +48699,119 @@ def test_sequence_and_bare_host_starts_publish_retain_false_with_the_flag(
             assert start["retain"] is False
         else:
             assert "retain" not in start
+
+
+@pytest.mark.parametrize(
+    "retain,job",
+    [(True, "job-retain"), (True, None), (False, "job-retain")],
+    ids=["retained", "flag-without-label", "no-flag"])
+def test_a_retained_run_skips_the_xdist_recheck_and_an_unretained_one_rechecks(
+        tmp_path, monkeypatch, capsys, retain, job):
+    """RG-s2: a retained run's container stays, so the serial xdist recheck
+    cannot start beside it -- no second run, one disclosure line, verdict
+    unchanged. Every unretained run still rechecks."""
+    if job is None:
+        monkeypatch.delenv("RUN_GATE_JOB", raising=False)
+    else:
+        monkeypatch.setenv("RUN_GATE_JOB", job)
+    payloads = []
+    monkeypatch.setattr(
+        run_gate, "write_inflight_record",
+        lambda _p, _w, _l, payload: payloads.append(dict(payload)) or True)
+    monkeypatch.setattr(run_gate, "clear_inflight_record", lambda *_a: None)
+    monkeypatch.setattr(
+        run_gate, "load_inflight_record",
+        lambda *_a, **_k: dict(payloads[-1]) if payloads else None)
+    real = run_gate.xdist_isolation_recheck
+    reruns = []
+
+    def fake_rerun():
+        reruns.append(1)
+        return run_gate.LaneResult("FAIL", 1)
+
+    def spy(result, lane, record, options, rerun):
+        return real(result, {**lane, "_workers_selection": {"workers": 2}},
+                    record, options, fake_rerun)
+
+    monkeypatch.setattr(run_gate, "xdist_isolation_recheck", spy)
+    root = tmp_path / "recheck"
+    root.mkdir()
+    code, _calls = TestJobEventContainerEvents._run_ephemeral_event_lane(
+        root, monkeypatch, root / "events.jsonl", container_id="a" * 64,
+        image_id="sha256:" + "b" * 64, lane_exit_code=1, retain=retain)
+    out = capsys.readouterr().out
+    assert code == 1, out
+    if retain and job is not None:
+        assert reruns == []
+        assert ("xdist recheck SKIPPED: this run's container is KEPT"
+                in out), out
+    else:
+        assert reruns == [1]
+        assert "xdist recheck SKIPPED" not in out, out
+        assert "re-running once with 1 worker" in out, out
+
+
+def test_a_retaining_sequence_member_publishes_retain_true_and_removes_nothing(
+        tmp_path, monkeypatch, capsys):
+    """FD-067 T6: a sequence whose member starts and exits immediately -- the
+    member argv carries the flag, the forwarded event says `retain: true`,
+    and the member removes nothing."""
+    monkeypatch.setenv("RUN_GATE_JOB", "job-retain")
+    calls = TestJobEventContainerEvents._fake_event_docker(
+        tmp_path, monkeypatch, "a" * 64, "sha256:" + "b" * 64)
+    repo = make_repo(tmp_path)
+    config = """\
+        schema_version = 1
+
+        [environments.ci]
+        mode = "ephemeral"
+        image = "test-image:local"
+
+        [lanes.outer]
+        kind = "sequence"
+        lanes = ["suite"]
+
+        [lanes.suite]
+        kind = "command"
+        environment = "ci"
+        argv = ["bash", "-c", "true"]
+        clean_tree = false
+    """
+    make_project(repo, config)
+    worktree = make_worktree(repo, tmp_path)
+    monkeypatch.chdir(worktree / "proj")
+    monkeypatch.setenv("RUN_GATE_PROFILE", "off")
+    monkeypatch.setattr(run_gate, "physical_path",
+                        lambda _path, **_kwargs: Path("/phys"))
+    monkeypatch.setattr(run_gate, "verify_slice_loaded", lambda *_: None)
+    monkeypatch.setattr(run_gate, "preflight_lane_uid_ownership",
+                        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        run_gate, "run_lane_with_cgroup_event_guard",
+        lambda _lane, runner, enabled=True: runner())
+    monkeypatch.setattr(run_gate, "write_inflight_record",
+                        lambda *_a: True)
+    monkeypatch.setattr(run_gate, "clear_inflight_record", lambda *_a: None)
+    seen_argv = []
+    real_dispatch = run_gate._dispatch
+
+    def dispatch_spy(argv=None, **kwargs):
+        seen_argv.append(list(argv or []))
+        return real_dispatch(argv, **kwargs)
+
+    monkeypatch.setattr(run_gate, "_dispatch", dispatch_spy)
+    event_file = tmp_path / "events.jsonl"
+    code = run_gate.main([
+        "outer", "--retain-lane-container",
+        "--event-file", str(event_file), "--job-id", "job-start"])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "--retain-lane-container" in seen_argv[1], seen_argv
+    starts = [event for event in
+              TestJobEventContainerEvents._event_lines(event_file)
+              if event["event"] == "lane-started"]
+    assert [(event["lane"], event["retain"]) for event in starts] == [
+        ("outer", False), ("suite", True)]
+    assert starts[1]["container_id"] == "a" * 64
+    assert [argv for argv in TestJobEventContainerEvents._argv_lines(calls)
+            if argv[:1] == ["rm"]] == [], out
