@@ -117,6 +117,7 @@ from . import (
     r2_command,
     result_reports,
     safeio,
+    scratch_dirs,
     termination,
     vocabulary,
     workspace as workspace_api,
@@ -415,7 +416,7 @@ ScratchRootFactory = Callable[[], ContextManager[Path]]
 @contextmanager
 def default_scratch_root() -> Iterator[Path]:
     """One caller-owned absolute scratch root for the whole higher-rigor lane."""
-    with tempfile.TemporaryDirectory(prefix="assay-p23-") as raw:
+    with scratch_dirs.OwnedTemporaryDirectory("assay-p23-") as raw:
         yield Path(raw).resolve()
 
 
@@ -1594,7 +1595,7 @@ def _candidate_fail_fast_preflight(
     snapshot and requires a full PASS. The timeout is a bounded multiple of the
     baseline's own wall time, not the remaining lane budget.
     """
-    with tempfile.TemporaryDirectory(prefix="assay-ff-preflight-") as scratch:
+    with scratch_dirs.OwnedTemporaryDirectory("assay-ff-preflight-") as scratch:
         env = dict(plan.env_effective)
         if liveness.ASSAY_LIVENESS_EVENTS_ENV in env:
             env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(
@@ -7655,11 +7656,11 @@ def _run_higher_rigor_lane(
                 )
                 with ExitStack() as temporary_directories:
                     raw_liveness_dir = temporary_directories.enter_context(
-                        tempfile.TemporaryDirectory(prefix="assay-liveness-")
+                        scratch_dirs.OwnedTemporaryDirectory("assay-liveness-")
                     )
                     raw_witness_dir = (
                         temporary_directories.enter_context(
-                            tempfile.TemporaryDirectory(prefix="assay-witness-")
+                            scratch_dirs.OwnedTemporaryDirectory("assay-witness-")
                         )
                         if cold_witness
                         else None
@@ -8161,6 +8162,8 @@ def run_lane(
         deadline = LaneDeadline.start(
             budget_seconds=lane.budget_seconds, monotonic=monotonic
         )
+
+    scratch_dirs.judge_start(lane.budget_seconds)
 
     # B141: config loading proves that an exact-file root exists in the
     # invoking checkout, but ignored/untracked files are absent from the
