@@ -808,8 +808,11 @@ fi
 # name is claimed, instead of producing a prompt that states nonsense.
 yield_block_file=$SCRIPT_DIR/implementer-yield-block.md
 yield_block_enabled=0
-e021_soft=${E021_SOFT:-120000}
-e021_hard=${E021_HARD:-250000}
+# `-` and not `:-` on both: a set-but-EMPTY E021_SOFT (`E021_SOFT=`) must be
+# refused by the validation below instead of silently becoming the default,
+# which is the masking shape that cannot fail loudly.
+e021_soft=${E021_SOFT-120000}
+e021_hard=${E021_HARD-250000}
 if [[ $run_mode == implementer ]]; then
   yield_block_enabled=1
   if [[ ! -r $yield_block_file ]]; then
