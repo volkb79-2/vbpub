@@ -133,9 +133,10 @@ _STATE_RESOURCE_STARTUP_KEYS = frozenset({"to_session_start", "to_first_test"})
 _READ_FROM_STORE: Final = object()
 
 #: (B088) Returned by :func:`_load_validated_state_record` when a record was
-#: FOUND, is well-formed, and is still not evidence about this run -- its
+#: FOUND and is not usable evidence about this run -- for example its
 #: `schema_version` or its `judge_sha256` says it was produced by something
-#: else. Distinct from ``None`` (no record at all) for one reason: an
+#: else, or (B186) its diagnostic `resources` value is malformed.
+#: Distinct from ``None`` (no record at all) for one reason: an
 #: operator has to be able to tell "the cache is cold" from "the cache is
 #: being rejected every single run", and before this existed both looked
 #: identical -- a silent, permanent cache miss with nothing in the progress
@@ -2338,6 +2339,39 @@ def locus_index_for_records(
     return LocusIndex(entries)
 
 
+def _state_resources_are_well_formed(raw_resources: Any) -> bool:
+    """(B186) Whether a record's diagnostic ``resources`` value is well formed."""
+    if not isinstance(raw_resources, Mapping):
+        return False
+    if set(raw_resources) - (_STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS):
+        return False
+    if "cpu_seconds" in raw_resources and raw_resources["cpu_seconds"] is not None:
+        cpu_seconds = liveness._finite_number(raw_resources["cpu_seconds"])
+        if cpu_seconds is None or cpu_seconds < 0:
+            return False
+    for field in ("peak_rss_bytes", "write_bytes", "judge_rss_bytes"):
+        if field in raw_resources and raw_resources[field] is not None:
+            value = raw_resources[field]
+            if type(value) is not int or value < 0:
+                return False
+    for field, expected_keys, nullable_values in (
+        ("phase_seconds", _STATE_RESOURCE_PHASE_KEYS, False),
+        ("startup_seconds", _STATE_RESOURCE_STARTUP_KEYS, True),
+    ):
+        if field not in raw_resources or raw_resources[field] is None:
+            continue
+        nested = raw_resources[field]
+        if not isinstance(nested, Mapping) or set(nested) != expected_keys:
+            return False
+        for value in nested.values():
+            if value is None and nullable_values:
+                continue
+            finite_value = liveness._finite_number(value)
+            if finite_value is None or finite_value < 0:
+                return False
+    return True
+
+
 def _load_validated_state_record(
     state_root: Path,
     job: MutantJob,
@@ -2365,9 +2399,11 @@ def _load_validated_state_record(
     * a mapping -- the record is trustworthy and the candidate resumes;
     * ``None`` -- there is no record at all (a cold cache, the ordinary
       first-run case);
-    * :data:`_RECORD_REJECTED` -- a record EXISTS and was refused, because
-      its `schema_version` or its `judge_sha256` says it was produced by
-      something that is not this run. Re-executed exactly like an absent
+    * :data:`_RECORD_REJECTED` -- a record EXISTS and was refused: its
+      `schema_version` or its `judge_sha256` says it was produced by
+      something that is not this run, it lacks evidence a current record
+      carries, or its diagnostic `resources` value is malformed (B186,
+      reported only after every fatal check has passed). Re-executed like an absent
       record, but counted and reported separately, so "the cache is cold"
       and "the cache is rejected every single run" stop looking identical
       from the outside (round-1 review finding 2).
@@ -2451,41 +2487,6 @@ def _load_validated_state_record(
         # leak evidence cannot be upgraded into v17 descendant identity, and
         # the new judge label intentionally makes it a cache miss.
         return _RECORD_REJECTED
-    if "resources" in payload:
-        # (B186) `resources` is diagnostic only. A malformed value makes the
-        # record unusable (counted, re-executed), never the lane fatal.
-        raw_resources = payload["resources"]
-        if not isinstance(raw_resources, Mapping):
-            return _RECORD_REJECTED
-        if set(raw_resources) - (_STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS):
-            return _RECORD_REJECTED
-        if (
-            "cpu_seconds" in raw_resources
-            and raw_resources["cpu_seconds"] is not None
-        ):
-            cpu_seconds = liveness._finite_number(raw_resources["cpu_seconds"])
-            if cpu_seconds is None or cpu_seconds < 0:
-                return _RECORD_REJECTED
-        for field in ("peak_rss_bytes", "write_bytes", "judge_rss_bytes"):
-            if field in raw_resources and raw_resources[field] is not None:
-                value = raw_resources[field]
-                if type(value) is not int or value < 0:
-                    return _RECORD_REJECTED
-        for field, expected_keys, nullable_values in (
-            ("phase_seconds", _STATE_RESOURCE_PHASE_KEYS, False),
-            ("startup_seconds", _STATE_RESOURCE_STARTUP_KEYS, True),
-        ):
-            if field not in raw_resources or raw_resources[field] is None:
-                continue
-            nested = raw_resources[field]
-            if not isinstance(nested, Mapping) or set(nested) != expected_keys:
-                return _RECORD_REJECTED
-            for value in nested.values():
-                if value is None and nullable_values:
-                    continue
-                finite_value = liveness._finite_number(value)
-                if finite_value is None or finite_value < 0:
-                    return _RECORD_REJECTED
     resource_limit_evidence: ResourceLimitEvidence | None = None
     if "resource_limit_evidence" in payload:
         raw_resource_evidence = payload["resource_limit_evidence"]
@@ -2780,6 +2781,13 @@ def _load_validated_state_record(
             f"mutation-state record {identity} first_failing_test must be a "
             "non-empty string on a killed record, or null"
         )
+    # (B186) LAST: `resources` is diagnostic only, so a malformed value makes
+    # the record unusable (counted, re-executed), never the lane fatal. It is
+    # checked after every fatal check so it cannot hide a contradiction.
+    if "resources" in payload and not _state_resources_are_well_formed(
+        payload["resources"]
+    ):
+        return _RECORD_REJECTED
     return payload
 
 
@@ -4070,7 +4078,8 @@ def _validate_shard_stores(
                 and record.get("campaign_deadline_sha256") != campaign_deadline_sha256
             ):
                 problems.append(
-                    f"{store}: record {identity} does not resume under this judge"
+                    f"{store}: record {identity} does not resume under this judge "
+                    "or is refused by the record loader"
                 )
         if lost:
             problems.append(
@@ -4440,7 +4449,7 @@ def validate_merge_manifest(
                     identity=identity,
                     detail=(
                         f"{owner.path}: record does not resume under this run "
-                        "and campaign"
+                        "and campaign, or is refused by the record loader"
                     ),
                 )
             )
