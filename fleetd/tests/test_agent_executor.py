@@ -17,6 +17,7 @@ import fleetd.executor_worker as executor_worker_module
 import fleetd.executor as executor_module
 
 from fleetd.admission import AdmissionError, ExitCode
+from fleetd.agent_providers import DockerInspectionError
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_protocol import validate_request
 from fleetd.agent_policy import load_agent_policy
@@ -15052,3 +15053,129 @@ def test_require_enabled_lane_mode_skips_the_scan_when_every_mode_is_enabled():
     worker = executor_worker_module.HostJobWorker.__new__(executor_worker_module.HostJobWorker)
     worker.allowed_lane_modes = frozenset({"host", "exec", "ephemeral"})
     worker._require_enabled_lane_mode("r0-r1", {"argv": ["run-gate", "r1"]}, "host")
+
+
+def _runner_query_failure(cause):
+    """An AdmissionError raised `from` a runner failure, as SubprocessRunnerCommands.run does."""
+
+    failure = AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"runner query failed: {cause}")
+    failure.__cause__ = cause
+    return failure
+
+
+@pytest.mark.parametrize("cause", [
+    OSError("executable disappeared"),
+    subprocess.TimeoutExpired(["run-gate", "--version"], 5),
+    DockerInspectionError("Docker inspect exceeded query_timeout_s"),
+])
+def test_run_gate_selection_falls_back_when_the_version_query_raises_an_admission_error(tmp_path, cause):
+    from fleetd.executor_worker import _RG_FALLBACK
+
+    runner = _VersionRunner({
+        "/usr/bin/run-gate": _runner_query_failure(cause),
+        _RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n"),
+    })
+    worker = _worker(tmp_path, runner)
+    try:
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
+        assert [call[0] for call in runner.calls] == ["/usr/bin/run-gate", _RG_FALLBACK]
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+def test_run_gate_selection_reports_prerequisite_missing_when_every_query_fails_that_way(tmp_path):
+    from fleetd.executor_worker import _RG_FALLBACK
+
+    runner = _VersionRunner({
+        "/usr/bin/run-gate": _runner_query_failure(OSError("first executable disappeared")),
+        _RG_FALLBACK: _runner_query_failure(DockerInspectionError("fallback query timed out")),
+    })
+    worker = _worker(tmp_path, runner)
+    try:
+        with pytest.raises(AdmissionError, match="no usable run-gate") as raised:
+            worker._select_run_gate()
+        assert raised.value.exit_code == ExitCode.PREREQUISITE_MISSING
+        assert [call[0] for call in runner.calls] == ["/usr/bin/run-gate", _RG_FALLBACK]
+        assert "runner query failed: first executable disappeared" in raised.value.reason
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+@pytest.mark.parametrize("cause", [None, ValueError("not a version")])
+def test_run_gate_selection_reraises_an_admission_error_without_a_query_cause(tmp_path, cause):
+    from fleetd.executor_worker import _RG_FALLBACK
+
+    failure = AdmissionError(ExitCode.REFUSAL, "agent.toml refused the query environment")
+    if cause is not None:
+        failure.__cause__ = cause
+    runner = _VersionRunner({
+        "/usr/bin/run-gate": failure,
+        _RG_FALLBACK: CommandResult(0, b"run-gate 25.11.0\n"),
+    })
+    worker = _worker(tmp_path, runner)
+    try:
+        with pytest.raises(AdmissionError) as raised:
+            worker._select_run_gate()
+        assert raised.value is failure
+        assert raised.value.exit_code == ExitCode.REFUSAL
+        assert runner.calls == [["/usr/bin/run-gate", "--version"]]
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+def test_run_gate_selection_falls_back_through_the_real_subprocess_runner(tmp_path):
+    from fleetd.executor_worker import _RG_FALLBACK
+
+    bounded_calls = []
+
+    def bounded(argv, timeout_s, **kwargs):
+        bounded_calls.append(list(argv))
+        if argv[0] == "/usr/bin/run-gate":
+            raise DockerInspectionError("Docker inspect exceeded query_timeout_s")
+        if list(argv[1:]) == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, b"run-gate 25.11.0\n", b"")
+        return subprocess.CompletedProcess(
+            argv, 2, b"",
+            b"run-gate: --retain-lane-container requires --event-file and --job-id\n",
+        )
+
+    runner = SubprocessRunnerCommands(
+        RunnerIdentity("runner", 1001, 1002, (1002,)), bounded_runner=bounded,
+    )
+    worker = _worker(tmp_path, runner)
+    worker.run_gate_finder = lambda _name: "/usr/bin/run-gate"
+    try:
+        assert worker._select_run_gate() == (_RG_FALLBACK, "25.11.0")
+        assert bounded_calls == [
+            ["/usr/bin/run-gate", "--version"], [_RG_FALLBACK, "--version"],
+            [_RG_FALLBACK, "--retain-lane-container"],
+        ]
+    finally:
+        os.close(worker.repo_root_fd)
+
+
+def test_run_gate_selection_reports_prerequisite_missing_through_the_real_subprocess_runner(tmp_path):
+    from fleetd.executor_worker import _RG_FALLBACK
+
+    bounded_calls = []
+
+    def bounded(argv, timeout_s, **kwargs):
+        bounded_calls.append((list(argv), timeout_s))
+        raise DockerInspectionError("Docker inspect exceeded query_timeout_s")
+
+    runner = SubprocessRunnerCommands(
+        RunnerIdentity("runner", 1001, 1002, (1002,)), bounded_runner=bounded,
+    )
+    worker = _worker(tmp_path, runner)
+    worker.run_gate_finder = lambda _name: "/usr/bin/run-gate"
+    worker._require_retain_probe = lambda _binary: pytest.fail("a rejected query must probe nothing")
+    try:
+        with pytest.raises(AdmissionError, match="no usable run-gate") as raised:
+            worker._select_run_gate()
+        assert raised.value.exit_code == ExitCode.PREREQUISITE_MISSING
+        assert [call[0] for call in bounded_calls] == [
+            ["/usr/bin/run-gate", "--version"], [_RG_FALLBACK, "--version"],
+        ]
+        assert "/usr/bin/run-gate" in raised.value.reason and _RG_FALLBACK in raised.value.reason
+    finally:
+        os.close(worker.repo_root_fd)
