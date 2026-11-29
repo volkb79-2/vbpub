@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - fix(assay): identify per-attempt canary budget expiry when it is the nearer deadline (4ee6a6c0c)
 
 ### Testing
+- test(assay): pin and document the existing native-R2 tail-retry admission (B583/B595; no behaviour change, gate evidence pending)
 - test(assay): accept canary progress after mutation end (8ab930f08; gate evidence pending)
 - test(assay): preflight two consecutive CMRU changelog folds against docs tests (B596)
 

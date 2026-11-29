@@ -1915,6 +1915,16 @@ without starting another retry. Use `--resume --rejudge-outcome crashed` when an
 operator intends to execute those saved candidates again; a rejudged candidate
 can receive the same one retry if its fresh result remains unresolved.
 
+A tail retry is admitted on the lane remainder, never on a reserve: with
+`budget_per_candidate_seconds` unset, or the liveness watch armed, any positive
+lane remainder admits it, while a set budget with an unarmed watch needs
+`remaining >= budget`. The lane deadline already bounds the attempt; a reserve
+would be a guessed host-specific number. A cut-off retry is never counted killed
+or survived: the sweep raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` and saves no record
+for that attempt, with or without an armed watch (an armed attempt's command
+deadline is the whole remainder, so a command that times out has spent the lane);
+pinned by `tests/core/test_mutation_executor_bound.py`.
+
 ### Non-qualifying candidate pilots (B118)
 
 `assay run --candidates-file` measures a selected subset of a native R2 plan.
