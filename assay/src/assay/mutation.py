@@ -3685,6 +3685,9 @@ def run_mutation(
             state_root_fd=state_root_fd,
             state_root_guard=state_root_guard,
             judge=judge,
+            wall_stop_counts=(
+                _read_wall_stops(state_root, state_root_fd) if resume else None
+            ),
             record_committed=_record_commit_succeeded,
             resource_sha256=(
                 projection.resource_sha256 if projection is not None else None
@@ -3829,6 +3832,124 @@ def run_mutation(
 # The private implementation remains available to executor-focused unit tests;
 # runtime and consumer code must use the validated public entry point.
 _run_mutation_impl = run_mutation.__wrapped__
+
+
+# B597: a wall-stopped candidate is remembered in the state directory as
+# ORDERING ADVICE only -- never a result, never counted, never cleared. A
+# resume that can read the marker dispatches those candidates after every
+# other pending one, so one repeated stall cannot keep later candidates from
+# ever running.
+_WALL_STOP_MARKER_NAME = ".wall-stops.v1"
+_WALL_STOP_MARKER_SCHEMA = "assay-wall-stops/1"
+_WALL_STOP_MARKER_LIMIT_BYTES = 4 * 1024 * 1024
+
+
+def _ignore_wall_stop_marker(reason: str) -> dict[str, int]:
+    """(B597) Report an unusable wall-stop marker and ignore it.
+
+    The marker only changes dispatch order, so every failure to read it is an
+    advisory on stderr plus an empty result -- never a raised exception.
+    """
+    sys.stderr.write(f"Assay advisory: ignoring the wall-stop marker: {reason}\n")
+    return {}
+
+
+def _read_wall_stops(
+    state_root: Path | str | None, state_root_fd: int | None
+) -> dict[str, int]:
+    """(B597) How many times each candidate was stopped by the wall backstop.
+
+    A missing marker is the ordinary case (``{}``, silent); anything else
+    unusable is also ``{}``, with one advisory line. Nothing here may fail a
+    run: the counts are ordering advice, load-bearing for nothing else.
+    """
+    if state_root is None:
+        return {}
+    name = _WALL_STOP_MARKER_NAME
+    try:
+        if state_root_fd is None:
+            raw = safeio.read_bounded_input(
+                Path(state_root), name, limit=_WALL_STOP_MARKER_LIMIT_BYTES
+            )
+            if raw is None:
+                return {}
+        else:
+            try:
+                descriptor = os.open(
+                    name,
+                    os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW,
+                    dir_fd=state_root_fd,
+                )
+            except FileNotFoundError:
+                return {}
+            with os.fdopen(descriptor, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    return _ignore_wall_stop_marker(
+                        "the wall-stop marker is not a regular file"
+                    )
+                if info.st_size > _WALL_STOP_MARKER_LIMIT_BYTES:
+                    return _ignore_wall_stop_marker(
+                        "the wall-stop marker exceeds its size limit"
+                    )
+                raw = stream.read()
+    except (AssayError, OSError) as exc:
+        return _ignore_wall_stop_marker(
+            f"the wall-stop marker is unreadable: {exc}"
+        )
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        return _ignore_wall_stop_marker(
+            f"the wall-stop document is not UTF-8 JSON: {exc}"
+        )
+    if not isinstance(document, dict) or (
+        document.get("schema") != _WALL_STOP_MARKER_SCHEMA
+    ):
+        return _ignore_wall_stop_marker("the wall-stop document has the wrong schema")
+    stops = document.get("stops")
+    if not isinstance(stops, dict):
+        return _ignore_wall_stop_marker("the wall-stop document has no stops object")
+    counts: dict[str, int] = {}
+    for identity, count in stops.items():
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return _ignore_wall_stop_marker(
+                f"the wall-stop count for {identity} is not a positive integer"
+            )
+        counts[identity] = count
+    return counts
+
+
+def _record_wall_stop(
+    state_root: Path | str | None, state_root_fd: int | None, identity: str
+) -> None:
+    """(B597) Remember, for the next resume's dispatch order, that *identity*
+    was stopped by the wall backstop in this run.
+
+    Side file only: the counts are merged over whatever the previous attempts
+    recorded, and a write failure is an advisory on stderr, never a campaign
+    failure -- the sweep is already ending and has nothing to protect.
+    """
+    if state_root is None:
+        return
+    stops = dict(_read_wall_stops(state_root, state_root_fd))
+    stops[identity] = stops.get(identity, 0) + 1
+    payload = (
+        json.dumps(
+            {"schema": _WALL_STOP_MARKER_SCHEMA, "stops": stops}, sort_keys=True
+        )
+        + "\n"
+    ).encode("utf-8")
+    # No ``state_root_guard`` call, like the schedule side files: the marker is
+    # ordering advice, and losing it only restores the normal order.
+    try:
+        _write_state_side_file(
+            Path(state_root), state_root_fd, _WALL_STOP_MARKER_NAME, payload
+        )
+    except OSError as exc:
+        sys.stderr.write(
+            f"Assay advisory: could not write the wall-stop marker: {exc}\n"
+        )
 
 
 def _read_schedule_history(
@@ -4013,6 +4134,11 @@ def _execute_mutation_jobs(
     manifest_node_ids: Sequence[str] = (),
     schedule: _schedule.ScheduleOptions | None = None,
     candidate_fail_fast: bool = False,
+    #: (B597) Candidate ids an earlier attempt left wall-stopped, from
+    #: ``.wall-stops.v1``. Ordering advice only: those candidates are
+    #: dispatched AFTER every other pending one, fewest recorded stops first.
+    #: ``None`` (and a run without ``--resume``) ignores the marker entirely.
+    wall_stop_counts: Mapping[str, int] | None = None,
 ) -> tuple[Mutation, bool]:
 
     if job_list:
@@ -4353,7 +4479,9 @@ def _execute_mutation_jobs(
                             f"completed event, session_finish or spawn; bound "
                             f"{execution_error.wall_bound_s:.1f}s in "
                             f"{'pressure-credited eligible time' if execution_error.pressure_credit_active else 'wall time before comparable pressure data'}); "
-                            f"{_CUT_OFF_ATTEMPT_RESUME_RULE}",
+                            f"{_CUT_OFF_ATTEMPT_RESUME_RULE}; a resume that can read "
+                            "the wall-stop marker dispatches this candidate, if still pending, "
+                            "after the other pending ones",
                             outcome=Outcome.BUDGET_EXCEEDED,
                             reason_code=ReasonCode.LANE_TIMEOUT,
                         ) from execution_error
@@ -5176,6 +5304,21 @@ def _execute_mutation_jobs(
     history_updates: dict[str, _schedule.HistoryEntry] = {}
     scheduler: _schedule.TemScheduler | None = None
     schedule_errors: dict[int, Mapping[str, Any]] = {}
+    # (B597) A resume dispatches the candidates an earlier attempt left
+    # wall-stopped AFTER every other pending one, so one repeated stall cannot
+    # keep the rest of the sweep from running. Fewer recorded stops first, then
+    # canonical order. Ordering advice only: no total, bucket or record moves.
+    deferred: list[int] = []
+    if wall_stop_counts:
+        ids = [candidate_id(job_list[position]) for position in range(total)]
+        deferred = sorted(
+            (position for position in range(total) if ids[position] in wall_stop_counts),
+            key=lambda position: (wall_stop_counts[ids[position]], position),
+        )
+    deferred_set = set(deferred)
+    serial_positions = [
+        position for position in range(total) if position not in deferred_set
+    ] + deferred
     if jobs > 1 and total > 0:
         scheduler = _schedule.TemScheduler(
             candidate_pairs,
@@ -5189,6 +5332,7 @@ def _execute_mutation_jobs(
             workers=jobs,
             high_factor=schedule_options.high_factor,
             low_factor=schedule_options.low_factor,
+            deferred=deferred,
         )
 
     def _pick_candidate() -> int | None:
@@ -5197,7 +5341,7 @@ def _execute_mutation_jobs(
             return scheduler.next_candidate(time.monotonic())
         # The dispatch loop only asks while `len(dispatch_order) < total`.
         next_canonical += 1
-        return next_canonical - 1
+        return serial_positions[next_canonical - 1]
 
     def _record_ready_in_order() -> None:
         nonlocal record_cursor
@@ -5276,6 +5420,13 @@ def _execute_mutation_jobs(
                                 # backstop has no candidate result at all.
                                 # Keep it on the fatal path so resume retries
                                 # this identity without a bucket.
+                                # (B597) And remember it, so the next resume
+                                # dispatches it after the other pending ones.
+                                _record_wall_stop(
+                                    state_root,
+                                    state_root_fd,
+                                    candidate_id(job_list[position]),
+                                )
                                 fatals[position] = exc
                             elif (
                                 exc.outcome is Outcome.BUDGET_EXCEEDED
@@ -5316,7 +5467,7 @@ def _execute_mutation_jobs(
             if scheduler is not None:
                 leftovers = scheduler.remaining_indices()
             else:
-                leftovers = list(range(next_canonical, total))
+                leftovers = serial_positions[next_canonical:]
             for leftover in leftovers:
                 budget_exceeded_mask[leftover] = True
                 resolved_without_event.add(len(dispatch_order))
@@ -5364,7 +5515,17 @@ def _execute_mutation_jobs(
                 # (P4/S3) ARMED: a tail retry is not gated on the (advisory)
                 # per-candidate budget; the lane deadline is the only gate.
                 break
-            retry_run = _run_one(position, worker_index=0)
+            try:
+                retry_run = _run_one(position, worker_index=0)
+            except _UnclassifiedLivenessWallStop:
+                # (B597) A stop in the tail retry takes the same path as one
+                # in the sweep: the marker names it for the next resume.
+                _record_wall_stop(
+                    state_root,
+                    state_root_fd,
+                    candidate_id(job_list[position]),
+                )
+                raise
             results[position] = retry_run
             # Persist the retry through the same schema and boundary as the
             # first run. Do not duplicate the first `candidate` event; the
