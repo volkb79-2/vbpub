@@ -707,6 +707,8 @@ def _fsync_dir(path: Path) -> None:
 
 def _atomic_json(path: Path, value: Mapping[str, object]) -> None:
     temporary: str | None = None
+    # Positively "the rename did not happen" only until os.replace returned.
+    renamed = False
     try:
         payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         fd, temporary = tempfile.mkstemp(prefix=".admission-", dir=path.parent)
@@ -715,6 +717,7 @@ def _atomic_json(path: Path, value: Mapping[str, object]) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        renamed = True
         _fsync_dir(path.parent)
     except (OSError, TypeError, ValueError) as exc:
         if temporary is not None:
@@ -722,7 +725,12 @@ def _atomic_json(path: Path, value: Mapping[str, object]) -> None:
                 os.unlink(temporary)
             except FileNotFoundError:
                 pass
-        raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"cannot atomically write admission record: {exc}") from exc
+        failure = AdmissionError(
+            ExitCode.QUEUED_WITHDRAWN, f"cannot atomically write admission record: {exc}"
+        )
+        if not renamed:
+            failure.precedes_rename = True
+        raise failure from exc
 
 
 def _atomic_new_json(path: Path, value: Mapping[str, object]) -> None:
@@ -731,6 +739,10 @@ def _atomic_new_json(path: Path, value: Mapping[str, object]) -> None:
     try:
         _atomic_json(path, value)
     except BaseException as original:
+        if getattr(original, "precedes_rename", False):
+            # Nothing was renamed into the path: unlinking it could only destroy
+            # a record that was already there.
+            raise
         try:
             path.unlink(missing_ok=True)
             _fsync_dir(path.parent)
@@ -1482,11 +1494,16 @@ class AdmissionBook:
         return _nonnegative_number(policy["wait_s"], "policy.admission.wait_s")
 
     def _expire_waiter(
-        self, job_id: str, authenticated_group: str, digest: str, last_refusal: str | None
+        self, job_id: str, authenticated_group: str, digest: str, last_refusal: str | None, *, is_lease: bool
     ) -> AdmissionResult:
         queue_fd = self._queue_lock()
         try:
             self._remove_waiter_locked(job_id, digest, authenticated_group)
+            existing = self._existing_request_locked(job_id, authenticated_group, digest, is_lease=is_lease)
+            if existing is not None:
+                # The record appeared while this waiter was queued: it is the
+                # record for this request, so the wait did not end unstarted.
+                return existing
         finally:
             _unlock_close(queue_fd)
         reason = "wait expired; waiter withdrawn and the book confirms the job never started"
@@ -1604,7 +1621,7 @@ class AdmissionBook:
         try:
             while True:
                 if _nonnegative_number(self.clock(), "clock") >= deadline:
-                    return self._expire_waiter(request.job_id, group, digest, last_refusal)
+                    return self._expire_waiter(request.job_id, group, digest, last_refusal, is_lease=is_lease)
                 queue_fd = self._queue_lock()
                 try:
                     waiter_path = self._waiting_path(request.job_id)
@@ -1614,6 +1631,22 @@ class AdmissionBook:
                         _unlock_close(waiter_fd)
                         waiter_fd = None
                         raise AdmissionError(ExitCode.CANCELLED, "queued request was cancelled and withdrawn")
+                    existing = self._existing_request_locked(
+                        request.job_id, group, digest, is_lease=is_lease
+                    )
+                    if existing is not None:
+                        try:
+                            self._remove_waiter_locked(request.job_id, digest, group)
+                        except AdmissionError:
+                            # The record is already durable and charged, exactly as
+                            # after a successful admission; a leftover WAITING file
+                            # is dead once this waiter flock is released.
+                            _unlock_close(waiter_fd)
+                            waiter_fd = None
+                            return existing
+                        _unlock_close(waiter_fd)
+                        waiter_fd = None
+                        return existing
                     capacity = self._host_capacity(capacity_provider)
                     current_priority = _clamp_priority(capacity, group, request.priority)
                     legacy_ids = self._legacy_job_ids(legacy_jobs_provider)
@@ -1673,7 +1706,7 @@ class AdmissionBook:
 
                 now = _nonnegative_number(self.clock(), "clock")
                 if now >= deadline:
-                    return self._expire_waiter(request.job_id, group, digest, last_refusal)
+                    return self._expire_waiter(request.job_id, group, digest, last_refusal, is_lease=is_lease)
                 try:
                     wait_for_next_check(min(QUEUE_RECHECK_S, deadline - now))
                 except AdmissionError:
