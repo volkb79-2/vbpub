@@ -282,6 +282,7 @@ items:
   - {id: B640, title: "A self-qualification container teardown helper fails when a process exits while it is read", type: bugfix, component: gate, context_estimate: small}
   - {id: B641, title: "The lane coverage check cannot prove which files pytest collects", type: bugfix, component: gate, context_estimate: small}
   - {id: B642, title: "Rust adapter design documents still state the 120 s timeout floor", type: bugfix, component: docs, context_estimate: small}
+  - {id: B643, title: "No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window", type: bugfix, component: gate, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16742,25 +16743,25 @@ The CLI combine path consumes state records and admits same-judge records only a
 
 ## B625 — The B620 test stays green when judge_sha256 is given no infrastructure digests
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
 
 **Close when.** A control with the name present in `env_effective` shows the supplied digest changes the judge digest, or a paired assertion shows `None` gives the distinct "missing SHA-256 digests" message. Component mutation, small, severity medium (test gap). Source: pi review assay-b611-review1, finding 1.
 
 ## B626 — No test or statement pins that a linked SPEC reference's destination is ignored
 
-**Status: OPEN (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
 
 **Close when.** A test pins that accepted set and a comment states that destinations are not validated. Component docs, small, severity low (test gap). Source: pi review assay-b611-review1, finding 2.
 
 ## B627 — The paired-control comment in the campaign-deadline test sits above the wrong block
 
-**Status: OPEN (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
 
 **Close when.** The comment stands above that block. Component mutation, small, severity low (comment). Source: pi review assay-b611-review1, finding 3.
 
 ## B628 — The real-path B624 test rewrites the stored record in a shape the store writer does not produce
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** In
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).** In
 `tests/core/test_mutation_carry_forward.py` the B624 test replaces the real run's
 `execution` block with only `mode` and `witness`, so the record validates but no
 longer has the shape the store writer produces. `_stamp_hint_provenance` sets
@@ -16776,7 +16777,7 @@ severity medium (test gap). Source: pi review assay-b621-review1, finding 3.
 
 ## B629 — No test pins the strength order of the first three provenance matches
 
-**Status: OPEN (filed 2026-11-29); severity: low (test gap).**
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).**
 `_PROVENANCE_MATCH_ORDER` is documented strongest to weakest (`exact-id`,
 `locus`, `window`, `hint`) and both carry sites rank through it with
 `max(..., key=index)`. The B623 test compares the constant's values with
@@ -16788,7 +16789,7 @@ mutation, small, severity low (test gap). Source: pi review assay-b621-review1.
 
 ## B630 — The real-pytest child of the B578 test still sees ambient pytest channels
 
-**Status: OPEN (filed 2026-11-29); severity: low (test gap).** In the B578 real-behaviour test the pytest child is built from the ambient environment:
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).** In the B578 real-behaviour test the pytest child is built from the ambient environment:
 entry-point plugin autoload stays on (`PYTEST_DISABLE_PLUGIN_AUTOLOAD` is never
 set), the inherited `PYTHONPATH` is kept, and only the four named `PYTEST_*`
 values are dropped (every other `PYTEST_*` name still passes through), so a
@@ -16798,7 +16799,7 @@ what ran.
 
 **Close when.** The child drops every `PYTEST_*` name, disables plugin autoload
 with the needed plugins named explicitly, and its timeout message prints the
-argv and readable output. Component mutation, small, severity low (test gap).
+argv and readable output. Done; `PYTHONPATH` is still inherited, which the close condition does not ask to change. Component mutation, small, severity low (test gap).
 Source: pi review assay-b621-review1.
 
 ## B631 — The gate/tests lane coverage check misses `*_test.py` files
@@ -16881,7 +16882,7 @@ because a `rm` that keeps failing will not start succeeding.
 
 ## B636 — The mutation_store import walk over-reports and misses two import forms
 
-**Status: OPEN (filed 2026-11-29); severity: low (test gap).**
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gate evidence pending (filed 2026-11-29); severity: low (test gap).**
 `tests/core/test_import_contracts.py` flags `from <any module> import mutation`
 and `import_module("mutation")`, including modules that are not assay's, and it
 misses `__import__("assay.mutation")` and `import_module(".mutation", "assay")`
@@ -16982,3 +16983,22 @@ line 135 mentions the 120 s test timeout of a past measurement.
 **Close when.** Current statements say 25 s and dated or measured statements are
 marked as historical.
 Component docs, small, severity low. Source: B560 follow-up.
+
+## B643 — No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window
+
+**Status: OPEN (filed 2026-11-29); severity: low (test gap).** B592 made
+`tools/release-gate.sh` signal a pid only while `is_running_job` lists it. The
+live-client direction is asserted by
+`test_release_gate_forwards_real_signals_and_cancels_before_waiting`.
+`test_release_gate_heartbeat_still_cancels_the_remote_run_on_term` relies on the
+heartbeat being stopped but records no delivered signal, and the `heartbeat_pid`
+case of `test_release_gate_does_not_signal_a_pid_reaped_before_it_was_cleared`
+holds inside `stop_heartbeat` and was not shown to fail with an unguarded `kill`.
+Neither the heartbeat kill nor its window after `wait` and before the pid is
+cleared has a direct oracle, and no run with the fix reverted proves one.
+
+**Close when.** A test records the signal delivered to a live heartbeat, a test
+holds the normal-path `stop_heartbeat` window and sends TERM, and both are shown
+to fail against a script with the guard removed or inverted.
+Component gate, small, severity low (test gap). Source: pi review
+assay-b634-review1, finding 3.
