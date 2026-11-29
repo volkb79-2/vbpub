@@ -47381,6 +47381,53 @@ class TestRetainedRecordReconcile:
         assert str(self._record_path(tmp_path)) in message, message
         assert seen["cleared"] == [] and seen["lost"] == []
 
+    def test_rule_2_without_fresh_refuses_before_the_escape_probe(
+            self, tmp_path, monkeypatch):
+        """RG-s1 run 2 (fix 1a): the `--fresh` escape is `--fresh` ONLY.
+
+        A present, marked record with a dead owner and a stopped, matching
+        identity must NOT reach `inspect_container_identity` when `--fresh`
+        was not asked for — without the escape request there is nothing to
+        prove and nothing to remove. It takes run 3's refusal instead, which
+        still names `docker stop`/`--fresh` as the way out, and it removes
+        and clears nothing."""
+        seen = {}
+
+        def must_not_probe(*_a, **_k):
+            pytest.fail("the escape's identity probe must not run without "
+                        "--fresh")
+
+        with pytest.raises(run_gate.GateError) as excinfo:
+            self._reconcile(
+                tmp_path, monkeypatch, self._pending(), seen=seen,
+                state=self._state(container_id=self.CID),
+                liveness="dead", identity=must_not_probe,
+                inspector=must_not_probe)
+        message = str(excinfo.value)
+        assert "marks container " in message, message
+        assert f"Escape: docker stop {self.CID}" in message, message
+        assert "run-gate suite --fresh" in message, message
+        assert seen["removals"] == [], seen
+        assert seen["cleared"] == [] and seen["lost"] == [], seen
+
+    def test_rule_2_a_dry_run_without_fresh_refuses_and_changes_nothing(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 (fix 1b): the same record under `dry_run=True` with
+        no `--fresh` discloses run 3's REFUSAL (it may not claim the
+        removal the escape would perform) and changes nothing."""
+        seen = {}
+        result, _ = self._reconcile(
+            tmp_path, monkeypatch, self._pending(), dry_run=True, seen=seen,
+            state=self._state(container_id=self.CID), liveness="dead")
+        out = capsys.readouterr().out
+        assert result is None
+        assert "DRY RUN" in out, out
+        assert "would REFUSE (exit 2)" in out, out
+        assert "would remove" not in out, out
+        assert f"docker stop {self.CID}" in out, out
+        assert seen["removals"] == [], seen
+        assert seen["cleared"] == [] and seen["lost"] == [], seen
+
     def _escape_shim(self, tmp_path, monkeypatch, *, identity_line, state_line,
                      rm_exit=0, inspect_exit=0):
         """A docker argv shim answering BOTH inspects the escape asks for:
@@ -47389,7 +47436,11 @@ class TestRetainedRecordReconcile:
 
         The raw argv of every call is logged with \\037 separators, so a test
         can assert the removal's EXACT argv (a shim that answers a canned
-        line for every `inspect` would pin construction, not acceptance)."""
+        line for every `inspect` would pin construction, not acceptance).
+
+        `inspect_exit` is the exit code of BOTH inspect answers (RG-s1 run 2
+        uses it to drive `inspect_container_identity`'s failed-probe refusal
+        through the real function)."""
         shim_dir = tmp_path / "escape-shim"
         shim_dir.mkdir(exist_ok=True)
         _TEST_OWNED_SHIM_DIRS.add(str(shim_dir))
@@ -47510,6 +47561,85 @@ class TestRetainedRecordReconcile:
         argvs = TestJobEventContainerEvents._argv_lines(log)
         assert [argv for argv in argvs if argv[:1] == ["rm"]] == [], argvs
         assert record_path.exists()
+
+    def test_the_identity_probe_refuses_a_failed_inspect(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 (fix 4, exit half): `inspect_container_identity`'s own
+        failed probe. `docker inspect` exits 3, which is not an answer about
+        a container, so the escape refuses as INFRASTRUCTURE (exit 3, never
+        the exit-2 removal decision) and tells the operator nothing was
+        removed — the record is the only thing that can still find it."""
+        shim, log = self._escape_shim(
+            tmp_path, monkeypatch,
+            identity_line=f"{self.CID}|/{self.NAME}|false",
+            state_line=(f"stopped|0|2026-09-02T12:00:00Z|2026-09-02T11:00:00Z"
+                        f"|{self.CID}"),
+            inspect_exit=3)
+        pending = self._pending(owner_pid=4000001, owner_start=1,
+                                boot_id="boot-a", pid_ns=1)
+        record_path = self._write_record(tmp_path, pending)
+        with pytest.raises(run_gate.GateInfraError) as excinfo:
+            self._escape(tmp_path, monkeypatch, shim)
+        message = str(excinfo.value)
+        assert f"docker inspect could not answer for container {self.CID}" \
+            in message, message
+        assert "(exit 3)" in message, message
+        assert "the record is kept and nothing was removed" in message, message
+        argvs = TestJobEventContainerEvents._argv_lines(log)
+        assert [argv for argv in argvs if argv[:1] == ["rm"]] == [], argvs
+        assert record_path.exists(), "a failed probe must keep the record"
+        capsys.readouterr()
+
+    def test_the_identity_probe_refuses_an_unparsable_answer(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 (fix 4, parse half): an identity answer that does not
+        name an id, a name and a lowercase boolean `running` is not an
+        answer either — `garbage` is not a boolean `running`, and the parser
+        refuses it (exit 3) instead of reading it as False, which would
+        authorise a removal. Nothing is removed and the record survives."""
+        shim, log = self._escape_shim(
+            tmp_path, monkeypatch,
+            identity_line=f"{self.CID}|/{self.NAME}|garbage",
+            state_line=(f"stopped|0|2026-09-02T12:00:00Z|2026-09-02T11:00:00Z"
+                        f"|{self.CID}"))
+        pending = self._pending(owner_pid=4000001, owner_start=1,
+                                boot_id="boot-a", pid_ns=1)
+        record_path = self._write_record(tmp_path, pending)
+        with pytest.raises(run_gate.GateInfraError) as excinfo:
+            self._escape(tmp_path, monkeypatch, shim)
+        message = str(excinfo.value)
+        assert (f"could not read the identity of container {self.CID}" in
+                message), message
+        assert "|garbage" in message, message
+        assert "refusing to act on an answer" in message, message
+        argvs = TestJobEventContainerEvents._argv_lines(log)
+        assert [argv for argv in argvs if argv[:1] == ["rm"]] == [], argvs
+        assert record_path.exists(), "an unparsable probe must keep the record"
+        capsys.readouterr()
+
+    def test_rule_2_a_dry_run_fresh_escape_logs_no_rm_through_the_real_shim(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 (fix 1c): `--dry-run --fresh` on a fully PROVEN
+        retained record goes through the REAL
+        `remove_self_retained_container` decision path and its real argv
+        shim, and logs no `rm` line at all: the removal is disclosed, never
+        performed. The record is also still on disk."""
+        shim, log = self._escape_shim(
+            tmp_path, monkeypatch,
+            identity_line=f"{self.CID}|/{self.NAME}|false",
+            state_line=(f"stopped|0|2026-09-02T12:00:00Z|2026-09-02T11:00:00Z"
+                        f"|{self.CID}"))
+        pending = self._pending(owner_pid=4000001, owner_start=1,
+                                boot_id="boot-a", pid_ns=1)
+        record_path = self._write_record(tmp_path, pending)
+        result = self._escape(tmp_path, monkeypatch, shim, dry_run=True)
+        out = capsys.readouterr().out
+        assert result is None
+        assert "DRY RUN" in out, out
+        assert f"would remove {self.NAME} (id {self.CID})" in out, out
+        argvs = TestJobEventContainerEvents._argv_lines(log)
+        assert [argv for argv in argvs if argv[:1] == ["rm"]] == [], argvs
+        assert record_path.exists(), "a dry run must keep the record"
 
     @pytest.mark.parametrize(("label", "kwargs", "fragment"), [
         ("unknown liveness", {"liveness": "unknown"},
