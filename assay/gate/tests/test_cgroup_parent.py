@@ -63,10 +63,12 @@ def run_probe(
         remover_lines.append(': > "$RM_FAIL_ONCE"\nexit 1\n')
         remover.write_text("".join(remover_lines), encoding="utf-8")
         remover.chmod(0o755)
-        # The capture file must exist as a real file, as mktemp makes it.
+        # Each capture file must exist as a new real file, as mktemp makes it.
         mktemp = fake_bin / "mktemp"
         mktemp.write_text(
-            '#!/bin/sh\nprintf \'%s\\n\' "$TMPDIR/capture"\n: > "$TMPDIR/capture"\n',
+            '#!/bin/sh\nn=1\n'
+            'while [ -e "$TMPDIR/capture-$n" ]; do n=$((n+1)); done\n'
+            ': > "$TMPDIR/capture-$n"\nprintf \'%s\\n\' "$TMPDIR/capture-$n"\n',
             encoding="utf-8",
         )
         mktemp.chmod(0o755)
@@ -1089,13 +1091,20 @@ def test_failed_capture_file_removal_refuses_the_unmounted_retry(
     # The helper's removal failed, so the identity stayed set and the EXIT trap
     # inspected the created probe name again and removed the capture file again.
     assert len(capture_removals) == 2, capture_removals
-    assert all(line.endswith("/capture") for line in capture_removals)
+    assert [line.rsplit("/", 1)[1] for line in capture_removals] == [
+        "capture-1",
+        "capture-2",
+    ]
     # B634: status 4 is reported as the removal failure it is, naming the file and
     # the inspect stderr it held; the helper never claimed an ownership fact. B635
     # pins the count: a removal that succeeded on the trap's retry says it once, a
-    # persistent one says it twice and leaves the second capture file behind.
-    report = f"could not remove the probe capture file {tmp_path}/capture "
-    assert proc.stderr.count(report) == (2 if persists else 1), proc.stderr
+    # persistent one says it twice (once per file, by that file's own path) and
+    # leaves the second capture file behind.
+    prefix = "could not remove the probe capture file "
+    reported = (1, 2) if persists else (1,)
+    assert proc.stderr.count(prefix) == len(reported), proc.stderr
+    for number in reported:
+        assert f"{prefix}{tmp_path}/capture-{number} " in proc.stderr
     assert 'with stderr "error: no such object: ' in proc.stderr
     not_established = (
         "probe ownership was not established because the capture file could not "

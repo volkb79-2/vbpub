@@ -452,7 +452,10 @@ start_heartbeat_guarded() {
 
 # True while this shell's job table still lists the pid as a running job. A reaped
 # child has left that list, so a trap that runs between a `wait` and the next
-# assignment does not signal the freed (and possibly reused) pid.
+# assignment does not signal the freed (and possibly reused) pid. The process
+# substitution below reads this shell's job table (a `( ... ) &` subshell starts
+# with an empty one); the live-client and live-heartbeat cancellation tests in
+# gate/tests/test_release_gate.py fail if it does not.
 is_running_job() {
   local pid
   local -a running=()
