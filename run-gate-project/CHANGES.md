@@ -13,6 +13,71 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
 - run-gate: paired `--event-file` and `--job-id` flags emit host-owned
   `lane-started` and `lane-verdict` JSONL events for fleet runners (RG-329,
   rev 78).
+- run-gate: `--retain-lane-container` keeps the lane's container when all
+  three of the flag, a full 64-hex container id and a nonempty
+  `run-gate.job` label (RUN_GATE_JOB) hold: the in-flight record (schema 2
+  unchanged) keeps a `retained` marker instead of being cleared, `docker rm
+  -f` is skipped, and one line discloses the name, the full id, the owning
+  job and the record path. A retained stalled or budget-expired lane says the
+  container was kept instead of claiming a removal, and a promoted follower
+  of a marked record keeps it too. Without those three facts the container is
+  removed as today and one line names the missing half (no recognised id, or
+  no job label). A failed `docker run` still removes, and its `lane-started`
+  events say `retain: false`; exec, host and bare-host lanes never retain;
+  `--fresh` against a marked record and an adopt of one are refused (exit 2)
+  until the reconciliation of RG-s1 run 3, below (RG-s1).
+- run-gate: a RETAINED in-flight record is reconciled from the RECORD, never
+  from the current invocation's flag (RG-s1 run 3). A live owner is followed
+  as before and nothing is removed. A container present under the recorded
+  name with the recorded full id and no live owner is the job consumer's: the
+  lane refuses (exit 2), names the container, the id, the job and the record
+  path, and starts no second container. A container present under that name
+  wearing another id, or an id docker cannot read, is not proven absent and
+  also refuses. A container that is GONE clears the record silently and runs
+  fresh only when the marker's `recorded` is exactly `true`; otherwise the
+  ordinary gone-container path records the run `aborted` and runs fresh. A
+  marker whose name, id or job is unreadable, or which disagrees with the
+  record's own `container`/`container_id`, refuses rather than acting on half
+  a pair. `recorded: true` is stamped only AFTER this run's history entry was
+  written, so a flag can never claim a result nothing recorded (RG-s1 run 3).
+- run-gate: `--fresh` on a record marked RETAINED now removes the container
+  only when three conditions are proven, in order: the marker is well formed; the
+  record's owner liveness reads exactly `dead` (`unknown`, a foreign pid namespace,
+  another boot or a missing field all refuse); and one inspect BY THE RECORDED FULL
+  ID returns that same id, the recorded name and `State.Running` exactly false.
+  The removal is `docker rm <full id>` — never by name, never `-f`, never
+  `stop`/`kill` — and it names the container, its id, the job and the record path;
+  every unproven condition refuses with exit 2 and keeps the record, and a running
+  container additionally prints `docker stop <id>` and `run-gate <lane> --fresh`.
+  `--dry-run --fresh` runs the same checks and removes and clears nothing; without
+  `--fresh`, and for records without a `retained` key, behaviour is unchanged (RG-s1
+  run 4).
+- run-gate docs: the retained-container contract is stated where a consumer
+  reads it — SPEC `R-04d` (the flag belongs to the event pair and is a
+  request, not a fact) and `R-39c` (when a container is kept, the `retained`
+  marker and `recorded`, the failed-run `retain: false`, every reconcile
+  case, and the `--fresh` escape with its three proven conditions),
+  CONSUMERS (the consumer removes the container by its exact id after
+  reading its facts) and this changelog. No run writes `retain: true` on a
+  `lane-started` event yet (RG-s2), so a consumer must not rely on that
+  field either way (RG-s1 run 5).
+- run-gate: RG-s1 review fixes. The retained-container escape is evaluated
+  ONLY under `--fresh`: without it a container present under the recorded name
+  with no live owner is refused (exit 2), and `--fresh`'s three proven
+  conditions are never asked — so an invocation that requested no escape can
+  reach no removal. `--dry-run` removes and clears nothing with or without
+  `--fresh`; its disclosure now sits inside the `--fresh` decision it describes,
+  so it can no longer announce a removal the live run would refuse. A record of
+  an unknown schema that carries a `retained` key is refused with and without
+  `--fresh`: the marker under an unread grammar is unreadable, not absent, and
+  that record never reaches the `--fresh` degradation to its container name —
+  the removal by a name other containers can wear — for any runner; nothing is
+  removed, attached to, collected or cleared for any `fresh` value or runner. And a
+  `retained` value that is not a JSON object is still a retention: the record's
+  KEY, never the parsed marker, now decides in `await_container` and
+  `promote_follower`, so a client finishing or promoting such a run keeps the
+  container and the record, removes and clears nothing, and says the marker is
+  unreadable rather than naming a `None` id or job (RG-s1).
 
 ### Fixed
 - fix(run-gate): validate event container identities, protect event files,
