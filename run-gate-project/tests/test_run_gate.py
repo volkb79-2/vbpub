@@ -46671,12 +46671,17 @@ class TestJobEventContainerEvents:
         assert "retain" not in started, started
 
     @pytest.mark.parametrize("fresh", [False, True])
-    def test_the_guard_refuses_a_marked_record_without_touching_docker(
+    def test_the_guard_refuses_a_present_marked_container_with_one_inspect_only(
             self, tmp_path, monkeypatch, capsys, fresh):
-        """RG-s1 run 2 item 6 guard: a record carrying the marker is never
-        removed or cleared by `resolve_inflight` — `--dry-run` discloses the
-        refusal, a live run refuses (exit 2 via GateError), and neither
-        reaches Docker."""
+        """RG-s1 run 2 item 6 guard, narrowed by run 4: a record carrying the
+        marker is still never removed or cleared by `resolve_inflight` when
+        its container is PRESENT under the recorded full id — `--dry-run`
+        discloses the refusal, a live run refuses (exit 2 via GateError).
+
+        Run 4 added `container_state` (ONE `docker inspect`) ahead of the
+        decision, so the old "never reaches Docker" claim became false; what
+        is proven here is the sharper one: the single inspect happens, and
+        no `rm`, `logs`, `wait` or `run` call does."""
         name = "run-gate-marked-guard"
         pending = {"schema": 2, "runner": "container", "container": name,
                    "container_id": "a" * 64,
@@ -46688,10 +46693,17 @@ class TestJobEventContainerEvents:
         monkeypatch.setattr(run_gate, "load_inflight_record",
                             lambda *_args, **_kwargs: dict(pending))
         monkeypatch.setattr(
+            run_gate, "container_state",
+            lambda _docker, _name: ({"id": "a" * 64, "status": "exited",
+                                     "exit_code": 0,
+                                     "finished_at": "2026-09-02T12:00:00Z",
+                                     "started_at": "2026-09-02T11:00:00Z"}))
+        monkeypatch.setattr(
             run_gate.subprocess, "run",
             lambda argv, *_args, **_kwargs: (
                 docker_calls.append(list(argv)) or
-                SimpleNamespace(returncode=0, stdout="", stderr="")))
+                SimpleNamespace(returncode=0,
+                                stdout="/run-gate-marked-guard", stderr="")))
         cleared: list[str] = []
         monkeypatch.setattr(run_gate, "clear_inflight_record",
                             lambda _project, lane: cleared.append(lane))
@@ -46704,6 +46716,12 @@ class TestJobEventContainerEvents:
         with pytest.raises(run_gate.GateError, match="RETAINED"):
             run_gate.resolve_inflight(*args, False, {})
         assert cleared == [], cleared
+        # The one Docker question run 4 asks is the presence check, and it
+        # is asked for the RECORDED ID before anything that touches the
+        # container. Nothing destructive, no log stream, no wait, no start.
+        assert [argv for argv in docker_calls
+                if argv[0] in ("rm", "logs", "wait", "run")] == [], \
+            docker_calls
 
 
 class TestRetiredInertReasonHelper:
@@ -47322,6 +47340,25 @@ class TestRetainedRecordReconcile:
                             fresh=True,
                             state=self._state(container_id=self.CID))
 
+    @pytest.mark.parametrize("retained", [True, False])
+    def test_a_followed_record_is_handed_to_the_run_record(
+            self, tmp_path, monkeypatch, retained):
+        """RG-s1 run 4: the FOLLOW branch hands the record it is following to
+        `run_record["_inflight"]`, so `flush_run_record` stamps `recorded` on
+        THAT record (rule 3's other half). The unmarked side is the other side
+        of the same assignment: it is not scoped to the marker, so today's
+        records are handed the same payload they always carried."""
+        pending = self._pending()
+        if not retained:
+            del pending["retained"]
+        record = {"_started_monotonic": 1.0}
+        result, seen = self._reconcile(
+            tmp_path, monkeypatch, pending, owner=123,
+            state=self._state(container_id=self.CID), run_record=record)
+        assert result == 0
+        assert seen["followed"] == [self.NAME], seen
+        assert record["_inflight"] == pending
+
     def test_rule_2_a_present_container_refuses_and_names_the_escape(
             self, tmp_path, monkeypatch):
         """Rule 2: present under the recorded name AND carrying the recorded
@@ -47862,6 +47899,32 @@ class TestRetainedRecordReconcile:
             tmp_path, tmp_path, "suite",
             {"container": "x", "container_id": "y"}) is False
         assert written == [], written
+
+    def test_a_refused_record_rewrite_is_attempted_once_and_raises_nothing(
+            self, tmp_path, monkeypatch):
+        """The other side of `mark_retained_recorded`'s write: the history
+        write succeeded, so the flag is attempted, and `write_inflight_record`
+        REFUSES (its R-36g lock or git-ignore check returned False). The run
+        is already recorded, so the flush must attempt the rewrite exactly
+        once and still return normally — it neither retries nor raises, and
+        the record on disk keeps whatever the earlier write left."""
+        repo, proj = make_history_repo(tmp_path)
+        rec = run_gate.start_run_record("suite", repo, repo)
+        rec["_project_dir"] = proj
+        rec["_keep"] = 10
+        rec["_started_monotonic"] = time.monotonic() - 5.0
+        rec["_inflight"] = self._pending()
+        written: list[dict] = []
+        monkeypatch.setattr(run_gate, "record_invocation",
+                            lambda *_a, **_k: True)
+
+        def rewrite(_project, _worktree, _lane, payload):
+            written.append(dict(payload))
+            return False
+
+        monkeypatch.setattr(run_gate, "write_inflight_record", rewrite)
+        assert run_gate.flush_run_record(rec, exit_code=0) is None
+        assert len(written) == 1, written
 
     def test_fresh_discards_an_unmarked_record_and_still_retains_the_new_one(
             self, tmp_path, monkeypatch, capsys):
