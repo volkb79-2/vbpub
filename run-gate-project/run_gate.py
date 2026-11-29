@@ -8448,7 +8448,9 @@ def self_retained_fresh_refusal(docker: str, lane_name: str, pending: dict,
     only question that proves what `rm` would destroy.
 
     `record_path` is passed in: the caller holds the lane's real record path
-    and this helper must name it in every refusal."""
+    and this helper must name it in every refusal.
+    No invocation can reach condition 1 today: `resolve_inflight`'s marker
+    check refuses first."""
     marker_id = marker["container_id"]
     marker_job = marker["job"]
     marker_name = marker["container"]
@@ -19049,7 +19051,9 @@ def disown_run_record(run_record: dict | None) -> None:
 
 def promote_follower(docker: str, name: str, lane_name: str,
                      project_dir: Path, code: int,
-                     run_record: dict | None) -> tuple[bool, Path | None]:
+                     run_record: dict | None,
+                     facts: dict | None = None
+                     ) -> tuple[bool, Path | None]:
     """RW-28 (review round 2, G2). The follower's contract is that the OWNER
     does all three duties — `rm -f`, clear the record, write the one history
     entry. Nothing re-checked that the owner was still there when the run
@@ -19086,6 +19090,8 @@ def promote_follower(docker: str, name: str, lane_name: str,
     # does not parse is an unreadable retention, not an absent one, and `rm -f`
     # by an ordinary name is exactly what such a record must not reach.
     retain_marked = "retained" in pending
+    if facts is not None:
+        facts["kept"] = retain_marked
     retained_marker = record_retained_container(pending)
     if retain_marked:
         if retained_marker is not None:
@@ -19201,19 +19207,20 @@ def follow_container(docker: str, name: str, lane: dict, lane_name: str,
                        f"recorded here")
         # RW-28: BEFORE the failure disclosure — "the owning client preserves the
         # evidence" stops being true the moment this client becomes the owner.
+        facts: dict = {}
         promoted, saved_log = promote_follower(docker, name, lane_name,
-                                               project_dir, code, run_record)
+                                               project_dir, code, run_record,
+                                               facts=facts)
         if promoted and ksm_monitor is not None:
             report_ksm_measurement(ksm_monitor, run_record)
         if code != 0 and promoted:
             # RG-s1 review round 2: a promoted follower of a RETAINED record
             # keeps the container (`promote_follower` removes nothing there),
             # so the pre-change wording -- which says the logs were not
-            # captured "before removal" -- would be false. The retained fact
-            # comes from the SAME record `promote_follower` read: the one the
-            # follower holds in `recorded`.
-            retained = isinstance(recorded, dict) and "retained" in recorded
-            if retained:
+            # captured "before removal" -- would be false. The wording comes
+            # from the promotion's own decision (`facts`), not from the
+            # pre-wait snapshot this follower holds in `recorded`.
+            if facts.get("kept"):
                 where = (f"; full container logs preserved at {saved_log}"
                          if saved_log else
                          "; container logs could NOT be captured")
