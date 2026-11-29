@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from .admission import (
+    ADMITTED_JOB_SCHEMA,
     AdmissionBook,
     AdmissionError,
     AdmissionHandle,
@@ -28,6 +29,11 @@ from .admission import (
 from .agent_capacity import host_capacity_from_facts
 from .agent_policy import AgentIdentity, AgentPolicy
 from .contracts import ContractError, HostFacts, validate_host_facts
+
+# The admission book writes only ADMITTED_JOB_SCHEMA; the second name is kept
+# because existing tests build records with it (FD-091). A tuple, not a frozenset:
+# a record's schema may be any JSON value and an unhashable one must refuse below.
+_ADMITTED_JOB_SCHEMAS = (ADMITTED_JOB_SCHEMA, "fleet-admission-job/1")
 
 
 class AgentExecutor(Protocol):
@@ -433,7 +439,7 @@ class AgentAdmission:
             return {"job_id": job_id, "state": "queued", "reason": None}
         if record.get("schema") == "fleet-admission-terminal/1":
             return self._terminal_state(job_id, record)
-        if record.get("schema") != "fleet-admission-job/1":
+        if record.get("schema") not in _ADMITTED_JOB_SCHEMAS:
             raise AdmissionError(ExitCode.REFUSAL, f"record for {job_id!r} is not an admitted job")
         if executor is None:
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor unavailable: cannot read admitted job state")
@@ -464,7 +470,7 @@ class AgentAdmission:
             return {"job_id": job_id, "state": "cancelled", "reason": reason}
         if record.get("schema") == "fleet-admission-terminal/1":
             raise AdmissionError(ExitCode.REFUSAL, f"finished job {job_id!r} cannot be cancelled")
-        if record.get("schema") != "fleet-admission-job/1":
+        if record.get("schema") not in _ADMITTED_JOB_SCHEMAS:
             raise AdmissionError(ExitCode.REFUSAL, f"record for {job_id!r} is not an admitted job")
         if executor is None:
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor unavailable: cannot stop admitted job")
