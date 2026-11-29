@@ -218,6 +218,9 @@ SPEC §9.
 | RG-325 | A future Assay lane inventory schema bump needs a Run-Gate release that accepts only the new version | Minor | OPEN 2026-11-26 |
 | RG-329 | a host runner cannot trust the shared lane log for container identity or verdict | Enhancement | FIXED IN THIS BRANCH (rev 78) |
 | RG-331 | the job event sink check and acceptance rule can be hardened (mount-source resolution, non-empty file, image id shape) | Low | OPEN 2026-11-27 |
+| RG-332 | the retained-container slice in this branch (RG-s1): retained marker, reconcile, `--fresh` escape, and the docs that state them | Enhancement | DONE IN THIS BRANCH (RG-s1 run 5 docs); see body |
+| RG-333 | a failed `docker run` removes a container-name conflict by `docker rm -f <name>`, which can destroy another client's container | Minor | OPEN 2026-11-29 |
+| RG-334 | argparse accepts abbreviations of `--event-file`/`--job-id` that `strip_job_event_options` does not strip, so an internal worker dispatch inherits them | Minor | OPEN 2026-11-29 |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -10382,3 +10385,75 @@ with a wrapper's bound; the progress evidence check is textual, so a false guara
 inventory entry against a gate log (longest observed gap between output lines).
 
 Source: vbpub-core, RG-320 P1 delta review, 2026-11-26.
+
+## RG-332 — the retained-container slice states what it does, where a consumer reads it
+
+**State:** done in this branch · **Severity:** enhancement · **Owner:** - ·
+**Links:** RG-329, `fleetd/docs/DESIGN-FD-067-short-lane-observation.md`
+
+`--retain-lane-container` (RG-s1) now hands a lane's container to the owning
+job's consumer when the flag, a full lowercase 64-hex container id and a
+nonempty `run-gate.job` label all hold; the in-flight record keeps a `retained`
+marker `{container, container_id, job}` (schema stays 2) and gains `recorded:
+true` only after the run's history entry exists. A marked record is reconciled
+from the RECORD: a live owner is followed, a present container with no live
+ower refuses (exit 2), a gone container is cleared silently only when `recorded`
+is exactly `true`, and any unreadable or disagreeing marker refuses. `--fresh`
+removes such a container only with a well-formed marker, owner liveness exactly
+`dead` and one inspect by the recorded full id answering the same id, the same
+name and `State.Running == false`; the removal is `docker rm <full id>` without
+`-f`.
+
+**Docs in this slice:** SPEC `R-04d` (the flag belongs to the event pair and is a
+request) and `R-39c` "Retained lane containers" (the whole contract above, plus
+the failed-`docker run` `retain: false`), CONSUMERS "Retained lane containers"
+(the consumer's own steps: verify id and `run-gate.job`, read the container's
+facts while it exists, remove by exact id; the `--fresh` escape), and CHANGES.
+No run writes `retain: true` on a `lane-started` event yet (RG-s2), so a consumer
+must not read that field's absence as "not retained".
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-333 — a failed `docker run` may `docker rm -f` another client's container
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-12, RG-331
+
+A `docker run -d` that fails on a container-name conflict (or after creating
+part of a container) reaches the RG-12 cleanup, which runs
+`subprocess.run([docker, "rm", "-f", name], ...)` (`run_gate.py:20081`).
+The name is the lane's deterministic container name, so when the conflict came
+from ANOTHER client's container wearing that name — a live gate run in another
+terminal, or a retained container whose record this client never read — that
+`rm -f` destroys it. RG-12's intent was this run's own partial container; the
+code names the container by NAME, which is not an identity. RG-s1 made this
+sharper: a retained container is deliberately left standing under exactly that
+name.
+
+**Wanted.** Remove the partial container only when its id was observed on
+stdout/inspect from THIS `docker run`; otherwise preserve the logs (if they
+belong to this run) and refuse naming the foreign container instead of removing
+it. Oracle: a fake docker whose `run -d` exits nonzero while a live container
+wears the requested name — the foreign container's `rm` argv is never issued,
+and the refusal names it.
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-334 — option abbreviations of the event pair escape `strip_job_event_options`
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-308(b), RG-329
+
+`RunGateArgumentParser` keeps argparse's default `allow_abbrev=True`, so every
+unambiguous prefix of `--event-file` and `--job-id` is accepted (for example
+`--event-f`, `--job-i`). `strip_job_event_options` removes only the exact
+spellings `--event-file`, `--job-id`, their `=value` forms, and the
+`--retain-lane-container` prefixes. An internal worker/retry dispatch built
+from the child argv therefore inherits an abbreviated event pair the parent
+refused to forward — the opposite of RG-329's "nested dispatches never inherit
+the event file".
+
+**Wanted.** Either disable abbreviations for the whole parser (RG-308(b)'s
+owner decision) or strip by the same acceptance rule the parser uses (every
+unambiguous prefix), with a test per prefix. No tracked caller uses an
+abbreviated event flag today.
+
+Source: core-rgs1 run 5 (2026-11-29).
