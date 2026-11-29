@@ -1957,6 +1957,37 @@ The retry uses the same classification rules and updates the candidate's saved
 state. Progress emits
 `candidate_retry` with the candidate ID and its first and final buckets.
 
+**Which retries are admitted (B583/B595, decided 2026-11-29; no behaviour
+change).** The retry phase spends only lane time that is still left, and the
+lane remainder is the only gate in two cases: `budget_per_candidate_seconds` is
+unset, or the liveness watch is ARMED (an armed attempt receives the whole lane
+remainder as its command deadline, so the per-candidate budget is advisory
+there). Only with a budget set and the watch NOT armed does the retry need
+`remaining >= budget`. There is no reserve constant: the lane deadline already
+bounds the attempt, and any reserve would be a guessed host-specific number.
+
+**What a retry cut off by the lane remainder reports.** It is never a kill and
+never a survivor. Where the attempt is lane-bound (no per-candidate budget, or
+a budget at least as large as the remainder) the sweep raises the lane-deadline
+error (`BUDGET_EXCEEDED`/`LANE_TIMEOUT`) and writes no record for that attempt,
+so the first attempt's record is what stays on disk. Where it is not lane-bound
+because the watch is ARMED with a budget smaller than the remainder, the attempt
+is not raised, and its terminal row classifies it as `budget_exceeded` with the
+lane-timeout reason; that record is what the candidate keeps. Where it is not
+lane-bound because the watch is not armed, the command deadline is the
+per-candidate budget, so a cut-off there is the candidate's own
+`budget_exceeded`, unchanged.
+
+**On resume**, a saved record is reused as it stands unless `--rejudge-outcome`
+selects its bucket or the resource settings changed (B529 re-executes
+`crashed`, `hung` and `budget_exceeded` when `resource_sha256` differs). A cut-off
+retry that wrote no record leaves the first attempt's record in place, so
+resume reuses it and starts no new retry; an armed cut-off attempt's saved
+`budget_exceeded` record is reused the same way. The lane-cut-off error's
+"will be retried on resume" is accurate for a first attempt cut off before any
+record exists, and it is not accurate for a tail retry whose first attempt
+already has one (backlog B637).
+
 `--resume` reuses matching saved records, including records bucketed
 `crashed`; those records do not receive an automatic tail retry. To explicitly
 execute cached crashes again, pass `--resume --rejudge-outcome crashed`:
