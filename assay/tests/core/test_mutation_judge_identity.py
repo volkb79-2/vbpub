@@ -1044,6 +1044,14 @@ def test_state_record_resources_roundtrip_with_unavailable_measurements(
             "resources.cpu_seconds must be a non-negative number or null",
         ),
         (
+            {"peak_rss_bytes": -1},
+            "resources.peak_rss_bytes must be a non-negative integer or null",
+        ),
+        (
+            {"judge_rss_bytes": 1.5},
+            "resources.judge_rss_bytes must be a non-negative integer or null",
+        ),
+        (
             {"write_bytes": 1.5},
             "resources.write_bytes must be a non-negative integer or null",
         ),
@@ -1083,10 +1091,12 @@ def test_state_record_resources_roundtrip_with_unavailable_measurements(
             "resources.startup_seconds.to_session_start must be a non-negative number or null",
         ),
     ],
+    ids=lambda value: value if isinstance(value, str) else None,
 )
-def test_state_record_resources_are_strictly_validated(
+def test_state_record_with_malformed_resources_is_rejected(
     tmp_path: Path, resources, message: str
 ):
+    """(B186) ``message`` names the malformation in the test id."""
     job = _job()
     root = _store(
         tmp_path,
@@ -1094,8 +1104,63 @@ def test_state_record_resources_are_strictly_validated(
         _record(job, judge="j" * 64, resources=resources),
     )
 
+    assert (
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        (
+            {
+                "outcome_bucket": "budget_exceeded",
+                "execution": {"mode": "full"},
+                "evidence": None,
+                "mutated_file_sha256": "f" * 64,
+            },
+            "stale mutated_file_sha256",
+        ),
+        ({"resource_observation": "bad"}, "invalid resource_observation"),
+        ({"worker_count": 0}, "worker_count must be a positive integer"),
+    ],
+)
+def test_malformed_resources_do_not_hide_a_fatal_record_defect(
+    tmp_path: Path, overrides: dict, message: str
+):
+    """(B186) The rejection comes after every fatal check."""
+    job = _job()
+    root = _store(
+        tmp_path,
+        job,
+        _record(job, judge="j" * 64, resources="not-an-object", **overrides),
+    )
+
     with pytest.raises(MutationStateError, match=message):
         mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+
+
+def test_a_record_with_malformed_resources_is_rejected_and_rerun(
+    git_repo: GitRepo,
+    tmp_path: Path,
+):
+    """(B186) A resume counts the record, re-executes it and does not fail."""
+    _seed(git_repo, _BLIND_JUDGE)
+    state_dir = tmp_path / "state"
+    _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    record_path = next(state_dir.glob("*.json"))
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["resources"] = "not-an-object"
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["resumed_total"] == 0
+    assert resume["rejected_total"] == 1
+    assert [event["outcome_bucket"] for event in _candidates(second)] == ["survived"]
+    assert _records(state_dir)[0].get("resources") != "not-an-object"
 
 
 def test_hung_record_without_resource_evidence_is_rejected(tmp_path: Path):

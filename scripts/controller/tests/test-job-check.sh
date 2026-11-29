@@ -157,6 +157,15 @@ contains "$ROOT/pi-tool-call-check.out" 'TOOL-CALL-NO-TEXT (final assistant mess
 if grep -qF 'EMPTY-RUN' "$ROOT/pi-tool-call-check.out"; then
   fail 'a tool-call-no-text run was reported as an empty run'
 fi
+# A stream that reads as finished: only the marker says the guard ended the run.
+cp "$SCRIPT_DIR/fixtures/pi-success.jsonl" "$HOME_ROOT/runs/pi-ctx-blocked.jsonl"
+printf 'EXIT=0 OUTCOME=CONTEXT-BLOCKED\n' > "$HOME_ROOT/runs/pi-ctx-blocked.done"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" pi-ctx-blocked "$REPO" deepseek-pi-volker > "$ROOT/pi-ctx-blocked-check.out" 2>&1; then
+  fail 'a run the context guard ended was accepted as a finished job'
+fi
+contains "$ROOT/pi-ctx-blocked-check.out" 'CONTEXT-BLOCKED (the context guard ended the run' \
+  'job-check names the context-blocked class'
 cp "$SCRIPT_DIR/fixtures/pi-402.jsonl" "$HOME_ROOT/runs/pi-402.jsonl"
 printf 'EXIT=0 OUTCOME=USAGE-LIMIT\n' > "$HOME_ROOT/runs/pi-402.done"
 if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \

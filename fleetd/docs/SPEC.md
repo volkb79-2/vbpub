@@ -46,6 +46,13 @@ unreadable charged record refuses further admission with 75 and keeps its
 charge. Dead waiting entries are removed only after their waiter flock can be
 acquired; they cannot reserve capacity.
 
+A new charged record is written through a temporary file, a file fsync, and an
+atomic rename. A write failure that is positively known to precede the rename
+(an OSError, TypeError or ValueError raised up to and including `os.replace`)
+leaves the target path untouched; every other failure, including one where
+removing the temporary file also fails, keeps the rollback, which unlinks the
+target.
+
 The RAM fit is the minimum of physical RAM after host reserve and existing
 charges, gate-slice ceiling after warm use and unconsumed reservations, and the
 per-host planned-byte cap after existing charges. Static eligibility refuses
@@ -141,8 +148,11 @@ itself and a strictly higher-priority `merge-gate`; the holder passes
 earlier-sorting waiters that are not aged and yields only to an earlier
 fitting `merge-gate`. Without a holder, a candidate waits only for an
 earlier-sorting waiter that fits. A request that cannot ever fit refuses with
-2. Expiry withdraws the waiter and confirms that it never started before
-returning 75. The injected clock controls queue aging and wait expiry; there is
+2. Expiry withdraws the waiter. If a record for the same request exists then, it
+is returned as existing with no handle; if that record cannot be read or has a
+different digest, that error is reported. Only when there is no record does
+expiry confirm that the request never started and return 75.
+The injected clock controls queue aging and wait expiry; there is
 no run wall-clock limit.
 
 Job ids use `^[A-Za-z0-9][A-Za-z0-9._-]*$`, with a maximum length of 128
@@ -450,14 +460,25 @@ legacy-job and Docker inspection providers only when the optional boolean
 `executor_enabled` key in `agent.toml` is exactly `true`. If the key is absent,
 the value is `false`; a present non-boolean refuses policy loading. When false,
 no executor is wired and submit, status and cancel retain the C3a refusal before
-writing a request or charging admission. Keep it false until FD-067 and FD-068
-are closed and Run-Gate revision 78 is released and deployed.
-Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
-and a fleetd that includes the FD-s4 slice of FD-067. Host-mode
-submissions additionally require FD-069 to close; exec-mode submissions require
-the live persistent-runner probe in FD-070. This package does not install or
-enable host services. Host-mode started lanes stay charged until FD-069 closes:
-recovery does not release them. `runner_user` is required only while the
+writing a request or charging admission. Keep it false until FD-067 is closed
+and run-gate 25.11.0 or later (revision 78) is released and deployed on the
+host, with a fleetd that includes the FD-s4 slice of FD-067 and the lane mode
+refusal described here. The worker runs `ephemeral` lanes only. Before any lane
+runner starts it refuses a lane that resolves to `exec` or `host` mode, a lane
+whose mode cannot be determined (a `sequence` lane included), and a lane whose
+`argv` or `assay_command` invokes run-gate itself, because its member modes
+cannot be determined; the job ends `failed` with verdict `ERROR` and its charge
+is released. It likewise refuses, as one whose mode cannot be determined, a
+request whose `extra_argv` holds `--worktree` or `--project` (or an
+abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
+`GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
+project `.` that does not declare the lane and its environment in its own
+`run-gate.toml` (an assay lane there without its own `assay_command` also needs an `[assay]` `command` in that file, because Run-Gate takes an inherited one for project `.` from a root config above the job checkout, which fleetd does not read), and an assay lane that inherits an `[assay]` command invoking
+run-gate. FD-068, FD-069 and FD-070 therefore block only `exec` and `host`
+modes. An ephemeral lane whose script calls run-gate indirectly cannot be
+detected before start. This package does not install or enable host services.
+Recovery does not release a started host-mode lane (FD-069). `runner_user` is
+required only while the
 executor is enabled. If present while disabled, it is checked as a safe name but is not
 looked up. A lane's PASS is
 accepted only when the request sha, host-authored checkout line, one exact
@@ -511,8 +532,9 @@ that label. The worker retries transient store, Docker, removal and completion
 failures without an overall deadline. Cancellation on a guard-absent host
 records that fact before TERM. When guard presence is true but the merged
 `deregister` callable is unavailable, cancellation remains `stopping` with the
-checkout and charge retained. Cancellation or an unproved end in persistent
-`exec` mode also remains `stopping` because the in-runner process cannot be
+checkout and charge retained. With `exec` mode enabled (the production worker
+refuses it before start), cancellation or an unproved end in persistent `exec`
+mode would also remain `stopping`, because the in-runner process cannot be
 proven stopped (FD-068). A store archive pack failure is recorded as
 `collection.status = "failed"` and can proceed to terminal completion; the pack
 is not retried and the lane verdict is not rewritten. The prerequisite Docker

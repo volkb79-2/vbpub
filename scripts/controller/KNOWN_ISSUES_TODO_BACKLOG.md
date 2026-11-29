@@ -84,7 +84,8 @@ together.
 | CTL-85 | `controller.local.env` and launcher-specific route/environment precedence | Known limit | BY DESIGN 2026-11-28 (main decision) |
 | CTL-86 | `start_job` prints `job-check.sh` with the requested Codex route, not the effective configured route | Medium | OPEN |
 | CTL-87 | pi implementers got no yield block unless the controller pasted an untracked file, so a run auto-compacted instead of yielding | Medium | FIXED 2026-11-29 (P-plat-CTX item 1) |
-| CTL-88 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2) |
+| CTL-88 | A headless pi implementer cannot see its context size, so it spends tool calls reading `.live` or never yields | High | FIXED 2026-11-29 (extension); remainders in CTL-90 |
+| CTL-89 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2) |
 
 ---
 
@@ -2202,7 +2203,7 @@ continuation dropped, file refusal dropped, threshold guard dropped, soft/hard
 order dropped, own-run dedupe dropped or keyed on the wrong run) is killed by
 the focused case that covers it.
 
-## CTL-88 — the yield block handed the agent a gauge file, and pi defaulted to `max` thinking
+## CTL-89 — the yield block handed the agent a gauge file, and pi defaulted to `max` thinking
 
 **Status:** FIXED 2026-11-29 (P-plat-CTX item 2). Found by the operator
 (measured runs spent most of their output on reasoning and ran for hours).
@@ -2245,3 +2246,24 @@ mutant now mutates `high` -> `max`).
 `--thinking high`, an explicit `PI_THINKING` still reaches pi unchanged, and the
 `pi-default-thinking` mutant is killed by the focused `default-thinking` case
 in `tests/test-mutations.sh`.
+
+## CTL-90 — remainders of the pi context extension (CTL-88)
+
+**Status:** OPEN 2026-11-29 (closure review of CTL-88); severity: low unless noted.
+
+- Medium: an invalid `context-policy.json` or `E021_SOFT`/`E021_HARD` is found only
+  inside pi, after the run name is claimed. Validate it in the `pi-impl.sh`
+  preflight with the extension's own loader.
+- No successor start; review runs get no context notes.
+- No mutation targets for `pi-ctx-extension.js`, its `-e` argument or its preflight.
+- No test ties `docs/CONFIGURATION.md`, `docs/CONSUMERS.md` and the design heading
+  to the extension's fields and example values.
+- No load-time bound relating the grace and blocked counts to the window reserve.
+- The compaction cancel is tested against a fake pi only; no live run has been
+  driven to the hard limit.
+- The variables keep the experiment's `E021_` names beside `PI_CTX_*`.
+- `tests/fixtures/README.md` has no rows for the two `pi-ctx-blocked*` fixtures.
+- The backlog row about run records repeats the extension list that
+  `controller_run_record_extensions` defines.
+
+**Where:** `scripts/controller/pi-ctx-extension.js`, `pi-impl.sh`, `tests/`.

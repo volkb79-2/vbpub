@@ -1666,19 +1666,27 @@ descendants with `estate_test_policy` (TP-12), not with `procio`.
    EOF. The surface is deliberately closed: any other `stdin` value raises
    `ValueError`, as does `input` together with `stdin=subprocess.DEVNULL`;
    both errors are raised before spawning.
-7. *Signals.* Both functions convert SIGTERM and SIGHUP to `SystemExit(128 +
-   signum)` and SIGINT (only while it still has Python's default handler) to
-   `KeyboardInterrupt` for their duration, main thread only, and reap the
-   whole group before the exception propagates; the same happens for any
-   exception from `on_line`. A signal that is `SIG_IGN` at entry (`nohup`'s
-   SIGHUP) stays ignored for the caller and, since the disposition survives
-   `exec`, the child. Only handlers installed here are restored, including
-   after a partial install. A signal arriving while the process is being
-   spawned is deferred and delivered immediately afterwards, so the child is
-   always reaped; signals are not blocked with `pthread_sigmask` because the
-   child would inherit the blocked mask. `terminate_as_exit()` exposes the
-   SIGTERM/SIGHUP part as a context manager for callers that compose their own
-   loop. SIGKILL of the caller still orphans the child: no library can prevent it.
+7. *Signals.* Both functions convert SIGTERM and SIGHUP (each only while its
+   disposition is `SIG_DFL`) to `SystemExit(128 + signum)` and SIGINT (only
+   while it still has Python's default handler) to `KeyboardInterrupt` for
+   their duration, main thread only, and reap the whole group before the
+   exception propagates; the same happens for any exception from `on_line`. A
+   handler the caller installed, including one not installed from Python, stays
+   in place and runs; the call goes on, and reaping the child on that signal is
+   then the caller's job (an exception raised by the handler while the call is
+   supervising the child reaps the group; one raised while the child is being
+   spawned can leave the child running, because spawn deferral covers only this
+   library's handlers). A signal that is `SIG_IGN` at entry (`nohup`'s SIGHUP)
+   stays ignored for the caller and, since the disposition survives `exec`, the
+   child. A handler an enclosing scope of this library installed counts as the
+   default, so a nested call keeps its own spawn deferral. Only handlers installed
+   here are restored, including after a partial install. A signal arriving while
+   the process is being spawned is deferred and delivered immediately afterwards,
+   so the child is always reaped; signals are not blocked with `pthread_sigmask`
+   because the child would inherit the blocked mask. `terminate_as_exit()`
+   exposes the SIGTERM/SIGHUP part as a context manager for callers that
+   compose their own loop. SIGKILL of the caller still orphans the child: no
+   library can prevent it.
 8. *Cleanup.* Pipes are closed exactly once on every path, including when the
    reap itself raises. A command that cannot start raises the plain `Popen`
    error.

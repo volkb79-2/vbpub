@@ -940,6 +940,25 @@ invoked through the same project gate script; the bounded-long-judgment
 shape is the multi-target canary, which ships — see
 [Declare more than one canary probe](#declare-more-than-one-canary-probe-targets-and-aggregation-b007).
 
+## Leftover judge temporary directories (B571)
+
+A judge creates temporary directories under the system temporary root (`TMPDIR`,
+which run-gate usually points into the repository's `.run-gate/`) with these
+prefixes: `assay-ff-preflight-`, `assay-liveness-`, `assay-mutation-witness-`,
+`assay-p23-`, `assay-plan-seed-`, `assay-stmtpos-` and `assay-witness-`. Assay
+writes `.assay-owner.json` into each and keeps a lock on that file; if it cannot,
+or the judge is killed before the file is in place, the directory is never
+removed. A
+judge that ends normally removes its directories; a killed one leaves them
+behind. At the start of a later run or plan with the same temporary root, assay
+removes a directory directly under that root only when it has one of these
+prefixes and a readable marker, no process holds the lock, and it is older than
+the lane budget its owner recorded. Everything else stays: directories without a
+marker (including those left by earlier releases), directories of lanes without a
+budget, symbolic links, and directories of other users. A line on stderr reports
+any removals or failures. One sweep starts no new removal after 30 seconds; a
+later run continues. A failed removal does not change a verdict.
+
 ## Automatic Git maintenance in Assay's own Git commands (B147)
 
 No lane or tester-image configuration change is needed. Run the lane as usual:
@@ -2583,6 +2602,12 @@ canonical `MUTATION_BUCKETS` values.
 carries `rejected_total` alongside `resumed_total` and is emitted whenever
 records were found *or refused* — so a store that is being rejected on every
 run is visible, rather than looking exactly like an empty one.
+
+A record whose diagnostic `resources` value is malformed is a cache miss too: on
+a resume it is counted in `rejected_total` and the candidate is re-executed. A
+carry-over import does not take such a record, and a shard-store or
+owner-manifest merge refuses it. A record that contradicts the identity it is
+filed under still fails the lane, also when its `resources` value is malformed.
 
 A judge mismatch is a **cache miss, not an error**: the candidate is
 re-executed silently and the lane is not failed. The same applies to a
@@ -4347,7 +4372,7 @@ with their own message. **Assay reads `mutation-testing-report-schema` major
 as unproven rather than as broken: assay has no report in that shape to have
 been measured against, and reading one as if the shape had held is the
 assumption the version field exists to prevent. And a command that writes no report at all is
-`NO_MEASUREMENT`, never a pass.
+`ERROR`/`UNREADABLE_ARTIFACT`, never a pass.
 
 **And, new in this release: the report's embedded `source` must be the text
 the judged commit actually carries.** For every measured file, assay reads the
@@ -4825,11 +4850,18 @@ forge progress (B585).
 
 For `jobs > 1`, candidates already in flight are allowed to finish and persist
 their results before the fatal error is raised; no additional candidates are
-submitted. Unstarted candidates remain for the normal scheduler on resume. In
-a serial run, when the stopped candidate is the first outstanding candidate,
-it is retried first on every resume, so the same stall can prevent later
-candidates from running. Backlog B597 tracks ending only the stopped candidate
-and continuing the sweep.
+submitted. Unstarted candidates remain for the normal scheduler on resume.
+
+The stop is remembered in `.wall-stops.v1` in the state directory. The next
+resume, serial or parallel, dispatches every remembered candidate after the
+other pending ones (fewer stops first), so one stalling candidate does not keep
+later candidates from running. The run that reaches it still ends there, and
+each further stall needs another resume. A remembered candidate that already has
+a saved record, as after a stop during a retry, is not made pending by the file:
+the usual resume rules decide whether it runs. The file only orders work: it is not a
+result, changes no total, is ignored by a run without resume, and is ignored
+with an advisory when it cannot be read. If it cannot be written, the next
+resume uses the normal order.
 
 **Known false-stop cases.** The CPU-without-progress threshold is derived
 from baseline wall seconds (`max(3 x baseline wall, baseline wall + 60s)`) but
