@@ -25,7 +25,21 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
   no job label). A failed `docker run` still removes, and its `lane-started`
   events say `retain: false`; exec, host and bare-host lanes never retain;
   `--fresh` against a marked record and an adopt of one are refused (exit 2)
-  until the reconciliation of RG-s1 run 3 (RG-s1).
+  until the reconciliation of RG-s1 run 3, below (RG-s1).
+- run-gate: a RETAINED in-flight record is reconciled from the RECORD, never
+  from the current invocation's flag (RG-s1 run 3). A live owner is followed
+  as before and nothing is removed. A container present under the recorded
+  name with the recorded full id and no live owner is the job consumer's: the
+  lane refuses (exit 2), names the container, the id, the job and the record
+  path, and starts no second container. A container present under that name
+  wearing another id, or an id docker cannot read, is not proven absent and
+  also refuses. A container that is GONE clears the record silently and runs
+  fresh only when the marker's `recorded` is exactly `true`; otherwise the
+  ordinary gone-container path records the run `aborted` and runs fresh. A
+  marker whose name, id or job is unreadable, or which disagrees with the
+  record's own `container`/`container_id`, refuses rather than acting on half
+  a pair. `recorded: true` is stamped only AFTER this run's history entry was
+  written, so a flag can never claim a result nothing recorded (RG-s1 run 3).
 - run-gate: `--fresh` on a record marked RETAINED now removes the container
   only when three conditions are proven, in order: the marker is well formed; the
   record's owner liveness reads exactly `dead` (`unknown`, a foreign pid namespace,
@@ -38,6 +52,15 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
   `--dry-run --fresh` runs the same checks and removes and clears nothing; without
   `--fresh`, and for records without a `retained` key, behaviour is unchanged (RG-s1
   run 4).
+- run-gate docs: the retained-container contract is stated where a consumer
+  reads it — SPEC `R-04d` (the flag belongs to the event pair and is a
+  request, not a fact) and `R-39c` (when a container is kept, the `retained`
+  marker and `recorded`, the failed-run `retain: false`, every reconcile
+  case, and the `--fresh` escape with its three proven conditions),
+  CONSUMERS (the consumer removes the container by its exact id after
+  reading its facts) and this changelog. No run writes `retain: true` on a
+  `lane-started` event yet (RG-s2), so a consumer must not rely on that
+  field either way (RG-s1 run 5).
 
 ### Fixed
 - fix(run-gate): validate event container identities, protect event files,

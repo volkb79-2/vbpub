@@ -373,6 +373,14 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   mount-bearing token is a named pre-start refusal; this source check is not
   run without the event writer.
 
+  `--retain-lane-container` (RG-s1) is the third member of that pair: it
+  takes no value, has no default or environment fallback, and is refused on
+  its own — `--retain-lane-container requires --event-file and --job-id`.
+  It is a REQUEST only. Whether a container is actually kept is decided
+  once, after `docker run -d` returned, from that flag plus a recognised
+  container id plus the `run-gate.job` label (`R-39c` "Retained lane
+  containers"), so no other flag, config key or event field can imply it.
+
   The consumer supplies a fresh event path for each Run-Gate invocation; the
   file is append-only, and a refusal after it opens can leave it empty. Each
   event is one compact JSON object per line with `api` equal to
@@ -2278,6 +2286,65 @@ disagree, §8 amendments win, then README, then CONSUMERS.
     `aborted`, never a pass; a container that disappears mid-collect leaves
     `docker wait` unreadable, which is already an exit-3 refusal, never a
     pass.
+    - **Retained lane containers (RG-s1).** `--retain-lane-container` hands
+      a lane's container to the owning job's consumer instead of removing
+      it. The fact is computed ONCE, on a successful `docker run -d`, and
+      needs all three of the flag, a full lowercase 64-hex container id
+      (`R-04d`'s own container-id grammar) and a nonempty `run-gate.job`
+      label — the label `lane_container_identity` actually writes, never
+      `--job-id`. Missing any half removes the container exactly as before
+      and prints one line naming the missing half (`no full 64-hex container
+      id was recognised` / `no run-gate.job label`), so the flag is never
+      silently downgraded.
+      When all three hold the in-flight record carries a `retained` marker —
+      `{container, container_id, job}` — and `INFLIGHT_SCHEMA` stays `2`:
+      the key is additive, an older reader ignores it, and a record without
+      it is byte-for-byte today's record (not retained, removed as before).
+      The marker gains `recorded: true` ONLY after this run's history entry
+      was written, so a flag can never claim a result nothing recorded; the
+      field's absence, or anything other than exactly `true`, means not
+      recorded. On that path `await_container` performs NEITHER `docker rm
+      -f` NOR `clear_inflight_record` in its `finally`, and prints one line
+      naming the container, the full id, the owning job and the record path;
+      a retained stalled or budget-expired lane says the container was kept;
+      a promoted follower of a marked record keeps it too.
+      A FAILED `docker run` still removes (`docker rm -f <name>`) and its
+      `lane-started` events say `retain: false` — there is no container to
+      hand on. Exec, host and bare-host lanes never retain. **No run writes
+      `retain: true` on a `lane-started` event yet** (a later slice, RG-s2):
+      the field appears only in those failed-run shapes, so a consumer must
+      not read its absence as "not retained" and must not rely on it.
+      Reconciliation of a marked record is decided from the RECORD, never
+      from this invocation's flag. A LIVE owner is followed, as rule 1
+      (`R-39e`), and nothing is removed. A container present under the
+      recorded name with the recorded full id, and no live owner, is the
+      job consumer's: nothing is removed, attached to, collected or cleared,
+      the lane refuses (exit 2) naming the container, the id, the job and
+      the record path, and no second container is started for that lane. A
+      container present under the recorded name but wearing ANOTHER id, or
+      an id docker cannot read, is "not proven absent" and refuses (exit 2)
+      too. A container GONE is cleared silently and the lane runs fresh —
+      with NO lost-run entry — only when the marker's `recorded` is exactly
+      `true`; otherwise the ordinary gone-container path (`R-39b`) records
+      the run `aborted` and runs fresh. A marker whose name, id or job is
+      unreadable, or which disagrees with the record's own `container`/
+      `container_id`, refuses (exit 2) rather than acting on half a pair.
+      `--fresh` is the ONE escape from a present, ownerless retained
+      container: it removes only when three conditions are PROVEN, in this
+      order — the marker is well formed (a name, a full 64-hex id equal to
+      the record's own, a nonempty job); the record's owner liveness reads
+      exactly `dead` (`live`, `unknown`, a foreign pid namespace, another
+      boot and a missing field all refuse); and one inspect BY THE RECORDED
+      FULL ID answers that same id, the recorded name and `State.Running`
+      exactly `false`. The removal is `docker rm <full id>` — never by
+      name, never `-f`, never `stop`/`kill` — then the record is cleared and
+      the lane starts anew; a failed `rm` refuses (exit 2) and KEEPS the
+      record. Every unproven condition refuses (exit 2), keeps the record
+      and names it; a running container additionally prints `docker stop
+      <id>` then `run-gate <lane> --fresh`. The new run is an ordinary fresh
+      ephemeral start and retains per the flag, deciding its own fact from
+      its own container. `--dry-run --fresh` walks the same checks, names
+      the refusal or the removal, and removes and clears nothing.
     - **What the invocation says about itself.** The usual `rev | lane | env
       | slice` header belongs to a run this client STARTED; a re-attach or a
       follow prints `rev | lane | re-attach` / `| follow` instead, because
