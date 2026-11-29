@@ -163,7 +163,8 @@ Use this order for each implementation task.
    before the run name is claimed. The block is not appended when the caller's
    prompt already renders this run's own block. The rule paragraph and the block
    go to the first prompt and to the automatic EMPTY-COMPLETION continuation
-   alike; review mode carries neither. A review launch carries the read-only
+   alike; a review prompt carries its own `review-prompt-rules.md` and never the
+   yield block. A review launch carries the read-only
    tool set from `pi-review-argv` in the wrapper's OWN argv (first run, resume
    and every automatic continuation), every prompt carries
    `review-prompt-rules.md` (execute nothing), and `PI_EXTRA_ARGS` that would
