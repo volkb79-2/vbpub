@@ -18660,11 +18660,15 @@ def await_container(docker: str, name: str, lane: dict, lane_name: str,
     # is that record's own business. Either way `keep_container` is the ONE
     # value this function's cleanup branches on, so the three facts (no
     # `rm -f`, no cleared record, one disclosure line naming name/id/job) can
-    # never disagree.
+    # never disagree. The RECORD's `retained` KEY is the whole test, never the
+    # parsed marker: a marker that does not parse is an unreadable retention,
+    # not an absent one, and `rm -f` by an ordinary name is exactly what such
+    # a record must never reach.
+    inflight = (run_record or {}).get("_inflight")
+    inflight = inflight if isinstance(inflight, dict) else {}
     retain_marker = (retained if retained is not None else
-                     record_retained_container(
-                         (run_record or {}).get("_inflight") or {}))
-    keep_container = retain_marker is not None
+                     record_retained_container(inflight))
+    keep_container = retained is not None or "retained" in inflight
     stall_bound = stall_bound_facts(lane)
     watch_log_stream = lane.get("kind") == "command"
     proc: subprocess.Popen | None = None
@@ -18942,11 +18946,17 @@ def await_container(docker: str, name: str, lane: dict, lane_name: str,
             # NAMES it -- would leave the consumer with a container to
             # verify and nothing to verify it against, so neither happens.
             # ONE line carries every fact a later invocation needs: name, the
-            # full container id, the owning job and the record path.
-            facts = retain_marker or {}
-            print(f"run-gate: lane {lane_name!r} container {name} is RETAINED "
-                  f"(id {facts.get('container_id')}) for job "
-                  f"{facts.get('job')!r} — this client removed nothing and "
+            # full container id, the owning job and the record path; a marker
+            # that does not parse has no id or job to name, so it says so
+            # rather than reporting an unreadable value as `None` for `None`.
+            if retain_marker is not None:
+                kept = (f"RETAINED (id {retain_marker.get('container_id')}) for "
+                        f"job {retain_marker.get('job')!r}")
+            else:
+                kept = ("recorded as RETAINED, but its retained marker is "
+                        "unreadable (it is not a JSON object)")
+            print(f"run-gate: lane {lane_name!r} container {name} is {kept} "
+                  f"— this client removed nothing and "
                   f"kept its re-attach record at "
                   f"{inflight_path(project_dir, lane_name)}", flush=True)
         else:
@@ -19060,15 +19070,24 @@ def promote_follower(docker: str, name: str, lane_name: str,
     # record, removes nothing and DISCLOSES it, while the evidence saving and
     # the result recording stay exactly as today (`run_record` is still
     # re-claimed below, so the run gets its one history entry).
+    # The KEY alone is the decision, never the parsed marker: a marker that
+    # does not parse is an unreadable retention, not an absent one, and `rm -f`
+    # by an ordinary name is exactly what such a record must not reach.
+    retain_marked = "retained" in pending
     retained_marker = record_retained_container(pending)
-    if retained_marker is not None:
+    if retain_marked:
+        if retained_marker is not None:
+            fact = (f"RETAINED for job {retained_marker.get('job')!r} "
+                    f"(id {retained_marker.get('container_id')})")
+        else:
+            fact = ("marked RETAINED, but its retained marker is unreadable "
+                    "(it is not a JSON object)")
         print(f"run-gate: the owning client (pid {pending.get('owner_pid')}) is "
               f"gone; this client is finishing its cleanup — {name} is "
-              f"RETAINED for job {retained_marker.get('job')!r} "
-              f"(id {retained_marker.get('container_id')}), so this client "
-              f"removes nothing and keeps its re-attach record at "
-              f"{inflight_path(project_dir, lane_name)}; it records this "
-              f"completed run for its caller (exit {code})", flush=True)
+              f"{fact}, so this client removes nothing and keeps its "
+              f"re-attach record at {inflight_path(project_dir, lane_name)}; "
+              f"it records this completed run for its caller (exit "
+              f"{code})", flush=True)
     else:
         # The generic line below CLAIMS a removal and a cleared record, so it
         # is printed only where both are true: a retained record's container
@@ -19114,7 +19133,7 @@ def promote_follower(docker: str, name: str, lane_name: str,
                                            "does not survive the owning "
                                            "client's death)")
             run_record["profile_ref"] = None
-    if retained_marker is None:
+    if not retain_marked:
         subprocess.run([docker, "rm", "-f", name], capture_output=True)
         clear_inflight_record(project_dir, lane_name)
     if run_record is not None:
