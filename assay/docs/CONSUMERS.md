@@ -4825,11 +4825,16 @@ forge progress (B585).
 
 For `jobs > 1`, candidates already in flight are allowed to finish and persist
 their results before the fatal error is raised; no additional candidates are
-submitted. Unstarted candidates remain for the normal scheduler on resume. In
-a serial run, when the stopped candidate is the first outstanding candidate,
-it is retried first on every resume, so the same stall can prevent later
-candidates from running. Backlog B597 tracks ending only the stopped candidate
-and continuing the sweep.
+submitted. Unstarted candidates remain for the normal scheduler on resume.
+
+The stop is remembered in `.wall-stops.v1` in the state directory. The next
+resume, serial or parallel, dispatches every remembered candidate after the
+other pending ones (fewer stops first), so one stalling candidate does not keep
+later candidates from running. The run that reaches it still ends there, and
+each further stall needs another resume. The file only orders work: it is not a
+result, changes no total, is ignored by a run without resume, and is ignored
+with an advisory when it cannot be read. If it cannot be written, the next
+resume uses the normal order.
 
 **Known false-stop cases.** The CPU-without-progress threshold is derived
 from baseline wall seconds (`max(3 x baseline wall, baseline wall + 60s)`) but
