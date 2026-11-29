@@ -114,7 +114,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import threading
 import time
 from concurrent.futures import (
@@ -145,7 +144,7 @@ from . import _durable
 from . import _judge_projection
 from . import _limit_ledger
 from . import _schedule
-from . import git, liveness, observer_windows, safeio
+from . import git, liveness, observer_windows, safeio, scratch_dirs
 from . import mutation_store
 from .candidate_identity import candidate_id_from_fields
 from .diff import AddedLines
@@ -4155,7 +4154,7 @@ def _execute_mutation_jobs(
         )
     )
     witness_temp = (
-        tempfile.TemporaryDirectory(prefix="assay-mutation-witness-")
+        scratch_dirs.OwnedTemporaryDirectory("assay-mutation-witness-")
         if witness_supported and (not cold_witness or declared_supported)
         else None
     )

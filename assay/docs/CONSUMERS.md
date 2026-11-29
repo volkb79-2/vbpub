@@ -940,6 +940,25 @@ invoked through the same project gate script; the bounded-long-judgment
 shape is the multi-target canary, which ships — see
 [Declare more than one canary probe](#declare-more-than-one-canary-probe-targets-and-aggregation-b007).
 
+## Leftover judge temporary directories (B571)
+
+A judge creates temporary directories under the system temporary root (`TMPDIR`,
+which run-gate usually points into the repository's `.run-gate/`) with these
+prefixes: `assay-ff-preflight-`, `assay-liveness-`, `assay-mutation-witness-`,
+`assay-p23-`, `assay-plan-seed-`, `assay-stmtpos-` and `assay-witness-`. Assay
+writes `.assay-owner.json` into each and keeps a lock on that file; if it cannot,
+or the judge is killed before the file is in place, the directory is never
+removed. A
+judge that ends normally removes its directories; a killed one leaves them
+behind. At the start of a later run or plan with the same temporary root, assay
+removes a directory directly under that root only when it has one of these
+prefixes and a readable marker, no process holds the lock, and it is older than
+the lane budget its owner recorded. Everything else stays: directories without a
+marker (including those left by earlier releases), directories of lanes without a
+budget, symbolic links, and directories of other users. A line on stderr reports
+any removals or failures. One sweep starts no new removal after 30 seconds; a
+later run continues. A failed removal does not change a verdict.
+
 ## Automatic Git maintenance in Assay's own Git commands (B147)
 
 No lane or tester-image configuration change is needed. Run the lane as usual:
