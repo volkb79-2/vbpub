@@ -10,7 +10,7 @@ HOSTOBS_RELEASE_NOTES = "## hostobs wheel and source archive\n\nThe host-observa
 [project]
 id = "hostobs"
 description = "Host observability probe and standard-library Python client."
-template_revision = 4
+template_revision = 5
 prefix = "hostobs-v"
 artifacts = ["wheel", "tarball"]
 scm_dist = "hostobs-client"
