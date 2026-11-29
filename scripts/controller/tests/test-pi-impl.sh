@@ -525,9 +525,9 @@ assert_yield_block() {
   # notes, never a run's `.live` snapshot (item 2 of P-plat-CTX).
   [[ $text != *"$runs/$run.live"* ]] \
     || fail "the rendered yield block hands the agent a gauge file to read"
-  [[ $text == *"gauge shows $soft tokens"* ]] \
+  [[ $text == *"[context] note shows $soft tokens"* ]] \
     || fail "the rendered yield block does not carry the soft threshold $soft"
-  [[ $text == *"gauge shows $hard tokens"* ]] \
+  [[ $text == *"[context] note shows $hard tokens"* ]] \
     || fail "the rendered yield block does not carry the hard threshold $hard"
 }
 # Review mode never carries it: the two prompts must not name the experiment at
@@ -2973,9 +2973,9 @@ check_mode_not_written_on_refusal() {
 
 # --- the E-021 voluntary yield block (P-plat-CTX item 1) --------------------
 # Every implementer prompt carries the tracked implementer-yield-block.md, rendered
-# for THIS run: its run name, its priming-brief path, its gauge and the two
-# thresholds. Review mode never carries it. The rule is part of the wrapper, so a
-# controller cannot forget to paste it.
+# for THIS run: its run name, its priming-brief path, the two thresholds and the
+# `[context]` note that carries the context figure. Review mode never carries it.
+# The rule is part of the wrapper, so a controller cannot forget to paste it.
 check_yield_block_prompt() {
   local runs=$CONTROLLER_ROOT/runs
   clean_worktree
@@ -3059,6 +3059,8 @@ check_yield_block_own_run_dedupe() {
   [[ $(grep -cF -- '## Voluntary yield (experiment E-021' "$PI_PROMPT_LOG") == 1 ]] \
     || fail 'a hand-rendered yield block for this run was appended a second time'
   prompt_ends_with "$IMPLEMENTER_RULES" 'the rule paragraph is still appended after the brief'
+  contains "$PI_PROMPT_LOG" "If a [context] note states lower limits than these, the note's limits apply." \
+    'the yielded block defers to a lower limit stated by a [context] note'
   contains "$ROOT/yield-block-hand.launch.log" \
     'already carries this run yield-block-hand E-021 yield block' \
     'the launch says it did not append a second copy'
