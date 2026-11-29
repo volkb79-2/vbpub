@@ -73,9 +73,11 @@ def code_spans(text: str) -> set[str]:
 
 def slug(heading: str) -> str:
     """The slug rules above model GitHub for these documents' current headings (lowercase, drop punctuation
-    outside alnum/space/-/_ , spaces to hyphens). Two narrow cases are known and accepted: a heading containing
-    inline code loses the backticks in the anchor, and a duplicate heading gains a numeric suffix. Neither
-    occurs in these three documents today; if one appears, the link test below is the check that catches it."""
+    outside alnum/space/-/_ , spaces to hyphens). One narrow case is known and not handled: a duplicate heading
+    gains a numeric suffix on GitHub, and `anchors()` returns a set, so a duplicate collapses to one entry — a
+    link written `#name-1` is reported unresolved, and a bare `#name` link is not flagged as ambiguous. No
+    duplicate heading exists in these three documents today. A heading containing inline code loses the
+    backticks in the anchor, which the rules above model correctly."""
     text = heading.strip().lower()
     kept = "".join(character for character in text if character.isalnum() or character in " -_")
     return re.sub(" +", "-", kept.strip())
@@ -109,23 +111,29 @@ class BoundariesRule(unittest.TestCase):
 
     def test_rule_2a_paragraph_is_verbatim(self):
         text = read(CONSUMERS)
-        self.assertIn(RULE_2_SENTENCE, text, "rule 2's own sentence was removed")
+        rule_2 = [p for p in paragraphs(text) if p.startswith("2. **A span is one JSON line")]
+        self.assertTrue(rule_2, "rule 2's numbered item is missing from CONSUMERS.md")
+        self.assertIn(RULE_2_SENTENCE, rule_2[0],
+                      "rule 2's own sentence is not in rule 2's numbered item")
         # The drift check is the DOCUMENT side: a paraphrase, a softened amendment or a
         # dropped sentence in CONSUMERS.md must fail here. Comparing the literal to itself
         # would only detect a change in the literal's own formatting, never in the document.
         found = any(collapse(RULE_2A) == paragraph for paragraph in paragraphs(text))
         self.assertTrue(found, "rule 2a's paragraph in CONSUMERS.md is not byte for byte RULE_2A")
-        self.assertEqual(collapse(RULE_2A).replace(" ", ""),
-                         RULE_2A.replace(" ", "").replace("\n", ""),
-                         "RULE_2A literal gained or lost characters (a formatting guard, not a drift check)")
+        self.assertEqual(
+            len([s for s in RULE_2A.split(".") if s.strip()]),
+            3,
+            "RULE_2A must be three sentences: the amendment is assay §2.3's three-sentence text",
+        )
 
 
 class DocumentLinks(unittest.TestCase):
     """Links in the three adopter documents A3 owns resolve inside this checkout."""
 
     def test_links_in_the_three_adopter_documents_resolve(self):
-        """Every link in README.md, docs/CONSUMERS.md and docs/DESIGN-GUIDE.md resolves inside this
-        checkout — the three documents A3 owns. Other documents' links are out of this test's scope."""
+        """Every relative link in README.md, docs/CONSUMERS.md and docs/DESIGN-GUIDE.md resolves inside this
+        checkout — the three documents A3 owns. Absolute-URI targets (`SCHEME`) are skipped without review, so
+        they are outside this check; other documents' links are outside it too."""
         problems = []
         for path in (README, CONSUMERS, DESIGN):
             text = read(path)
