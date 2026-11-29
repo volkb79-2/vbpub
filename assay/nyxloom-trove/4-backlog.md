@@ -276,6 +276,8 @@ items:
   - {id: B634, title: "A failed removal of the probe capture file is reported as an ownership failure", type: bugfix, component: gate, context_estimate: small}
   - {id: B635, title: "A persistently undeletable probe capture file leaves a second temporary file", type: bugfix, component: gate, context_estimate: small}
   - {id: B636, title: "The mutation_store import walk over-reports and misses two import forms", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B637, title: "The lane cut-off message promises a retry on resume that a cut-off tail retry does not get", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B638, title: "Decide whether an armed lane cut-off should leave a budget_exceeded record for resume", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16173,13 +16175,24 @@ Renumbered from B581 on 2026-11-26 at the merge with main, which had taken B581 
 
 ## B583 — a missing per-candidate budget leaves the native-R2 retry guard without a threshold
 
-**Status: OPEN (filed 2026-11-26 from P-assay-P4 fix round 1, item A); severity: low (retry scheduling can spend the lane tail on a retry); effort: undecided.**
+**Status: FIXED 2026-11-29: tests `3ab9eca35`, `49ad039c9`, `666badc09`; docs `a589fcdfd` and the follow-up; registered gate evidence pending (filed 2026-11-26 from P-assay-P4 fix round 1, item A); severity: low (retry scheduling can spend the lane tail on a retry); effort: undecided.**
 
 When `budget_per_candidate_seconds` is `None`, the first attempt receives the entire remaining lane deadline as its command timeout (`src/assay/mutation.py:3751-3768`). The tail-retry guard at `src/assay/mutation.py:4882-4884` only compares remaining time when that per-candidate value is present, so it cannot decline a retry because the lane is nearly out of time. The retry then runs with the newly remaining lane deadline and can consume it.
 
 **Wanted.** Decide a retry rule for the no-per-candidate-budget case that is derived from recorded attempt/lane facts. Keep the existing finite lane deadline; do not add a guessed duration or a new config refusal.
 
 **Close when.** A test demonstrates the no-budget retry decision near the lane deadline, the chosen rule is documented, and the retry either proceeds or is skipped for that measured reason.
+
+**Decision (2026-11-29).** With no per-candidate budget, or with the liveness
+watch armed, a positive lane remainder admits the tail retry; no reserve is
+subtracted, and a cut-off attempt is never counted killed or survived -- the
+sweep raises the lane-deadline error with no record for that attempt, an armed
+one included (an armed attempt's command deadline is the whole remainder, so a
+command that times out has spent the lane). Admission and cut-off are pinned by
+`test_no_budget_tail_retry_runs_on_a_tiny_positive_remainder`,
+`test_no_budget_tail_retry_cut_off_raises_and_saves_no_record`,
+`test_no_budget_tail_retry_never_started_at_exact_zero_remainder` and
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record`.
 
 ## B584 — synchronize the normative liveness SPEC with P4
 
@@ -16356,13 +16369,21 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 
 ## B595 — native R2 tail retries can start with any positive lane time when the candidate budget is disabled
 
-**Status: OPEN (filed 2026-11-27 from vbpub-core 2026-11-26 follow-up 3); severity: low (campaign time use).**
+**Status: FIXED 2026-11-29: tests `3ab9eca35`, `49ad039c9`, `666badc09`; docs `a589fcdfd` and the follow-up; registered gate evidence pending (filed 2026-11-27 from vbpub-core 2026-11-26 follow-up 3); severity: low (campaign time use).**
 
 **Symptom.** The claim that `budget_per_candidate = "none"` is silently unbounded is false (established by reading): the runner warns that each mutant command is unbounded (`src/assay/runner.py:6031-6038`), and inactive pytest liveness also emits a warning that liveness and hung detection are off (`src/assay/liveness.py:585-597`). The remaining behavior is that the serial retry admission guard compares remaining time with the per-candidate budget only when that budget is non-null (`src/assay/mutation.py:4814-4821`). With the explicit `none` setting, a retry can start whenever the lane deadline has any positive time left; the lane deadline still bounds that attempt. No live gate was run for this filing.
 
 **Wanted.** Define and pin whether an unbounded per-candidate setting permits a best-effort tail retry on any positive lane remainder or whether a separate admission rule should apply. Any reserve must come from a declared or derived source, not a host-specific constant.
 
 **Close when.** A registered-lane test exercises a retry with `budget_per_candidate = "none"` and little lane time remaining, and the chosen admission policy is recorded and enforced.
+
+**Decision (2026-11-29).** Admission is unchanged and needs no reserve: the lane
+deadline bounds the attempt. An armed watch with a budget smaller than the
+remainder still admits the retry -- the armed attempt receives the whole remainder
+as its command deadline -- and when that command times out the next deadline
+check raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` with NO record for the attempt, so
+it is never recorded killed or survived. Both halves are pinned by
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record`.
 
 ## B596 — release gate should simulate the cmru CHANGES fold as a pre-flight
 
@@ -16842,3 +16863,32 @@ entirely, although the test name says it walks every import form.
 forms are covered or the test name states the covered set.
 Component mutation, small, severity low (test gap). Source: pi review
 assay-b601-review1.
+
+## B637 — The lane cut-off message promises a retry on resume that a cut-off tail retry does not get
+
+**Status: OPEN (filed 2026-11-29); severity: low.**
+`src/assay/mutation.py:4364-4382` raises "the attempt is unclassified and will
+be retried on resume". That holds for a first attempt, but a tail retry's first
+attempt record is already saved, and `--resume` reuses it unless
+`--rejudge-outcome` selects its bucket or the resource settings changed, so the
+cut-off retry itself is not retried on resume. Established by reading, no test.
+
+**Close when.** The message states which record is kept, or resume re-executes
+the candidate, pinned by a test.
+Component mutation, small, severity low (message). Source: B583/B595
+documentation.
+
+## B638 — Decide whether an armed lane cut-off should leave a budget_exceeded record for resume
+
+**Status: OPEN (filed 2026-11-29); severity: low.**
+Today an armed attempt cut off by the lane remainder is raised with NO record,
+because the deadline checks raise before the classifier ever sees the run
+(`test_armed_watch_lane_cut_off_raises_and_saves_no_record` pins the raise and
+the absent record). Resume therefore runs that candidate again -- correct for a
+first attempt, but a cut-off TAIL retry leaves the first attempt's record in
+place, so resume does not re-execute the retry (B637). The classifier would map
+a lane-timeout run to `budget_exceeded`, but it is never reached. No source
+change was made; this is a decision, not a defect report.
+
+**Close when.** The decision is recorded and the chosen behaviour is pinned by
+a test.
