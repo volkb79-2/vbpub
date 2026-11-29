@@ -2649,8 +2649,10 @@ def run_mutation(
     #: caller's own per-run decision (`runner._run_prepared_lane`: liveness
     #: injected, the baseline produced plugin events, the candidate's CPU is
     #: readable). Armed, `budget_per_candidate` is advisory while candidate CPU
-    #: is readable and the event stream intact; it binds if CPU becomes unreadable
-    #: or the stream breaks (see `assay.liveness.LivenessRunner.advisory_budget_s`).
+    #: has been read and the event stream is intact; it binds when candidate
+    #: CPU was never readable, or when a previously observed event stream
+    #: breaks -- a later CPU read failure with an intact stream leaves it
+    #: advisory (see `assay.liveness.LivenessRunner.advisory_budget_s`).
     #: CPU/per-test/no-progress bounds stop an intact watched run; NOT armed, it
     #: binds as before -- one switch names the regime for this run.
     liveness_watch_armed: bool = False,
