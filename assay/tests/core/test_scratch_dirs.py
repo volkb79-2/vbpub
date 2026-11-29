@@ -11,7 +11,9 @@ import ast
 import fcntl
 import json
 import os
+import sys
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -70,13 +72,9 @@ def _abandoned(
 
 
 @pytest.fixture(autouse=True)
-def _lane_budget_isolated():
-    """Restore the lane-budget context variable between tests."""
-    token = scratch_dirs._LANE_BUDGET.set(None)
-    try:
-        yield
-    finally:
-        scratch_dirs._LANE_BUDGET.reset(token)
+def _lane_budget_isolated(monkeypatch):
+    """Restore the recorded lane budget between tests."""
+    monkeypatch.setattr(scratch_dirs, "_lane_budget", None)
 
 
 @pytest.fixture
@@ -272,6 +270,56 @@ def test_a_failing_removal_is_counted_and_keeps_the_marker(root, monkeypatch, ca
     assert "removed 0 abandoned temporary directories; 1 could not be removed" in (
         capsys.readouterr().err
     )
+
+
+def test_a_worker_thread_records_the_lane_budget(root):
+    scratch_dirs.judge_start(7.0)
+    markers = []
+
+    def make():
+        with OwnedTemporaryDirectory("assay-stmtpos-") as name:
+            markers.append(json.loads((Path(name) / MARKER_NAME).read_text()))
+
+    thread = threading.Thread(target=make)
+    thread.start()
+    thread.join()
+    assert markers[0]["budget_seconds"] == 7.0
+
+
+def test_the_sweep_stops_at_its_time_limit(root, monkeypatch, capsys):
+    directory = _abandoned(root)
+    monkeypatch.setattr(scratch_dirs, "SWEEP_SECONDS", 0.0)
+
+    assert sweep(root, now=NOW) == (0, 0)
+    assert directory.is_dir()
+    assert "stopped at its time limit" in capsys.readouterr().err
+
+
+def test_a_directory_removed_by_another_sweep_is_not_a_failure(root, monkeypatch):
+    _abandoned(root)
+
+    def gone(*_args):
+        raise FileNotFoundError("removed by another sweep")
+
+    monkeypatch.setattr(scratch_dirs, "_remove_if_abandoned", gone)
+    assert sweep(root, now=NOW) == (0, 0)
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError(), ValueError("closed")])
+def test_a_report_that_cannot_be_written_does_not_fail_the_run(
+    tmp_path, monkeypatch, error
+):
+    class _Broken:
+        def write(self, _text):
+            raise error
+
+        def flush(self):
+            raise error
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "missing-root"))
+    monkeypatch.setattr(sys, "stderr", _Broken())
+
+    scratch_dirs.judge_start(10.0)
 
 
 def test_judge_start_is_silent_when_nothing_is_removed(root, capsys):

@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import weakref
-from contextvars import ContextVar
+from contextlib import suppress
 from pathlib import Path
 
 from .guards import is_finite_positive
@@ -39,9 +39,11 @@ _MARKER_MAX_BYTES = 4096
 _BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 
-_LANE_BUDGET: ContextVar[float | None] = ContextVar(
-    "assay_scratch_lane_budget", default=None
-)
+#: A sweep starts no new removal after this long; a later run continues.
+SWEEP_SECONDS = 30.0
+
+#: Module-wide, not a ``ContextVar``: a worker thread must record it too.
+_lane_budget: float | None = None
 
 
 class OwnedTemporaryDirectory:
@@ -52,7 +54,7 @@ class OwnedTemporaryDirectory:
             raise ValueError(f"{prefix!r} is not an owned scratch prefix")
         self._directory = tempfile.TemporaryDirectory(prefix=prefix)
         self.name = self._directory.name
-        descriptor = _claim(Path(self.name), prefix, _LANE_BUDGET.get())
+        descriptor = _claim(Path(self.name), prefix, _lane_budget)
         self._release = (
             None if descriptor is None else weakref.finalize(self, os.close, descriptor)
         )
@@ -108,28 +110,33 @@ def _claim(directory: Path, prefix: str, budget: float | None) -> int | None:
     except OSError as exc:
         if descriptor is not None:
             os.close(descriptor)
-        print(
-            f"assay: could not mark scratch directory {directory}: {exc}; "
-            "no later run will remove it if this one is killed",
-            file=sys.stderr,
+        _report(
+            f"could not mark scratch directory {directory}: {exc}; "
+            "no later run will remove it if this one is killed"
         )
         return None
     return descriptor
 
 
+def _report(message: str) -> None:
+    """One advisory line on stderr; reporting must never fail a run."""
+    with suppress(OSError, ValueError):
+        print(f"assay: {message}", file=sys.stderr, flush=True)
+
+
 def judge_start(budget_seconds: float | None) -> None:
     """Record this judge's lane budget and remove abandoned scratch directories."""
-    _LANE_BUDGET.set(budget_seconds)
+    global _lane_budget
+    _lane_budget = budget_seconds
     try:
         removed, failed = sweep(Path(tempfile.gettempdir()), now=time.time())
     except OSError as exc:
-        print(f"assay: scratch sweep skipped: {exc}", file=sys.stderr)
+        _report(f"scratch sweep skipped: {exc}")
         return
     if removed or failed:
-        print(
-            f"assay: scratch sweep removed {removed} abandoned temporary "
-            f"directories; {failed} could not be removed",
-            file=sys.stderr,
+        _report(
+            f"scratch sweep removed {removed} abandoned temporary "
+            f"directories; {failed} could not be removed"
         )
 
 
@@ -139,15 +146,21 @@ def sweep(root: Path, *, now: float) -> tuple[int, int]:
     Returns ``(removed, failed)``.
     """
     removed = failed = 0
+    deadline = time.monotonic() + SWEEP_SECONDS
     root_fd = os.open(root, _DIRECTORY_FLAGS)
     try:
         for name in os.listdir(root_fd):
             prefix = next((p for p in OWNED_PREFIXES if name.startswith(p)), None)
             if prefix is None:
                 continue
+            if time.monotonic() >= deadline:
+                _report("scratch sweep stopped at its time limit; a later run continues")
+                break
             try:
                 removed += _remove_if_abandoned(root_fd, name, prefix, now)
-            except OSError:
+            except FileNotFoundError:
+                continue  # another sweep removed it first
+            except (OSError, RecursionError):
                 failed += 1
     finally:
         os.close(root_fd)
