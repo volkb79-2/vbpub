@@ -1303,6 +1303,12 @@ relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item and FD-068 are closed and Run-Gate revision 78 is
 released and deployed.
 
+Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
+accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
+`+reason+retain`), validates `retain` as a real boolean when present, and still
+refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
+the remaining slices (Run-Gate emission, retained removal, and the close-out).
+
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
 ## FD-068 Persistent exec cancellation cannot prove the in-runner process stopped

@@ -454,6 +454,10 @@ the request sha and required base is sufficient; retained uploads are consulted
 only when either commit is unavailable from that seed.
 The worker follows the event file during the lane, inspects each
 `lane-started` container while it is present, and durably saves that observation.
+The reader accepts exactly four `lane-started` key sets: the required fields
+alone, with `reason`, with `retain`, or with both. `retain` must be a real
+boolean when present (null is refused) and is validated only: no released
+Run-Gate writes it and nothing acts on its value yet (FD-067 slice 1).
 A container already gone at observation is an ERROR. The final binding uses the
 saved observation; each Run-Gate container must carry matching job, repo,
 project, lane and commit labels and mount this job's checkout. A short-lane race
