@@ -1596,3 +1596,31 @@ def test_a_handler_that_python_cannot_name_is_not_taken_over(monkeypatch):
     with procio.terminate_as_exit():
         pass
     assert calls == []
+
+
+def test_a_callers_handler_that_compares_equal_to_everything_is_kept(default_signals):
+    """Only the default disposition is unowned: never take over a caller object by ``==``."""
+
+    class _CallerHandler:
+        __hash__ = object.__hash__
+
+        def __call__(self, _signum: int, _frame: object) -> None:
+            raise AssertionError("procio must not have installed its own handler")
+
+        def __eq__(self, _other: object) -> bool:
+            return True
+
+    handler = _CallerHandler()
+    signal.signal(signal.SIGTERM, handler)
+    with procio.terminate_as_exit():
+        assert signal.getsignal(signal.SIGTERM) is handler
+
+
+def test_a_nested_scope_takes_over_an_enclosing_sigint_handler(default_signals):
+    """An enclosing scope's SIGINT handler counts as the default, so a nested scope is installed."""
+    with procio._SignalScope((signal.SIGINT,)) as outer:
+        assert signal.getsignal(signal.SIGINT) is outer
+        with procio._SignalScope((signal.SIGINT,)) as inner:
+            assert signal.getsignal(signal.SIGINT) is inner
+        assert signal.getsignal(signal.SIGINT) is outer, "the inner scope restored the outer one"
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
