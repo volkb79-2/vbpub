@@ -156,7 +156,8 @@ An adopter needs three things, and all three are worked examples in
 [adopting the client: one run, one span, one event read](docs/CONSUMERS.md#adopting-the-client-one-run-one-span-one-event-read):
 `require_profiling("observer", required)` once at start, an `annotate` span written either through the
 `hostobs-mark` command or through `build_args`/`send_mark`, and an `events` read of the observer socket. The
-freeze-state reader in the same section is the shape fleetd, run-gate and assay use: the window must cover
+freeze-state reader in the same section is the shape fleetd, run-gate and assay are meant to take (none
+of the three implements it yet): the window must cover
 the guard's own `max_park_s`, and an incomplete or failed read answers `unknown`, never 0. The mechanism for
 the judges themselves is rule 2a in [`docs/CONSUMERS.md`](docs/CONSUMERS.md#boundaries) rule 2: assay and
 run-gate may make an optional, lazy `hostobs_client` import, and a span is still a raw annotate line.

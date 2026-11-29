@@ -309,6 +309,11 @@ Kinds are `begin`, `end` and `point`; `outcome` is only valid on `end`, and is o
 may not be the reserved `uid`, `gid`, `pid`, `comm`, `peer` or `issuer`.
 
 ```python
+# Continues the block above: the same socket path and the same imports.
+import os
+
+SOCKET = os.environ.get("HOSTOBS_OBSERVER_SOCKET", "/run/hostobs/observer/hostobs.sock")
+
 # `cgroup_id` is ONE text form: "dev:inode" from stat(2) on the cgroup directory
 # (`st_dev`:`st_ino`). The emitter and every reader compare that same text, and `dev`
 # is not a mount id. See "Select a published cgroup" for the selector, which wants the
@@ -432,7 +437,8 @@ ends while the unit is still frozen cannot be decided from the annotation stream
 `cgroup.freeze` is the cgroup's own setting and `cgevents.frozen` its effective state (DESIGN-GUIDE,
 "Collecting the host"); the sampler records both, so a consumer reads the sample for the same window rather
 than guessing from the annotation stream alone. A probe restart empties the ring: `from_real_ns <
-started_real_ns`, or `displaced != 0`, is exactly when the reader must say `unknown, never 0`.
+started_real_ns`, or `displaced != 0` except a first page whose `from_real_ns > oldest_real_ns`, is exactly
+when the reader must say `unknown, never 0`.
 
 ### Provenance: `issuer` is the fact, everything else is a label
 
