@@ -41,9 +41,10 @@ registry = ["ghcr.io"]
 #   mdt-cockpit <- cli-extended, ciu, cmru, pwmcp, topos, nyxloom, run-gate-project, cgprofile, augeaswrap  (declared release order)
 #     consumes first-party wheels: cli-extended, ciu, cmru, topos, run-gate-project, cgprofile, augeaswrap, nyxloom
 #   tester-base <- none  (declared release order)
+#   hostobs <- none  (declared release order)
 #
 # LEVELS (a project releases after every project on a lower level; longest declared chain)
-#   L0: cli-extended, assay, test-policy, iogovmon, tester-base
+#   L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
 #   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge
 #   L2: cgprofile, topos, vm-lab
 #   L3: run-gate-project
@@ -58,7 +59,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "tester-base"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "tester-base", "hostobs"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -236,6 +237,12 @@ depends_on = ["cli-extended", "ciu", "cmru", "pwmcp", "topos", "nyxloom", "run-g
 # (the same rule the generated graph applies to every other project).
 [orchestration.project.tester-base]
 config = "tester-base/cmru.toml"
+depends_on = []
+
+# hostobs publishes the probe and its standard-library Python client. The client declares no
+# first-party wheel dependency, so its release-order dependency list is empty.
+[orchestration.project.hostobs]
+config = "hostobs/cmru.toml"
 depends_on = []
 
 [orchestration.project.pwmcp]
