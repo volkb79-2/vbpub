@@ -283,6 +283,7 @@ items:
   - {id: B641, title: "The lane coverage check cannot prove which files pytest collects", type: bugfix, component: gate, context_estimate: small}
   - {id: B642, title: "Rust adapter design documents still state the 120 s timeout floor", type: bugfix, component: docs, context_estimate: small}
   - {id: B643, title: "No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window", type: bugfix, component: gate, context_estimate: small}
+  - {id: B644, title: "Two B630 changes and the B636 package keyword have no oracle", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -16895,7 +16896,7 @@ assay-b601-review1.
 
 ## B637 — The lane cut-off message promises a retry on resume that a cut-off tail retry does not get
 
-**Status: OPEN (filed 2026-11-29); severity: low.**
+**Status: FIXED 2026-11-29 in `c3ebdef7c`; registered gate evidence pending (filed 2026-11-29); severity: low.**
 `src/assay/mutation.py:4364-4382` raises "the attempt is unclassified and will
 be retried on resume". That holds for a first attempt, but a tail retry's first
 attempt record is already saved, and `--resume` reuses it unless
@@ -16909,7 +16910,7 @@ documentation.
 
 ## B638 — Decide whether an armed lane cut-off should leave a budget_exceeded record for resume
 
-**Status: OPEN (filed 2026-11-29); severity: low.**
+**Status: FIXED 2026-11-29 in `c3ebdef7c`; registered gate evidence pending (filed 2026-11-29); severity: low.**
 Today an armed attempt cut off by the lane remainder is raised with NO record,
 because the deadline checks raise before the classifier ever sees the run
 (`test_armed_watch_lane_cut_off_raises_and_saves_no_record` pins the raise and
@@ -16921,6 +16922,16 @@ change was made; this is a decision, not a defect report.
 
 **Close when.** The decision is recorded and the chosen behaviour is pinned by
 a test.
+
+**Decision (2026-11-29, main controller).** Keep today's behaviour: a cut-off
+attempt writes no record and resume runs a first attempt again. A saved
+`budget_exceeded` record would be reused although the candidate never produced
+that result. The error reaches the caller only for a tail retry; a cut-off
+first attempt is caught by the sweep and listed under `budget_exceeded` in the
+lane result. A cut-off tail retry keeps the first attempt's record (B637).
+Pinned by `test_armed_first_attempt_cut_off_saves_no_record_and_resume_runs_it_again`,
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record` and
+`test_no_budget_tail_retry_cut_off_raises_and_saves_no_record`.
 
 ## B639 — Evaluate the 15 gate/tests files excluded from tooling-tests
 
@@ -17002,3 +17013,21 @@ holds the normal-path `stop_heartbeat` window and sends TERM, and both are shown
 to fail against a script with the guard removed or inverted.
 Component gate, small, severity low (test gap). Source: pi review
 assay-b634-review1, finding 3.
+
+## B644 — Two B630 changes and the B636 package keyword have no oracle
+
+**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** In
+`tests/core/test_mutation_resource_evidence.py` the real child's environment
+(every `PYTEST_*` name dropped, plugin autoload disabled) is only input to the
+child, so restoring the old five-name drop loop passes in an image that exports
+no `PYTEST_*` name. The readable timeout message is tested as a helper only:
+replacing the raise in the except branch with a fixed text passes. The child
+still inherits `PYTHONPATH`. In `tests/core/test_import_contracts.py`, deleting
+the `package=` keyword read leaves every test passing. Established by reading.
+
+**Close when.** The child environment is built by a helper whose output is
+asserted; a test reaches the except branch's message; `PYTHONPATH` is set to
+what the child needs or the open channel is recorded as accepted;
+`import_module(".mutation", package="other")` is listed as not reported. Each
+new assertion is shown to fail against the removed behaviour.
+Source: pi review assay-b625-review1, findings 1, 2, 4 and 7.
