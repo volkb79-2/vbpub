@@ -1407,8 +1407,8 @@ def _directory_report_error(
 
     ``Refused`` is the reservation's own refusal, and an unusable report whose
     R0 summary fell back to the exit code is ``ERROR``/``UNREADABLE_ARTIFACT``.
-    ``Absent`` is also ``ERROR``/``UNREADABLE_ARTIFACT`` (unlike the file
-    kind): a payload-free ``NO_MEASUREMENT``/``EMPTY_COVERAGE`` claim beside a
+    ``Absent`` is also ``ERROR``/``UNREADABLE_ARTIFACT`` (as for the file
+    kind, B555): a payload-free ``NO_MEASUREMENT``/``EMPTY_COVERAGE`` claim beside a
     PASS R0 is rejected by ``verify``, and ``verify`` accepts this refusal.
     The caller (U5c) overrides this refusal for the one zero-mutant shape --
     a PASSED R0 on a changed_lines lane that was handed the placeholder diff
@@ -3935,7 +3935,7 @@ class SnapshotUnitResult:
     #: parsed: parsing needs the lane's scope, which this layer does not have,
     #: and the reservation lives here, which the ingesting layer does not.
     mutation_report_bytes: bytes | None = None
-    #: (B046) ``NO_MEASUREMENT``/``EMPTY_COVERAGE`` when the command wrote no
+    #: (B046/B555) ``ERROR``/``UNREADABLE_ARTIFACT`` when the command wrote no
     #: report at all, or whatever the reservation's own consume raised.
     mutation_report_error: AssayError | None = None
     #: (B245 U5a) The directory-artifact handle of a ``cargo-mutants-outcomes``
@@ -4371,10 +4371,10 @@ def _execute_snapshot_unit(
     if equivalence_reservation is not None:
         equivalence_reservation.close()
 
-    # (B046) Consumed exactly like the coverage profile above, and with the
-    # same three-way split: `None` bytes are "the command wrote no report at
-    # all" -- NO_MEASUREMENT, not a broken artifact -- while an unreadable one
-    # is a genuine ERROR. The parse itself is deferred to the ingesting layer,
+    # (B046) Consumed like the coverage profile above, except that `None`
+    # bytes ("the command wrote no report at all") are, like an unreadable
+    # report, ERROR/UNREADABLE_ARTIFACT (B555): `verify` rejects a payload-free
+    # NO_MEASUREMENT/EMPTY_COVERAGE R2 claim. Parsing is deferred to the ingesting layer,
     # which is the only place that knows the lane's scope; what happens here
     # is the READ, because the reservation lives here.
     mutation_report_bytes: bytes | None = None
@@ -4393,8 +4393,8 @@ def _execute_snapshot_unit(
                     f"there is nothing here to judge, and a lane that reports "
                     f"PASS on a mutation run that produced no report would be "
                     f"the silent green this project exists to remove.",
-                    outcome=Outcome.NO_MEASUREMENT,
-                    reason_code=ReasonCode.EMPTY_COVERAGE,
+                    outcome=Outcome.ERROR,
+                    reason_code=ReasonCode.UNREADABLE_ARTIFACT,
                 )
     if mutation_reservation is not None:
         mutation_reservation.close()
