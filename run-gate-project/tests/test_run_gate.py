@@ -46530,6 +46530,47 @@ class TestJobEventContainerEvents:
         assert removals == [], removals
         assert (state / name).exists(), "the retained container was removed"
 
+    def test_await_container_keeps_an_unreadable_marker_from_the_record(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 (fix 3, await half): the marker comes from the RUN's
+        own record (`run_record[\"_inflight\"]`) here, with no explicit
+        `retained=` argument, and it does not parse ("yes", not a dict).
+
+        The record's KEY is the whole test, so the cleanup is the retained
+        one even though `record_retained_container` answered None: no `rm`
+        argv, no cleared record, the container still on the shim's disk, and
+        one line that says the marker is unreadable rather than reporting
+        `None` for a job and an id that do not exist."""
+        calls, state = fake_docker_stateful(tmp_path, monkeypatch)
+        name = "run-gate-unreadable-retained"
+        (state / name).write_text("running 0\n")
+        monkeypatch.setattr(run_gate, "print_lane_artifacts",
+                            lambda *_args, **_kwargs: None)
+        cleared: list[str] = []
+        monkeypatch.setattr(run_gate, "clear_inflight_record",
+                            lambda _project, lane: cleared.append(lane))
+        record = {
+            "log_path": str(tmp_path / "lane.log"),
+            "_inflight": {"schema": 2, "lane": "suite", "container": name,
+                          "container_id": "c" * 64,
+                          "started_at": "2026-09-02T11:00:00Z",
+                          "retained": "yes"},
+        }
+        with pytest.raises(run_gate.GateBudgetExceeded):
+            run_gate.await_container(
+                shutil.which("docker"), name, {"kind": "command"},
+                "suite", tmp_path, tmp_path, tmp_path, run_record=record,
+                budget_deadline=0.0)
+        out = capsys.readouterr().out
+        assert "recorded as RETAINED" in out, out
+        assert "its retained marker is unreadable" in out, out
+        assert "(id None)" not in out, out
+        removals = [argv for argv in self._argv_lines(calls)
+                    if argv[:1] == ["rm"]]
+        assert removals == [], removals
+        assert cleared == [], cleared
+        assert (state / name).exists(), "the retained container was removed"
+
     def test_the_retained_marker_survives_a_later_record_rewrite(
             self, tmp_path, monkeypatch):
         """RG-s1 run 2: a later rewrite of the SAME payload keeps the
@@ -46560,17 +46601,23 @@ class TestJobEventContainerEvents:
         assert written[0]["retained"] == marker
         assert written[0]["watch"] == {"completed": 3}
 
-    def _promote_follower_case(self, tmp_path, monkeypatch, *, retained):
+    def _promote_follower_case(self, tmp_path, monkeypatch, *, retained,
+                               marker="sentinel"):
         """`promote_follower` for a dead owner's record, with or without
-        RG-s1's `retained` marker; returns (promoted, cleared, docker calls)."""
+        RG-s1's `retained` marker; returns (promoted, cleared, docker calls).
+
+        RG-s1 run 2 adds `marker`: `retained=True` writes the well formed
+        dict, anything else writes EXACTLY that value (so `"yes"` is an
+        unreadable marker, which is a RETAINED record all the same)."""
         name = "run-gate-promoted"
         pending = {"schema": 2, "runner": "container", "container": name,
                    "container_id": "a" * 64,
                    "started_at": "2026-09-02T11:00:00Z"}
         if retained:
-            pending["retained"] = {"container": name,
-                                   "container_id": "a" * 64,
-                                   "job": "job-retain"}
+            pending["retained"] = ({"container": name,
+                                    "container_id": "a" * 64,
+                                    "job": "job-retain"}
+                                   if marker == "sentinel" else marker)
         cleared: list[str] = []
         monkeypatch.setattr(run_gate, "load_inflight_record",
                             lambda *_args, **_kwargs: dict(pending))
@@ -46587,6 +46634,25 @@ class TestJobEventContainerEvents:
             shutil.which("docker"), name, "unit", tmp_path, 0,
             {"_started_monotonic": 1.0})
         return promoted, cleared, calls
+
+    def test_promote_follower_keeps_an_unreadable_marker_untouched(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 (fix 3, promote half): `"retained": "yes"` does not
+        parse to a dict, and the KEY is the whole test. A promoted follower
+        of such a record removes nothing (`rm` is never logged), clears
+        nothing and says the marker is unreadable instead of naming a job and
+        an id that do not exist. The run is still recorded for its caller."""
+        promoted, cleared, calls = self._promote_follower_case(
+            tmp_path, monkeypatch, retained=True, marker="yes")
+        out = capsys.readouterr().out
+        assert promoted is True
+        assert cleared == []
+        removals = [argv for argv in self._argv_lines(calls)
+                    if argv[:1] == ["rm"]]
+        assert removals == [], removals
+        assert "marked RETAINED, but its retained marker is unreadable" \
+            in out, out
+        assert "removing run-gate-promoted, clearing its record" not in out, out
 
     def test_promote_follower_keeps_a_retained_record_and_removes_nothing(
             self, tmp_path, monkeypatch, capsys):
