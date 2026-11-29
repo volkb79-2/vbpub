@@ -1013,6 +1013,8 @@ done
 # and installs a custom createLocalBashOperations({shellPath}) backend.
 pidns_wrapper=$SCRIPT_DIR/pi-pidns-bash
 pidns_extension=$SCRIPT_DIR/pi-pidns-extension.js
+ctx_extension=$SCRIPT_DIR/pi-ctx-extension.js
+ctx_policy=$SCRIPT_DIR/context-policy.json
 if [[ $run_mode == implementer ]]; then
   if [[ ! -x $pidns_wrapper ]]; then
     echo "pi PID namespace wrapper is missing or not executable: $pidns_wrapper" >&2
@@ -1020,6 +1022,10 @@ if [[ $run_mode == implementer ]]; then
   fi
   if [[ ! -r $pidns_extension ]]; then
     echo "pi PID namespace extension is missing or unreadable: $pidns_extension" >&2
+    exit 2
+  fi
+  if [[ ! -r $ctx_extension || ! -r $ctx_policy ]]; then
+    echo "pi context extension or its policy is missing or unreadable: $ctx_extension $ctx_policy" >&2
     exit 2
   fi
   sanitize_bash_child_environment
@@ -1180,6 +1186,9 @@ base_pi_args=(-p --mode json --model "$provider/$model" --thinking "$thinking" -
 # excludes project/user extension discovery but keeps the explicit `-e` path.
 if [[ $run_mode == implementer ]]; then
   base_pi_args+=(--no-extensions -e "$pidns_extension")
+  # Context size and the forced yield reach the agent inside the harness (CTL-88).
+  export PI_CTX_RUN=$name PI_CTX_PRIME=$out/$name.prime.md
+  base_pi_args+=(-e "$ctx_extension")
 fi
 # A review's read-only set comes from its one definition (pi-review-argv) and is
 # part of the wrapper's OWN argv, so every path below -- the first run, a resume

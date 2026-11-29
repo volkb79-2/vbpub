@@ -167,6 +167,24 @@ Use this order for each implementation task.
    is still a review, and asking for implementer mode on it is refused. A
    missing rule file refuses the launch (exit 2).
 
+   **Context signals (implementer mode, CTL-88).** The wrapper also loads
+   `pi-ctx-extension.js`, so the agent learns its context size without a tool
+   call and no controller watches the session. The extension appends a
+   `[context]` line to a tool result on the first result, at each growth step
+   and on crossing the soft threshold, where it tells the agent to yield at the
+   next subtask boundary: write `<runs-dir>/<run>.prime.md` and end with a
+   `YIELD run=...` line. At the hard limit (or after a compaction) every
+   result of a short grace repeats that instruction; after the grace only
+   `write`/`edit`/`read` of the priming brief, `git status|log|diff|rev-parse`
+   and `wc -c` run, and a run that keeps calling blocked tools is ended.
+   Threshold compaction is cancelled; overflow recovery is not. Thresholds, the
+   grace and every note text live in `context-policy.json`; `E021_SOFT` and
+   `E021_HARD` override the two thresholds. For a model with a small window both
+   limits move below its end. The wrapper does not start the successor: the
+   controller does, on the `YIELD` line. Review runs load no extension and get
+   no note. A missing extension or policy file refuses the launch (exit 2); the
+   shell allow list is a work-loss guard, not a security boundary.
+
    Use `CODEX_ROUTE=deepseek` to select an Open Design account automatically,
    or pin one with `CODEX_ROUTE=deepseek-volker` or
    `CODEX_ROUTE=deepseek-github2`. OpenCode is available through
