@@ -211,16 +211,20 @@ The optional closed-schema key `executor_enabled` accepts only a TOML boolean.
 If absent it is false; a present non-boolean refuses policy loading. While
 false, `fleetd-agent` wires no executor, and submit, status and cancel preserve
 the C3a no-executor refusal before any durable request record or admission
-charge. Keep it false until FD-067 and FD-068 are closed and Run-Gate
-revision 78 is released and deployed.
-Enabling also needs run-gate 25.11.0 or later released and deployed on the host,
-and a fleetd that includes the FD-s4 slice of FD-067. The worker refuses an older or
-unsupporting run-gate before checkout (PREREQUISITE_MISSING).
-`mode = "host"` also requires FD-069 to close;
-`mode = "exec"` requires the live persistent-runner probe in FD-070.
-Host-mode started lanes stay charged until FD-069 closes: recovery does not
-release them. The
-executor uses the host worker's `CGROUP_PARENT_DEV_GATES` value for prerequisite
+charge. Keep it false until FD-067 is closed and run-gate 25.11.0 or later
+(revision 78) is released and deployed on the host, with a fleetd that includes
+the FD-s4 slice of FD-067 and the lane mode refusal described here. The worker
+runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
+that resolves to `exec` or `host` mode, a lane whose mode cannot be determined
+(a `sequence` lane included), and a lane whose `argv` or `assay_command` invokes
+run-gate itself, because its member modes cannot be determined; the job ends
+`failed` with verdict `ERROR` and its charge is released. FD-068, FD-069 and
+FD-070 therefore block only `exec` and `host` modes. An ephemeral lane whose
+script calls run-gate indirectly cannot be detected before start. The worker
+refuses an older or unsupporting run-gate before checkout
+(PREREQUISITE_MISSING). Recovery does not release a started host-mode lane
+(FD-069). The executor uses the host worker's `CGROUP_PARENT_DEV_GATES` value
+for prerequisite
 containers and refuses unless it resolves to a loaded systemd slice. Deploy the
 disabled binary with the existing policy unchanged; add `runner_user` only in
 the later enablement change, together with `executor_enabled = true` and both
@@ -334,10 +338,11 @@ charged until disconnect and exact-name reconciliation confirms absence.
 A missing or refusing local socket returns 3 with no fallback transport.
 C3b-1 conditionally wires the executor when `executor_enabled = true`, while
 C3b-2a wires the legacy-job and Docker providers. Keep the key false until
-FD-067 and FD-068 are closed and Run-Gate revision 78 is released and deployed;
-host-mode submissions additionally wait for FD-069. Host-mode started lanes
-stay charged until FD-069 closes: recovery does not release them. Exec-mode
-submissions require the FD-070 live persistent-runner probe. With the key absent or false,
+FD-067 is closed and run-gate 25.11.0 or later is released and deployed. The
+worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
+determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
+whose script calls run-gate indirectly cannot be detected before start. With
+the key absent or false,
 submit, status and cancel retain the C3a no-executor refusal before request
 record or charge. C3b-1 does not install or enable host services; see the
 executor section below.

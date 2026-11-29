@@ -68,6 +68,12 @@ _IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,254}\Z")
 _CONTAINER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 _SYSTEMD_SLICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:-]*\.slice\Z")
 _SHARD_EVENT_RE = re.compile(r"(.+)\.shard[1-9][0-9]*of[1-9][0-9]*\Z")
+# FD-068: modes a production worker may start. Exec and host lanes stay refused
+# until FD-068, FD-069 and FD-070 are closed.
+_DEFAULT_LANE_MODES = frozenset({"ephemeral"})
+_NESTED_RUN_GATE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:\./)?(?:run-gate(?:\.py)?|run_gate\.py)(?![A-Za-z0-9_./-])"
+)
 _RELEASE_TAG_RE = re.compile(r"[^/\s]+-v[0-9][^\s]*\Z")
 _PSI_LIMIT = 25.0
 _PSI_WAIT_S = 900
@@ -917,6 +923,7 @@ class HostJobWorker:
         thrashguard_client: object | None = None,
         gate_cgroup_parent: str | None = None,
         gate_unit_loaded: Callable[[str], bool] | None = None,
+        allowed_lane_modes: frozenset[str] = _DEFAULT_LANE_MODES,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.jobs_dir = self.state_dir / "jobs"
@@ -941,6 +948,7 @@ class HostJobWorker:
         self.process_signals = process_signals or SystemProcessSignals()
         self.scope_process_reader = scope_process_reader or _scope_processes
         self.thrashguard_client = thrashguard_client
+        self.allowed_lane_modes = frozenset(allowed_lane_modes)
         self.request: dict[str, object] = {}
         self.request_digest = ""
         self.group = ""
@@ -1789,6 +1797,27 @@ class HostJobWorker:
                 "expected 2 with its parse-time refusal on stderr",
             )
 
+    def _require_enabled_lane_mode(self, lane_name: str, lane: Mapping[str, object], mode: str) -> None:
+        """Refuse, before any runner start, a lane whose mode is not enabled (FD-068)."""
+
+        if mode not in self.allowed_lane_modes:
+            raise AdmissionError(
+                ExitCode.REFUSAL,
+                f"lane-mode-not-enabled: lane {lane_name!r} resolves to mode {mode!r} (FD-068)",
+            )
+        if {"exec", "host"} <= self.allowed_lane_modes:
+            return
+        words: list[str] = []
+        for key in ("argv", "assay_command"):
+            value = lane.get(key)
+            words.extend(str(item) for item in (value if isinstance(value, list) else [value]) if item is not None)
+        if _NESTED_RUN_GATE_RE.search("\n".join(words)) is not None:
+            raise AdmissionError(
+                ExitCode.REFUSAL,
+                f"lane-mode-not-enabled: lane {lane_name!r} invokes run-gate itself, "
+                "so its member modes cannot be determined (FD-068)",
+            )
+
     def _prerequisites(self) -> tuple[str, str, Mapping[str, object]]:
         assert self.runner is not None and self.checkout_fd >= 0
         binary, version = self.run_gate_selection or self._select_run_gate()
@@ -1798,6 +1827,7 @@ class HostJobWorker:
             raise AdmissionError(ExitCode.REFUSAL, "request project or lane is invalid")
         lane, environment = _lane_environment(self.checkout_fd, project, lane_name)
         mode = str(environment["mode"])
+        self._require_enabled_lane_mode(lane_name, lane, mode)
         if mode == "ephemeral":
             self._require_gate_tier()
         project_rel = "" if project == "." else project
