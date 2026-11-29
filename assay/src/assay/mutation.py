@@ -3940,6 +3940,8 @@ def _record_wall_stop(
         )
         + "\n"
     ).encode("utf-8")
+    # No ``state_root_guard`` call, like the schedule side files: the marker is
+    # ordering advice, and losing it only restores the normal order.
     try:
         _write_state_side_file(
             Path(state_root), state_root_fd, _WALL_STOP_MARKER_NAME, payload
@@ -4478,8 +4480,8 @@ def _execute_mutation_jobs(
                             f"{execution_error.wall_bound_s:.1f}s in "
                             f"{'pressure-credited eligible time' if execution_error.pressure_credit_active else 'wall time before comparable pressure data'}); "
                             f"{_CUT_OFF_ATTEMPT_RESUME_RULE}; a resume that can read "
-                            "the wall-stop marker dispatches this candidate after "
-                            "the other pending ones",
+                            "the wall-stop marker dispatches this candidate, if still pending, "
+                            "after the other pending ones",
                             outcome=Outcome.BUDGET_EXCEEDED,
                             reason_code=ReasonCode.LANE_TIMEOUT,
                         ) from execution_error
@@ -5308,20 +5310,14 @@ def _execute_mutation_jobs(
     # canonical order. Ordering advice only: no total, bucket or record moves.
     deferred: list[int] = []
     if wall_stop_counts:
-        stop_counts = wall_stop_counts
+        ids = [candidate_id(job_list[position]) for position in range(total)]
         deferred = sorted(
-            (
-                position
-                for position in range(total)
-                if candidate_id(job_list[position]) in stop_counts
-            ),
-            key=lambda position: (
-                stop_counts[candidate_id(job_list[position])],
-                position,
-            ),
+            (position for position in range(total) if ids[position] in wall_stop_counts),
+            key=lambda position: (wall_stop_counts[ids[position]], position),
         )
+    deferred_set = set(deferred)
     serial_positions = [
-        position for position in range(total) if position not in set(deferred)
+        position for position in range(total) if position not in deferred_set
     ] + deferred
     if jobs > 1 and total > 0:
         scheduler = _schedule.TemScheduler(

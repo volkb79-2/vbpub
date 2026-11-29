@@ -3225,6 +3225,73 @@ def test_a_wall_stop_in_the_tail_retry_writes_the_marker(tmp_path):
     # marker is what carries its identity forward.
     assert len(_recorded_candidates(state_root)) == 3
 
+    order = []
+
+    def retry(argv, *, env, cwd, timeout):
+        order.append(_mutated_wall_stop_name(cwd))
+        return completed_process(list(argv), returncode=0)
+
+    _wall_stop_run(world, retry, resume=True, armed=False, budget=0.05)
+    # Every candidate has a saved record, including the stopped one's first
+    # `budget_exceeded` record, so the resume reuses them all and runs nothing:
+    # the marker orders pending candidates and makes none pending.
+    assert order == []
+
+
+def test_a_resume_that_runs_out_of_lane_time_masks_exactly_the_undispatched_candidates(
+    tmp_path,
+):
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+    mutation_module._record_wall_stop(state_root, None, ids[names[0]])
+    deadline_error = AssayError(
+        "native R2 candidate reached the lane deadline",
+        outcome=Outcome.BUDGET_EXCEEDED,
+        reason_code=ReasonCode.LANE_TIMEOUT,
+    )
+    submitted = []
+    ran = []
+
+    class _SecondSubmitExpires:
+        def __init__(self, _jobs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def submit(self, function, position):
+            submitted.append(position)
+            future = Future()
+            if len(submitted) == 1:
+                future.set_result(function(position))
+            else:
+                future.set_exception(deadline_error)
+            return future
+
+    def decide(argv, *, env, cwd, timeout):
+        ran.append(_mutated_wall_stop_name(cwd))
+        return completed_process(list(argv), returncode=0)
+
+    result = _wall_stop_run(
+        world, decide, resume=True, executor_factory=_SecondSubmitExpires
+    )
+
+    # The marked first candidate goes last, so the tail that was never
+    # dispatched is that candidate alone, not canonical positions 2 onwards.
+    assert submitted == [1, 2]
+    assert ran == [names[1]]
+    assert result.total == 3
+    assert [outcome.path for outcome in result.survived] == [f"pkg/{names[1]}.py"]
+    assert sorted(outcome.path for outcome in result.budget_exceeded) == sorted(
+        [f"pkg/{names[0]}.py", f"pkg/{names[2]}.py"]
+    )
+    assert not result.killed
+    assert not result.crashed
+    assert not result.hung
+
 
 _WALL_STOP_BAD_DOCUMENTS = {
     "bad-json": (b"\xff\xfe", ("not UTF-8 JSON",)),
@@ -3307,6 +3374,11 @@ def test_read_wall_stops_is_silent_for_an_absent_marker_and_no_state_root(
     state_root.mkdir()
     assert mutation_module._read_wall_stops(state_root, None) == {}
     assert mutation_module._read_wall_stops(None, None) == {}
+    descriptor = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert mutation_module._read_wall_stops(state_root, descriptor) == {}
+    finally:
+        os.close(descriptor)
     assert capsys.readouterr().err == ""
 
 

@@ -4831,7 +4831,9 @@ The stop is remembered in `.wall-stops.v1` in the state directory. The next
 resume, serial or parallel, dispatches every remembered candidate after the
 other pending ones (fewer stops first), so one stalling candidate does not keep
 later candidates from running. The run that reaches it still ends there, and
-each further stall needs another resume. The file only orders work: it is not a
+each further stall needs another resume. A remembered candidate that already has
+a saved record, as after a stop during a retry, is not made pending by the file:
+the usual resume rules decide whether it runs. The file only orders work: it is not a
 result, changes no total, is ignored by a run without resume, and is ignored
 with an advisory when it cannot be read. If it cannot be written, the next
 resume uses the normal order.
