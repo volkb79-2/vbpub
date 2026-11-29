@@ -46852,6 +46852,60 @@ class TestJobEventContainerEvents:
                 if argv[0] in ("rm", "logs", "wait", "run")] == [], \
             docker_calls
 
+    @pytest.mark.parametrize("retain", [True, None],
+                             ids=["flag-on", "flag-off"])
+    def test_emit_lane_started_writes_retain_only_with_the_flag(
+            self, tmp_path, retain):
+        """T5.1 (RG-s2): `emit_lane_started` itself, in exec mode -- the
+        flag publishes `retain: false` (a persistent runner is never
+        retained), and without the flag the key is absent, byte for byte
+        today's key set."""
+        event_file = tmp_path / f"emit-exec-{retain}.jsonl"
+        writer = run_gate.open_job_event_writer(
+            str(event_file), f"job-emit-{retain}", "suite")
+        previous = run_gate._ACTIVE_JOB_EVENT_WRITER
+        run_gate._ACTIVE_JOB_EVENT_WRITER = writer
+        try:
+            run_gate.emit_lane_started(
+                "a" * 64, "sha256:" + "b" * 64, False, lane="suite",
+                retain=retain, exec_mode=True)
+        finally:
+            run_gate._ACTIVE_JOB_EVENT_WRITER = previous
+            writer.close()
+        [event] = self._event_lines(event_file)
+        assert event["event"] == "lane-started"
+        assert event["container_id"] == "a" * 64
+        if retain is None:
+            assert "retain" not in event
+        else:
+            assert event["retain"] is False
+
+    @pytest.mark.parametrize("retain", [True, False],
+                             ids=["flag-on", "flag-off"])
+    def test_a_fresh_start_with_an_unrecognised_id_publishes_the_flag_fact(
+            self, tmp_path, monkeypatch, capsys, retain):
+        """T5.5 (RG-s2): a fresh ephemeral start whose stdout and inspect
+        gave no full 64-hex id -- the flag was passed, so the emitter says
+        `retain: false` rather than claiming a container it cannot name; off
+        the flag, it says nothing (today's key set)."""
+        root = tmp_path / f"fresh-unrecognised-{retain}"
+        code, _calls, payloads, _cleared = self._run_retain_lane(
+            root, monkeypatch, retain=retain, lane_stdout_id=False,
+            inspect_id=False)
+        capsys.readouterr()
+        assert code == 0
+        events = self._event_lines(root / "events.jsonl")
+        assert [event["event"] for event in events] == [
+            "lane-started", "lane-verdict"]
+        assert events[0]["container_id"] is None
+        assert events[0]["reason"] == \
+            "docker-run-succeeded-without-container-id"
+        if retain:
+            assert events[0]["retain"] is False
+            assert not payloads or "retained" not in payloads[0]
+        else:
+            assert "retain" not in events[0]
+
 
 class TestRetiredInertReasonHelper:
     """RG-320 (P1): `host_mode_stall_timeout_inert_reason` is retained only as
