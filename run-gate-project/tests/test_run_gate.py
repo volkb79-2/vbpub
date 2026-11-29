@@ -44883,10 +44883,14 @@ class TestJobEventContainerEvents:
 
     def test_retain_lane_container_changes_neither_events_nor_docker_sequence(
             self, tmp_path, monkeypatch, capsys):
-        """RG-s1 run 1: the flag has no effect yet. The lane run with the
-        flag must produce the SAME event key set AND the same fake-docker
+        """RG-s1 run 1 (amended by run 2): the flag WITHOUT a `run-gate.job`
+        label (RUN_GATE_JOB is unset here) is still inert — the lane run with
+        the flag must produce the SAME event key set AND the same fake-docker
         argv sequence as the run without it, including the removal of the
-        lane container."""
+        lane container. Run 2's fact needs all three of the flag, a full
+        container id and the label; the retained shapes live in
+        `TestJobEventContainerEvents.test_a_retained_lane_*`."""
+        monkeypatch.delenv("RUN_GATE_JOB", raising=False)
         container_id = "a" * 64
         image_id = "sha256:" + "b" * 64
         baseline = tmp_path / "baseline"
@@ -44923,6 +44927,183 @@ class TestJobEventContainerEvents:
             len(line.split("\x1f")[:-1]) for line in before]
         assert any(line.split("\x1f")[:2] == ["rm", "-f"] for line in after)
         assert "run-gate.lane=suite" in calls_after.read_text()
+
+    def _run_retain_lane(self, root, monkeypatch, *, retain, job="job-retain",
+                         container_id="a" * 64, lane_exit_code=0,
+                         lane_stdout_id=True, inspect_id=True):
+        """One ephemeral lane run, with the record store SPYED.
+
+        RG-s1 run 2: the in-flight record is only written when the judged
+        tree's `.run-gate/` is confirmed git-ignored, and this fixture's
+        trees are not set up for that. Spying on the two store functions
+        asserts the RECORD's content and the clean/keep decision directly,
+        which is exactly what the retained marker and the `finally` branch
+        are about. `job=None` leaves RUN_GATE_JOB unset (no label).
+        """
+        root.mkdir(parents=True, exist_ok=True)
+        if job is None:
+            monkeypatch.delenv("RUN_GATE_JOB", raising=False)
+        else:
+            monkeypatch.setenv("RUN_GATE_JOB", job)
+        payloads: list[dict] = []
+        cleared: list[str] = []
+
+        def record_write(_project, _worktree, _lane, payload):
+            payloads.append(dict(payload))
+            return True
+
+        monkeypatch.setattr(run_gate, "write_inflight_record", record_write)
+        monkeypatch.setattr(run_gate, "clear_inflight_record",
+                            lambda _project, _lane: cleared.append(_lane))
+        code, calls = self._run_ephemeral_event_lane(
+            root, monkeypatch, root / "events.jsonl",
+            container_id=container_id, image_id="sha256:" + "b" * 64,
+            lane_stdout_id=lane_stdout_id, inspect_id=inspect_id,
+            lane_exit_code=lane_exit_code, retain=retain)
+        return code, calls, payloads, cleared
+
+    @staticmethod
+    def _event_lines(path):
+        return [json.loads(line) for line in path.read_text().splitlines()
+                if line.strip()]
+
+    @staticmethod
+    def _argv_lines(calls):
+        out = []
+        for line in calls.read_text().splitlines():
+            if not line.strip():
+                continue
+            out.append(line.split("\x1f")[:-1])
+        return out
+
+    def test_a_retained_lane_keeps_the_container_and_the_marked_record(
+            self, tmp_path, monkeypatch, capsys):
+        """T2 (RG-s1 run 2): flag + job label + an immediately exiting lane.
+
+        The container is NOT removed, the record is NOT cleared and carries
+        the `retained` marker (schema stays 2), and one line discloses the
+        name, the full id, the owning job and the record path. The event
+        order stays `lane-started` before `lane-verdict`, and the fresh-start
+        event publishes no `retain` field (RG-s2)."""
+        container_id = "a" * 64
+        code, calls, payloads, cleared = self._run_retain_lane(
+            tmp_path / "retained", monkeypatch, retain=True)
+        out = capsys.readouterr().out
+        assert code == 0
+        events = self._event_lines(tmp_path / "retained" / "events.jsonl")
+        assert [event["event"] for event in events] == [
+            "lane-started", "lane-verdict"]
+        assert "retain" not in events[0]
+        assert events[0]["container_id"] == container_id
+        assert payloads, "the fresh start wrote no re-attach record"
+        record = payloads[0]
+        # The record NAMES the container this run started; the disclosure and
+        # the marker are checked against THAT name, never against a probe's
+        # `docker run` argv.
+        name = record["container"]
+        removals = [argv for argv in self._argv_lines(calls)
+                    if argv[:1] == ["rm"]]
+        assert removals == [], removals
+        assert cleared == []
+        assert record["schema"] == 2
+        assert record["container_id"] == container_id
+        assert record["retained"] == {"container": name,
+                                      "container_id": container_id,
+                                      "job": "job-retain"}
+        assert out.count("is RETAINED") == 1, out
+        assert "is RETAINED" in out and container_id in out and name in out
+        assert "'job-retain'" in out
+        assert "kept its re-attach record at" in out
+
+    def test_a_retained_lane_reports_the_failing_exit_code_unchanged(
+            self, tmp_path, monkeypatch, capsys):
+        """T2 (RG-s1 run 2): the failing lane keeps the container too, and
+        its exit code is the unretained run's own — retention changes
+        cleanup, never the verdict."""
+        container_id = "a" * 64
+        code_fail, calls_fail, payloads, cleared = self._run_retain_lane(
+            tmp_path / "retained-fail", monkeypatch, retain=True,
+            lane_exit_code=1)
+        out_retained = capsys.readouterr().out
+        assert code_fail == 1
+        assert [argv for argv in self._argv_lines(calls_fail)
+                if argv[:1] == ["rm"]] == []
+        assert cleared == []
+        assert payloads[0]["retained"]["container_id"] == container_id
+        assert "is RETAINED" in out_retained, out_retained
+        assert "before removal" not in out_retained, out_retained
+        code_plain, calls_plain, payloads_plain, cleared_plain = \
+            self._run_retain_lane(tmp_path / "plain-fail", monkeypatch,
+                                  retain=False, lane_exit_code=1)
+        out_plain = capsys.readouterr().out
+        assert code_plain == code_fail
+        assert "is RETAINED" not in out_plain, out_plain
+        assert "retained" not in payloads_plain[0]
+        assert [argv for argv in self._argv_lines(calls_plain)
+                if argv[:1] == ["rm"]], calls_plain.read_text()
+        assert cleared_plain == ["suite"]
+
+    def test_without_the_flag_the_sequence_and_the_events_are_todays(
+            self, tmp_path, monkeypatch, capsys):
+        """T3 (RG-s1 run 2): no flag means today's docker sequence including
+        `rm -f`, today's event key set (no `retain`), no marker in the record,
+        and the record cleared in the same `finally`."""
+        code, calls, payloads, cleared = self._run_retain_lane(
+            tmp_path / "plain", monkeypatch, retain=False)
+        out = capsys.readouterr().out
+        assert code == 0
+        assert payloads
+        name = payloads[0]["container"]
+        removals = [argv for argv in self._argv_lines(calls)
+                    if argv[:1] == ["rm"]]
+        assert removals == [["rm", "-f", name]], removals
+        assert cleared == ["suite"]
+        assert "retained" not in payloads[0]
+        events = self._event_lines(tmp_path / "plain" / "events.jsonl")
+        assert [event["event"] for event in events] == [
+            "lane-started", "lane-verdict"]
+        assert set(events[0]) == {"api", "event", "job_id", "lane",
+                                  "container_id", "image_id", "adopted"}
+        assert "RETAINED" not in out and "had no effect" not in out, out
+
+    def test_the_flag_without_a_full_container_id_removes_and_says_why(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 false case (a): the flag is passed but no full 64-hex
+        id is recognised, so there is nothing exact to hand on. Removal
+        continues as today and one line names the missing half."""
+        code, calls, payloads, cleared = self._run_retain_lane(
+            tmp_path / "no-id", monkeypatch, retain=True,
+            lane_stdout_id=False, inspect_id=False)
+        out = capsys.readouterr().out
+        assert code == 0
+        removals = [argv for argv in self._argv_lines(calls)
+                    if argv[:1] == ["rm"]]
+        assert len(removals) == 1, removals
+        assert cleared == ["suite"]
+        assert not payloads or "retained" not in payloads[0]
+        assert "no full 64-hex container id was recognised" in out, out
+        assert "--retain-lane-container had no effect" in out, out
+        assert "RETAINED" not in out
+
+    def test_the_flag_without_a_job_label_removes_and_says_why(
+            self, tmp_path, monkeypatch, capsys):
+        """RG-s1 run 2 false case (b): the flag is passed and the id is
+        full, but RUN_GATE_JOB is empty, so the consumer could not re-verify
+        ownership. Removal continues as today and one line names it."""
+        container_id = "a" * 64
+        code, calls, payloads, cleared = self._run_retain_lane(
+            tmp_path / "no-job", monkeypatch, retain=True, job=None,
+            container_id=container_id)
+        out = capsys.readouterr().out
+        assert code == 0
+        removals = [argv for argv in self._argv_lines(calls)
+                    if argv[:1] == ["rm"]]
+        assert len(removals) == 1, removals
+        assert cleared == ["suite"]
+        assert "retained" not in payloads[0]
+        assert payloads[0]["container_id"] == container_id
+        assert "carries no run-gate.job label" in out, out
+        assert "RETAINED" not in out
 
     def test_ephemeral_without_event_flags_keeps_output_and_no_event_file(
             self, tmp_path, monkeypatch, capsys):
