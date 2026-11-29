@@ -14826,13 +14826,6 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
         ),
         (
             "eph",
-            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n",
-            {"run-gate.root.toml": "[lanes.eph]\nenvironment = 'eph'\n"},
-            None,
-            "does not declare the lane and its environment",
-        ),
-        (
-            "eph",
             "[lanes.other]\nkind = 'sequence'\n\n[environments.eph]\nmode = 'ephemeral'\n",
             {"run-gate.root.toml": "[lanes.eph]\nenvironment = 'eph'\n"},
             None,
@@ -14850,7 +14843,35 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
         ),
         (
             "eph",
-            "[lanes.eph]\nenvironment = 'eph'\n\n[environments.other]\nmode = 'exec'\n",
+            "[lanes.eph]\nenvironment = 'eph'\n",
+            {"run-gate.root.toml": "[environments.eph]\nmode = 'ephemeral'\n"},
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "eph",
+            "[environments.eph]\nmode = 'ephemeral'\n",
+            {"run-gate.root.toml": "[lanes.eph]\nenvironment = 'eph'\n"},
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "eph",
+            "[lanes.eph]\nenvironment = 'other'\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            {"run-gate.root.toml": "[environments.other]\nmode = 'ephemeral'\n"},
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "eph",
+            "lanes = ['x']\n\n[environments.eph]\nmode = 'ephemeral'\n",
+            {"run-gate.root.toml": "[lanes.eph]\nenvironment = 'eph'\n"},
+            None,
+            "does not declare the lane and its environment",
+        ),
+        (
+            "eph",
+            "environments = 'x'\n\n[lanes.eph]\nenvironment = 'eph'\n",
             {"run-gate.root.toml": "[environments.eph]\nmode = 'ephemeral'\n"},
             None,
             "does not declare the lane and its environment",
@@ -14884,7 +14905,9 @@ def test_require_enabled_lane_mode_detects_only_nested_run_gate_invocations(argv
     ],
     ids=[
         "worktree", "worktree-abbreviated", "project-flag", "ld-preload", "git-dir", "pythonpath", "home",
-        "intermediate-root-config", "project-dot-environment-undeded", "project-dot-not-in-environments",
+        "intermediate-root-config", "project-dot-lane-in-root", "project-dot-environment-in-root",
+        "project-dot-lanes-in-root", "project-dot-lane-environment-not-declared",
+        "project-dot-lanes-not-mapping", "project-dot-environments-not-mapping",
         "inherited-assay-command", "inherited-root-assay-command", "inherited-assay-string-command",
     ],
 )
@@ -14917,12 +14940,34 @@ def test_worker_refuses_a_request_or_layout_run_gate_could_resolve_elsewhere(
             "a/b", {"kind": "assay"}, {}, None, None),
         (
             "a/b", {"kind": "assay"}, {"a/b/run-gate.toml": "[assay]\n"}, None, None),
+        (
+            "a/b", {"kind": "assay"}, {"a/b/run-gate.toml": "[assay]\ncommand = ['assay', 'run']\n"},
+            None, None,
+        ),
+        (
+            "a/b", {"kind": "assay"},
+            {"run-gate.root.toml": "[assay]\ncommand = ['assay', 'run']\n", "a/b/run-gate.toml": "assay = 'x'\n"},
+            None, None,
+        ),
+        (
+            ".", {"environment": "eph"},
+            {"run-gate.toml": "[lanes.eph]\nenvironment = 'eph'\n\n[environments.eph]\nmode = 'ephemeral'\n"},
+            None, None,
+        ),
+        (
+            "a/b", {"kind": "assay"}, {"a/b/run-gate.toml": "[assay]\ncommand = 'assay run'\n"},
+            None, None,
+        ),
+        ("a/b", {}, {}, {"extra_argv": "--worktree /x"}, None),
+        ("a/b", {}, {}, {"env": "not-a-mapping"}, None),
         ("a/b", {"kind": "assay", "assay_command": ["assay", "run"]}, {}, None, None),
         ("a/b", {}, {}, {"extra_argv": ["--worktree", "/x"]}, frozenset({"host", "exec", "ephemeral"})),
     ],
     ids=[
         "workers", "base", "separator", "host-image-env", "root-config-without-assay-lane",
         "inherited-assay-argv", "inherited-assay-string", "no-assay-table", "empty-assay-table",
+        "project-assay-table", "non-mapping-assay-table", "project-dot-declared",
+        "project-assay-string", "non-list-extra-argv", "non-mapping-env",
         "own-assay-command", "all-modes-enabled",
     ],
 )
