@@ -48106,7 +48106,7 @@ class TestRetainedRecordReconcile:
         result, seen = self._reconcile(
             tmp_path, monkeypatch, self._pending(),
             state=self._state(container_id=container_id),
-            dry_run=True, seen=seen)
+            dry_run=True, seen=seen, rm_exit=0)
         out = capsys.readouterr().out
         assert result is None
         assert "DRY RUN" in out and "would REFUSE (exit 2)" in out, out
