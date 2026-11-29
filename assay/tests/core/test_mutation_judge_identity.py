@@ -529,6 +529,29 @@ def test_infrastructure_digest_of_a_pre_injection_value_reaches_the_effective_re
     assert digests["NETWORK"] not in str(error.value)
 
 
+def test_a_supplied_infrastructure_digest_is_consumed_by_the_judge_digest():
+    # (B625) With the name present in the effective environment the missing
+    # environment refusal cannot fire first, so these see the digests argument.
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="missing SHA-256 digests: NETWORK"):
+        judge_sha256(
+            tree_sha256="a" * 64, plan=plan, infrastructure_identity_sha256=None
+        )
+    first, second = (
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": digit * 64},
+        )
+        for digit in ("1", "2")
+    )
+    assert first != second
+
+
 def test_infrastructure_digest_refuses_unrecorded_effective_value_rewrite():
     plan = replace(
         _plan(),
