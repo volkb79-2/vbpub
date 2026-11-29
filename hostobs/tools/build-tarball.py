@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Build a source archive and Cargo.lock pin using only the Python standard library."""
+"""Build a source archive and Cargo.lock pin using only the Python standard library.
+
+The archive's version comes from ``--version`` when it is given, otherwise from
+``Version:`` in the METADATA of the one wheel the preceding build step wrote to
+the same outdir. There is no environment, tag or fallback version source.
+"""
 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import gzip
 import hashlib
 import io
@@ -14,6 +20,7 @@ import re
 import sys
 import tarfile
 import tempfile
+import zipfile
 
 
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[a-zA-Z0-9.+-]*)?\Z")
@@ -45,20 +52,22 @@ class Refusal(Exception):
     """A user-facing, single-line build refusal."""
 
 
+_WHEEL_GLOB = "hostobs_client-*.whl"
+_STALE_GLOBS = ("hostobs-v*.tar.gz", "hostobs-v*.tar.gz.sha256")
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         raise Refusal(message)
 
 
-def _arguments(argv: list[str] | None) -> tuple[str, str]:
+def _arguments(argv: list[str] | None) -> tuple[str | None, str]:
     parser = Parser(add_help=False)
     parser.add_argument("--version")
     parser.add_argument("--outdir")
     args = parser.parse_args(argv)
-    version = args.version or os.environ.get("HOSTOBS_VERSION", "")
-    if not version:
-        raise Refusal("version is required: pass --version or set HOSTOBS_VERSION")
-    if not _VERSION.fullmatch(version):
+    version = (args.version or "").strip() or None
+    if version is not None and not _VERSION.fullmatch(version):
         raise Refusal(f"version is not a valid hostobs version: {version!r}")
     if not args.outdir or not args.outdir.strip():
         raise Refusal("outdir is required: pass --outdir (project-relative or absolute)")
@@ -88,6 +97,75 @@ def _outdir(root: Path, raw: str) -> Path:
     if probe.exists() and not probe.is_dir():
         raise Refusal(f"outdir is not a directory: {raw}")
     return probe
+
+
+def _entries(outdir: Path, raw: str) -> list[str]:
+    """Return the entry names of *outdir*; a directory that does not exist yet has none.
+
+    An enumeration failure is a refusal, never an empty listing: an outdir this
+    process cannot read is not an empty outdir, and neither the stale-output
+    removal nor the wheel lookup may treat it as one.
+    """
+    if not outdir.exists():
+        return []
+    try:
+        with os.scandir(outdir) as scan:
+            return sorted(item.name for item in scan)
+    except OSError as exc:
+        raise Refusal(f"cannot enumerate the outdir {raw}: {exc}") from exc
+
+
+def _wheel_names(entries: list[str]) -> list[str]:
+    return [name for name in entries if fnmatch.fnmatchcase(name, _WHEEL_GLOB)]
+
+
+def _stale_names(entries: list[str]) -> list[str]:
+    return [
+        name for name in entries
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in _STALE_GLOBS)
+    ]
+
+
+def _version_from_wheel(outdir: Path, raw: str, names: list[str]) -> str | None:
+    """Read the wheel's ``Version:`` METADATA field; None when no wheel is there.
+
+    Exactly one wheel, one ``*.dist-info/METADATA`` member and one non-empty
+    ``Version:`` header are required; each other state is a refusal that names
+    the outdir, because the version is a file fact, not a guess.
+    """
+    if not names:
+        return None
+    if len(names) > 1:
+        raise Refusal(
+            f"more than one {_WHEEL_GLOB} in the outdir {raw}: {', '.join(names)}"
+        )
+    wheel = names[0]
+    try:
+        with zipfile.ZipFile(outdir / wheel) as archive:
+            members = [
+                member for member in archive.namelist()
+                if member.endswith("/METADATA")
+                and member[: -len("/METADATA")].endswith(".dist-info")
+            ]
+            if not members:
+                raise Refusal(
+                    f"{wheel} in the outdir {raw} has no *.dist-info/METADATA member"
+                )
+            metadata = archive.read(members[0]).decode("utf-8", "replace")
+    except (
+        OSError, EOFError, RuntimeError, NotImplementedError, ValueError,
+        zipfile.BadZipFile,
+    ) as exc:
+        raise Refusal(f"cannot read {wheel} in the outdir {raw}: {exc}") from exc
+    for line in metadata.splitlines():
+        if not line.strip():
+            break
+        if line.startswith("Version:"):
+            version = line[len("Version:"):].strip()
+            if not version:
+                raise Refusal(f"{wheel} in the outdir {raw} has an empty Version: field")
+            return version
+    raise Refusal(f"{wheel} in the outdir {raw} has no Version: field in its METADATA")
 
 
 def _input_paths(root: Path) -> list[Path]:
@@ -153,7 +231,7 @@ def _write_archive(path: Path, root: Path, version: str, inputs: list[Path], epo
 
 def main(argv: list[str] | None = None) -> int:
     try:
-        version, raw_outdir = _arguments(argv)
+        given, raw_outdir = _arguments(argv)
         root = Path(__file__).resolve().parent.parent
         inputs = _input_paths(root)
         raw_epoch = os.environ.get("SOURCE_DATE_EPOCH")
@@ -166,10 +244,35 @@ def main(argv: list[str] | None = None) -> int:
 
         dist = _outdir(root, raw_outdir)
         dist.mkdir(parents=True, exist_ok=True)
+        entries = _entries(dist, raw_outdir)
+        wheels = _wheel_names(entries)
+        from_wheel = _version_from_wheel(dist, raw_outdir, wheels)
+        if from_wheel is not None and not _VERSION.fullmatch(from_wheel):
+            # The derived value names the archive, so it is validated exactly like
+            # an explicit --version: an arbitrary METADATA string must not become
+            # a path or an artifact name no hostobs version can carry.
+            raise Refusal(
+                f"the wheel in the outdir {raw_outdir} carries a version that is not a "
+                f"valid hostobs version: {from_wheel!r}"
+            )
+        if given is not None and from_wheel is not None and given != from_wheel:
+            raise Refusal(
+                f"--version {given} disagrees with the wheel in the outdir {raw_outdir}, "
+                f"which says {from_wheel}"
+            )
+        version = given if given is not None else from_wheel
+        if version is None:
+            raise Refusal(
+                f"no {_WHEEL_GLOB} in the outdir {raw_outdir} to read the version from; "
+                "pass --version"
+            )
         name = f"hostobs-v{version}.tar.gz"
         target = dist / name
         if target.is_symlink():
             raise Refusal(f"output is a symbolic link: {name}")
+        for stale in _stale_names(entries):
+            (dist / stale).unlink()
+            print(f"removed stale {dist.relative_to(root).as_posix()}/{stale}")
         with tempfile.TemporaryDirectory(prefix=".hostobs-tarball-", dir=dist) as temporary:
             staged = Path(temporary) / name
             _write_archive(staged, root, version, inputs, epoch)
@@ -181,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"built {dist.relative_to(root).as_posix()}/{name} and "
               f"{dist.relative_to(root).as_posix()}/{name}.sha256")
         return 0
-    except (OSError, Refusal, tarfile.TarError) as exc:
+    except (OSError, Refusal, tarfile.TarError, zipfile.BadZipFile) as exc:
         reason = str(exc).replace("\n", " ").strip()
         print(f"build-tarball: {reason or type(exc).__name__}", file=sys.stderr)
         return 2

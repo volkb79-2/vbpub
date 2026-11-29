@@ -25,6 +25,12 @@ declared release directory; publishing selects `hostobs_client-*.whl` and the
 `conformance` and `assay-r1` lanes. No tag has been cut yet, so no release wheel
 has been built.
 
+The tarball's version is read from the `Version:` field of the wheel METADATA
+the preceding build step writes into that same directory, so the wheel and the
+tarball always agree and both `cmru release` and a retained `cmru build` can
+produce them; no tag, environment value or fallback version enters the tarball's
+version.
+
 `pyproject.toml` declares the version as dynamic and configures
 `setuptools-scm` to recognize matching `hostobs-v*` Git tags. The release wheel
 build uses the version from the matching tag; there is no literal or fallback
