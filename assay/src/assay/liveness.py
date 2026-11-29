@@ -1309,18 +1309,21 @@ def first_failing_test(events_path: "Path | None") -> str | None:
     recorded with a ``failed`` outcome, in the owner stream's order -- i.e. the
     first test that failed in ``setup``, ``call`` or ``teardown``.
 
-    A candidate is run with ``-x`` (B205: fail fast), so the first failed
-    report of ANY phase is also the report that stopped the run. The ``call``
-    phase arrives as a `test` event and the other two as `phase` records;
-    reading only `test` records made a suite that fails in a fixture's setup
-    or teardown exit 1 with no name at all (B578).
+    The first failed report the suite REPORTED is the report a kill is
+    attributed to, in the owner stream's order. Under fail fast
+    (``candidate_fail_fast`` or ``-x`` in the lane argv) it is also the
+    report that stopped the run. The ``call`` phase arrives as a `test` event
+    and the other two as `phase` records; reading only `test` records made a
+    suite that fails in a fixture's setup or teardown exit 1 with no name at
+    all (B578).
 
     ``None`` when the file is absent, when no failed record was reported
     (a collection error -- no hook records it -- or a crash before any
     report), and for a lane without the plugin.
 
-    Nested-process guard: a fail-fast run whose FIRST failure is a setup one
-    writes no `test` record at all, so :func:`_owner_stream` has no `test`
+    Nested-process guard: a run that stops before any ``call`` phase -- a
+    fail-fast run, or every test failing, whose FIRST failure is a setup one
+    -- writes no `test` record at all, so :func:`_owner_stream` has no `test`
     records to establish the owner and returns the merged stream. In exactly
     that case a record stamped with a pid other than the session owner's is
     ignored when the owner pid is stamped; a record without a usable pid
