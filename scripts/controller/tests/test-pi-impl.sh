@@ -2578,6 +2578,7 @@ PY
     > "$ROOT/claim-mode-race.launch.log" 2>&1 < /dev/null \
     || fail 'a resume did not safely handle a review mode written during its claim'
   assert_review_argv 'post-claim mode re-read'
+  assert_no_yield_block review 'post-claim narrowing'
   contains "$ROOT/claim-mode-race.launch.log" 'run mode review (claimed-name-record)' \
     'the post-claim name mode governs the constructed argv'
   [[ $(cat "$runs/claim-mode-race.mode") == review ]] \

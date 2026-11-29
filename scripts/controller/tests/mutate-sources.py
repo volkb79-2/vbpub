@@ -1107,6 +1107,11 @@ mutant("scripts/controller/pi-impl.sh", "pi-yield-block-own-run-dedupe-dropped.s
 mutant("scripts/controller/pi-impl.sh", "pi-yield-block-own-run-dedupe-wrong-run.sh",
        '  [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then',
        '  [[ $prompt_text == *"Your run name is"* ]]; then')
+# A resume narrowed to REVIEW after the claim must not carry the block: the
+# cached pre-claim decision is re-checked against the current run_mode.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-post-claim-mode-dropped.sh",
+       'if (( yield_block_enabled == 1 )) && [[ $run_mode != implementer ]]; then',
+       'if false; then')
 # A host's controller.local.env may default a launch, never flip a caller's mode.
 mutant("scripts/controller/pi-impl.sh", "pi-mode-local-env-flip.sh",
        'if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi',
