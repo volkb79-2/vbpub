@@ -932,6 +932,64 @@ def record_retained_container(payload: dict) -> dict | None:
     return marker
 
 
+def retained_record_problem(marker: dict, pending: dict) -> str | None:
+    """RG-s1 (FD-067 3.5): why a record's `retained` marker cannot be acted
+    on, or None when it can.
+
+    `record_retained_container` answers "does this record carry the marker";
+    THIS answers "and does the marker agree with the record". A marker whose
+    id, name or job cannot be read is a REFUSAL, never a guess: deciding the
+    fate of a container that belongs to a job's consumer from a half-readable
+    marker is exactly the "absence" R-39b forbids being inferred."""
+    container = marker.get("container")
+    if not isinstance(container, str) or not container:
+        return "its `retained.container` is not a container name"
+    container_id = recognised_container_id(marker.get("container_id"))
+    if container_id is None:
+        return ("its `retained.container_id` is not a full 64-hex container "
+                "id, so nothing can be removed or matched by that exact id")
+    job = marker.get("job")
+    if not isinstance(job, str) or not job.strip():
+        return "its `retained.job` is empty, so no consumer owns its removal"
+    if container != pending.get("container"):
+        return (f"its `retained.container` ({container!r}) is not the "
+                f"record's own container ({pending.get('container')!r})")
+    if recognised_container_id(pending.get("container_id")) is None:
+        return ("the record's own `container_id` is not a full 64-hex "
+                "container id, so name and id cannot be compared")
+    if pending.get("container_id") != container_id:
+        return (f"its `retained.container_id` ({container_id}) and the "
+                f"record's `container_id` "
+                f"({pending.get('container_id')}) disagree")
+    return None
+
+
+def mark_retained_recorded(project_dir: Path, worktree: Path, lane_name: str,
+                           payload: dict | None) -> bool:
+    """RG-s1 (FD-067 3.2): stamp `recorded: true` on a RETAINED record.
+
+    The flag answers the one question a later invocation asks of a record
+    whose container is gone: "was this run's result ALREADY recorded?" It
+    must be set only AFTER the run's history entry was written, never before
+    -- a flag set first and then orphaned by a failed write would claim a
+    result nothing recorded -- and `record_lost_run` therefore still writes
+    its `aborted` entry for an owner that died before recording. `recorded`
+    absent, or anything other than exactly `true`, means not recorded.
+
+    The payload is the one THIS run's record wrote (`run_record["_inflight"]`);
+    a payload whose marker names ANOTHER container is not renamed, so one
+    record can never make two runs look recorded. Reserialising the whole
+    payload (rather than editing the file in place) keeps R-36g's discipline:
+    sibling lock, atomic rename, git-ignore check."""
+    if not isinstance(payload, dict) or not lane_name:
+        return False
+    marker = record_retained_container(payload)
+    if marker is None:
+        return False
+    payload["retained"] = {**marker, "recorded": True}
+    return write_inflight_record(project_dir, worktree, lane_name, payload)
+
+
 def inspect_container_id_best_effort_with_status(
         docker: str, container: str) -> tuple[str | None, bool]:
     """Return the validated inspect id and whether nonempty output was bad."""
@@ -7590,8 +7648,18 @@ def flush_run_record(record: dict | None, *, exit_code: int | None = None,
     record["_flushed"] = True
     finished = finish_run_record(record, exit_code=exit_code, error=error)
     report_contaminated_budget_exceeded(finished)
-    record_invocation(record["_project_dir"], Path(record["worktree"]),
-                      finished, record["_keep"])
+    recorded = record_invocation(record["_project_dir"],
+                                 Path(record["worktree"]),
+                                 finished, record["_keep"])
+    if recorded:
+        # RG-s1 (FD-067 3.2): the `recorded` flag belongs to the run history
+        # entry just written, so it is stamped ONLY after that write succeeded
+        # and only on an in-flight record that still marks a RETAINED
+        # container. A record without the marker is not rewritten at all.
+        mark_retained_recorded(record["_project_dir"],
+                               Path(record["worktree"]),
+                               finished.get("lane") or "",
+                               record.get("_inflight"))
 
 
 def latest_contaminated_budget_exceeded(project_dir: Path,
@@ -18991,29 +19059,28 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
         return None
     name = pending["container"]
     started = pending.get("started_at")
-    # RG-s1 (FD-067 3.2, interim guard; the full reconciliation is RG-s1's
-    # per-run follow-up): a record carrying the `retained` marker describes a
-    # container Run-Gate handed to the job's consumer -- THIS client does not
-    # own its removal. Nothing in this function may `docker rm -f` it or
-    # clear its record: `--fresh` against the owner's container, or an adopt
-    # path (`await_container`) that would remove it, is refused by exit 2
-    # naming the record, before any Docker call. Unmarked records are
-    # untouched by this guard and behave exactly as today.
+    # RG-s1 (FD-067 3.2): a record carrying the `retained` marker describes a
+    # container Run-Gate handed to the job's consumer. The marker is CHECKED
+    # here, before any Docker call, because a half-readable marker is not a
+    # fact: its name, id and job are what a later removal is decided from.
+    # Whether the container is present, gone or wearing someone else's name
+    # is decided further down, where `container_state` answered that question.
     retained_marker = record_retained_container(pending)
-    if retained_marker is not None:
-        message = (f"the inflight record for lane {lane_name!r} marks container "
-                   f"{name} (id {retained_marker.get('container_id')}) as "
-                   f"RETAINED for job {retained_marker.get('job')!r}: that "
-                   f"container belongs to the job's consumer, which removes "
-                   f"it by that exact id, so this invocation removes nothing, "
-                   f"clears nothing and will not start a second container for "
-                   f"this lane. Record: "
-                   f"{inflight_path(project_dir, lane_name)}")
-        if dry_run:
-            print(f"run-gate: DRY RUN: {message}; a live run would REFUSE "
-                  f"(exit 2)", flush=True)
-            return None
-        fail(message)
+    if "retained" in pending:
+        problem = ("its `retained` marker is not a JSON object"
+                   if retained_marker is None
+                   else retained_record_problem(retained_marker, pending))
+        if problem is not None:
+            message = (f"the inflight record for lane {lane_name!r} is "
+                       f"marked RETAINED, but {problem} — this client will not "
+                       f"remove, attach, collect or clear anything from a "
+                       f"marker it cannot read. Record: "
+                       f"{inflight_path(project_dir, lane_name)}")
+            if dry_run:
+                print(f"run-gate: DRY RUN: {message}; a live run would "
+                      f"REFUSE (exit 2)", flush=True)
+                return None
+            fail(message)
     # B3 (round-1 review, RW-43; CIU-104 class): checked BEFORE any of
     # RW-14's own questions and before any `docker` call at all -- a
     # record whose `runner` names something other than this path
@@ -19073,6 +19140,90 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
     gone_because = (f"no such container exists — the daemon or the host lost "
                     f"it")
     recorded_id = pending.get("container_id")
+    if retained_marker is not None:
+        # RG-s1 (FD-067 3.2/3.5): the retained record's own reconciliation.
+        # A LIVE owner is rule 1 -- followed exactly as today, and the
+        # branches below are not reached. Everything else is decided from
+        # `container_state`, which answered the presence question the old
+        # guard refused to ask; a container this invocation can see is never
+        # removed, attached to or collected, and an ABSENT one is proven
+        # absent by docker itself rather than inferred from an error.
+        marker_id = retained_marker["container_id"]
+        marker_job = retained_marker["job"]
+        marker_name = retained_marker["container"]
+        record_path = inflight_path(project_dir, lane_name)
+        if owner is None:
+            state_id = (recognised_container_id(state.get("id"))
+                        if state is not None else None)
+            if state is not None and state_id != marker_id:
+                # Case 4, first half: the recorded id is not what docker
+                # reports under the recorded name. Either another container
+                # took that name or docker could not say which container it
+                # is; both are "the recorded container is not proven absent",
+                # so nothing is removed, attached to or cleared.
+                wearing = (f"the container wearing that name now has id "
+                           f"{state.get('id')!r}" if state_id is not None
+                           else f"docker reported no readable id for it "
+                                f"({state.get('id')!r})")
+                message = (f"the inflight record for lane {lane_name!r} marks "
+                           f"container {marker_name} (id {marker_id}) as "
+                           f"RETAINED for job {marker_job!r}, but {wearing} — "
+                           f"this client removes nothing, attaches to nothing "
+                           f"and clears nothing. Record: {record_path}")
+                if dry_run:
+                    print(f"run-gate: DRY RUN: {message}; a live run would "
+                          f"REFUSE (exit 2)", flush=True)
+                    return None
+                fail(message)
+            if state is not None:
+                # Case 2: present under the recorded name and carrying the
+                # recorded full id. The container belongs to the job's consumer,
+                # and no owner is left to finish its run, so this client may
+                # neither start a second container for the lane nor take this
+                # one's result. `--fresh` is refused too (run 4 owns the
+                # escape), by the SAME refusal -- naming the two exact
+                # commands a person runs is the only way out.
+                message = (f"the inflight record for lane {lane_name!r} marks "
+                           f"container {marker_name} (id {marker_id}) as "
+                           f"RETAINED for job {marker_job!r}, and it is still "
+                           f"{state['status']} on this host with no live owner "
+                           f"({started}). "
+                           f"That container is the job's consumer's to remove, "
+                           f"by that exact id, so this client removes nothing, "
+                           f"attaches to nothing, collects nothing, clears "
+                           f"nothing and will not start a second container for "
+                           f"this lane. Escape: docker stop {marker_id} (if it "
+                           f"is still running), then run-gate {lane_name} "
+                           f"--fresh. Never remove it by name. Record: "
+                           f"{record_path}")
+                if dry_run:
+                    print(f"run-gate: DRY RUN: {message}; a live run would "
+                          f"REFUSE (exit 2)", flush=True)
+                    return None
+                fail(message)
+            if state is None:
+                # Case 3: no container with the recorded id and the recorded
+                # name free. `recorded: true` means the owner recorded this
+                # run's result BEFORE its container went away, so there is
+                # nothing lost: the record is cleared silently and the lane
+                # starts fresh, with NO lost-run history entry. Anything else
+                # falls through to today's gone branch (`record_lost_run`).
+                if retained_marker.get("recorded") is True:
+                    if dry_run:
+                        print(f"run-gate: DRY RUN: an inflight record names "
+                              f"container {marker_name} (id {marker_id}) "
+                              f"marked RETAINED for job {marker_job!r} but "
+                              f"{gone_because}; its run was already recorded, "
+                              f"so a live run would clear the record silently "
+                              f"and start fresh (no lost-run entry)", flush=True)
+                        return None
+                    print(f"run-gate: inflight record names {marker_name} "
+                          f"(id {marker_id}, retained for job {marker_job!r}) "
+                          f"but {gone_because}; its result was already recorded, "
+                          f"so this client clears the record and runs fresh "
+                          f"without a lost-run entry", flush=True)
+                    clear_inflight_record(project_dir, lane_name)
+                    return None
     if state is not None and recorded_id and state["id"] \
             and recorded_id != state["id"]:
         # S2: container NAMES are deterministic per (env, repo, lane), so a
@@ -19248,6 +19399,13 @@ def resolve_inflight(docker: str, lane: dict, lane_name: str,
                           command_signal=STALL_SIGNAL_LOG_STREAM)
         disown_run_record(run_record)
         if run_record is not None:
+            # RG-s1: a PROMOTED follower records the run's one history entry
+            # after its owner died, and `flush_run_record` stamps the
+            # `recorded` flag from what this run has in hand. Handing it the
+            # record it is following lets a retained container's record be
+            # marked as recorded by whoever really recorded it, and never
+            # renamed to another container (the marker travels with it).
+            run_record["_inflight"] = pending
             for artifact in ("verdict", "progress"):
                 value = pending.get(artifact)
                 if isinstance(value, str) and value:
