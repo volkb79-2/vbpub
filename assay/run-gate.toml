@@ -169,7 +169,12 @@ while IFS= read -r file; do
     files+=("$file")
 done <<<"$selected"
 "$changed_tmp/venv/bin/python" -m pytest -q -p no:cacheprovider \
-  "${files[@]}" "$@"''',
+  "${files[@]}" "$@"'''
+  # The FOURTH argv element, exactly as tooling-tests has it. run-gate appends
+  # the caller's arguments to this argv, and `bash -c script a b` binds `a` to
+  # `$0`: without a name here the FIRST argument after `--` is silently dropped,
+  # so `-- -k test_cancel` would reach `$@` as `test_cancel`.
+  "changed-tests",,
 ]
 accepts_args = true
 budget = "30m"
