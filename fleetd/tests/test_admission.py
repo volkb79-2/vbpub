@@ -3364,3 +3364,137 @@ def test_directory_fsync_failure_after_the_rename_still_rolls_the_new_record_bac
     assert raised.value.exit_code == 75
     assert getattr(raised.value, "precedes_rename", False) is False
     assert not book._record_path("ops-post-rename-fsync").exists()
+
+
+def _queued_record(request, *, digest=None, **overrides):
+    record = {
+        "schema": "fleet-admission/1",
+        "job_id": request.job_id,
+        "group": "ops",
+        "digest": request.digest() if digest is None else digest,
+        "priority": "gate",
+        "footprint": "small",
+        "planned_cores": 1.0,
+        "charged_bytes": GIB,
+        "current_warm_bytes": 0,
+        "state": "admitted",
+        "created_at": 1.0,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_a_record_that_appears_while_a_job_waits_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "loop-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-appears-in-loop")
+    written: dict[str, object] = {}
+
+    def write_record_then_advance(seconds):
+        if not written:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request)), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now += seconds
+
+    clock.on_wait = write_record_then_advance
+    result = book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                         legacy_jobs_provider=lambda: (), wait_s=10)
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["job_id"] == request.job_id
+    assert result.record["state"] == "admitted"
+    path = book._record_path(request.job_id)
+    assert path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+    assert book.status(request.job_id, "ops") is not None
+
+
+def test_a_record_that_appears_at_expiry_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "expiry-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-appears-at-expiry")
+    written: dict[str, object] = {}
+
+    def write_record_then_reach_the_deadline(seconds):
+        if not written:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request)), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now = 0.6
+
+    clock.on_wait = write_record_then_reach_the_deadline
+    result = book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                         legacy_jobs_provider=lambda: (), wait_s=0.5)
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["job_id"] == request.job_id
+    path = book._record_path(request.job_id)
+    assert path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+
+
+def test_a_lease_record_that_appears_while_a_lease_waits_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "lease-state", clock=clock, waiter=clock.wait)
+    request = _lease_request(lease_id="ops-lease-waited", container_name="rg-lease-1")
+    written: dict[str, object] = {}
+
+    def write_lease_record_then_advance(seconds):
+        if not written:
+            path = book._lease_path(request.lease_id)
+            record = {
+                "schema": "fleet-admission-lease/1",
+                "lease_id": request.lease_id,
+                "group": "ops",
+                "digest": request.digest(),
+                "container_name": request.container_name,
+                "container_id": None,
+                "priority": "gate",
+                "footprint": "small",
+                "planned_cores": 1.0,
+                "charged_bytes": GIB,
+                "current_warm_bytes": 0,
+                "state": "pending",
+                "released": False,
+                "created_at": 1.0,
+            }
+            path.write_text(json.dumps(record), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now += seconds
+
+    clock.on_wait = write_lease_record_then_advance
+    result = book.reserve_lease(
+        request, authenticated_group="ops", capacity_provider=lambda: blocked,
+        legacy_jobs_provider=lambda: (), inspector=lambda _name: InspectorAnswer.NO_SUCH_OBJECT, wait_s=10,
+    )
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["lease_id"] == request.lease_id
+    lease_path = book._lease_path(request.lease_id)
+    assert lease_path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+
+
+def test_a_record_with_a_different_digest_refuses_and_withdraws_the_waiter(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "digest-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-other-digest")
+
+    def write_a_conflicting_record_then_advance(seconds):
+        if not clock.now:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request, digest="b" * 64)), encoding="utf-8")
+        clock.now += seconds
+
+    clock.on_wait = write_a_conflicting_record_then_advance
+    with pytest.raises(AdmissionError, match="different request digest") as raised:
+        book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                    legacy_jobs_provider=lambda: (), wait_s=10)
+    assert raised.value.exit_code == ExitCode.REFUSAL
+    assert list(book.waiting_dir.glob("*.json")) == []
+    assert book._record_path(request.job_id).exists()
