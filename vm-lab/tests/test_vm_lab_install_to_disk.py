@@ -181,6 +181,27 @@ def test_a_refused_resume_for_another_identity_field_writes_nothing(monkeypatch,
     assert manifest_path.read_bytes() == recorded_bytes
 
 
+def test_a_refused_resume_names_the_field_that_differs(monkeypatch, tmp_path, capsys):
+    media = tmp_path / "installer.iso"
+    media.write_bytes(b"installer media")
+    run_to_docker(tmp_path, monkeypatch, "--seed-iso", str(media), "--cpu-shares", "64")
+    capsys.readouterr()
+    manifest_path = state_of(tmp_path) / "runner.json"
+    recorded_bytes = manifest_path.read_bytes()
+    installed(tmp_path)
+    boundary = DockerBoundary()
+    install_start_fakes(monkeypatch, tmp_path, boundary, plain_host=True)
+    result = vm_lab.main(
+        GENERIC_PROFILE, start_arguments(tmp_path, "--cpu-shares", "32") + ["--plain-host", "--resume"]
+    )
+    assert result == 1
+    assert boundary.create_argv is None
+    err = capsys.readouterr().err
+    assert "resume identity differs" in err
+    assert "differing: cpu_shares" in err
+    assert manifest_path.read_bytes() == recorded_bytes
+
+
 def test_a_guest_recorded_without_media_may_add_one_on_resume(monkeypatch, tmp_path, capsys):
     run_to_docker(tmp_path, monkeypatch)
     capsys.readouterr()

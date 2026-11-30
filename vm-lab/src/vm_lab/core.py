@@ -1914,10 +1914,24 @@ def check_runner_manifest(
                 flush=True,
             )
         return
+    differing = sorted(differing_manifest_keys(comparable_actual, comparable_expected))
     raise RunnerError(
         f"resume identity differs from the existing guest in {path}; "
-        "keep its original base image, QEMU image, network, slice, and ports"
+        f"differing: {', '.join(differing)}"
     )
+
+
+def differing_manifest_keys(actual: dict[str, Any], expected: dict[str, Any]) -> set[str]:
+    """The recorded fields whose values differ, including fields present on one side only.
+
+    Presence is compared separately from the value, so a field recorded as null is not the same
+    record as a field that is absent.
+    """
+    differing: set[str] = set()
+    for key in set(actual) | set(expected):
+        if (key in actual) != (key in expected) or actual.get(key) != expected.get(key):
+            differing.add(key)
+    return differing
 
 
 def write_runner_manifest(path: Path, value: dict[str, Any]) -> None:
