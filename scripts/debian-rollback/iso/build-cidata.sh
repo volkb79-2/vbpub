@@ -67,7 +67,7 @@ umask 077
 xorriso -as mkisofs -quiet -V CIDATA -r -J -o "$OUT_PART" "$CIDATA_TREE/tree" >/dev/null 2>"$CIDATA_TREE/err" \
   || { cat "$CIDATA_TREE/err" >&2; die "xorriso failed"; }
 umask "$CALLER_UMASK"
-chmod 644 "$OUT_PART" || die "cannot set 0600 on the image $OUT_PART"
+chmod 600 "$OUT_PART" || die "cannot set 0600 on the image $OUT_PART"
 IMAGE_MODE=$(stat -c %a "$OUT_PART") || die "cannot read the file mode of the image $OUT_PART"
 [ "$IMAGE_MODE" = 600 ] \
   || die "the image $OUT_PART is mode $IMAGE_MODE, not 0600, although every CIDATA image carries the install config; refusing to publish it"
