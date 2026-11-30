@@ -18,7 +18,7 @@ import _support
 from dr_state import ids, metadata
 from dr_state.core import Completed, Context, execute, make_context, mount_boundary
 from dr_state.errors import Refused, StorageError, exit_code
-from dr_state.mounts import AssembledMounts, SystemMounts
+from dr_state.mounts import AssembledMounts, SystemMounts, boundary_for
 from dr_state.paths import Paths
 from dr_state.storage.btrfs import BtrfsStorage
 
@@ -296,6 +296,13 @@ class VerbEntryTest(_support.TemporaryRootTest):
         # ``install-grub`` never reads a state, so it mounts nothing (shell parity).
         self.assertEqual(self.runner.mounts, [])
 
+    def test_install_systemd_boot_refuses_an_unmounted_esp(self) -> None:
+        self.paths.esp_dir.mkdir(parents=True)
+        with self.assertRaisesRegex(Refused, "boot menu into the state"):
+            execute(self.context(), ("install-systemd-boot",))
+        # ``install-systemd-boot`` reads no state either: it refuses and mounts nothing.
+        self.assertEqual(self.runner.mounts, [])
+
     def test_prune_refuses_an_unmounted_top_before_it_reads_the_boot_state(self) -> None:
         """The mount error, not a boot-selector refusal, and nothing is deleted."""
 
@@ -314,6 +321,8 @@ class VerbEntryTest(_support.TemporaryRootTest):
         message = str(raised.exception)
         self.assertIn(str(self.paths.top), message)
         self.assertIn("simulated failure", message)
+        # The mount refusal is the whole answer: no boot-selector text (efivarfs) leaked into it.
+        self.assertNotIn("efivarfs", message)
         self.assertEqual(exit_code(raised.exception), 1)
         self.assertTrue((self.paths.top / INSTALL).is_dir())
 
@@ -321,7 +330,11 @@ class VerbEntryTest(_support.TemporaryRootTest):
         assembled = make_context(
             self.paths, storage=self.storage, runner=self.runner, env={}
         )
-        self.assertIsInstance(mount_boundary(assembled), AssembledMounts)
+        assembled_boundary = mount_boundary(assembled)
+        self.assertIsInstance(assembled_boundary, AssembledMounts)
+        # The assembled tree is only checked, never mounted: its boundary runs no mount command.
+        assembled_boundary.ensure_top(self.paths)
+        self.assertEqual(self.runner.mounts, [])
         self.assertIsInstance(
             mount_boundary(
                 Context(
@@ -342,6 +355,16 @@ class VerbEntryTest(_support.TemporaryRootTest):
             env={},
         )
         self.assertIsInstance(mount_boundary(real), SystemMounts)
+        # The boundary is decided by ``paths.sysroot`` alone, without looking at any path.
+        self.assertIsInstance(boundary_for(Paths(Path("/")), self.runner), SystemMounts)
+        self.assertIsInstance(boundary_for(self.paths, self.runner), AssembledMounts)
+        # The real-root boundary is the one that mounts, through the injected runner. Drive it on the
+        # temporary tree with a fake device map: proving that never reads the real root that
+        # ``Paths(Path('/'))`` names, and no path outside the temporary directory is inspected.
+        system = SystemMounts(self.runner, device=self.devices)
+        system.ensure_top(self.paths)
+        self.assertEqual(self.runner.mounts, [self.paths.top])
+        self.assertIn(self.paths.top, self.devices.own)
 
 
 if __name__ == "__main__":
