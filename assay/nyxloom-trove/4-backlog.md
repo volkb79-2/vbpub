@@ -14905,8 +14905,8 @@ option tables, or a test file named by an absolute path, is not understood (the
 first skips the check unless the lane is strict, the second reports the file).
 (f) An R2 input error raised as a whole-lane refusal after the check (invalid
 rejudge id or candidate selection, invalid campaign plan, R2 baseline timeout,
-command-proof or manifest failure -- the re-raise tuple at
-`src/assay/runner.py:6801`) does not carry the warning in its detail. (g) filed
+command-proof, manifest failure or R2 baseline timeout -- the re-raise tuple at
+`src/assay/runner.py:6823`) does not carry the warning in its detail. (g) filed
 as B649.
 
 **Series review follow-up (2026-11-30).** A directory selector no longer counts
