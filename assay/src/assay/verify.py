@@ -3545,7 +3545,9 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
 #: (``runner.py``); the not-PASS arm renders
 #: ``build_mutation_claim(result, None)``, which propagates the baseline's own
 #: pair verbatim (A-116). So one of these eight beside a non-passing baseline
-#: is a misreported reason code, and that was accepted.
+#: is a misreported reason code, and that was accepted. B652 records ONE
+#: ``LANE_TIMEOUT`` cleanup path where the producer does NOT propagate R0's
+#: pair, and the shape stays refused here.
 #:
 #: The other three are deliberately NOT here, each with a producer path that
 #: renders it beside a baseline that did NOT pass -- proven by driving
@@ -3757,7 +3759,9 @@ def _check_r2_rederivation(verdict: Verdict, failures: list[str]) -> None:
         # sibling cannot accompany these eight post-baseline-only terminals,
         # the producer would have propagated ITS pair verbatim instead
         # (A-116) -- so the recorded reason code is a misreport, and only the
-        # OUTCOME agreeing was hiding it.
+        # OUTCOME agreeing was hiding it. B652 records ONE ``LANE_TIMEOUT``
+        # cleanup path where that propagation does not happen; the shape stays
+        # refused below.
         #
         # The equal-pair escape is not redundant: a whole-lane refusal
         # (`_refuse_lane_with_plan`) renders the IDENTICAL pair on every

@@ -203,7 +203,7 @@ items:
   - {id: B551, title: "The full `self-qualification` lane needs a same-commit `tester-unified` receipt in the SAME worktree, which a per-lane throwaway remote checkout can never have, so the lane refuses in 11 s with an opaque `container exit 2`", type: bugfix, component: "gate", context_estimate: "small"}
   - {id: B552, title: "A lane that DELEGATES its comparison base (`judge.base_source = \"request\"`) accepts the requested base and then discards it whenever HEAD is a merge commit, planning zero candidates and recording `base_resolution: \"first-parent\"` as if the request had been honoured", type: bugfix, component: "evaluate", context_estimate: "small"}
   - {id: B553, title: "An inner `die` refusal from the B105 driver scripts does not reach the lane log, so a precondition refusal is reported as `ASSAY_GATE_INCONCLUSIVE=... (container exit 2)`; the mechanism that loses the line is unverified", type: bugfix, component: "evidence", context_estimate: "small"}
-  - {id: B554, title: "A verdict carrying a real leaked-descendant `cmdline` is already invalid against the shipped v19 schema: B233 added the field to the producer and to CONSUMERS.md but never to `src/assay/schemas/verdict.schema.json` (descendant items are `additionalProperties: false` with only pid/ppid/comm). BLOCKED-ON-V20 with B234: fixing it changes a released schema's bytes, which needs an operator D2 exception (`_VERDICT_SCHEMA_SHA256`) that a peer review cannot grant", type: bugfix, component: evidence, context_estimate: small}
+  - {id: B554, title: "A verdict carrying a real leaked-descendant `cmdline` is already invalid against the shipped v19 schema: B233 added the field to the producer and to CONSUMERS.md but never to `src/assay/schemas/verdict.schema.json` (descendant items are `additionalProperties: false` with only pid/ppid/comm). BLOCKED-ON-V21 with B234: v20 shipped without it, fixing it changes a released schema's bytes, which needs an operator D2 exception (`_VERDICT_SCHEMA_SHA256`) that a peer review cannot grant", type: bugfix, component: evidence, context_estimate: small}
   - {id: B555, title: "A file-kind ingested mutation lane whose command writes no report and exits 0 yields a payload-free R2 claim that `assay verify` rejects", type: bugfix, component: mutation, context_estimate: small}
   - {id: B556, title: "A non-git `OSError` during snapshot preparation or cleanup is reported as `ERROR/GIT_FAILED` without the failing call or path", type: bugfix, component: evidence, context_estimate: small}
   - {id: B557, title: "assay carries its own per-version R2 waiver window in two places that disagree", type: bugfix, component: gate, context_estimate: small}
@@ -14473,7 +14473,7 @@ Both branches keep the test able to fail: accepting the repository, an unnamed o
 
 ## B234 — a zombie leaked descendant is indistinguishable from a live process with an unreadable cmdline in the `leaked-process-tree` diagnostic
 
-**Status: BLOCKED-ON-V20 (2026-11-16, pi-assay-burn review round 1).** The diagnostic defect is real and unchanged. The fix cannot land in v19: the field has to reach the WIRED record (`process_tree_evidence.descendants`) to be usable, and every such key is part of the released v19 verdict schema, whose bytes operator decision D2 freezes. Implemented, reverted, and re-scoped below.
+**Status: BLOCKED-ON-V21 (2026-11-16, pi-assay-burn review round 1; v20 shipped without it).** The diagnostic defect is real and unchanged. The fix cannot land in v19: the field has to reach the WIRED record (`process_tree_evidence.descendants`) to be usable, and every such key is part of the released v19 verdict schema, whose bytes operator decision D2 freezes. Implemented, reverted, and re-scoped below.
 
 **Why it matters.** A zombie prints `pid=N ppid=M comm=C` with no argv, the same as a live process whose `/proc/<pid>/cmdline` could not be read. The fix action differs (a zombie needs its parent to reap it; a live process needs a kill), so the current diagnostic sends the reader to the wrong remedy in exactly the case the field exists for.
 
@@ -14482,7 +14482,7 @@ Both branches keep the test able to fail: accepting the repository, an unnamed o
 **Two ways forward for the operator, and the consequences of each.**
 
 1. **A D2-style exception for v19** (the v16 precedent). It requires an operator decision recorded in `nyxloom-trove/decisions.md`, a `### Schema compatibility` line in CHANGES.md, and acceptance that a 12.2.0-era VERIFIER refuses a newer verdict that carries the key: `verify.py` checks the descendant key set exactly, and `ProcessTreeDescendant.from_dict` -- whose key-set rule cmru's `tools/mutation_campaign.py` consumes -- refuses the same document, so a consumer that pinned an older verifier cannot read a newer verdict's leaked-descendant detail. Ship-with-the-writer is then a documented release rule, not an assumption. Under this route B554 (declaring `cmdline`) must be decided with it, because shipping `state` while `cmdline` stays refused would keep invalidating every verdict that carries a real leaked argv.
-2. **Land it in v20 with B532** (the cheap, honest route, and the one assumed here). v20 already has to exist for `judgment.r2.carry_over`/`unselected_total` (B532), so both v19 holes are paid for once: `cmdline` and `state` join the descendant object together, with the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) stated in the schema's `allOf`, in the verifier, and in CONSUMERS' v19-to-v20 migration note. Nothing about this field requires its own version cut.
+2. **Land it in v20 with B532** (the cheap, honest route, and the one assumed here; v20 shipped without it, now v21). v20 already has to exist for `judgment.r2.carry_over`/`unselected_total` (B532), so both v19 holes are paid for once: `cmdline` and `state` join the descendant object together, with the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) stated in the schema's `allOf`, in the verifier, and in CONSUMERS' v19-to-v20 migration note. Nothing about this field requires its own version cut.
 
 **Wanted (unchanged, for whoever pays for v20).** An optional `state` -- the `/proc/<pid>/stat` field-3 letter, already parsed in `_process_identity` -- on the descendant wire record, published only from the closed kernel set (`R S D T t Z X x I K W P`; an unexpected letter is absent, never free text), rendered as ` state=Z` between `comm` and `argv` in `ProcessTreeDescendant.describe()`, and accepted by `verify.py` only from that set and only alongside a complete identity. Tests: both producers (`process_tree._process_identity` and `_window_host._process_group_members`), the closed-set refusal, the wire round-trip, and the zombie-vs-live distinguishability case.
 
@@ -14934,7 +14934,7 @@ Remaining points are in B651.
 
 **Close when.** Over-cap progress reports the real discovered candidate total while descriptor memory and verdict sentinel bounds remain intact, both 1001 and 1165 fixture shapes pass on a clean final commit, and the documentation states which field is the refusal sentinel and which is the measured inventory.
 
-**Done.** The over-cap `end` record carries the measured inventory from `count_mutation_inventory` (`src/assay/mutation.py`) and `candidate_total_exact`; tests in `tests/core/test_b526_over_cap_inventory.py` cover the 1001 and 1165 shapes. `docs/CONSUMERS.md` names the sentinel and the inventory.
+**Done.** The over-cap `end` record carries the measured inventory from `count_mutation_inventory` (`src/assay/mutation.py`) and `candidate_total_exact`; tests in `tests/core/test_b526_over_cap_inventory.py` cover the 1001 and 1165 shapes. `docs/CONSUMERS.md` names the sentinel and the inventory. (Series O review H1/M1) `run_mutation` no longer materializes its context sources -- `runner._mutation_context_sources` returns a re-iterable `_ReplayableContextSources` and each pass streams it, so the B153 retention does not return -- and the over-cap count is bounded to a tenth of the remaining lane time (at most 60 s), checked between files, while a one-shot context stream is not counted at all.
 
 ## B527 — a changed judge identity reuses the same candidate-id state filename and overwrites the prior generation's records
 
@@ -15013,7 +15013,7 @@ Seen again 2026-11-27 (reported by the debian-rollback work): a fully judged sel
 
 **Close when.** A carry-over verdict states its imported count, a partial selection names itself in its reason code, and verify refuses a document whose counts disagree.
 
-**v20 also carries the two leaked-descendant keys (B234/B554).** B234's `state` letter and B554's `cmdline` are both blocked on this same version cut: neither may change v19's released schema bytes without an operator D2 exception (`_VERDICT_SCHEMA_SHA256`), and v20 is where they cost nothing extra. Decide them WITH this item so the descendant object is extended once, and state the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) in the schema's `allOf`, in `verify.py`, and in the v19-to-v20 migration note.
+**v20 also carries the two leaked-descendant keys (B234/B554).** v20 shipped without them; they are held for the v21 cut. B234's `state` letter and B554's `cmdline` are both blocked on this same version cut: neither may change v19's released schema bytes without an operator D2 exception (`_VERDICT_SCHEMA_SHA256`), and v20 is where they cost nothing extra. Decide them WITH this item so the descendant object is extended once, and state the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) in the schema's `allOf`, in `verify.py`, and in the v19-to-v20 migration note.
 
 ## B533 — the pre-merge tooling-tests lane missed cross-cutting contract tests; the 12.2.0 release attempt found them red
 
@@ -15971,9 +15971,9 @@ The single error is at `descendants[0]`, so the only difference between an accep
 **Two ways forward, the same pair as B234 (decide them together).**
 
 1. **A D2-style exception for v19.** An operator decision in `nyxloom-trove/decisions.md`, a `### Schema compatibility` line in CHANGES.md, and the documented release rule that a v19-era verifier and cmru's `ProcessTreeEvidence.from_dict` reader refuse a newer verdict carrying the key, so a verdict and its verifier must ship together.
-2. **Land it in v20 with B532.** v20 exists for `judgment.r2.carry_over`/`unselected_total` anyway, so `cmdline` and B234's `state` join the descendant object there. This is the assumed route.
+2. **Land it in v20 with B532.** v20 exists for `judgment.r2.carry_over`/`unselected_total` anyway, so `cmdline` and B234's `state` join the descendant object there. This is the assumed route (v20 shipped without it; now v21).
 
-**Close when.** A verdict carrying a real leaked-descendant `cmdline` (built from an actual run or an equivalent fixture) validates against the packaged schema AND passes `verify`, an in-vocabulary `cmdline` bound is enforced on both sides (the producer truncates to 16 arguments of 200 characters plus the `...` marker), the v19-to-v20 migration note states the key, and the frozen digest is re-pinned to the version that actually ships it. **Do not** close it by weakening `test_the_shipped_verdict_schema_is_frozen_for_its_version` or by re-pinning v19's digest to edited bytes.
+**Close when.** A verdict carrying a real leaked-descendant `cmdline` (built from an actual run or an equivalent fixture) validates against the packaged schema AND passes `verify`, an in-vocabulary `cmdline` bound is enforced on both sides (the producer truncates to 16 arguments of 200 characters plus the `...` marker), the v21 migration note states the key, and the frozen digest is re-pinned to the version that actually ships it. **Do not** close it by weakening `test_the_shipped_verdict_schema_is_frozen_for_its_version` or by re-pinning v19's digest to edited bytes.
 
 ## B555 — a file-kind ingested mutation lane whose command writes no report and exits 0 yields a payload-free R2 claim that `assay verify` rejects
 
@@ -17313,3 +17313,20 @@ be told apart from a forged claim by its two pairs alone.
 failure yields a verdict `verify_document` accepts without accepting other
 disagreeing R2 claims, or the producer renders a shape the verifier already
 accepts.
+
+## B653 — `assay plan` reports the capped candidate count for an over-cap lane
+
+**Status: OPEN (filed 2026-11-30, series O review); severity: low.**
+
+`assay plan` (`src/assay/cli.py`, about lines 4482, 4894 and 4980) collects with
+`limit = max_mutants + 1`, so an over-cap plan prints `max_mutants + 1`
+candidates as the count. The measured inventory (`count_mutation_inventory`) is
+not reachable from a plan: it needs a full run with a progress stream, which is
+where the `end` record's `candidate_total` comes from. `docs/CONSUMERS.md` about
+line 4765 says "The candidate IDs and counts are the SAME ones a real `assay
+run` of that lane executes", which over the cap is not so: the real run executes
+nothing and reports `max_mutants + 1` as its sentinel, so the plan's figure is
+the cap plus one, not a count of the work.
+
+**Close when.** `assay plan` reports the measured inventory, or marks the figure
+as a lower bound, with a test over the cap.
