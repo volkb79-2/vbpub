@@ -976,14 +976,23 @@ def command_send(args: argparse.Namespace) -> int:
     finally:
         os.close(lock_fd)
     text = sys.stdin.read()
-    if args.action == "steer" and not text.strip():
-        say("steer needs a note text on stdin")
-        return EXIT_SEND_REFUSED
-    if args.action in ("state", "abort") and text.strip():
-        say("%s takes no text" % args.action)
-        return EXIT_SEND_REFUSED
-    if args.action == "compact" and not text.strip():
-        text = ""      # an empty stdin is "no custom instruction", not one
+    if args.action in ("state", "abort"):
+        # These two take no text, and the empty stdin the wrapper always gives
+        # them is a here-string's newline, not a note.
+        if text.strip():
+            say("%s takes no text" % args.action)
+            return EXIT_SEND_REFUSED
+        text = ""
+    elif args.action == "compact":
+        # An empty stdin is "no custom instruction", not one.
+        text = text.rstrip("\n")
+        if not text.strip():
+            text = ""
+    elif args.action == "steer":
+        if not text.strip():
+            say("steer needs a note text on stdin")
+            return EXIT_SEND_REFUSED
+        text = text.rstrip("\n")
     if len(text.encode("utf-8")) > TEXT_BYTE_LIMIT:
         say("the note text is longer than %d bytes" % TEXT_BYTE_LIMIT)
         return EXIT_SEND_REFUSED
