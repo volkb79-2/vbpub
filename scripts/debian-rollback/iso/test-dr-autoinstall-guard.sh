@@ -570,8 +570,8 @@ DRIVER
   printf '/dev/sdb1 CIDATA\n/dev/sdc1 CIDATA\n' >"$WORK/cm.devices"
   run_config x 0 0 "$MEDIUM_DEFAULT"
   cm_case two-media-first-by-name 0 'CONFIG_SRC=cidata:/dev/sdb1'
-  printf '%s\n' "$CM_OUT" | grep -Fq 'WARNING: more than one' \
-    || { echo "FAIL config-medium-two-media-first-by-name: no WARNING about several media: $CM_OUT"; fail=1; }
+  printf '%s\n' "$CM_LOG" | grep -Fq 'WARNING: more than one' \
+    || { echo "FAIL config-medium-two-media-first-by-name: no WARNING about several media: $CM_LOG"; fail=1; }
   # 8. a stick that appears late must not be missed: `udevadm settle` runs BEFORE the label listing
   printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
   run_config x 0 0 "$MEDIUM_DEFAULT"
