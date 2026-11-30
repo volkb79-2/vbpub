@@ -466,8 +466,8 @@ absent firstboot-with-hash-not-echoed "$WORK/firstboot-hash.err" "$FP_HASH"
 run_dry firstboot --root-password-first-boot
 contains firstboot-flag "$WORK/firstboot.err" '/mnt/drtarget/etc/dr-firstboot-password.pending'
 contains firstboot-flag-mode "$WORK/firstboot.err" '+ chmod 600 /mnt/drtarget/etc/dr-firstboot-password.pending'
-contains firstboot-script "$WORK/firstboot.err" '+ install -m 0755 '
-contains firstboot-script-path "$WORK/firstboot.err" 'usr/local/sbin/dr-firstboot-password'
+contains firstboot-script "$WORK/firstboot.err" '+ write the first-boot generator to /mnt/drtarget/usr/local/sbin/dr-firstboot-password'
+contains firstboot-script-mode "$WORK/firstboot.err" '+ chmod 755 /mnt/drtarget/usr/local/sbin/dr-firstboot-password'
 contains firstboot-unit "$WORK/firstboot.err" '/mnt/drtarget/etc/systemd/system/dr-firstboot-password.service'
 contains firstboot-unit-mode "$WORK/firstboot.err" '+ chmod 644 /mnt/drtarget/etc/systemd/system/dr-firstboot-password.service'
 contains firstboot-profile "$WORK/firstboot.err" '/mnt/drtarget/etc/profile.d/dr-firstboot-password.sh'

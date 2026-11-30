@@ -491,7 +491,72 @@ install_first_boot_password() { # install_first_boot_password TARGET
     '# generates a new password on the next boot.' \
     'Set by install-btrfs.sh --root-password-first-boot.' | write_file "$target/$FIRSTBOOT_FLAG"
   run chmod 600 "$target/$FIRSTBOOT_FLAG"
-  run install -m 0755 "$FILES_PAYLOAD/$FIRSTBOOT_SCRIPT" "$target/$FIRSTBOOT_SCRIPT"
+  # The generator ships INSIDE this installer rather than as a files/ payload member: the files/ tree is the installed
+  # runtime payload whose every member the acceptance driver (poc/dr-serial.py) verifies, and a console-side helper
+  # does not belong in it. One place holds the bytes, and this function writes them verbatim.
+  if [ "$DRY" = 1 ]; then
+    echo "+ write the first-boot generator to $target/$FIRSTBOOT_SCRIPT (embedded in install-btrfs.sh)" >&2
+    echo "+ chmod 755 $target/$FIRSTBOOT_SCRIPT" >&2
+  else
+    cat >"$target/$FIRSTBOOT_SCRIPT" <<'DR_FIRSTBOOT_SCRIPT_HEREDOC'
+#!/bin/sh
+# dr-firstboot-password: give root a password on the first boot of a system installed with
+# `install-btrfs.sh --root-password-first-boot`, and show it once above the console login prompt.
+#
+# The installer leaves root's password locked ('!') and writes the flag /etc/dr-firstboot-password.pending. Its unit
+# dr-firstboot-password.service (oneshot, before getty-pre.target) runs this script, which generates 12 characters from
+# A-Z0-9, writes them to /run/issue.d/50-dr-root-password.issue (0600; agetty prints every *.issue file there above the
+# login prompt), sets the password with chpasswd on STDIN, and only then removes the flag. Any failure removes the issue
+# file, keeps the flag and exits non-zero, so the next boot tries again. The password never reaches stdout, stderr, the
+# journal, an argument list or another file; this script does not use `set -x`.
+#
+# The flag and the shadow entry both live in the root state, so a rollback to a state from before the first boot makes
+# the next boot generate a new password. A reboot before the first root login shows the password again; before the first
+# boot has set one, only an SSH key is a way in, because root's password is locked.
+#
+# Offline test hook: DR_FIRSTBOOT_ROOT prefixes every path this script reads or writes (its flag and /run/issue.d), and
+# `chpasswd` is looked up on PATH, so a test runs this file as an unprivileged user against a temporary tree with a
+# stubbed chpasswd and never touches this machine's /etc, shadow or /run. Unset (the default) means the running system.
+set -u   # not -e: every step is checked, because a failure must undo what was already written
+umask 077
+
+ROOT=${DR_FIRSTBOOT_ROOT:-}
+FLAG=$ROOT/etc/dr-firstboot-password.pending
+ISSUE_DIR=$ROOT/run/issue.d
+ISSUE=$ISSUE_DIR/50-dr-root-password.issue
+
+fail() { # fail MESSAGE: show nothing on the console, leave the flag for the next boot, exit non-zero
+  rm -f -- "$ISSUE" 2>/dev/null || true
+  echo "dr-firstboot-password: $*" >&2
+  exit 1
+}
+
+[ -f "$FLAG" ] || fail "the first-boot flag $FLAG is missing; nothing to do (root's password stays locked)"
+
+# 12 characters from A-Z0-9 out of /dev/urandom. `head` closes the pipe early, which ends the generator with SIGPIPE;
+# the length is verified instead of trusting that.
+password=$( (head -c 4096 /dev/urandom || true) | tr -dc 'A-Z0-9' | head -c 12) || true
+[ "${#password}" = 12 ] || fail "cannot generate a 12-character password from /dev/urandom (got ${#password} characters)"
+
+command -v chpasswd >/dev/null 2>&1 || fail "chpasswd is not installed; root's password stays locked"
+
+mkdir -p -- "$ISSUE_DIR" || fail "cannot create $ISSUE_DIR"
+# Written before the password is set: agetty prints it above the login prompt of the next console, and a failure below
+# removes it again. umask 077 makes it 0600 from creation; the chmod states that the mode is intended, not inherited.
+printf '%s\n%s\n' \
+  'This is the root password of the installed system (generated on the first boot):' \
+  "$password" >"$ISSUE" || fail "cannot write $ISSUE"
+chmod 600 -- "$ISSUE" || fail "cannot set 0600 on $ISSUE"
+
+# The password travels on STDIN only: chpasswd is the one consumer, and it is never an argument, a log line or a file.
+printf 'root:%s\n' "$password" | chpasswd || fail "chpasswd failed; the password was not set"
+
+# The issue file stays: agetty shows it until a root login shell (profile.d) or the next reboot removes it.
+rm -f -- "$FLAG" || fail "the password was set but the flag $FLAG could not be removed"
+exit 0
+DR_FIRSTBOOT_SCRIPT_HEREDOC
+    chmod 755 "$target/$FIRSTBOOT_SCRIPT" || return 1
+  fi
   printf '%s\n' \
     '[Unit]' \
     'Description=debian-rollback: generate the root password on the first boot and show it on the console' \
