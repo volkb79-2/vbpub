@@ -56,6 +56,27 @@ for term in \
   [ "$found" = 1 ] || bad "no document states '$term'"
 done
 
+# --- the first-boot facts an operator has to act on are stated, not implied
+# The suite the display needs, the console that also shows it, the advice after the first login, and the two ways the
+# drop-in can be defeated (all from the series review of P-rollback-cred).
+for term in \
+  'trixie' \
+  'serial console' \
+  'passwd' \
+  'Match' \
+  'sorts before' \
+  'replaces'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term'"
+done
+# and the first-boot flag survives the generator until the first interactive root login
+cases=$((cases + 1))
+grep -Fq 'does not remove the flag' "$ARCH" \
+  || bad "the architecture page does not say that the generator keeps the first-boot flag"
+cases=$((cases + 1))
+grep -Fq 'interactive root' "$ARCH" \
+  || bad "the architecture page does not say the first INTERACTIVE root login removes the shown password"
+
 # --- every public key type the rule accepts is named as accepted, including the two P-rollback-cred added
 for type in ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 ssh-rsa; do
   cases=$((cases + 1))
@@ -108,7 +129,25 @@ for path in iso/dr-parse-hostkeys iso/dr-plan iso/dr-autoinstall poc/install-btr
   done
 done
 
-# --- the backlog carries the two items this package files, and their ids are unique
+# --- the backlog carries the items this package files, and their ids are unique
+# The headings are read from a here-document so they can be compared byte for byte (backticks and all) instead of being
+# re-quoted in bash.
+cat >"$WORK/backlog-ids" <<'IDS'
+DR-149 — The key rule accepts truncated or type-mismatched keys
+DR-150 — `sshd_include_state` is case-sensitive and ignores `Match`
+DR-151 — The secrecy tests do not record `openssl` arguments and read only `/dr` of the ISO
+DR-152 — Nothing says how many root keys were baked in
+DR-153 — A failing first-boot generator shows nothing on the console
+DR-154 — The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user
+DR-155 — vm-lab serial captures should redact the first-boot password block
+DR-146 — The generated root password marker lands in every serial log
+DR-147 — DR-80's cloud image regenerates the recorded host-key pins
+DR-148 — The API-key build option has no consumer yet
+IDS
+while IFS= read -r entry; do
+  cases=$((cases + 1))
+  grep -Fqx "## $entry" "$BACKLOG" || bad "backlog item $entry is missing"
+done <"$WORK/backlog-ids"
 cases=$((cases + 1))
 grep -qx '## DR-146 — The generated root password marker lands in every serial log' "$BACKLOG" \
   || bad "backlog item DR-146 is missing"
