@@ -7,6 +7,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import select
@@ -58,6 +59,112 @@ _SEMVER_RE = re.compile(
     r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z"
 )
+
+# FD-093/FD-095: a submit, status or cancel reply carries only these job fields, each
+# bounded in the encoded bytes of the frame the agent writes.
+_JOB_REPLY_SHORT_BUDGET = 512
+_JOB_REPLY_TEXT_BUDGET = 1024
+_JOB_REPLY_NUMBER_LIMIT = 2 ** 53
+_JOB_REPLY_TRUNCATION = "\u2026[truncated]"
+_JOB_REPLY_STRING_FIELDS: dict[str, int] = {
+    "job_id": _JOB_REPLY_SHORT_BUDGET,
+    "state": _JOB_REPLY_SHORT_BUDGET,
+    "started_utc": _JOB_REPLY_SHORT_BUDGET,
+    "ended_utc": _JOB_REPLY_SHORT_BUDGET,
+    "collected_at": _JOB_REPLY_SHORT_BUDGET,
+    "stop_signal": _JOB_REPLY_SHORT_BUDGET,
+    "verdict": _JOB_REPLY_SHORT_BUDGET,
+    "result_sha256": _JOB_REPLY_SHORT_BUDGET,
+    "lane": _JOB_REPLY_SHORT_BUDGET,
+    "api": _JOB_REPLY_SHORT_BUDGET,
+    "reason": _JOB_REPLY_TEXT_BUDGET,
+    "cancel_reason": _JOB_REPLY_TEXT_BUDGET,
+}
+_JOB_REPLY_INTEGER_FIELDS = frozenset({"exit_code", "result_size"})
+_JOB_REPLY_BOOLEAN_FIELDS = frozenset({"cancel_requested", "cancel_refused"})
+_JOB_REPLY_NUMBER_FIELDS = frozenset({"completed_at"})
+_JOB_REPLY_FIELDS = (
+    frozenset(_JOB_REPLY_STRING_FIELDS)
+    | _JOB_REPLY_INTEGER_FIELDS
+    | _JOB_REPLY_BOOLEAN_FIELDS
+    | _JOB_REPLY_NUMBER_FIELDS
+)
+
+
+def _bounded_reply_string(value: str, budget: int) -> str | None:
+    """Truncate ``value`` so its own frame encoding stays inside ``budget`` bytes.
+
+    A string that cannot be encoded at all (a lone surrogate) is not answerable.
+    """
+
+    def encoded(text: str) -> bytes:
+        return json.dumps(
+            text, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+        ).encode("utf-8")
+
+    try:
+        if len(encoded(value)) <= budget:
+            return value
+        low, high = 0, len(value)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if len(encoded(value[:middle] + _JOB_REPLY_TRUNCATION)) <= budget:
+                high = middle
+            else:
+                low = middle - 1
+        return value[:low] + _JOB_REPLY_TRUNCATION
+    except UnicodeEncodeError:
+        return None
+
+
+def _bounded_reply_number(value: object) -> int | float | None:
+    """Return a bounded finite number, or ``None`` when the value is not one.
+
+    The value keeps the JSON type its writer produced, so a floating
+    ``completed_at`` stays a float and an integer stays an integer.
+    """
+
+    if type(value) is int:
+        return value if abs(value) <= _JOB_REPLY_NUMBER_LIMIT else None
+    if type(value) is not float:
+        return None
+    if not math.isfinite(value) or abs(value) > _JOB_REPLY_NUMBER_LIMIT:
+        return None
+    return value
+
+
+def job_reply_fields(result: Mapping[str, object]) -> dict[str, object]:
+    """Project one executor or admission result onto the bounded job reply allow-list.
+
+    Every value is copied only under the type its writer produces, every string is
+    truncated to its encoded-byte budget, and every number is finite and bounded, so
+    the reply frame stays under the frame cap by construction (FD-093, FD-095).
+
+    A field whose value is null, unencodable, or of another type is omitted, so a
+    reply never carries a half-shaped job field.
+    """
+
+    fields: dict[str, object] = {}
+    for name, budget in _JOB_REPLY_STRING_FIELDS.items():
+        value = result.get(name)
+        if type(value) is str:
+            bounded = _bounded_reply_string(value, budget)
+            if bounded is not None:
+                fields[name] = bounded
+    for name in _JOB_REPLY_INTEGER_FIELDS:
+        value = result.get(name)
+        if type(value) is int and abs(value) <= _JOB_REPLY_NUMBER_LIMIT:
+            fields[name] = value
+    for name in _JOB_REPLY_BOOLEAN_FIELDS:
+        value = result.get(name)
+        if type(value) is bool:
+            fields[name] = value
+    for name in _JOB_REPLY_NUMBER_FIELDS:
+        number = _bounded_reply_number(result.get(name))
+        if number is not None:
+            fields[name] = number
+    return fields
+
 _CAPABILITIES: dict[str, list[str]] = {
     "probe": ["verb"],
     "facts": ["verb"],
@@ -1466,15 +1573,15 @@ class AgentVerbService:
                 result = self.admission.submit(
                     normalized, identity, self.executor, prepare_request=prepare_request,
                 )
-            return AgentReply(self._envelope(**result))
+            return AgentReply(self._envelope(**job_reply_fields(result)))
         if verb == "status":
             result = self.admission.status(str(normalized["job_id"]), identity, self.executor)
-            return AgentReply(self._envelope(**result))
+            return AgentReply(self._envelope(**job_reply_fields(result)))
         if verb == "cancel":
             result = self.admission.cancel(
                 str(normalized["job_id"]), str(normalized["reason"]), identity, self.executor,
             )
-            return AgentReply(self._envelope(**result))
+            return AgentReply(self._envelope(**job_reply_fields(result)))
         if verb == "lease":
             raise AdmissionError(
                 ExitCode.IDENTITY_OR_TRANSPORT,
