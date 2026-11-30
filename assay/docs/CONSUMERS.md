@@ -5091,8 +5091,9 @@ writes the verdict. **Known issue (B554):** the packaged JSON Schema
 `comm` for a descendant, so a consumer that validates a verdict against that
 schema refuses a real leaked-descendant argv even though `assay verify` accepts
 it. Declaring the property is an in-version change to a released schema (operator
-decision D2, `_VERDICT_SCHEMA_SHA256`), so it waits for verdict schema v20 with
-B234's `state` letter. For a baseline (R0) leak the same list is rendered into
+decision D2, `_VERDICT_SCHEMA_SHA256`), so it waits for verdict schema v21 with
+B234's `state` letter (v20 shipped without it; see
+[`VERDICT-V21-DELTA.md`](VERDICT-V21-DELTA.md)). For a baseline (R0) leak the same list is rendered into
 the R0 claim detail as `leaked-process-tree: pid=N ppid=M comm=C argv=...`.
 
 #### Native R2's process-tree boundary
@@ -5356,7 +5357,7 @@ the reader before consuming streams that contain newly added vocabulary.
 | `carry_forward` | all earlier-judge carry-forward sources were checked, once before candidate dispatch | `exact_id`, `locus`, `window`, `survivors_carried`, `kills_requeued`, `ambiguous_loci_ignored`, `unmatched`, `from_judges`, `same_judge_resume`, `invalid_records`, `sources`, `reason` |
 | `baseline` | the sweep's baseline record | `candidate_total` |
 | `candidate` | one candidate completed | `candidate_id`, `candidate_index`, `path`, `operator`, `outcome_bucket` (including `hung`, B091/RW-33 — see below), `elapsed_seconds`, and `tests_completed` (B091 A4/B097 — owner-process `test` count; `None` when liveness never ran, `0` when it ran and saw no owner event). B561 adds optional `locus` and `window_key`, both absent for the exact-id fallback. `phase_seconds` (`materialize`/`command`/`integrity`/`teardown`) and `startup_seconds` (`to_session_start`/`to_first_test`) are Assay's own clock. Assay 12 (B206) removed the sampled `cpu_seconds`, `peak_rss_bytes`, `write_bytes`, `judge_rss_bytes` and the `resources` object: every resource number now comes from the cgprofile observer as `profile` (a `resource-profile/1` object: `status` `MEASURED`/`PARTIAL`/`NO_MEASUREMENT`, one `reason` when there is no measurement, `wall_seconds` from Assay's clock, `metrics`, `missing`, `observer`; see [the v17-to-v18 migration notes](#migration-notes-v17-to-v18)). `worker_count` is the workers of the invocation that ran the candidate (B203), and a `killed` candidate carries `first_failing_test` (B205; null when unknown). Profiles are diagnostic and never classify a candidate; they are also stored in the candidate state record and as one line in `profile-<lane>.jsonl` beside the progress file. A witness replay that did not kill counts only in `elapsed_seconds`. Liveness lanes also write a `<events>.resources.json` sidecar next to each candidate's events file (`format`, `spawned_at`) |
-| `end` | the mutation sweep ended, on every path out | `buckets` (per-bucket counts, now including `hung`), `reason`, `budget_exceeded_dispatched`, `budget_exceeded_unstarted` (B524 — see below; both additive, and both `0` on the three early-return `reason`s, where nothing was attempted) |
+| `end` | the mutation sweep ended, on every path out | `candidate_total` (the measured inventory on `"over_candidate_cap"`, otherwise the sweep's own total), `buckets` (per-bucket counts, now including `hung`), `reason`, `candidate_total_exact` (additive, present only on `"over_candidate_cap"` — see below), `budget_exceeded_dispatched`, `budget_exceeded_unstarted` (B524 — see below; both additive, and both `0` on the three early-return `reason`s, where nothing was attempted) |
 | `canary_attempt` | a control or transformed R3 half started or finished; emitted after the mutation `end` when R2 and R3 run together | `target`, `target_index`, `phase` (`control` or `transform`), `state` (`started` or `finished`), `watched: false`, `effective_deadline_s`, and on finished records `duration_s`; non-PASS control completion may include `control_termination`, `control_reason_code`, `control_first_failing_test`, and bounded, redacted output tails. Passing control records have no failure details. If a half raises after `started`, it has no `finished` record and the error remains the run's terminal result. This event never uses `candidate_index`. |
 | `verdict_written` | terminal, for every tier | `outcome`, `reason_code`, `exit_code`, `destination` |
 
@@ -5415,10 +5416,19 @@ record's `candidate_total` is the **measured inventory**: the candidate sites
 assay discovered in the selected targets. The verdict's `candidate_count` stays
 the **refusal sentinel**, exactly `max_mutants + 1`, which says only that the
 cap was exceeded. `candidate_total_exact` is `true` when the count is complete;
-`false` means it is a lower bound (one file reached the per-call ceiling of 10001
-sites, or counting stopped on a discovery fault or the lane deadline). Counting
-spends lane time and never changes the outcome by itself; it runs only when a
-progress stream is written.
+`false` means it is a lower bound, and any one of these is enough:
+
+* one file reached the per-call ceiling of 10001 sites;
+* discovery answered `UNSUPPORTED`, or failed;
+* the count's own time slice or the lane deadline ran out;
+* a direct library caller passed one-shot context sources, which the
+  collection pass had already consumed.
+
+Counting runs only when a progress stream is written, and it is bounded to a
+tenth of the remaining lane time and at most 60 seconds, checked between files
+(and by adapters that check the deadline inside one). A failure of the count
+never changes the run's outcome; the time it spends still comes out of the
+lane's budget.
 
 Two `null`s are meaningful rather than missing. `budget_s` is `null` exactly
 when the lane declares `budget = "unbounded"`, in which case

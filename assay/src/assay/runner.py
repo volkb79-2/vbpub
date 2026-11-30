@@ -6850,8 +6850,11 @@ def _run_prepared_lane(
                 # that is a choice about scope, not verifier policy: `verify`
                 # does accept a truthful R2-only ``BAD_LANE_CONFIG`` beside a
                 # passing baseline where the producer refuses inside its PASS
-                # arm. It does not accept an R2-only baseline timeout or
-                # manifest write failure beside a passing baseline.
+                # arm. (B649) It now also accepts an R2-only baseline
+                # ``LANE_TIMEOUT`` there; this arm still refuses that shape as
+                # a WHOLE-lane refusal, which renders the same pair on every
+                # declared level. It does not accept an R2-only manifest
+                # write failure beside a passing baseline.
                 raise
             except AssayError as exc:
                 # (B053/A-409) Announced once, here. The SAME error also
