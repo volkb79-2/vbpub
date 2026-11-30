@@ -428,7 +428,11 @@ class AgentAdmission:
                 raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _retained_start_never_requested(model.job_id))
             state = executor.read_state(model.job_id)
             if state is None:
-                raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor has no state for the admitted idempotent job")
+                # The same condition `status` answers, and the same code: the
+                # executor has no durable record for an admitted idempotent job.
+                raise AdmissionError(
+                    ExitCode.QUEUED_WITHDRAWN, f"executor has no state for job {model.job_id!r}",
+                )
             return dict(state)
         if not isinstance(result.handle, AdmissionHandle):
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "job admission returned a non-job handle")
