@@ -28,7 +28,7 @@ else
   INPUT=$(cat -- "$FILE") || exit 1
 fi
 
-# One marker line, from the first to the last character: `<type> <base64 without padding>`, no comment.
+# One marker line, from the first to the last character: `<type> <base64>` (base64 padding allowed), no comment.
 line_re='DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ([A-Za-z0-9+/]+=*)'
 declare -A SEEN=()   # type -> key it was first printed with
 declare -a ORDER=()  # types, in order of first appearance
