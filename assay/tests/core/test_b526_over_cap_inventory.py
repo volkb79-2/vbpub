@@ -887,3 +887,71 @@ def test_l2_an_unbounded_lane_still_caps_the_count_at_sixty_seconds(
         check()
     assert caught.value.reason_code is ReasonCode.LANE_TIMEOUT
     assert deadline.remaining() == math.inf
+
+
+# --- N: the deadline check's own three shapes ---------------------------------
+
+
+def test_n_no_deadline_means_no_count_deadline_check():
+    """(B526) A caller with no lane deadline hands the count no check at all,
+    rather than inventing one: there is no clock to derive a slice from."""
+    assert mutation._inventory_deadline_check(None) is None
+
+
+def test_n2_an_already_expired_lane_answers_its_own_check():
+    """(B526) A lane that is ALREADY out of time still gets a check -- the
+    lane's own ``remaining``, which raises -- instead of a ValueError out of
+    ``tightened`` (it refuses a non-positive bound)."""
+    clock = _FrozenClock(1000.0)
+    deadline = LaneDeadline(
+        expires_at=1000.0,
+        monotonic=clock,
+        honors_termination=False,
+    )
+
+    check = mutation._inventory_deadline_check(deadline)
+
+    assert check is not None
+    with pytest.raises(AssayError) as caught:
+        check()
+    assert caught.value.reason_code is ReasonCode.LANE_TIMEOUT
+
+
+# --- O: coverage controls for the guarded code the review run found ----------
+
+
+def test_o_a_first_file_unsupported_answer_ends_the_discovery_stream():
+    """(B526) Coverage control: both consumers stop at the first
+    ``UNSUPPORTED`` yield, so nothing resumes that generator -- this exhausts
+    it explicitly and proves it yields exactly one item."""
+    texts = {"a.py": _digit_text(3, "a"), "b.py": _digit_text(9, "b")}
+    adapter = _RecordingAdapter(
+        {"a.py": mutation.UNSUPPORTED, "b.py": mutation.UNSUPPORTED},
+        texts,
+    )
+    visited = list(
+        mutation._discovered_sites(
+            (_digit_target("a.py", 3, "a"), _digit_target("b.py", 9, "b")),
+            adapter=adapter,
+            operators=("python:compare-swap",),
+            context_sources=None,
+            deadline_check=None,
+            capacity=lambda: MAX_CANDIDATE_CEILING,
+        )
+    )
+
+    assert len(visited) == 1
+    assert visited[0][1] == mutation.UNSUPPORTED
+    assert adapter.calls == [("a.py", MAX_CANDIDATE_CEILING)]
+
+
+def test_o2_an_empty_operator_tuple_is_refused():
+    """(B526) Coverage control: the count refuses an empty operator request
+    BEFORE any discovery, by the ValueError its docstring keeps."""
+    with pytest.raises(ValueError) as caught:
+        mutation.count_mutation_inventory(
+            (_digit_target("a.py", 3, "a"),),
+            adapter=_RecordingAdapter({"a.py": mutation.UNSUPPORTED}, {}),
+            operators=(),
+        )
+    assert "non-empty tuple" in str(caught.value)
