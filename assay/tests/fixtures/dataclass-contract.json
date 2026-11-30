@@ -510,6 +510,9 @@
       "fields": {
         "candidate_fail_fast": {
           "default": false
+        },
+        "strict_test_selection": {
+          "default": false
         }
       },
       "params": {
@@ -1585,6 +1588,21 @@
       }
     },
     "assay.runner._PreparedOutcome": {
+      "fields": {},
+      "params": {
+        "eq": true,
+        "frozen": true,
+        "init": true,
+        "kw_only": true,
+        "match_args": true,
+        "order": false,
+        "repr": true,
+        "slots": false,
+        "unsafe_hash": false,
+        "weakref_slot": false
+      }
+    },
+    "assay.selection_check.Omission": {
       "fields": {},
       "params": {
         "eq": true,

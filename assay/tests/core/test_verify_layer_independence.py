@@ -284,6 +284,11 @@ INDEPENDENT_TERMINALS: dict[str, str] = {
     "GIT_FAILED": "the diff R2 resolves targets from",
     "UNREADABLE_ARTIFACT": "the bounded source read during target resolution",
     "EXEC_FAILED": "B145 cgroup counter refusal or resource-limit event",
+    # (B525) A lane that opts into `strict_test_selection` refuses
+    # `ERROR`/`BAD_LANE_CONFIG` AFTER its R0 command passed, so this is the
+    # one BAD_LANE_CONFIG producer whose R2 claim is not a whole-lane refusal
+    # rendered identically on every level.
+    "BAD_LANE_CONFIG": "B525 strict_test_selection refusal beside a PASSing baseline",
 }
 
 
@@ -382,6 +387,15 @@ _POST_BASELINE_ONLY = (
     "BASE_IS_HEAD",
     "UNREADABLE_ARTIFACT",
     "EXEC_FAILED",
+    # (B646) The one-file ingested report the lane's own command wrote is read
+    # only inside the `result.outcome is Outcome.PASS` arm, so the terminal
+    # can only be produced after a passing baseline.
+    "FORMAT_MISMATCH",
+    # (B525) `strict_test_selection` refuses inside the same PASS arm, so an
+    # R2-only refusal is reachable ONLY after a passing baseline. The
+    # equal-pair escape below keeps a whole-lane refusal (which renders the
+    # identical pair on R0 too) accepted.
+    "BAD_LANE_CONFIG",
 )
 _BASELINE_INDEPENDENT = ("GIT_FAILED", "DIRTY_TREE", "HEAD_CHANGED")
 

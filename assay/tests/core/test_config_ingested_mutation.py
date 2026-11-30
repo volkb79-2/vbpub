@@ -179,6 +179,9 @@ def test_equivalence_artifact_is_refused_on_an_ingested_lane(app_project: Projec
         'liveness = "auto"',
         "liveness = true",
         "liveness = false",
+        # (B525) The selection check reads the argv assay runs mutants with;
+        # an ingested lane has none, so the key is refused, never ignored.
+        "strict_test_selection = true",
     ],
 )
 def test_orchestration_keys_are_refused_on_an_ingested_lane(

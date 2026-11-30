@@ -492,6 +492,9 @@ _MUTATION_OPTIONAL_FIELDS: tuple[str, ...] = (
     # (WP1) Explicit native-R2 opt-in: candidate commands (never the baseline)
     # stop at the first failing test and skip coverage collection.
     "candidate_fail_fast",
+    # (B525) Explicit native-R2 opt-in: an explicit test-FILE selection that
+    # omits tests of the mutated code is refused instead of warned about.
+    "strict_test_selection",
 )
 
 #: (B046) The fields an INGESTED R2 lane declares: which report FORMAT the
@@ -673,6 +676,14 @@ class MutationConfig:
     #: and pays no coverage cost. The baseline (R0/R1) is untouched. Part of
     #: the judge identity, so flipping it invalidates resume records.
     candidate_fail_fast: bool = False
+    #: (B525) Opt-in, native pytest lanes only. The default (`False`) WARNS
+    #: before any mutant runs when the lane's explicit test-file selection
+    #: omits a test file of the judged commit that imports a mutated target;
+    #: `True` refuses `ERROR`/`BAD_LANE_CONFIG` with the same text instead.
+    #: The loader refuses the key where assay cannot run the check at all. On
+    #: a readable argv with no positional test file (a directory-only
+    #: selection included) it accepts the key, and there is nothing to check.
+    strict_test_selection: bool = False
     #: (B207) Runtime admission budget in bytes, selected by the run path
     #: (``--memory-budget-bytes``), never declared in a lane file.
     memory_budget_bytes: int | None = None
@@ -723,6 +734,8 @@ class MutationConfig:
             del payload["jobs_max"]
         if self.candidate_fail_fast:
             payload["candidate_fail_fast"] = True
+        if self.strict_test_selection:
+            payload["strict_test_selection"] = True
         # (P34/W4) Declared value or omitted, never null (A-051) -- present
         # only for the SQL lane that actually named it.
         if self.kill_signal_artifact is not None:
@@ -3964,6 +3977,38 @@ def _load_mutation(
                 f"--cov-branch are recognized. Drop the option or spell the "
                 f"coverage options that way"
             ) from exc
+    strict_test_selection = value.get("strict_test_selection", False)
+    if type(strict_test_selection) is not bool:
+        raise LaneConfigError(
+            f"{where}: 'judge.mutation.strict_test_selection' must be a boolean, "
+            f"got {_type_name(strict_test_selection)}"
+        )
+    if strict_test_selection and not (
+        language == "python" and argv_invokes_pytest(argv)
+    ):
+        # The check needs a native Python lane whose argv assay can recognise
+        # as pytest. Refusing HERE is what keeps the key from being a silent
+        # no-op on a lane the warning itself could never fire on.
+        raise LaneConfigError(
+            f"{where}: 'judge.mutation.strict_test_selection = true' requires "
+            f"judge.language = 'python' and a lane argv that literally invokes "
+            f"pytest (a token 'pytest', a path ending '/pytest', or the "
+            f"adjacent pair '-m pytest'): the check reads the explicit test "
+            f"files that argv names; this lane declares judge.language = "
+            f"{language!r} and argv {list(argv)!r}"
+        )
+    if strict_test_selection:
+        # Imported here: the module reaches `verdict`, which imports this one.
+        from .selection_check import pytest_selectors
+
+        if pytest_selectors(argv) is None:
+            raise LaneConfigError(
+                f"{where}: 'judge.mutation.strict_test_selection = true', but "
+                f"assay cannot read the pytest options of argv {list(argv)!r} "
+                f"(an option outside its known pytest and plugin options, or "
+                f"--rootdir, --confcutdir or --pyargs), so the check could "
+                f"never run. Remove that option or the key"
+            )
     return MutationConfig(
         jobs=None,
         jobs_max=jobs_max,
@@ -3983,6 +4028,7 @@ def _load_mutation(
         prediction_wall_seconds=prediction_wall_seconds,
         prediction_rss_bytes=prediction_rss_bytes,
         candidate_fail_fast=candidate_fail_fast,
+        strict_test_selection=strict_test_selection,
     )
 
 
@@ -4073,6 +4119,7 @@ def _load_ingested_mutation(
             "schedule_high_factor", "schedule_low_factor",
             "prediction_wall_seconds", "prediction_rss_bytes",
             "candidate_fail_fast",
+            "strict_test_selection",
         }
     )
     if orchestration_only:
