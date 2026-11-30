@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from .admission import AdmissionBook, AdmissionError, AdmissionHandle, ExitCode
+from .admission import AdmissionBook, AdmissionError, AdmissionHandle, ExitCode, TERMINAL_RESULT_FIELDS
 from .agent_admission import AgentAdmission
 from .agent_policy import AgentPolicy, load_agent_policy
 from .executor import (
@@ -3787,13 +3787,16 @@ class HostJobWorker:
             os.fstat(self.lock_fd)
         except OSError as exc:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"inherited admission lock is unavailable: {exc}") from exc
-        book = AdmissionBook(self.state_dir)
+        book = AdmissionBook(self.state_dir, clock=time.time, waiter=time.sleep)
         handle = AdmissionHandle(book, {
             "job_id": self.job_id,
             "group": self.group,
             "digest": self.request_digest,
         }, self.lock_fd)
-        book.complete(handle, terminal_details=terminal_details)
+        # The book's terminal record carries exactly its seven result fields; the
+        # binding reasons stay in result.json and the job state where they are
+        # already durable (FD-105).
+        book.complete(handle, terminal_details={field: terminal_details[field] for field in _TERMINAL_RESULT_FIELDS})
         self.lock_fd = -1
 
     def _validate_run_gate_after_run(self) -> None:
