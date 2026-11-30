@@ -1329,7 +1329,8 @@ is an ERROR and the job cannot PASS. Close this race in Run-Gate or establish an
 equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item is closed and Run-Gate revision 78 is released and
-deployed. FD-068 blocks only exec mode since the lane mode refusal (main
+deployed, and until the live retain and removal run on a host of FD-097 has
+passed. FD-068 blocks only exec mode since the lane mode refusal (main
 controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
@@ -1924,9 +1925,10 @@ A guard must apply to state replies only: `fetch` and `progress` pass `length`
 to `_envelope` on purpose, for the body they stream (`agent_verbs.py:1822-1825`,
 `:1984-1997`).
 
-Close when: a state reply carrying a reserved frame key is refused by name at
-the envelope, a version-2 state document has its own discriminator in a reply,
-and `fetch`/`progress` keep their body `length`.
+Close when: a version-2 state document has its own discriminator in a reply.
+Reserved frame keys of a state document are omitted by the job reply's closed
+field list, not refused by name at the envelope (ruled design, 2026-11-30), and
+`fetch`/`progress` keep their body `length`.
 
 Source: FD-089/FD-092 review (2026-11-30, finding L-1 and "Beyond the
 questions" 1 and 8).
