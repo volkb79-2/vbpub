@@ -109,9 +109,9 @@ def _bounded_reply_string(value: str, budget: int) -> str | None:
         while low < high:
             middle = (low + high + 1) // 2
             if len(encoded(value[:middle] + _JOB_REPLY_TRUNCATION)) <= budget:
-                high = middle
+                low = middle
             else:
-                low = middle - 1
+                high = middle - 1
         return value[:low] + _JOB_REPLY_TRUNCATION
     except UnicodeEncodeError:
         return None
