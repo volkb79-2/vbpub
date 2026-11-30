@@ -274,6 +274,16 @@ for pi_case in \
   pi-mode-extra-args-list-dropped:mode-extra-args \
   pi-mode-rules-file-refusal-dropped:mode-rules-file \
   pi-mode-prompt-dropped:mode-prompt pi-mode-local-env-flip:mode-local-env \
+  pi-yield-block-append-dropped:yield-block-prompt \
+  pi-yield-block-review-mode:yield-block-prompt \
+  pi-yield-block-continuation-dropped:yield-block-prompt \
+  pi-yield-block-file-refusal-dropped:yield-block-refused \
+  pi-yield-block-threshold-guard-dropped:yield-block-refused \
+  pi-yield-block-policy-ignored:yield-block-threshold \
+  pi-yield-block-soft-hard-order-dropped:yield-block-refused \
+  pi-yield-block-own-run-dedupe-dropped:yield-block-dedupe \
+  pi-yield-block-own-run-dedupe-wrong-run:yield-block-dedupe \
+  pi-yield-block-post-claim-mode-dropped:mode-claimed-name-reread \
   pi-mode-session-thread-ignored:mode-session-thread \
   pi-mode-thread-evidence-dropped:mode-session-thread \
   pi-mode-stream-review-ignored:mode-stream-review \
@@ -450,7 +460,7 @@ expect_killed codex-autoresume-limit-validation \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-autoresume-limit-validation.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 expect_killed controller-runs-dir-environment-override \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-run-dir-override.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
-expect_killed pi-default-maximum-thinking \
+expect_killed pi-default-high-thinking \
   env PI_TEST_FOCUS=default-thinking PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-default-thinking.sh" \
     bash "$SCRIPT_DIR/test-pi-impl.sh"
 expect_killed resume-usage-limit-detection \
