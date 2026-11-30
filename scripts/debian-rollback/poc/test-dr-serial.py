@@ -2054,6 +2054,70 @@ def main() -> int:
             f"fails={digest_fails!r} raised={digest_raised!r}"
         )
 
+    # A payload larger than the kernel send buffer must still arrive complete and in order: send() waits for
+    # writability and drains the guest's echo instead of calling sendall on a non-blocking socket.
+    payload_text = ("0123456789abcdefghijklmnopqrstuvwxyz" * ((3 * 1024 * 1024 + 7) // 36 + 1))[
+        : 3 * 1024 * 1024 + 7
+    ]
+    payload = payload_text.encode()
+    a, b = socket.socketpair()
+    a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    a.setblocking(False)
+    g = drs.Guest("unused", io.StringIO())
+    g.sock = a
+    received = []
+    receive_error = []
+
+    def drain_peer():
+        try:
+            b.settimeout(120)
+            data = b""
+            while len(data) < len(payload):
+                chunk = b.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            received.append(data)
+        except Exception as exc:  # noqa: BLE001 - report the fake peer's failure instead of hiding it
+            receive_error.append(repr(exc))
+
+    peer = threading.Thread(target=drain_peer, daemon=True)
+    peer.start()
+    try:
+        g.send(payload_text, 120)
+    except Exception as exc:  # noqa: BLE001 - report instead of aborting the whole test run
+        failures.append(f"large serial payload raised: {exc!r}")
+    # generous, so a slow host is not a failure: the peer only has to finish reading what was already written
+    peer.join(300)
+    a.close()
+    b.close()
+    if peer.is_alive():
+        failures.append("large serial payload peer never finished reading")
+    elif receive_error:
+        failures.append(f"large serial payload peer failed: {receive_error[0]}")
+    elif not received:
+        failures.append("large serial payload never arrived")
+    elif received[0] != payload:
+        failures.append(f"large serial payload arrived wrong: got {len(received[0])} bytes, want {len(payload)}")
+
+    # A peer that never reads must not hang the sender: the deadline raises with the unsent byte count.
+    a, b = socket.socketpair()
+    a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    a.setblocking(False)
+    g = drs.Guest("unused", io.StringIO())
+    g.sock = a
+    try:
+        g.send("x" * (1024 * 1024), 1)
+        failures.append("serial send to an unread peer did not time out")
+    except TimeoutError as exc:
+        if "bytes unsent" not in str(exc):
+            failures.append(f"serial send timeout does not report the unsent byte count: {exc}")
+    except Exception as exc:  # noqa: BLE001 - report instead of aborting the whole test run
+        failures.append(f"serial send to an unread peer raised the wrong type: {exc!r}")
+    finally:
+        a.close()
+        b.close()
+
     # silence times out instead of hanging
     a, b = socket.socketpair()
     a.setblocking(False)
