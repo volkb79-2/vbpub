@@ -261,14 +261,52 @@ grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
   || bad "replaces-old: the document beside the ISO does not carry that ISO's sha256"
 [ "$(stat -c %a "$OLD_DOC")" = 600 ] || bad "replaces-old: the new document mode is $(stat -c %a "$OLD_DOC"), want 600"
 [ ! -e "$OLD_ISO.part" ] || bad "replaces-old: OUT.part survived a successful build"
-# and with a working sha256sum the same pre-existing ISO and document are replaced by a consistent pair
-build replaces-old --out "$OLD_ISO"
-[ "$BUILD_RC" = 0 ] || bad "replaces-old: build failed ($(tr '\n' ' ' <"$WORK/replaces-old.err"))"
-if grep -qx 'older document' "$OLD_DOC"; then bad "replaces-old: the older document survived beside the newer ISO"; fi
-grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
-  || bad "replaces-old: the document beside the ISO does not carry that ISO's sha256"
-[ "$(stat -c %a "$OLD_DOC")" = 600 ] || bad "replaces-old: the new document mode is $(stat -c %a "$OLD_DOC"), want 600"
-[ ! -e "$OLD_ISO.part" ] || bad "replaces-old: OUT.part survived a successful build"
+# (d) a failure while the NEW document is produced leaves the older ISO AND its document exactly as they were: the old
+# document may only go once its replacement is completely written, immediately before the new ISO takes its place. A
+# credentials document describes one image, so losing the old one without having the new one is how a `fixed` build
+# destroys the only copy of its password. Stubbed mktemp, no signal.
+printf 'older iso bytes\n' >"$OLD_ISO"
+printf 'older document\n' >"$OLD_DOC"
+mkdir -p "$WORK/docfail-bin"
+cat >"$WORK/docfail-bin/mktemp" <<'STUB'
+#!/bin/sh
+case "$*" in *credentials.md.tmp*) echo 'mktemp: stub failure for the credentials document' >&2; exit 1 ;; esac
+exec /usr/bin/mktemp "$@"
+STUB
+chmod +x "$WORK/docfail-bin/mktemp"
+BUILD_RC=0
+PATH="$WORK/docfail-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
+  >"$WORK/doc-fails.out" 2>"$WORK/doc-fails.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "doc-fails: a failing credentials-document creation did not fail the build"
+grep -q 'credentials document' "$WORK/doc-fails.err" \
+  || bad "doc-fails: the failure does not name the credentials document: $(tr '\n' ' ' <"$WORK/doc-fails.err")"
+[ "$(cat "$OLD_ISO")" = 'older iso bytes' ] || bad "doc-fails: the previous ISO was replaced by a failed build"
+[ "$(cat "$OLD_DOC")" = 'older document' ] \
+  || bad "doc-fails: the previous document was removed although the new one was never written, so the old ISO lost its only description"
+[ ! -e "$OLD_ISO.part" ] || bad "doc-fails: OUT.part survived a failed build"
+# (e) a failed move of the NEW document leaves no document of the older build beside the new ISO: the old document is
+# removed before the new ISO appears, so it can never sit beside an image it does not describe. Without that removal the
+# older document survives an interrupted build. Stubbed mv, no signal.
+printf 'older iso bytes\n' >"$OLD_ISO"
+printf 'older document\n' >"$OLD_DOC"
+cat >"$WORK/docfail-bin/mv" <<'STUB'
+#!/bin/sh
+case "$*" in *credentials.md*) echo 'mv: stub failure for the credentials document' >&2; exit 1 ;; esac
+exec /usr/bin/mv "$@"
+STUB
+chmod +x "$WORK/docfail-bin/mv"
+BUILD_RC=0
+PATH="$WORK/docfail-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
+  >"$WORK/doc-move-fails.out" 2>"$WORK/doc-move-fails.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "doc-move-fails: a failing move of the credentials document did not fail the build"
+grep -q 'credentials document' "$WORK/doc-move-fails.err" \
+  || bad "doc-move-fails: the failure does not name the credentials document: $(tr '\n' ' ' <"$WORK/doc-move-fails.err")"
+[ ! -e "$OLD_DOC" ] \
+  || bad "doc-move-fails: the older document survived a build whose replacement could not be moved into place"
+[ ! -e "$OLD_ISO.part" ] || bad "doc-move-fails: OUT.part survived a failed build"
+for stray in "$WORK"/*.credentials.md.tmp.*; do
+  [ ! -e "$stray" ] || bad "doc-move-fails: a temporary credentials document survived: $(basename "$stray")"
+done
 
 # --- an EMPTY config password is not a config password (review m4) -------------------------------------------------
 printf 'HOSTNAME=fixture\nROOT_PASSWORD=\n' >"$WORK/dr-install-pw-empty.conf"
@@ -323,5 +361,5 @@ if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/bad-choice.iso" --b
 fi
 grep -q -- '--bootloader must be grub or systemd-boot' "$WORK/invalid.out"
 
-echo "test-build-iso: OK"
 [ "$BAD" = 0 ] || exit 1
+echo "test-build-iso: OK"
