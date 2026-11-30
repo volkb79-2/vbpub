@@ -108,9 +108,9 @@ mkdir -p "$STAGE/dr/files" "$STAGE/hooks"
 printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
 
 # --- what the image ships for the root password and the root SSH keys --------------------------------------------
-# The mode marker is always staged (there is no "no password" image: every image has a console login). The plaintext
-# of a fixed password exists only in the credentials document written at the end; only its crypt(3) hash goes into the
-# ISO. Nothing here prints a password, and no argument list ever carries one.
+# The mode marker is always staged (there is no "no password" image: every image ends up with a working console login).
+# The plaintext of a fixed password exists only in the credentials document written at the end; only its crypt(3) hash
+# goes into the ISO. Nothing here prints a password, and no argument list ever carries one.
 ROOT_PASSWORD_MODE=${ROOT_PASSWORD_MODE:-first-boot}
 printf '%s\n' "$ROOT_PASSWORD_MODE" >"$STAGE/dr/root-password-mode"
 FIXED_PASSWORD=""
@@ -241,8 +241,14 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
         echo "this password in clear text. Treat such a capture like a credential."
         echo
         echo "Run 'passwd' after the first login, so the shown password stops being the one that works. Until"
-        echo "that first boot root's password is locked, so before it only the console or a baked SSH key is a"
-        echo "way in. First-boot mode is only supported on trixie (only its agetty shows /run/issue.d)." ;;
+        echo "the first boot has set a password root's password is locked, so before it only a baked SSH key gets in:"
+        echo "the console prompts, but nothing it can type authenticates yet."
+        echo
+        echo "While the flag exists, a root password set WITHOUT an interactive root login - 'ssh -t root@host"
+        echo "passwd', 'ssh root@host chpasswd', automation or a later cloud-init step - is overwritten at the next"
+        echo "boot, because every boot of this image sets a new one. Log in interactively first (that removes the"
+        echo "flag), then change the password. First-boot mode is only supported on trixie (only its agetty shows"
+        echo "/run/issue.d)." ;;
       fixed)
         echo "Source: fixed at ISO build time; this line is the only place it is written."
         echo "Root password: $FIXED_PASSWORD" ;;
