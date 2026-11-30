@@ -400,7 +400,7 @@ the two cannot disagree silently (DR-156).
   that fails, or one that does not name `/boot`, refuses the same way: absence
   of `/dr` is decided from a successful root listing, never from a failed lookup
   of `/dr` (DR-161).
-- **Only the finished part file's mode is read back.** The private directory's
+- **Only the part file mode is read back.** The private directory's
   mode, the part file's mode while it is being written and the mode of
   `--scratch` **is not checked at all**, on the same filesystem or on another
   one: the read-back reads the `0600` of the finished file and nothing else, and
@@ -422,7 +422,7 @@ the two cannot disagree silently (DR-156).
   hold the password hash, the clear password or the embedded config, so check
   for them and delete them.
 - **The document states the claim**, right after the sha256 line, in one of
-  two forms: `ISO is a credential: yes (<reasons>), file mode 0600`, where
+  three forms: `ISO is a credential: yes (<reasons>), file mode 0600`, where
   `<reasons>` is `root password hash`, `embedded install config`, or both
   joined with `, `; or `ISO is a credential: no (no password hash and no install
   config embedded)`. A config-only build therefore writes `yes (embedded install
