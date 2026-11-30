@@ -90,6 +90,8 @@ together.
 | CTL-91 | remainders of the review of P-plat-CTX items 1+2 (L2, L3, L5, L7, L9, L10, L11) | Low | OPEN 2026-11-29 |
 | CTL-92 | a caller's non-empty launch variable loses to `controller.local.env` (`set -a`, only two restored), so the stated precedence (caller, then local file, then `start_job` effort) is false for `PI_THINKING`, `E021_SOFT`/`E021_HARD` and `CONTROLLER_LOGS_DIR` | Medium | OPEN 2026-11-30 |
 | CTL-93 | remainders of the 2026-11-30 Sonnet review of `59006efce..c9f459ae6` (L1-L7 and the "Beyond the questions" bullets) | Low | OPEN 2026-11-30 |
+| CTL-94 | open Lows of the guidance review (L2, N2, N3, N4) and the unchanged 9e `return 1` guard | Low | OPEN 2026-11-30 |
+| CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 |
 
 ---
 
@@ -2427,3 +2429,27 @@ the 9b sentence this package fixed is not repeated.
 
 **Where:** `scripts/controller/{BRIEF-TEMPLATE.md,CHANGES.md,README.md,pi-impl.sh,pi-review.sh}`,
 `scripts/controller/docs/{CONSUMERS.md,CONFIGURATION.md}`, `scripts/controller/tests/test-pi-impl.sh`.
+
+## CTL-94 — open Lows of the 2026-11-30 guidance review
+
+**Status:** OPEN 2026-11-30 (re-check of `3ce2e7fd7`); severity: Low. Line numbers are as of `835fc895d`.
+
+- **L2** — `BRIEF-TEMPLATE.md:95` "anything short of that is PARTIAL" turns a BLOCKED run (house rule 6) into
+  PARTIAL, contradicts a yield (no outcome line) and sits in the generic section 7. Fix: end the sentence after "(9h)".
+- **N2** — `BRIEF-TEMPLATE.md:287` "which are otherwise pasted with house rules 1-2" is false (nothing pastes the
+  standing rules); 9h puts both the rendered block and the exception paragraph "directly after the house rules"
+  without saying in which order.
+- **N3** — the render command (`BRIEF-TEMPLATE.md:265-270`) leaves `LANES=<lanes>` unquoted and unchecked: with two
+  lanes typed bare the variable stays unset and every guard passes. Use `LANES='<lanes>'` and
+  `: "${PROJECT_DIR:?}" "${LANES:?}"`. Its `exit 1` also closes an interactive shell.
+- **N4** — CTL-92 ends with a leftover instruction ("Also cite ...") that should be a statement of one more false
+  text; CTL-93 L1 limits the second failure case to both variables exported, while a bad `step_tokens` or text
+  passes the preflight in every case.
+- **9e** — `BRIEF-TEMPLATE.md:210` keeps the `|| { ...; return 1; }` guard that 9h argues against; align the two.
+
+**Where:** `scripts/controller/{BRIEF-TEMPLATE.md,KNOWN_ISSUES_TODO_BACKLOG.md}`.
+
+## CTL-95 — no input channel to a running pi agent
+
+**Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium. Operator decision 2026-11-29: use pi RPC mode.
+Wanted: the controller and the harness can send a running pi implementer or reviewer a note, abort it or compact it.
