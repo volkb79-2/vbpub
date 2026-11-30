@@ -321,7 +321,8 @@ ok_case
 grep -Fq 'no root SSH key was given: SSH login is impossible until a key is added' "$WORK/dry-nokey.out" \
   || bad "a dry run without a key does not say SSH login is impossible"
 ok_case
-if grep -qF '/root/.ssh' "$WORK/dry-nokey.err" "$WORK/dry-nokey.out" 2>/dev/null; then
+# the sentence states the path, so the trace is what answers whether anything was created
+if grep -qF 'mkdir -p /mnt/drtarget/root/.ssh' "$WORK/dry-nokey.err"; then
   bad "an install without a key creates /root/.ssh"
 fi
 ok_case
