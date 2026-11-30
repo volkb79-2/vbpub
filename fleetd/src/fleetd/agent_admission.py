@@ -479,7 +479,21 @@ class AgentAdmission:
         if executor is None:
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor unavailable: cannot read admitted job state")
         if record.get("start_requested") is False and not self.book.is_live(job_id):
-            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _retained_start_never_requested(job_id))
+            # L5: the first read can be stale. The never-requested answer needs
+            # the durable record to still say exactly that, so it is re-read
+            # once the flock says nothing is running: a record that finished
+            # in between answers as its completed state, and a record that is
+            # gone (or is any other schema) takes the ordinary path below, so
+            # this answer never releases anything.
+            refreshed = self.book.status(job_id, identity.group) or {}
+            if refreshed.get("schema") == "fleet-admission-terminal/1":
+                return self._terminal_state(job_id, refreshed)
+            never_requested = (
+                refreshed.get("schema") in _ADMITTED_JOB_SCHEMAS
+                and refreshed.get("start_requested") is False
+            )
+            if never_requested:
+                raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _retained_start_never_requested(job_id))
         state = executor.read_state(job_id)
         if state is None:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"executor has no state for job {job_id!r}")

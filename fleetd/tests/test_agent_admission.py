@@ -1818,6 +1818,32 @@ def test_a_status_whose_first_read_shows_marker_false_answers_the_completed_reco
     assert not agent.book._record_path(job_id).exists()
 
 
+def test_a_status_whose_second_read_finds_no_record_takes_the_ordinary_path(tmp_path):
+    """L5: the re-read only narrows the never-requested answer; a vanishing record changes nothing."""
+
+    agent, identity, _policy_object, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    real_status = agent.book.status
+    reads = []
+
+    def status_then_vanish(asked, group):
+        if reads:
+            reads.append(None)
+            return None
+        record = real_status(asked, group)
+        reads.append(record)
+        return record
+
+    agent.book.status = status_then_vanish
+    reading = SimpleNamespace(read_state=lambda asked: {"job_id": asked, "state": "running"})
+    assert agent.status(job_id, identity, reading) == {"job_id": job_id, "state": "running"}
+    assert reads[0]["start_requested"] is False
+    assert reads[1] is None
+    # The answer released nothing: the durable charge is still on disk.
+    assert agent.book._record_path(job_id).exists()
+    assert not agent.book._terminal_path(job_id).exists()
+
+
 def test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_the_charge(tmp_path, monkeypatch):
     """L6: a rename that landed and a failed directory fsync still starts nothing."""
 
