@@ -8,8 +8,12 @@ section 9h (`implementer-run-and-selfcheck-block.md`) replaces house rules 1
 and 2 where they say to compile and test through `dev` before every commit or
 to allow a local `gate-run.sh` lane: a pi implementer runs the registered lanes
 through `remote-gate.sh` and self-checks (red first, green on the final head,
-DONE only with a PASS bound to that sha). Its other safety lines stay, and
-section 9i gives the series review that replaces per-step reviews.
+DONE only with a PASS bound to that sha). It replaces the same statements in
+the Standing rules below (house rule 1 through `dev`, a lane through
+`gate-run.sh`, and the shared gate lock); the controller pastes the exception
+paragraph that 9h carries directly after this block, so the pasted rules state
+their own scope. Its other safety lines stay, and section 9i gives the series
+review that replaces per-step reviews.
 
 1. **Compile and test remotely before every commit, serially.** Use
    `scripts/controller/dev -p <project> <verb> …` (the remote capped dev

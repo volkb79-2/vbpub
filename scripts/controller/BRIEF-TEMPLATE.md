@@ -91,8 +91,9 @@ any survivor.
 
 State required gate results and test counts, docs, commits, final head, clean
 tree, report path, and any unresolved item. Give a file-by-file disposition,
-hand-mutation results, and the exact commit-trailer audit. DONE needs a
-registered-lane PASS bound to the final sha; anything else is PARTIAL (9h).
+hand-mutation results, and the exact commit-trailer audit. Never DONE without a
+registered-lane PASS bound to the final sha (9h); anything short of that is
+PARTIAL, naming what is still owed.
 
 ## 8. Stop conditions
 
@@ -252,14 +253,25 @@ run.
 
 Every NEW pi implementer or fix brief carries
 [`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md)
-with its two placeholders rendered (the tracked file keeps them unrendered):
+with its two placeholders rendered (the tracked file keeps them unrendered).
+The rendered `$N.block.md` is appended to the brief, directly after the house
+rules (or into the chain template that 9e re-sends). Render it from the
+repository root, with the project directory and lane list of YOUR package —
+nothing is hardcoded, because a copied command that renders the controller's
+own lane binds DONE to a PASS that tested nothing of the change:
 
 ```bash
-BR=<briefs-dir>; N=<run-name>
-sed -e "s|@PROJECT@|scripts/controller|g" -e "s|@LANES@|suite|g" \
+# from the repository root
+PROJECT_DIR=<project-dir>; LANES=<lanes>; BR=<briefs-dir>; N=<run-name>
+sed -e "s|@PROJECT@|$PROJECT_DIR|g" -e "s|@LANES@|$LANES|g" \
     scripts/controller/implementer-run-and-selfcheck-block.md > "$BR/$N.block.md"
-! grep -q '@PROJECT@\|@LANES@' "$BR/$N.block.md" || { echo 'unrendered placeholder'; return 1; }
+if ! test -s "$BR/$N.block.md"; then echo "REFUSED: $BR/$N.block.md is empty"; exit 1; fi
+if ! grep -q '## Running things' "$BR/$N.block.md"; then echo "REFUSED: no '## Running things' heading"; exit 1; fi
+if grep -q '@PROJECT@\|@LANES@' "$BR/$N.block.md"; then echo "REFUSED: unrendered placeholder"; exit 1; fi
 ```
+
+The guard exits; it does not `return` from a top level and carry on with an
+empty file.
 
 What it binds: registered lanes through `remote-gate.sh` on v1001 (fallback
 r1002 when v1001 refuses or is unreachable), never a test run here; red first,
@@ -271,9 +283,25 @@ This block REPLACES, for a pi brief, every older line that conflicts with it:
 "git/grep/cat/sed only", "no tests, no gates" (including the same statements in
 this file), and the parts of the six house rules of section 6 that say to
 compile and test through `dev` before each commit or that allow a local
-`gate-run.sh` lane. Every other safety line stays: no docker or ssh by hand, no
+`gate-run.sh` lane. It also replaces the matching standing rules in
+[`rules.md`](rules.md), which are otherwise pasted with house rules 1-2.
+Every other safety line stays: no docker or ssh by hand, no
 kill/pkill/signal or trap commands, no `git remote`/`git config`, no writes
-outside the worktree, no `/tmp`, no python3 in the devcontainer.
+outside the worktree, no `/tmp`, no python3 in the devcontainer. What it may
+still write outside the worktree is what this brief names itself: its report at
+the absolute path in section 2, its yield priming brief under the runs
+directory, and the lane logs `remote-gate.sh` writes.
+
+**The exception the controller pastes with the house rules.** Paste this
+paragraph into the pi brief directly after the house rules, so the pasted rules
+carry their own scope and not only the preamble of
+[`rules.md`](rules.md):
+
+```text
+For this pi brief, the 'Running things' block replaces every rule above, in rules.md (house rules and standing
+rules) and in the brief template that says to compile or test through `dev`, to run a lane through `gate-run.sh`,
+or to take the shared gate lock. Every other rule stands.
+```
 
 Two things have no pi-brief tool yet: a single ad-hoc command in a capped
 container (the platform builds that tool after the RPC driver), named in the
@@ -286,9 +314,9 @@ No per-step reviews. A series is the named batch of related packages (a wave, a
 fix round, a hand-over unit), not each step in it. Each series gets ONE final
 review before its hand-over to the main controller:
 
-- a FRESH Sonnet agent (Claude Agent tool, model `sonnet`, never a fork or a
-  resumed reviewer), read-only, bound to a head: it reviews the delta since the
-  series' base at that exact sha;
+- a FRESH Sonnet agent (Claude Agent tool, model `sonnet`): the FIRST launch is
+  a fresh agent, never a fork and never a resumed session, read-only, bound to a
+  head: it reviews the delta since the series' base at that exact sha;
 - the review brief carries the "Beyond the questions" block below, verbatim;
 - blocking findings: a fix run, then the lanes again, then the SAME reviewer
   re-checks them (`SendMessage` to that session); other findings go to the tool
@@ -296,7 +324,7 @@ review before its hand-over to the main controller:
 - the main controller reads any delta after the reviewed head itself (a later
   commit is not covered by that review);
 - the test requirements are unchanged: registered lanes PASS bound to the head,
-  including the B610-style runs and the VM runs installer behaviour needs.
+  including the B610 runs and the VM runs installer behaviour needs.
 
 No case-by-case GO is needed for this review, but tell main in one line when it
 starts and what it covers (head sha, series name, package list). One review per
