@@ -269,9 +269,9 @@ Recovery reacquires the job flock and accepts only matching
 `starting`, `running`, `lane-starting`, or `stopping`, and a request whose digest
 and group match admission. Ambiguous lane starts remain charged for slice 2.
 Recovery never calls `executor.start`, and it does not release a job whose
-start was never requested: such a job has `start_requested` false and no
-`state.json`, it stays retained and charged, and only a caller's `cancel`
-releases it (FD-100).
+start was never requested: a never-requested job without `state.json` stays
+retained and charged, and only a caller's `cancel` releases it (FD-100). Recovery does not read `start_requested`, so a restored `state.json`
+that reports a confirmed start is judged by its other proofs (FD-106).
 The scope name must equal `fleetd-job-<job_id>.scope`. One successful read-only
 `systemctl show` must include `LoadState`, `ActiveState`, and `ControlGroup`,
 with `ActiveState` equal to `inactive` or `failed`. An empty control-group path
@@ -521,9 +521,14 @@ start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release
 here, and the whole path of a `start_confirmed` false job (the worker, the
 retained charge and the record a caller then sees) is not verified. FD-105 is a
-further blocker: the worker cannot complete an admission at all, so a lane that
-finishes normally keeps its charge at `stopping`, and it must be closed first
-too.
+further blocker: the worker cannot complete an admission: today every
+completion raises `TypeError`, so a job stays `stopping` with its charge held,
+and it must be closed first too. Check FD-109 as well: a cancel may not stop a
+running lane (guard presence true or unknown).
+
+Until FD-105 is closed, every statement in this document that the worker
+releases a charge, or that a job it runs ends `done`, `failed` or `cancelled`,
+describes the intended behaviour, not today's.
 
 A `submit` whose `extra_argv` holds the element `--` is refused with exit 2
 before any request record or admission charge, even when the host allow-lists it,
@@ -531,13 +536,14 @@ because the worker appends its `--event-file` and `--job-id` options after
 `extra_argv`; policy loading accepts such a `--` entry in the `extra_argv`
 allow-list, and the entry is unusable because every request carrying it is
 refused with exit 2 (FD-101). The worker also refuses a stored request holding
-it before the lane starts, and the job ends `failed` with verdict `ERROR` and
-its charge released. The worker runs `ephemeral` lanes only. Before any lane
+it before the lane starts, and the job is meant to end `failed` with verdict
+`ERROR` and its charge released (today it stays `stopping` with the charge held,
+FD-105). The worker runs `ephemeral` lanes only. Before any lane
 runner starts it refuses a lane that resolves to `exec` or `host` mode, a lane
 whose mode cannot be determined (a `sequence` lane included), and a lane whose
 `argv` or `assay_command` invokes run-gate itself, because its member modes
-cannot be determined; the job ends `failed` with verdict `ERROR` and its charge
-is released. It likewise refuses, as one whose mode cannot be determined, a
+cannot be determined; the same applies to that refusal: the job is meant to end
+`failed` with verdict `ERROR` and its charge released. It likewise refuses, as one whose mode cannot be determined, a
 request whose `extra_argv` holds `--worktree` or `--project` (or an
 abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
 `GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
@@ -753,14 +759,14 @@ The never-requested case is decided before every row above, with a configured
 executor, so it also wins over a missing job directory (which otherwise exits
 75, since FD-094). The release and the repeated-submit answer also need a
 private `jobs/<job_id>` directory and a private `jobs/<job_id>/submit.lock`:
-they take that lock, so a symlinked, non-directory or other-user-accessible
+they take that lock, so a symlinked or other-user-accessible
 directory, an other-user-accessible `submit.lock`, or a non-regular lock that
 can still be opened makes `cancel` and a repeated submit exit 2 with the lock's
 refusal while `status`, which takes no lock there, still answers the
 never-requested 75. A `submit.lock` that is a symlink, or that is a directory in
 its place, cannot be opened at all, so those exit 70 with "cannot lock durable
-job state"; a job path that is a regular file fails the directory creation and
-exits 70 the same way. A record whose
+job state"; a job path (or the `jobs` path) that is not a directory fails the
+directory creation and exits 70 the same way. A record whose
 `start_requested` is exactly `false` and that has no live holder of its job lock
 is "never requested": status and a repeated submit answer 75 with the reason
 "job '<id>' admitted, executor start never requested; cancel releases its

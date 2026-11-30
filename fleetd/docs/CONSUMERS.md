@@ -220,22 +220,30 @@ container being removed (FD-097; needed after the Run-Gate release). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
 and the whole path with `start_confirmed` false is not verified. FD-105 is a
-blocker too: the worker cannot complete an admission, so a lane that finishes
-keeps its charge at `stopping`.
+blocker too: the worker cannot complete an admission: today every completion
+raises `TypeError`, so a job stays `stopping` with its charge held. Check
+FD-109 as well: a cancel may not stop a running lane (guard presence true or
+unknown).
+
+Until FD-105 is closed, every statement in this document that the worker
+releases a charge, or that a job it runs ends `done`, `failed` or `cancelled`,
+describes the intended behaviour, not today's.
 
 A submit
 whose `extra_argv` holds the element `--` is refused with exit 2 before any
 durable request record or admission charge, even when the host allow-lists it;
 the worker also refuses a stored request holding it before the lane starts, and
-the job ends `failed` with verdict `ERROR` and its charge released. A `--` entry
+the job is meant to end `failed` with verdict `ERROR` and its charge released
+(today it stays `stopping` with the charge held, FD-105). A `--` entry
 in the `extra_argv` allow-list of the policy is accepted when the policy loads,
 but it can never be used: every request carrying it is refused with exit 2
 (FD-101). The worker
 runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
 that resolves to `exec` or `host` mode, a lane whose mode cannot be determined
 (a `sequence` lane included), and a lane whose `argv` or `assay_command` invokes
-run-gate itself, because its member modes cannot be determined; the job ends
-`failed` with verdict `ERROR` and its charge is released. It likewise refuses,
+run-gate itself, because its member modes cannot be determined; the same applies
+to that refusal: the job is meant to end `failed` with verdict `ERROR` and its
+charge released. It likewise refuses,
 as one whose mode cannot be determined, a request whose `extra_argv` holds
 `--worktree` or `--project` (or an abbreviation) or whose `env` names `PATH`,
 `HOME` or a `PYTHON*`, `LD_*` or `GIT_*` variable, a project below an
@@ -395,13 +403,14 @@ conclude only that the job id never started and will not start; cancel is the
 only agent verb that releases the charge, and it is the only way out of this
 state. That release and the repeated-submit answer both take
 `jobs/<job_id>/submit.lock`, so they need a private job directory and a private
-lock file: when either is a symlink, not a directory, accessible by other
-users or not a private regular file, cancel and a repeated submit exit 2 with
-the lock's refusal and release nothing, while status still answers the
-never-requested 75. Two bad shapes fail earlier and exit 70 instead: a
-`submit.lock` that is a symlink or a directory in its place cannot be opened
-("cannot lock durable job state"), and a job path that is a regular file fails
-the directory creation the same way. After the release the job id reads `completed` (from the
+lock file: when the job directory is a symlink or accessible by other users,
+or the lock file is accessible by other users or is a non-regular file that can
+still be opened, cancel and a repeated submit exit 2 with the lock's refusal and
+release nothing, while status still answers the never-requested 75. Two bad
+shapes fail earlier and exit 70 instead: a `submit.lock` that is a symlink or a
+directory in its place cannot be opened ("cannot lock durable job state"), and a
+job path (or the `jobs` path) that is not a directory fails the directory
+creation and exits 70 the same way. After the release the job id reads `completed` (from the
 durable terminal record, without a verdict) to status and to a repeated submit,
 and running the work again needs a new job id.
 
@@ -432,8 +441,10 @@ FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
 retain and removal run on a host has passed (FD-097), and check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
 supported release, and the whole path with `start_confirmed` false is not
-verified. FD-105 blocks it as well: a lane that finishes normally cannot be
-completed, so it keeps its charge at `stopping`. The
+verified. FD-105 blocks it as well: the worker cannot complete an admission:
+today every completion raises `TypeError`, so a job stays `stopping` with its
+charge held, and FD-109 must be checked too: a cancel may not stop a running
+lane (guard presence true or unknown). The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With
