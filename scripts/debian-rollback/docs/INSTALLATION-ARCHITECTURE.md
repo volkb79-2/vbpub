@@ -354,9 +354,11 @@ boot only a baked SSH key gets in.
   password comes from (the password itself only for `fixed`), the baked public
   key lines or `none`, that SSH password login is refused, that an install
   config can still add a key or set the password, and whether the ISO is itself
-  a credential. The build prints its path. A failed build writes no new ISO and
-  no document; and because the old document is removed just before the new ISO
-  is moved into place (the credentials document is moved last), a build that
+  a credential. The build prints its path. A build that fails writes no new ISO
+  and no document, but one that is interrupted between the two final moves can
+  leave the new ISO at `--out` with no document beside it; and because the old
+  document is removed just before the new ISO is moved into place (the
+  credentials document is moved last), a build that
   fails in those two final moves can lose the earlier one too, while a failure
   of the document's own move leaves no ISO at `--out`. A document from an earlier
   build of the same `--out` therefore never survives beside a newer ISO. **A build

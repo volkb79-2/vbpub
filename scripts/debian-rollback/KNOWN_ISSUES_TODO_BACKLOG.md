@@ -448,8 +448,9 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **State:** open · **Severity:** low · **Owner:** rollback · **Links:** INDEX.md, docs/BACKLOG-FORMAT.md, agctl
 
-**Problem.** `INDEX.md` is a generated view (`agctl backlog index`, "do not edit") and its newest row is DR-132, while the open backlog carries DR-139 to DR-159 (DR-146, DR-156, DR-160 and DR-161 are closed by this series and archived). It is therefore stale for at least the 20 entries this programme filed, and the file cannot be repaired by hand without breaking its "generated" contract.
-**Wanted.** Regenerate it with `agctl backlog index` (`agctl backlog check` reports a stale index as a failure, and it is not yet part of this project's lane), then add the check to the lane so a stale index cannot be committed again.
+**Problem.** `INDEX.md` is a generated view (`agctl backlog index`, "do not edit") and its newest row is DR-132, while the open backlog carries DR-139 to DR-166: 24 entries, 23 of them open (DR-146 is the one that is marked `closed`). It is therefore stale for every entry this programme filed, and the file cannot be repaired by hand without breaking its "generated" contract.
+**Wanted.** Regenerate it with `agctl backlog index` (`agctl backlog check` reports a stale index as a failure, and it is not yet part of this project's lane), then add the check to the lane so a stale index cannot be committed again. Also remove the DR-146 entry that still sits in the open backlog marked `closed` beside its archive line (DR-146 was closed by an earlier package, not by the CIDATA series; DR-160, DR-161 and DR-162 were closed and archived later, DR-156 by an earlier package too): the format forbids a closed entry in the open backlog, and the regeneration will report it. `iso/test-dr-ssh-docs.sh` asserts that entry's presence and closure, so those assertions go with the entry.
+
 ## DR-166 — The target fingerprint compares equal when `lsblk` fails
 
 **State:** open · **Severity:** medium · **Owner:** rollback · **Links:** iso/dr-autoinstall, DR-162
