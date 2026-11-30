@@ -85,8 +85,9 @@ parses serial-log-shaped "$WORK/serial-log.out" \
 # --- the stamp's width is the kernel's, not ours: padded and never-padded both count
 printf '%s dr-autoinstall[77]: %s %s %s\n' '[    7.123456]' "$header" ssh-ed25519 "$ED_KEY" >"$WORK/padded-stamp.out"
 parses padded-stamp "$WORK/padded-stamp.out" "ssh-ed25519 $ED_KEY"
-printf '%s dr-autoinstall[77]: %s %s %s\n' '[123456.000001]' "$header" ssh-rsa "$RSA_KEY" >"$WORK/unpadded-stamp.out"
-parses unpadded-stamp "$WORK/unpadded-stamp.out" "ssh-rsa $RSA_KEY"
+printf '%s %s %s\n%s dr-autoinstall[77]: %s %s %s\n' "$header" ssh-ed25519 "$ED_KEY" '[123456.000001]' "$header" ssh-rsa "$RSA_KEY" \
+  >"$WORK/unpadded-stamp.out"
+parses unpadded-stamp "$WORK/unpadded-stamp.out" "$(printf 'ssh-ed25519 %s\nssh-rsa %s' "$ED_KEY" "$RSA_KEY")"
 
 # --- bare and prefixed forms of the same line are the same pin, printed once
 printf '%s %s %s\n%s dr-autoinstall[1408]: %s %s %s\n' "$header" ssh-ed25519 "$ED_KEY" "$STAMP" "$header" ssh-ed25519 "$ED_KEY" \
