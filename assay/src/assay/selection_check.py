@@ -94,57 +94,61 @@ def is_test_file(name: str) -> bool:
     return name.startswith("test_") or name.endswith("_test.py")
 
 
-def pytest_file_selectors(argv: Sequence[str]) -> tuple[str, ...] | None:
-    """The positional test-FILE selectors of *argv*, or ``None`` when the
-    selection is out of scope (argv does not invoke pytest, or its option
-    grammar is not one the shared recogniser can read).
+def pytest_selectors(argv: Sequence[str]) -> tuple[str, ...] | None:
+    """Every positional selector pytest receives from *argv*, or ``None`` when
+    argv does not invoke pytest or an option after it is one the shared
+    recogniser cannot read (its value arity is then unknown, so no token can
+    safely be called a selector).
 
-    An empty tuple is a recognised pytest argv with no file selector: the
-    check is then inert by construction, but the lane key's own load-time
-    applicability test sees the difference and accepts it.
+    Only the tokens AFTER ``pytest`` are read: the launcher in front of it
+    (``python``, interpreter flags) is neither a selector nor pytest's option.
     """
     if not argv_invokes_pytest(argv):
         return None
-    parsed = _pytest_selectors_and_config(argv)
-    if parsed is None:
-        return None
-    return tuple(
-        token.split("::", 1)[0]
-        for token in parsed[1]
-        if token.split("::", 1)[0].endswith(".py")
-    )
+    tokens = tuple(argv)
+    if tokens[0] == "pytest" or tokens[0].endswith("/pytest"):
+        start = 1
+    else:
+        # The adjacent pair the recogniser itself just matched on.
+        start = next(
+            index + 2
+            for index, pair in enumerate(zip(tokens, tokens[1:]))
+            if pair == ("-m", "pytest")
+        )
+    parsed = _pytest_selectors_and_config(tokens[start:])
+    return None if parsed is None else parsed[1]
 
 
-def path_relative_to(path: PurePosixPath, base: PurePosixPath) -> PurePosixPath:
-    """*path* respelled relative to *base*, lexically (no filesystem call).
+def has_file_selector(selectors: Iterable[str]) -> bool:
+    """Whether any selector names a test FILE (``path.py`` or ``path.py::node``)."""
+    return any(selector.split("::", 1)[0].endswith(".py") for selector in selectors)
 
-    Both arguments are repo-top-relative POSIX paths, so this is the join
-    pytest performs when it resolves a relative selector or ``--ignore``
-    value against the lane command's own working directory.
+
+def resolve_from(cwd: PurePosixPath, value: str) -> str | None:
+    """The repo-top-relative path *value* names when pytest resolves it from
+    *cwd* (itself repo-top-relative), lexically.
+
+    ``None`` for a value that is empty, absolute, or escapes above the
+    repository top: none of them can name a file of the judged commit.
     """
-    base_parts: tuple[str, ...] = () if base.as_posix() == "." else base.parts
-    if path.parts[: len(base_parts)] == base_parts:
-        return PurePosixPath(*path.parts[len(base_parts):])
-    # The file sits outside the command's directory: respell it with the
-    # parent steps pytest itself would need, so a selector naming it still
-    # compares equal. Never an empty path, which would name the directory.
-    return PurePosixPath(*(('..',) * len(base_parts) + path.parts))
+    if not value or value.startswith("/"):
+        return None
+    joined = posixpath.normpath(posixpath.join(cwd.as_posix(), value))
+    if joined == ".." or joined.startswith("../"):
+        return None
+    return joined
 
 
-def names_file(selectors: Iterable[str], relative: str) -> bool:
-    """Whether any selector names *relative* (a repo-relative test file path)
-    by file, by ``::node``, or by a directory containing it."""
-    normalized = posixpath.normpath(relative)
+def names_file(
+    selectors: Iterable[str], test_file: str, *, cwd: PurePosixPath
+) -> bool:
+    """Whether any selector names *test_file* (repo-top-relative) by file, by
+    ``::node``, or by a directory containing it."""
     for selector in selectors:
-        token = selector.split("::", 1)[0]
-        path = posixpath.normpath(token)
-        if token.endswith(".py"):
-            if path == normalized:
-                return True
+        path = resolve_from(cwd, selector.split("::", 1)[0])
+        if path is None:
             continue
-        if path == ".":
-            return True
-        if normalized.startswith(path + "/"):
+        if path in (".", test_file) or test_file.startswith(path + "/"):
             return True
     return False
 
@@ -173,15 +177,8 @@ def file_ignores(argv: Sequence[str], *, cwd: PurePosixPath) -> tuple[str, ...]:
             continue
         if token.startswith("--ignore="):
             values.append(token.split("=", 1)[1])
-    resolved: list[str] = []
-    for value in values:
-        if not value or value.startswith("/"):
-            continue
-        joined = posixpath.normpath(posixpath.join(cwd.as_posix(), value))
-        if joined == ".." or joined.startswith("../"):
-            continue
-        resolved.append(joined)
-    return tuple(resolved)
+    resolved = (resolve_from(cwd, value) for value in values)
+    return tuple(path for path in resolved if path is not None)
 
 
 def imported_modules(source: str) -> frozenset[str]:

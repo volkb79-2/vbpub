@@ -3997,6 +3997,18 @@ def _load_mutation(
             f"files that argv names; this lane declares judge.language = "
             f"{language!r} and argv {list(argv)!r}"
         )
+    if strict_test_selection:
+        # Imported here: the module reaches `verdict`, which imports this one.
+        from .selection_check import pytest_selectors
+
+        if pytest_selectors(argv) is None:
+            raise LaneConfigError(
+                f"{where}: 'judge.mutation.strict_test_selection = true', but "
+                f"assay cannot read the pytest options of argv {list(argv)!r} "
+                f"(an option outside its known pytest and plugin options, or "
+                f"--rootdir, --confcutdir or --pyargs), so the check could "
+                f"never run. Remove that option or the key"
+            )
     return MutationConfig(
         jobs=None,
         jobs_max=jobs_max,

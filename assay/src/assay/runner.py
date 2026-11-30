@@ -4496,6 +4496,7 @@ def _test_selection_omissions(
     source_root_paths: Sequence[Path],
     targets: Sequence["mutation.MutationTarget"],
     deadline: "LaneDeadline",
+    strict: bool,
 ) -> tuple[selection_check.Omission, ...]:
     """(B525) Every test file of the judged commit under the lane's project
     directory that imports one of *targets* while the argv's own explicit
@@ -4508,14 +4509,23 @@ def _test_selection_omissions(
     fail-closed on a non-regular leaf. This walks only files under
     *project_prefix*, which is why no ``tests/`` layout is assumed.
     """
-    selectors = selection_check.pytest_file_selectors(plan.argv_effective)
     if not targets:
         # A changed-lines run whose diff resolved no target has nothing whose
         # omission it could name -- never a claim it cannot substantiate.
         return ()
-    # The caller only calls this for an argv with at least one file selector,
-    # so `selectors` cannot be None or empty here.
-    assert selectors is not None and selectors
+    selectors = selection_check.pytest_selectors(plan.argv_effective)
+    if selectors is None:
+        if strict:
+            # The loader refuses this for a declared argv; an appended token
+            # reaches only here, and strict never passes unchecked.
+            raise LaneConfigError(
+                "judge.mutation.strict_test_selection = true, but assay "
+                "cannot read the pytest options of this argv, so it cannot "
+                f"check the selection: {list(plan.argv_effective)!r}"
+            )
+        return ()
+    if not selection_check.has_file_selector(selectors):
+        return ()
     # pytest resolves a relative `--ignore` against the directory the command
     # runs in, which is the declared cwd joined under the lane's project
     # prefix -- the same spelling `_execute_snapshot_unit` validates against
@@ -4533,12 +4543,8 @@ def _test_selection_omissions(
     )
     source_roots: list[PurePosixPath] = []
     for root in source_root_paths:
-        try:
-            relative_root = root.relative_to(snapshot_repo_top)
-        except ValueError:
-            # A resolved root outside this snapshot contributes no module
-            # name; skipping it is the only honest option, never a guess.
-            continue
+        # Relocated under the snapshot's own project root, so always inside it.
+        relative_root = root.relative_to(snapshot_repo_top)
         source_roots.append(PurePosixPath(relative_root.as_posix()))
     target_modules = tuple(
         (
@@ -4558,14 +4564,17 @@ def _test_selection_omissions(
             continue
         if not selection_check.is_test_file(path.name):
             continue
-        relative = selection_check.path_relative_to(path, cwd).as_posix()
-        if selection_check.names_file(selectors, relative):
+        if selection_check.names_file(selectors, path.as_posix(), cwd=cwd):
             continue
         if path.as_posix() in ignored:
             continue
+        timeout = deadline.remaining()
         try:
-            raw = prepared.read_regular_file(path, timeout=deadline.remaining())
-        except AssayError:
+            raw = prepared.read_regular_file(path, timeout=timeout)
+        except AssayError as exc:
+            if exc.outcome is Outcome.BUDGET_EXCEEDED:
+                # The lane ran out of time: that says nothing about the file.
+                raise
             omissions.append(
                 selection_check.Omission(
                     test_file=path.as_posix(),
@@ -4609,6 +4618,27 @@ def _test_selection_omissions(
             )
             break
     return tuple(omissions)
+
+
+def _with_selection_warning(claim: Claim, warning: str | None) -> Claim:
+    """(B525) *claim* with the selection warning appended to its ``detail``.
+
+    A detail the claim already has stays first, and the join is re-bounded
+    through the one helper the model uses; bytes that detail had already
+    dropped stay counted. A ``PASS`` claim cannot carry a detail (schema and
+    verifier forbid it), so a passing run keeps the warning on the diagnostics
+    stream only. Both fields change in ONE ``replace`` because
+    ``Claim.__post_init__`` re-runs and refuses one without the other.
+    """
+    if warning is None or claim.status is Outcome.PASS:
+        return claim
+    bounded = selection_check.with_existing_detail(claim.detail, warning)
+    return replace(
+        claim,
+        detail=bounded.text,
+        detail_dropped_bytes=(claim.detail_dropped_bytes or 0)
+        + bounded.dropped_bytes,
+    )
 
 
 def _mutation_context_sources(
@@ -6084,7 +6114,6 @@ def _run_prepared_lane(
             and adapter is not None
             and adapter.name == "python"
             and targets is not None
-            and selection_check.pytest_file_selectors(plan.argv_effective)
         ):
             try:
                 r2_selection_omissions = _test_selection_omissions(
@@ -6096,11 +6125,13 @@ def _run_prepared_lane(
                     source_root_paths=relocated_lane_r2.judge.source_root_paths,
                     targets=targets,
                     deadline=deadline,
+                    strict=lane.judge.mutation.strict_test_selection,
                 )
             except AssayError as exc:
-                # A manifest traversal that ran out of lane time is R2's own
-                # measurability refusal, announced and carried exactly like
-                # every other one; nothing is guessed from a partial walk.
+                # A walk that ran out of lane time, or a strict lane whose
+                # argv cannot be read, is R2's own refusal, announced and
+                # carried exactly like every other one; nothing is guessed
+                # from a partial walk.
                 detail = announce_refusal(exc, diagnostics=diagnostics)
                 r2_early_claim = Claim(
                     rigor="R2",
@@ -6800,41 +6831,25 @@ def _run_prepared_lane(
                 # announcement there would report one fault twice.
                 r2_fault_detail = announce_refusal(exc, diagnostics=diagnostics)
                 r2_orchestration_fault = exc
-                claims += (
-                    Claim(
-                        rigor="R2",
-                        source="computed",
-                        status=exc.outcome,
-                        verified_by_assay=True,
-                        reason_code=exc.reason_code,
-                        detail=r2_fault_detail.text if r2_fault_detail else None,
-                        detail_dropped_bytes=(
-                            r2_fault_detail.dropped_bytes if r2_fault_detail else None
-                        ),
+                r2_fault_claim = Claim(
+                    rigor="R2",
+                    source="computed",
+                    status=exc.outcome,
+                    verified_by_assay=True,
+                    reason_code=exc.reason_code,
+                    detail=r2_fault_detail.text if r2_fault_detail else None,
+                    detail_dropped_bytes=(
+                        r2_fault_detail.dropped_bytes if r2_fault_detail else None
                     ),
                 )
+                claims += (
+                    _with_selection_warning(r2_fault_claim, r2_selection_warning),
+                )
             else:
-                r2_claim = mutation.build_mutation_claim(result, mutation_result)
-                if (
-                    r2_selection_warning is not None
-                    and r2_claim.status is not Outcome.PASS
-                ):
-                    # (B525) The warning reaches the final claim's own detail,
-                    # appended after any detail B531 already set (that order is
-                    # kept below), and re-bounded through the ONE helper the
-                    # model uses. A PASS claim cannot carry a detail at all --
-                    # schema and verifier forbid it -- so a passing run keeps
-                    # the warning on the diagnostics stream only. Built in ONE
-                    # `replace`, because `Claim.__post_init__` re-runs and
-                    # refuses a detail whose `detail_dropped_bytes` is absent.
-                    bounded = selection_check.with_existing_detail(
-                        r2_claim.detail, r2_selection_warning
-                    )
-                    r2_claim = replace(
-                        r2_claim,
-                        detail=bounded.text,
-                        detail_dropped_bytes=bounded.dropped_bytes,
-                    )
+                r2_claim = _with_selection_warning(
+                    mutation.build_mutation_claim(result, mutation_result),
+                    r2_selection_warning,
+                )
                 claims += (r2_claim,)
                 _LANE_PHASE.set("artifact collection")
                 # R2 is attempted on this path even when the adapter reports
