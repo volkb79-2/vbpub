@@ -201,7 +201,7 @@ if [ -n "$stick" ]; then
     esac
     [ -n "$CONFIG_DISK" ] || refuse "cannot tell which disk the CIDATA medium $stick is on"
     cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy the config from $stick"
-    CONFIG_SRC="cidata:$stick"
+    CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
     umount "$RUN/cidata" 2>/dev/null || true
   else
     refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it (an old disk or a cloud-init NoCloud seed labelled cidata is refused as well), then install again"
