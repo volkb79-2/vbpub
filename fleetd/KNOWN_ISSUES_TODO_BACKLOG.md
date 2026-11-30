@@ -1520,7 +1520,7 @@ reads grow with job history. This is the accepted FD-080 cost.
 
 ## FD-081 Finish unfinished publication after a durable terminal record
 
-**State:** OPEN, parked (not merged). **Priority:** P2. **Filed:** 2026-11-28.
+**State:** OPEN, parked (not merged). **Priority:** P2. **Filed:** 2026-11-28. **Links:** FD-112.
 
 This was part (b) of FD-074 slice 2a. If the process dies between writing the
 durable terminal record and publication, `result-pending.json` stays unrenamed,
@@ -1533,6 +1533,13 @@ new test fails with `NameError` (`tests/test_recovery.py` near line 687); branch
 194->196 of `recovery.py` is uncovered; the behavior is not documented. It has
 had no independent review, which must include the narrowed `except Exception`
 in `_scope_stopped` (also used by `recover_jobs`).
+
+FD-112 is the worker-side half of the same window on the now-live completion
+path: a worker death between the durable terminal record and the
+`result-pending.json` -> `result.json` rename (`executor_worker.py:3834-3838`).
+This entry is the recovery-side publication attempt, and its window is the
+wider one: it also covers a death before the terminal record is written, and
+the retained-container removal that must precede the release.
 
 ## FD-075 Bound total lane log bytes and summary scan
 
@@ -2384,12 +2391,19 @@ Source: FD-100 series re-check (2026-11-30, finding L1).
 
 ## FD-112 — Nothing finishes result.json after a worker death between the terminal record and the rename
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105, FD-081.
 
 Nothing finishes `result.json` if the worker dies between the durable terminal
 record and the rename (`executor_worker.py:3834-3838`): the book reads
 `completed`, recovery skips the job and `result-pending.json` is never
 published.
+
+FD-081 is the parked recovery-side publication attempt (branch `core-fd074s2b`,
+unmerged, no independent review); its window is wider, because it also covers
+a death before the terminal record and removes retained containers first. What
+this entry adds is the worker-side case: once the book reads `completed`, recovery
+skips the job, so recovery-side code cannot repair it, and the worker is the only
+process that can finish the rename.
 
 Close when: a test shows the artifact published after such a death.
 
