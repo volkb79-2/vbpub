@@ -2107,7 +2107,8 @@ def main() -> int:
     g = drs.Guest("unused", io.StringIO())
     g.sock = a
     try:
-        g.send("x" * (1024 * 1024), 1)
+        # far more than any default socket buffer pair, so the write must block and the deadline must fire
+        g.send("x" * (4 * 1024 * 1024), 1)
         failures.append("serial send to an unread peer did not time out")
     except TimeoutError as exc:
         if "bytes unsent" not in str(exc):
