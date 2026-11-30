@@ -6,6 +6,42 @@ an earlier state while keeping user and service data outside that rollback.
 It is built from Debian's installer components and existing bootloaders; it is
 not a separate Debian distribution or an image-based update system.
 
+## What an install gives you
+
+A `poc/install-btrfs.sh` install (from the unattended ISO or the NoCloud
+builder seed) produces a Debian 13 target whose root can be reached over SSH
+with the authorised public keys the install asked for, and whose SSH
+**refuses password login for every user**. The installer prints the target's
+host public keys on the console as `DR-AUTOINSTALL-HOSTKEY <type> <base64>`
+lines and ships `iso/dr-parse-hostkeys` to turn them into the pins stored with
+a base. A key comes from the install-config setting `ROOT_SSH_AUTHORIZED_KEY`
+(`install-btrfs.sh --root-ssh-authorized-key`, repeatable, or on the builder
+seed path `build-seed.sh --root-ssh-authorized-key-file`), or is baked into the
+ISO at build time with `build-iso.sh --root-ssh-keys FILE`.
+
+**The operator chooses at ISO build time what the image ships**, and the build
+writes a document beside the image saying what it chose:
+
+- `build-iso.sh --root-ssh-keys FILE` bakes root SSH keys in (or none);
+- `build-iso.sh --root-password first-boot|fixed` chooses the root password. The
+default `first-boot` locks the password at install time and, until the first
+**interactive root login**, every boot generates a new 12-character one and
+shows it above the console login prompt (also on the serial console, so a serial
+capture of the first boot holds it). That login removes the shown password and
+stops the generation; run `passwd` afterwards. `first-boot` is refused for any
+suite other than trixie, because only trixie's agetty shows `/run/issue.d`. The
+mode is never logged; `fixed` generates the password at build time and writes it
+**only** into the credentials document.
+- `<OUT>.credentials.md` (mode 0600, atomic, path printed by the build) records
+the ISO's name and sha256, the target bootloader, where the root password comes
+from, the baked public keys or `none`, that SSH password login is refused, and
+that an install config can still add a key or set the password.
+
+There is no "no password" image: every image has a console login. See
+[INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md), sections
+"SSH on the installed target" and "Root password and the credentials
+document", for the rules and the reasons.
+
 ## Status
 
 [TODO.md](TODO.md) is the only current status page and work order. This

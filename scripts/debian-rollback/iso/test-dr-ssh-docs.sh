@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Offline test that the SSH face of the installer is documented where an adopter looks.
+#
+# The rule this guards (estate doctrine, "User-facing docs are part of the change"): a capability is not shipped when
+# its code is green; a public key, option, flag, marker or file name that a consumer must type must appear in the
+# documents, and a document that links to another must resolve. Written as a test so it can go red, because "we will
+# remember to update the docs" is the check that cannot fail.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT=$(cd "$HERE/.." && pwd)
+README=$ROOT/README.md
+TODO=$ROOT/TODO.md
+ARCH=$ROOT/docs/INSTALLATION-ARCHITECTURE.md
+GUIDE=$ROOT/docs/DESIGN-GUIDE.md
+BACKLOG=$ROOT/KNOWN_ISSUES_TODO_BACKLOG.md
+ARCHIVE=$ROOT/archive/2026-Q4.md
+DOCS=("$README" "$TODO" "$ARCH" "$GUIDE" "$BACKLOG")
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+fail=0
+cases=0
+bad() { echo "FAIL $*"; fail=1; }
+
+# --- every closed public vocabulary a consumer must type appears in the docs
+# The value is the exact string; the list is what P-rollback-31b introduced (keys, pins, the no-password drop-in)
+# plus what P-rollback-cred added (build-time credentials, the document, the first-boot password).
+for term in \
+  ROOT_SSH_AUTHORIZED_KEY \
+  --root-ssh-authorized-key \
+  --root-ssh-authorized-key-file \
+  DR-AUTOINSTALL-HOSTKEY \
+  iso/dr-parse-hostkeys \
+  '/root/.ssh/authorized_keys' \
+  PasswordAuthentication \
+  KbdInteractiveAuthentication \
+  PermitRootLogin \
+  00-dr-no-password.conf \
+  --root-ssh-keys \
+  --root-password \
+  --root-password-first-boot \
+  root-password-mode \
+  root-password-hash \
+  root-authorized-keys \
+  .credentials.md \
+  DR-AUTOINSTALL-ROOT-PASSWORD \
+  dr-firstboot-password \
+  dr-firstboot-password.service \
+  /run/issue.d \
+  /etc/dr-firstboot-password.pending \
+  /etc/profile.d/dr-firstboot-password.sh; do
+  cases=$((cases + 1))
+  found=0
+  for doc in "${DOCS[@]}"; do
+    [ ! -f "$doc" ] || grep -Fq -- "$term" "$doc" || continue
+    found=1
+    break
+  done
+  [ "$found" = 1 ] || bad "no document states '$term'"
+done
+
+# --- the first-boot facts an operator has to act on are stated, not implied
+# The suite the display needs, the console that also shows it, the advice after the first login, and the two ways the
+# drop-in can be defeated (all from the series review of P-rollback-cred).
+for term in \
+  'trixie' \
+  'serial console' \
+  'passwd' \
+  'Match' \
+  'sorts before' \
+  'replaces'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term'"
+done
+# and the first-boot flag survives the generator until the first interactive root login
+cases=$((cases + 1))
+grep -Fq 'does not remove the flag' "$ARCH" \
+  || bad "the architecture page does not say that the generator keeps the first-boot flag"
+cases=$((cases + 1))
+grep -Fq 'interactive root' "$ARCH" \
+  || bad "the architecture page does not say the first INTERACTIVE root login removes the shown password"
+
+# --- every public key type the rule accepts is named as accepted, including the two P-rollback-cred added
+for type in ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 ssh-rsa; do
+  cases=$((cases + 1))
+  grep -Fq -- "$type" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md does not name the accepted type $type"
+done
+
+# --- the reason the drop-in sorts first is stated, not only the file name
+for term in first 00-dr-no-password; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "the architecture page lacks '$term' (the reason the drop-in sorts first)"
+done
+for term in PermitRootLogin prohibit-password; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "the architecture page lacks '$term' (PermitRootLogin stays at Debian's default)"
+done
+
+# --- only parsed pins are stored with a base; the raw log is not
+cases=$((cases + 1))
+grep -Fq 'only the parsed pins' "$ARCH" || bad "the architecture page does not say only parsed pins are stored"
+cases=$((cases + 1))
+grep -Fq 'raw install log' "$ARCH" || bad "the architecture page does not warn about storing the raw install log"
+
+# --- the README links to the section that carries the rules, and that section exists
+cases=$((cases + 1))
+grep -Fq 'SSH on the installed target' "$README" || bad "README.md does not point at the SSH section"
+cases=$((cases + 1))
+grep -qx '### SSH on the installed target' "$ARCH" || bad "the section README.md names does not exist"
+
+# --- cross-document links that name a local file resolve (P-rollback-31b's own references)
+for pair in \
+  "README.md:docs/INSTALLATION-ARCHITECTURE.md" \
+  "README.md:docs/DESIGN-GUIDE.md" \
+  "TODO.md:docs/INSTALLATION-ARCHITECTURE.md" \
+  "docs/INSTALLATION-ARCHITECTURE.md:DESIGN-GUIDE.md" \
+  "docs/INSTALLATION-ARCHITECTURE.md:ROLLBACK-RECOVERY.md"; do
+  from=${pair%%:*}; to=${pair#*:}
+  cases=$((cases + 1))
+  if [ ! -f "$ROOT/$(dirname "$from")/$to" ]; then
+    bad "$from links to $to, which does not exist"
+  fi
+done
+
+# --- the code these documents name exists
+for path in iso/dr-parse-hostkeys iso/dr-plan iso/dr-autoinstall poc/install-btrfs.sh poc/build-seed.sh poc/seed/user-data; do
+  cases=$((cases + 1))
+  for doc in "${DOCS[@]}"; do
+    grep -Fq -- "$path" "$doc" || continue
+    [ -f "$ROOT/$path" ] || bad "'$path' is named in $(basename "$doc") but does not exist"
+    break
+  done
+done
+
+# --- the backlog carries the items this package files, and their ids are unique
+# The headings are read from a here-document so they can be compared byte for byte (backticks and all) instead of being
+# re-quoted in bash.
+cat >"$WORK/backlog-ids" <<'IDS'
+DR-149 — The key rule accepts truncated or type-mismatched keys
+DR-150 — `sshd_include_state` is case-sensitive and ignores `Match`
+DR-151 — The secrecy tests do not record `openssl` arguments and read only `/dr` of the ISO
+DR-152 — Nothing says how many root keys were baked in
+DR-153 — A failing first-boot generator shows nothing on the console
+DR-154 — The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user
+DR-155 — vm-lab serial captures should redact the first-boot password block
+DR-146 — The generated root password marker lands in every serial log
+DR-147 — DR-80's cloud image regenerates the recorded host-key pins
+DR-148 — The API-key build option has no consumer yet
+IDS
+while IFS= read -r entry; do
+  cases=$((cases + 1))
+  grep -Fqx "## $entry" "$BACKLOG" || bad "backlog item $entry is missing"
+done <"$WORK/backlog-ids"
+cases=$((cases + 1))
+grep -qx '## DR-146 — The generated root password marker lands in every serial log' "$BACKLOG" \
+  || bad "backlog item DR-146 is missing"
+cases=$((cases + 1))
+grep -qx '## DR-147 — DR-80'"'"'s cloud image regenerates the recorded host-key pins' "$BACKLOG" \
+  || bad "backlog item DR-147 is missing"
+cases=$((cases + 1))
+grep -qx '## DR-148 — The API-key build option has no consumer yet' "$BACKLOG" \
+  || bad "backlog item DR-148 is missing"
+cases=$((cases + 1))
+dupes=$(grep -o '^## DR-[0-9]*' "$BACKLOG" | sort | uniq -d)
+[ -z "$dupes" ] || bad "duplicate backlog ids: $dupes"
+
+# --- DR-146 is closed by what this package shipped, and the archive carries its one line
+cases=$((cases + 1))
+grep -A2 -x '## DR-146 — The generated root password marker lands in every serial log' "$BACKLOG" \
+  | grep -Fq '**State:** closed' \
+  || bad "DR-146 is not marked closed (its heading line must stay as it is)"
+cases=$((cases + 1))
+grep -q '^DR-146 | ' "$ARCHIVE" || bad "archive/2026-Q4.md has no one-line record for DR-146"
+
+# --- the credentials document describes an ISO build, so the build options and their staged payload are documented
+for term in 'first-boot' 'fixed' '0600'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the password modes and the document's mode)"
+done
+
+if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
+exit "$fail"

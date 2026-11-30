@@ -80,6 +80,242 @@ if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/no-choice.iso" >"$W
   exit 1
 fi
 grep -q -- '--bootloader is required' "$WORK/missing.out"
+
+# --- build options: the root SSH key file and the root password mode (contract 2 and 3 of P-rollback-cred) ----------
+# Every build below writes a real ISO, so the payload and the credentials document are read back from the artifacts
+# rather than from the build's own claims. Nothing here touches a disk or this machine's /etc.
+BAD=0
+bad() { echo "FAIL $*" >&2; BAD=1; }
+KEY_ED='AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdKeyBase64Pad='
+NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
+for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
+NIST521_B64+='AAA=='
+# an authorised_keys style file: a comment, a blank line, a CRLF line, and two accepted types
+two_keys() { # two_keys FILE
+  {
+    printf '%s\r\n' '# operator keys for the unattended ISO'
+    printf '\n'
+    printf '%s\n' "ssh-ed25519 $KEY_ED operator@laptop"
+    printf '%s\r\n' "ecdsa-sha2-nistp521 $NIST521_B64 operator@host.example.net-dot"
+  } >"$1"
+}
+
+iso_member() { # iso_member ISO MEMBER OUT -> exit 0 when the member exists and was extracted
+  xorriso -osirrox on -indev "$1" -extract "$2" "$3" >/dev/null 2>&1
+}
+build() { # build LABEL [ARGS...] -> $WORK/LABEL.out, .err; sets BUILD_RC
+  local label=$1; shift
+  # called from a condition, so a refused build reports its status instead of ending the test under set -e
+  BUILD_RC=0
+  "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub "$@" \
+    >"$WORK/$label.out" 2>"$WORK/$label.err" || BUILD_RC=$?
+}
+
+# default mode: first-boot, no key file, a plain document
+two_keys "$WORK/keys.authorized"
+build default-mode --out "$WORK/default.iso"
+[ "$BUILD_RC" = 0 ] || bad "default-mode: build failed ($(tr '\n' ' ' <"$WORK/default-mode.err"))"
+iso_member "$WORK/default.iso" /dr/root-password-mode "$WORK/mode-default" || bad "default-mode: no /dr/root-password-mode in the ISO"
+[ "$(cat "$WORK/mode-default")" = first-boot ] || bad "default-mode: root-password-mode is '$(cat "$WORK/mode-default" 2>/dev/null)', want first-boot"
+if iso_member "$WORK/default.iso" /dr/root-password-hash "$WORK/hash-default"; then bad "default-mode: a fixed password hash was staged for first-boot"; fi
+if iso_member "$WORK/default.iso" /dr/root-authorized-keys "$WORK/keys-default"; then bad "default-mode: a key file was staged without --root-ssh-keys"; fi
+[ -f "$WORK/default.iso.credentials.md" ] || bad "default-mode: no credentials document beside the ISO"
+[ "$(stat -c %a "$WORK/default.iso.credentials.md")" = 600 ] || bad "default-mode: the document mode is $(stat -c %a "$WORK/default.iso.credentials.md"), want 600"
+grep -qx 'Target bootloader: grub' "$WORK/default.iso.credentials.md" || bad "default-mode: the document does not name the target bootloader"
+grep -qF "ISO sha256: $(sha256sum "$WORK/default.iso" | cut -d' ' -f1)" "$WORK/default.iso.credentials.md" \
+  || bad "default-mode: the document does not carry the ISO's sha256"
+grep -qF "ISO file: default.iso" "$WORK/default.iso.credentials.md" || bad "default-mode: the document does not name the ISO file"
+grep -qF 'Source: first boot' "$WORK/default.iso.credentials.md" || bad "default-mode: the document does not say the password comes from the first boot"
+grep -qx '  none' "$WORK/default.iso.credentials.md" || bad "default-mode: the document does not say that no key is baked in"
+grep -qF 'PasswordAuthentication no' "$WORK/default.iso.credentials.md" 2>/dev/null \
+  || grep -qi 'password login is refused' "$WORK/default.iso.credentials.md" \
+  || bad "default-mode: the document does not say SSH password login is refused"
+grep -qF 'credentials: ' "$WORK/default-mode.out" || bad "default-mode: the build did not print the document's path"
+[ ! -e "$WORK/default.iso.part" ] || bad "default-mode: a .part file was left behind"
+
+# the key file: comments, a blank line and CRLF are skipped; both accepted types are staged in the given order
+build with-keys --out "$WORK/keys.iso" --root-ssh-keys "$WORK/keys.authorized"
+[ "$BUILD_RC" = 0 ] || bad "with-keys: build failed ($(tr '\n' ' ' <"$WORK/with-keys.err"))"
+iso_member "$WORK/keys.iso" /dr/root-authorized-keys "$WORK/keys-staged" || bad "with-keys: no /dr/root-authorized-keys in the ISO"
+[ "$(wc -l <"$WORK/keys-staged")" = 2 ] || bad "with-keys: the staged key file holds $(wc -l <"$WORK/keys-staged") lines, want 2"
+[ "$(sed -n 1p "$WORK/keys-staged")" = "ssh-ed25519 $KEY_ED operator@laptop" ] || bad "with-keys: the first staged key is not the first accepted line"
+[ "$(sed -n 2p "$WORK/keys-staged")" = "ecdsa-sha2-nistp521 $NIST521_B64 operator@host.example.net-dot" ] \
+  || bad "with-keys: the second staged key lost its CRLF or its comment"
+grep -qF "$KEY_ED" "$WORK/keys.iso.credentials.md" || bad "with-keys: the document does not carry the baked public key"
+grep -qF "$NIST521_B64" "$WORK/keys.iso.credentials.md" || bad "with-keys: the document does not carry the nistp521 key"
+if grep -qF '# operator keys' "$WORK/keys.iso.credentials.md"; then bad "with-keys: a comment line of the key file became a baked key"; fi
+
+# a key file with a bad line refuses, names the line number, and never echoes the line
+printf '%s\n' "ssh-ed25519 $KEY_ED ok@host" 'ssh-ed25519 not-a-key' >"$WORK/keys.bad-line"
+build bad-line --out "$WORK/bad-line.iso" --root-ssh-keys "$WORK/keys.bad-line"
+[ "$BUILD_RC" != 0 ] || bad "bad-line: a key file with a bad line was accepted"
+grep -q 'line 2' "$WORK/bad-line.err" || bad "bad-line: the refusal does not name line 2 ($(tr '\n' ' ' <"$WORK/bad-line.err"))"
+if grep -qF 'not-a-key' "$WORK/bad-line.err"; then bad "bad-line: the refusal echoed the line"; fi
+[ ! -e "$WORK/bad-line.iso" ] || bad "bad-line: a refused build left an ISO"
+[ ! -e "$WORK/bad-line.iso.credentials.md" ] || bad "bad-line: a refused build left a credentials document"
+# a key file with no key line at all refuses too
+printf '%s\n' '# only comments' '' >"$WORK/keys.empty"
+build empty-keys --out "$WORK/empty-keys.iso" --root-ssh-keys "$WORK/keys.empty"
+[ "$BUILD_RC" != 0 ] || bad "empty-keys: a key file with no key line was accepted"
+if iso_member "$WORK/empty-keys.iso" /dr/root-authorized-keys "$WORK/empty-staged"; then bad "empty-keys: a refused build still staged a key file"; fi
+
+# fixed mode: 12 characters from A-Z0-9, the staged hash verifies against them, the plaintext is nowhere but the document
+build fixed-mode --out "$WORK/fixed.iso" --root-password fixed
+[ "$BUILD_RC" = 0 ] || bad "fixed-mode: build failed ($(tr '\n' ' ' <"$WORK/fixed-mode.err"))"
+iso_member "$WORK/fixed.iso" /dr/root-password-mode "$WORK/mode-fixed" || bad "fixed-mode: no /dr/root-password-mode in the ISO"
+[ "$(cat "$WORK/mode-fixed")" = fixed ] || bad "fixed-mode: root-password-mode is '$(cat "$WORK/mode-fixed" 2>/dev/null)', want fixed"
+iso_member "$WORK/fixed.iso" /dr/root-password-hash "$WORK/hash-fixed" || bad "fixed-mode: no /dr/root-password-hash in the ISO"
+FIXED_PW=$(sed -n 's/^Root password: //p' "$WORK/fixed.iso.credentials.md")
+[ "${#FIXED_PW}" = 12 ] || bad "fixed-mode: the document's password is ${#FIXED_PW} characters, want 12"
+case "$FIXED_PW" in *[!A-Z0-9]*) bad "fixed-mode: the password has a character outside A-Z0-9" ;; esac
+[ -n "$FIXED_PW" ] || bad "fixed-mode: the document carries no password"
+if [ -n "$FIXED_PW" ]; then
+  salt=$(cut -d'$' -f3 "$WORK/hash-fixed")
+  [ -n "$salt" ] || bad "fixed-mode: the staged hash is not a sha512-crypt hash"
+  want=$(printf '%s' "$FIXED_PW" | openssl passwd -6 -salt "$salt" -stdin)
+  [ "$want" = "$(cat "$WORK/hash-fixed")" ] || bad "fixed-mode: the staged hash does not verify against the document's password"
+  # the plaintext exists on the document and nowhere else: not in the build's output, not inside the ISO
+  for f in "$WORK/fixed-mode.out" "$WORK/fixed-mode.err"; do
+if grep -qF "$FIXED_PW" "$f"; then bad "fixed-mode: the plaintext appears in $(basename "$f")"; fi
+  done
+  xorriso -osirrox on -indev "$WORK/fixed.iso" -extract /dr "$WORK/fixed-dr" >/dev/null 2>&1 \
+    || bad "fixed-mode: cannot extract /dr from the ISO"
+if grep -rqF "$FIXED_PW" "$WORK/fixed-dr"; then bad "fixed-mode: the plaintext appears inside the ISO payload"; fi
+  [ "$(grep -rlF "$FIXED_PW" "$WORK" 2>/dev/null | grep -v '\.credentials\.md$' | head -n1)" = "" ] \
+    || bad "fixed-mode: the plaintext appears in a file other than the credentials document"
+fi
+
+# --root-password together with a config that sets a password refuses (the config would win at install time)
+printf 'HOSTNAME=fixture\nROOT_PASSWORD=s3cret\n' >"$WORK/dr-install-pw.conf"
+build exclusive --out "$WORK/exclusive.iso" --root-password first-boot --config "$WORK/dr-install-pw.conf"
+[ "$BUILD_RC" != 0 ] || bad "exclusive: --root-password with a password-setting config was accepted"
+grep -q 'ROOT_PASSWORD' "$WORK/exclusive.err" || bad "exclusive: the refusal does not name the key the config sets"
+if grep -qF 's3cret' "$WORK/exclusive.err"; then bad "exclusive: the refusal echoed the config's password"; fi
+[ ! -e "$WORK/exclusive.iso" ] || bad "exclusive: a refused build left an ISO"
+# without the option such a config still builds and its password wins at install time
+build config-pw --out "$WORK/config-pw.iso" --config "$WORK/dr-install-pw.conf"
+[ "$BUILD_RC" = 0 ] || bad "config-pw: a config that sets ROOT_PASSWORD was refused without --root-password ($(tr '\n' ' ' <"$WORK/config-pw.err"))"
+grep -qF 'ROOT_PASSWORD' "$WORK/config-pw.iso.credentials.md" || bad "config-pw: the document does not say the config's password wins"
+if grep -qF 's3cret' "$WORK/config-pw.iso.credentials.md"; then bad "config-pw: the document copied the config's password"; fi
+
+# a failed build leaves no document, and a stale document of the same --out never survives a newer ISO
+build fails-late --out "$WORK/fails.iso" --root-ssh-keys "$WORK/no-such-key-file"
+[ "$BUILD_RC" != 0 ] || bad "fails-late: a missing key file was accepted"
+[ ! -e "$WORK/fails.iso.credentials.md" ] || bad "fails-late: a failed build wrote a document"
+printf 'stale\n' >"$WORK/stale.iso.credentials.md"
+build stale-doc --out "$WORK/stale.iso"
+[ "$BUILD_RC" = 0 ] || bad "stale-doc: build failed ($(tr '\n' ' ' <"$WORK/stale-doc.err"))"
+if grep -qx 'stale' "$WORK/stale.iso.credentials.md"; then bad "stale-doc: an earlier build's document survived beside the newer ISO"; fi
+grep -qF "ISO file: stale.iso" "$WORK/stale.iso.credentials.md" || bad "stale-doc: the document beside the ISO does not describe it"
+
+# --- the credentials document never outlives the ISO it describes (review M3/m6) ------------------------------------
+# The document's checksum is a fact about the ISO that is already in place, so it is computed before the document is
+# written and outside any `|| ...` group: a failing sha256sum must FAIL the build instead of producing a document with an
+# empty checksum. What must never happen is a document describing one image sitting beside another: so the old document
+# is removed immediately before the new ISO is moved into place.
+# (a) no previous output: a checksum failure leaves neither an ISO, a document, a temp document nor OUT.part.
+mkdir -p "$WORK/sum-bin"
+# The stub fails only for the ISO's own .part checksum (the credentials line); the base-ISO check runs earlier and must
+# still pass, so this case really reaches the credentials step before failing.
+cat >"$WORK/sum-bin/sha256sum" <<'STUB'
+#!/bin/sh
+case "$*" in *sum-new.iso.part*) exit 1 ;; esac
+exec /usr/bin/sha256sum "$@"
+STUB
+chmod +x "$WORK/sum-bin/sha256sum"
+BUILD_RC=0
+PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$WORK/sum-new.iso" \
+  >"$WORK/sum-fails.out" 2>"$WORK/sum-fails.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "sum-fails: a failing sha256sum did not fail the build"
+grep -q 'sha256' "$WORK/sum-fails.err" || bad "sum-fails: the failure does not name the checksum: $(tr '\n' ' ' <"$WORK/sum-fails.err")"
+[ ! -e "$WORK/sum-new.iso" ] || bad "sum-fails: a refused build left an ISO"
+[ ! -e "$WORK/sum-new.iso.credentials.md" ] || bad "sum-fails: a document exists although the ISO checksum could not be computed"
+[ ! -e "$WORK/sum-new.iso.part" ] || bad "sum-fails: OUT.part survived a failed build"
+# (b) a previous ISO and its document exist. A checksum failure must leave that pair exactly as it was (both describe
+# the older image) and must not leave a temp document behind.
+OLD_ISO=$WORK/older.iso
+OLD_DOC=$OLD_ISO.credentials.md
+printf 'older iso bytes\n' >"$OLD_ISO"
+printf 'older document\n' >"$OLD_DOC"
+cat >"$WORK/sum-bin/sha256sum" <<'STUB'
+#!/bin/sh
+case "$*" in *older.iso.part*) exit 1 ;; esac
+exec /usr/bin/sha256sum "$@"
+STUB
+chmod +x "$WORK/sum-bin/sha256sum"
+BUILD_RC=0
+PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
+  >"$WORK/sum-fails-old.out" 2>"$WORK/sum-fails-old.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "sum-fails-old: a failing sha256sum did not fail the build"
+[ "$(cat "$OLD_ISO")" = 'older iso bytes' ] || bad "sum-fails-old: the previous ISO was replaced by a failed build"
+[ "$(cat "$OLD_DOC")" = 'older document' ] || bad "sum-fails-old: the previous document was disturbed by a failed build"
+[ ! -e "$OLD_ISO.part" ] || bad "sum-fails-old: OUT.part survived a failed build"
+for stray in "$WORK"/*.credentials.md.tmp.*; do
+  [ ! -e "$stray" ] || bad "a temporary credentials document survived: $(basename "$stray")"
+done
+# (c) a successful build over the same --out replaces BOTH, so the pair stays consistent
+build replaces-old --out "$OLD_ISO"
+[ "$BUILD_RC" = 0 ] || bad "replaces-old: build failed ($(tr '\n' ' ' <"$WORK/replaces-old.err"))"
+if grep -qx 'older document' "$OLD_DOC"; then bad "replaces-old: the older document survived beside the newer ISO"; fi
+grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
+  || bad "replaces-old: the document beside the ISO does not carry that ISO's sha256"
+[ "$(stat -c %a "$OLD_DOC")" = 600 ] || bad "replaces-old: the new document mode is $(stat -c %a "$OLD_DOC"), want 600"
+[ ! -e "$OLD_ISO.part" ] || bad "replaces-old: OUT.part survived a successful build"
+# and with a working sha256sum the same pre-existing ISO and document are replaced by a consistent pair
+build replaces-old --out "$OLD_ISO"
+[ "$BUILD_RC" = 0 ] || bad "replaces-old: build failed ($(tr '\n' ' ' <"$WORK/replaces-old.err"))"
+if grep -qx 'older document' "$OLD_DOC"; then bad "replaces-old: the older document survived beside the newer ISO"; fi
+grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
+  || bad "replaces-old: the document beside the ISO does not carry that ISO's sha256"
+[ "$(stat -c %a "$OLD_DOC")" = 600 ] || bad "replaces-old: the new document mode is $(stat -c %a "$OLD_DOC"), want 600"
+[ ! -e "$OLD_ISO.part" ] || bad "replaces-old: OUT.part survived a successful build"
+
+# --- an EMPTY config password is not a config password (review m4) -------------------------------------------------
+printf 'HOSTNAME=fixture\nROOT_PASSWORD=\n' >"$WORK/dr-install-pw-empty.conf"
+build empty-config-pw --out "$WORK/empty-pw.iso" --config "$WORK/dr-install-pw-empty.conf"
+[ "$BUILD_RC" = 0 ] || bad "empty-config-pw: an empty ROOT_PASSWORD= was refused or broke the build ($(tr '\n' ' ' <"$WORK/empty-config-pw.err"))"
+grep -qF 'Source: first boot' "$WORK/empty-pw.iso.credentials.md" \
+  || bad "empty-config-pw: the document names the config's empty password as the source instead of the first boot"
+printf 'HOSTNAME=fixture\nROOT_PASSWORD_HASH=\n' >"$WORK/dr-install-hash-empty.conf"
+build empty-config-hash --out "$WORK/empty-hash.iso" --config "$WORK/dr-install-hash-empty.conf"
+# An empty hash is not silently treated as "no password": dr-plan applies its crypt-hash rule to the value and refuses
+# the config by name, so the build refuses too (loud, before anything is remastered).
+[ "$BUILD_RC" != 0 ] || bad "empty-config-hash: an empty ROOT_PASSWORD_HASH= was accepted as a config password"
+grep -q 'ROOT_PASSWORD_HASH is not a crypt hash' "$WORK/empty-config-hash.err" \
+  || bad "empty-config-hash: the refusal does not name the hash rule: $(tr '\n' ' ' <"$WORK/empty-config-hash.err")"
+[ ! -e "$WORK/empty-hash.iso.credentials.md" ] || bad "empty-config-hash: a refused build wrote a credentials document"
+# the document also says a CIDATA config replaces the embedded one (dr-autoinstall:137-153)
+grep -qF 'REPLACES the config embedded at build time' "$WORK/empty-pw.iso.credentials.md" \
+  || bad "the credentials document does not say a CIDATA config replaces the embedded one"
+
+# --- the first-boot display is trixie-only (review M2) ---------------------------------------------------------------
+printf 'HOSTNAME=fixture\nSUITE=bookworm\n' >"$WORK/dr-install-bookworm.conf"
+build bookworm-firstboot --out "$WORK/bookworm-firstboot.iso" --config "$WORK/dr-install-bookworm.conf"
+[ "$BUILD_RC" != 0 ] || bad "bookworm-firstboot: a first-boot image for an embedded SUITE=bookworm was accepted"
+grep -q 'SUITE=bookworm' "$WORK/bookworm-firstboot.err" || bad "bookworm-firstboot: the refusal does not name the suite"
+grep -q 'first boot' "$WORK/bookworm-firstboot.err" || bad "bookworm-firstboot: the refusal does not name the first-boot mode"
+[ ! -e "$WORK/bookworm-firstboot.iso" ] || bad "bookworm-firstboot: a refused build left an ISO"
+# a FIXED image is fine with the same config
+build bookworm-fixed --out "$WORK/bookworm-fixed.iso" --config "$WORK/dr-install-bookworm.conf" --root-password fixed
+[ "$BUILD_RC" != 0 ] && bad "bookworm-fixed: a fixed image with an embedded SUITE=bookworm was refused ($(tr '\n' ' ' <"$WORK/bookworm-fixed.err"))"
+# and so is a config that sets a password (it wins at install time), with any suite
+printf 'HOSTNAME=fixture\nSUITE=bookworm\nROOT_PASSWORD=s3cret\n' >"$WORK/dr-install-bookworm-pw.conf"
+build bookworm-configpw --out "$WORK/bookworm-configpw.iso" --config "$WORK/dr-install-bookworm-pw.conf"
+[ "$BUILD_RC" != 0 ] && bad "bookworm-configpw: a config password with SUITE=bookworm was refused ($(tr '\n' ' ' <"$WORK/bookworm-configpw.err"))"
+
+# an unknown password mode and a non-file key path are refused by name
+build bad-mode --out "$WORK/bad-mode.iso" --root-password sometimes
+[ "$BUILD_RC" != 0 ] || bad "bad-mode: an invalid --root-password value was accepted"
+grep -q -- '--root-password must be first-boot or fixed' "$WORK/bad-mode.err" || bad "bad-mode: the refusal does not name the accepted values"
+build key-dir --out "$WORK/key-dir.iso" --root-ssh-keys "$WORK"
+[ "$BUILD_RC" != 0 ] || bad "key-dir: a directory was accepted as a key file"
+grep -q -- '--root-ssh-keys' "$WORK/key-dir.err" || bad "key-dir: the refusal does not name the option"
+
+if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/no-choice2.iso" >"$WORK/missing2.out" 2>&1; then
+  echo "FAIL build without --bootloader unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q -- '--bootloader is required' "$WORK/missing2.out"
 if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/bad-choice.iso" --bootloader zfs \
     >"$WORK/invalid.out" 2>&1; then
   echo "FAIL build with an invalid --bootloader unexpectedly succeeded" >&2
@@ -88,3 +324,4 @@ fi
 grep -q -- '--bootloader must be grub or systemd-boot' "$WORK/invalid.out"
 
 echo "test-build-iso: OK"
+[ "$BAD" = 0 ] || exit 1

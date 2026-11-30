@@ -3,10 +3,15 @@
 # snapshot/rollback (poc/install-btrfs.sh) on ONE disk chosen by dr-plan. Started by the live-config hook when the
 # kernel command line has dr.mode=auto; it can also be run by hand (`/run/live/medium/dr/dr-autoinstall`).
 #
-# The ISO build fixes the target bootloader in /dr/target-bootloader. Install configuration cannot override it.
+# The ISO build fixes the target bootloader and where the installed system's root password comes from
+# (/dr/target-bootloader, /dr/root-password-mode, and for `fixed` the crypt hash in /dr/root-password-hash). Install
+# configuration cannot override the bootloader, and it wins over the password choice only by setting one itself.
 # Order: network (DHCP) -> config (CIDATA stick, else ISO-embedded /dr/dr-install.conf, else dr.config=https://URL)
 #        -> disk decision (dr-plan: refuses when unsure) -> tools via apt -> install-btrfs.sh -> poweroff|reboot|none.
-# Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -DONE rc=N.
+# Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -ROOT-PASSWORD,
+# -DONE rc=N, and DR-AUTOINSTALL-HOSTKEY <type> <base64> per target host public key (printed by install-btrfs.sh
+# itself, so the NoCloud seed path without this script prints the same lines; parse them with dr-parse-hostkeys).
+# No password, hash or key is ever printed: DR-AUTOINSTALL-ROOT-PASSWORD names only where the password comes from.
 # It never writes to any device other than the one dr-plan returned, and it re-checks that device right before.
 #
 # Command line (all optional): dr.mode=auto  dr.after=poweroff|reboot|none (default poweroff: the ISO is still
@@ -33,6 +38,103 @@ if [ "${1:-}" = _target-bootloader ]; then
   exit 0
 fi
 
+# Where the installed system's root password comes from, as the ISO build fixed it. A `fixed` image without a usable
+# crypt hash would install a system nobody can log in to, so it is refused here like a missing bootloader choice.
+crypt_hash_re='^(\$[A-Za-z0-9./,=-]+){3,}$'   # $id$salt$hash (or $id$param$salt$hash, e.g. yescrypt), the shape iso/dr-plan and iso/build-iso.sh enforce
+root_password_mode_from_dir() { # DIR -> first-boot|fixed on stdout; nonzero when missing, invalid, or fixed without a hash
+  local dir=$1 mode hash
+  [ -f "$dir/root-password-mode" ] && [ -r "$dir/root-password-mode" ] || return 1
+  mode=$(cat -- "$dir/root-password-mode") || return 1
+  case "$mode" in
+    first-boot) printf '%s\n' "$mode" ;;
+    fixed)
+      [ -f "$dir/root-password-hash" ] && [ -r "$dir/root-password-hash" ] || return 1
+      hash=$(cat -- "$dir/root-password-hash") || return 1
+      [[ "$hash" =~ $crypt_hash_re ]] || return 1
+      printf '%s\n' "$mode" ;;
+    *) return 1 ;;
+  esac
+}
+# Pure test hook, handled before anything touches the system: `dr-autoinstall _root-password-mode DIR`.
+if [ "${1:-}" = _root-password-mode ]; then
+  root_password_mode_from_dir "${2:?payload directory}" \
+    || { echo "dr-autoinstall: missing or invalid ISO root-password selection (root-password-mode, and a valid root-password-hash when 'fixed')" >&2; exit 1; }
+  exit 0
+fi
+
+# BEGIN root password and key arguments (read by the offline test)
+# The installer's password options, one argument per line. Order of precedence: the config's own hash or password,
+# then the hash baked into this ISO for a `fixed` image, then the first boot of the installed system. Exactly one of
+# the three sources is chosen, so the installer never receives two password options at once.
+password_args() { # password_args MODE CONFIG_HASH CONFIG_PASSWORD BAKED_HASH
+  if [ -n "$2" ]; then printf '%s\n%s\n' --root-password-hash "$2"
+  elif [ -n "$3" ]; then printf '%s\n%s\n' --root-password "$3"
+  elif [ "$1" = fixed ]; then printf '%s\n%s\n' --root-password-hash "$4"
+  else printf '%s\n' --root-password-first-boot
+  fi
+}
+password_source() { # password_source MODE CONFIG_HASH CONFIG_PASSWORD -> config|fixed|first-boot (never a secret)
+  if [ -n "$2" ] || [ -n "$3" ]; then echo config
+  elif [ "$1" = fixed ]; then echo fixed
+  else echo first-boot
+  fi
+}
+baked_key_lines() { # baked_key_lines FILE -> the root keys baked into this ISO, one per line, CR stripped
+  local file=$1 line
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    [ -z "$line" ] || printf '%s\n' "$line"
+  done <"$file"
+}
+# END root password and key arguments
+
+# BEGIN installer arguments (read by the offline test)
+# The first-boot password is shown through /run/issue.d above the console login prompt, which agetty prints only from
+# util-linux 2.41 (Debian trixie). An install on another suite would set a password that nothing ever displays, so a
+# first-boot install is refused there instead of producing a system nobody can log in to on the console. A config
+# password and a `fixed` image carry the password elsewhere and are allowed with any suite.
+first_boot_suite_check() { # first_boot_suite_check PASSWORD_SOURCE SUITE (refuses; nothing about a disk is touched)
+  local source=$1 suite=${2:-trixie}
+  [ "$source" = first-boot ] || return 0
+  [ "$suite" = trixie ] \
+    || refuse "the root password comes from the first boot, which shows it through /run/issue.d above the console login prompt: agetty reads that directory only from util-linux 2.41 (Debian trixie), and this install asks for SUITE=$suite. Set ROOT_PASSWORD or ROOT_PASSWORD_HASH in the config for another suite, or build the ISO with --root-password fixed"
+}
+# The installer's argv, assembled from the plan's settings and the ISO's markers. Keys: the ones baked into this ISO
+# first, then the config's. Password: the config's own hash or password, else the hash baked into this ISO, else the
+# first boot. Exactly one password option is passed, so the installer never has to choose.
+installer_args() { # installer_args -> the installer's argv in the global `args` array
+  local baked_key
+  local -a pwargs
+  # The suite rule first: it is a fact about this install, not about a disk, and it must refuse before the installer
+  # (the only thing here that writes to a disk) is started.
+  {
+    first_boot_suite_check "$(password_source "$ROOT_PASSWORD_MODE" "${S[ROOT_PASSWORD_HASH]:-}" "${S[ROOT_PASSWORD]:-}")" "${S[SUITE]:-trixie}"
+  }
+  args=(--device "$target" --yes --bootloader "$TARGET_BOOTLOADER")
+  [ -z "${S[HOSTNAME]:-}" ] || args+=(--hostname "${S[HOSTNAME]}")
+  [ -z "${S[SUITE]:-}" ] || args+=(--suite "${S[SUITE]}")
+  [ -z "${S[MIRROR]:-}" ] || args+=(--mirror "${S[MIRROR]}")
+  [ -z "${S[SECURITY_MIRROR]:-}" ] || args+=(--security-mirror "${S[SECURITY_MIRROR]}")
+  # keys: the ones baked into this ISO first, then the config's; install-btrfs.sh writes them in this order
+  while IFS= read -r baked_key; do
+    args+=(--root-ssh-authorized-key "$baked_key")
+  done < <(baked_key_lines "$HERE/root-authorized-keys")
+  # carried through unchanged, spaces and comment included: dr-plan already validated it as one OpenSSH public key
+  [ -z "${S[ROOT_SSH_AUTHORIZED_KEY]:-}" ] || args+=(--root-ssh-authorized-key "${S[ROOT_SSH_AUTHORIZED_KEY]}")
+  BAKED_HASH=""
+  if [ "$ROOT_PASSWORD_MODE" = fixed ]; then
+    BAKED_HASH=$(cat -- "$HERE/root-password-hash") || refuse "cannot read the baked root-password hash"
+  fi
+  mapfile -t pwargs < <(password_args "$ROOT_PASSWORD_MODE" "${S[ROOT_PASSWORD_HASH]:-}" "${S[ROOT_PASSWORD]:-}" "$BAKED_HASH")
+  # No password option at all would install a system nobody can log in to on the console. That state must not depend on
+  # a helper's shape: whatever produced an empty list, the installer (the only writer of a disk) is not started.
+  [ "${#pwargs[@]}" -gt 0 ] \
+    || refuse "no root-password option could be resolved for mode '$ROOT_PASSWORD_MODE' (config hash, config password, baked hash, first boot): refusing to write a disk for a system nobody can log in to"
+  args+=("${pwargs[@]}")
+}
+# END installer arguments
+
 RUN=/run/dr
 LOG=/var/log/dr-autoinstall.log
 mkdir -p "$RUN"
@@ -58,6 +160,9 @@ marker START
 TARGET_BOOTLOADER=$(target_bootloader_from_file "$HERE/target-bootloader") \
   || refuse "ISO payload has no valid build-time target-bootloader selection"
 marker "BOOTLOADER target=$TARGET_BOOTLOADER"
+ROOT_PASSWORD_MODE=$(root_password_mode_from_dir "$HERE") \
+  || refuse "ISO payload has no valid build-time root-password selection (/dr/root-password-mode, and a valid /dr/root-password-hash for 'fixed')"
+marker "PASSWORD-MODE mode=$ROOT_PASSWORD_MODE"
 mode=$(cmdline_param dr.mode || echo manual)
 say "mode=$mode payload=$HERE (the mode only decides whether the hook starts this script; once it runs, the config and dr-plan decide)"
 
@@ -153,8 +258,11 @@ make_plan() {
 make_plan
 marker "PLAN decision=$decision target=$target"
 declare -A S=()
-while IFS='=' read -r k v; do
-  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|REINSTALL) S[$k]=$v ;; esac
+# Split on the FIRST '=' only, keeping the value byte for byte: a public key may end in base64 padding ('=').
+while IFS= read -r line; do
+  k=${line%%=*}
+  v=${line#*=}
+  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|ROOT_SSH_AUTHORIZED_KEY|REINSTALL) S[$k]=$v ;; esac
 done <<<"$PLAN"
 
 # a medium that is still attached after a finished install must not wipe the installed system again
@@ -196,21 +304,10 @@ guard_reinstall   # again: the first check is minutes old
 ! lsblk -nr -o MOUNTPOINTS "$target" | grep -q . || refuse "$target has mounted partitions"
 marker "TARGET-CONFIRMED $target"
 
-args=(--device "$target" --yes --bootloader "$TARGET_BOOTLOADER")
-[ -z "${S[HOSTNAME]:-}" ] || args+=(--hostname "${S[HOSTNAME]}")
-[ -z "${S[SUITE]:-}" ] || args+=(--suite "${S[SUITE]}")
-[ -z "${S[MIRROR]:-}" ] || args+=(--mirror "${S[MIRROR]}")
-[ -z "${S[SECURITY_MIRROR]:-}" ] || args+=(--security-mirror "${S[SECURITY_MIRROR]}")
-pw=${S[ROOT_PASSWORD]:-}
-if [ -n "${S[ROOT_PASSWORD_HASH]:-}" ]; then
-  args+=(--root-password-hash "${S[ROOT_PASSWORD_HASH]}")   # a hash: no plaintext in the ISO or the command line
-else
-  if [ -z "$pw" ]; then
-    pw=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)
-    marker "ROOT-PASSWORD-GENERATED $pw"   # printed once on the console; the config set none
-  fi
-  args+=(--root-password "$pw")
-fi
+# The argv is assembled and validated (suite, and one password option) before the installer runs.
+installer_args
+# The marker says where the password comes from and never what it is (DR-146).
+marker "ROOT-PASSWORD source=$(password_source "$ROOT_PASSWORD_MODE" "${S[ROOT_PASSWORD_HASH]:-}" "${S[ROOT_PASSWORD]:-}")"
 
 "$HERE/install-btrfs.sh" "${args[@]}"
 irc=$?

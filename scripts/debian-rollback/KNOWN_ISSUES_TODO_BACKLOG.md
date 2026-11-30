@@ -337,3 +337,74 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** `install_current_dr_state` and `_update_dr_state` call `_hot_patch_refused`, so with `DR_ACCEPTANCE=1` every scenario that reaches them refuses — including s2-s3, which then cannot run at all in acceptance mode even when the guest's installed payload digest already equals the `files/` tree under test. The refusal is correct only when something would actually be replaced.
 **Wanted.** Compare the guest's installed payload digest with the local manifest first and skip the upload when they are equal; refuse only a real replacement, so an acceptance run of s2-s3 is possible on a guest whose runtime already matches (P-31c).
+
+## DR-146 — The generated root password marker lands in every serial log
+
+**State:** closed · **Severity:** high · **Owner:** rollback · **Links:** P-rollback-31b, P-rollback-40, P-rollback-cred, iso/dr-autoinstall, poc/install-btrfs.sh, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** When the install config sets neither `ROOT_PASSWORD` nor `ROOT_PASSWORD_HASH`, `dr-autoinstall` generates a 16-character root password and prints it as `DR-AUTOINSTALL-ROOT-PASSWORD-GENERATED <plaintext>`. Everything it prints is also teed into `/var/log/dr-autoinstall.log`, and the console copy is captured in every VM's `serial.log` and in the base-build evidence. So a generated root password is written in clear text to a file that survives on the installed target and to console logs that are copied around as build evidence.
+**Wanted.** Mark the password instead of printing it: the marker names that a password was generated (or that one was baked/random, per the credential decision), and the plaintext reaches only the operator's own channel, not the log. Until that lands, a recorded serial log from an install that generated a password is a credential and must not be stored with a base (the host-key pins parsed by `iso/dr-parse-hostkeys` are the only lines meant to be kept).
+**Closed by P-rollback-cred.** The install-time generator and its marker are gone: `dr-autoinstall` no longer generates a password at all and prints the source-only marker `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` (`iso/dr-autoinstall`). The password is now a build-time choice — `build-iso.sh --root-password first-boot|fixed`, whose `fixed` plaintext exists only in `<OUT>.credentials.md` (`0600`, atomic) — or comes from the install config, and the `first-boot` mode's password is generated on the target by `/usr/local/sbin/dr-firstboot-password` and shown only in `/run/issue.d/50-dr-root-password.issue` above the console login prompt, never in a log. The raw install log is therefore no longer a credential; `iso/test-dr-autoinstall-guard.sh` fails if the old marker comes back, and `docs/INSTALLATION-ARCHITECTURE.md` states the current rule.
+
+## DR-147 — DR-80's cloud image regenerates the recorded host-key pins
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-80, P-rollback-31b, iso/dr-parse-hostkeys, docs/DESIGN-GUIDE.md §3
+
+**Problem.** A base image's SSH host keys are recorded beside it as the pins an operator or driver trusts without first contact: `install-btrfs.sh` prints them as `DR-AUTOINSTALL-HOSTKEY` lines and `iso/dr-parse-hostkeys` turns those into `<type> <base64>` pins. DR-80 (the cloud-image form of the product) has cloud-init regenerate machine ID and SSH host keys on first boot, and DESIGN-GUIDE §3 ("Identity survives") requires host keys to survive. Any base built that way has a different host key from the one recorded, so every pin beside it is stale and a first boot silently replaces the keys an operator was told to trust.
+**Wanted.** Decide the identity contract for an image-based base: either the first boot keeps the keys that were recorded beside the image (the pin then stays true), or the recorded pins are explicitly per-boot and are re-observed after each boot before anything trusts them. The marker lines and the parser stay as they are; what must change is the sentence that tells an operator which keys a base has.
+
+## DR-148 — The API-key build option has no consumer yet
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-cred, iso/build-iso.sh, docs/DESIGN-GUIDE.md D38
+
+**Problem.** P-rollback-cred made the ISO build choose what ships for root access (`--root-ssh-keys`, `--root-password first-boot|fixed`, and the `<OUT>.credentials.md` document), but deliberately added **no** API-key build option: nothing in the product consumes an API key today, so an option would be a guess about a future consumer's shape (per-key scope, where it is read, what it authenticates).
+**Wanted.** Add the build option when a consumer exists, and design it against that consumer: its scope, where the image reads it, and how it is kept out of the ISO, the logs and the credentials document in the same way the root password is. Until then a build may carry no API key at all; the credentials document already says what a bake can and cannot set.
+
+## DR-149 — The key rule accepts truncated or type-mismatched keys
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** P-rollback-cred-fix1, iso/build-iso.sh, iso/dr-plan, poc/install-btrfs.sh, poc/build-seed.sh, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** All four validators (`iso/build-iso.sh`, `iso/dr-plan`, `poc/install-btrfs.sh`, `poc/build-seed.sh`) check one public key line with a regular expression over the base64 field only: `ssh-ed25519 AAAA`, a half-pasted RSA line or a `ssh-ed25519` line followed by an RSA base64 blob all pass. sshd then ignores the line, and on a `fixed` or `first-boot` image built without a bake the operator learns that SSH does not work only after the install. The rule's own comment claims it proves "one public key"; the shape of the base64 field is never checked against the type it is declared with.
+**Wanted.** Validate the type the way an OpenSSH client does — decode the base64 blob and compare its embedded type string with the declared one (or run `ssh-keygen -l -f` per line at build time, which needs `ssh-keygen` in the tester image), and keep the refusal by line number that never echoes the line. Record the extra refused shapes (a truncated key, a type mismatch) as tests in each validator's test file, and state in the architecture page that a key is now checked by its own type, not only by its charset.
+
+## DR-150 — `sshd_include_state` is case-sensitive and ignores `Match`
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-cred-fix1, poc/install-btrfs.sh, iso/test-install-btrfs-ssh.sh
+
+**Problem.** `sshd_include_state` (`poc/install-btrfs.sh`, "ssh and hostkey helpers") compares the keywords `Include`, `PasswordAuthentication` and `KbdInteractiveAuthentication` case-sensitively, although sshd's own keywords are case-insensitive, and it treats a `Match` line as an ordinary line. So a target config holding `passwordauthentication yes` above the `Include`, or an `Include` placed after a `Match` line (where it only applies inside that block), can answer `ok` while the `00-dr-no-password.conf` drop-in is not in effect. Unreachable on a fresh Debian `sshd_config`; it is a false-pass path in the install's own verification.
+**Wanted.** Lower-case the keyword before comparing, and treat an active `Match` line as "the drop-in is not globally effective" (a distinct answer, refused by name like `missing-include`), with a test per case in `poc/test-install-btrfs-ssh.sh`.
+
+## DR-151 — The secrecy tests do not record `openssl` arguments and read only `/dr` of the ISO
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-cred-fix1, iso/test-build-iso.sh, iso/build-iso.sh
+
+**Problem.** `iso/test-build-iso.sh`'s `fixed-mode` case greps the build's output and the whole `$WORK` directory for the plaintext, and extracts `/dr` from the ISO for the same check. Two gaps follow: `openssl passwd -6 "$PW"` — the plaintext as an argument, visible in a process list — would pass, because no `openssl` stub records its argv; and the ISO check reads only `/dr`, so a member staged elsewhere (`/live/...`, a scratch copy mapped into the ISO) would not be searched. The mode's comment claims the plaintext exists on the document "and nowhere else".
+**Wanted.** Put an `openssl` stub on `PATH` for the fixed-mode build that records each invocation's argv and refuses (or records) a plaintext argument, and search the whole ISO tree (or a staged manifest of every mapped member) for the plaintext, not only `/dr`.
+
+## DR-152 — Nothing says how many root keys were baked in
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-cred-fix1, iso/dr-autoinstall, iso/build-iso.sh, poc/install-btrfs.sh
+
+**Problem.** `dr-autoinstall`'s `baked_key_lines` returns an empty line set for a missing or unreadable `/dr/root-authorized-keys`, which is the same answer as "this image was built with no key". The installer's own message ("no root SSH key was given") cannot tell them apart either, so an image that was meant to carry a key and lost it installs silently keyless — on a `first-boot` image that is a console-only host, and the operator learns it from the credentials document, which was written at build time, not from the install.
+**Wanted.** A console marker naming the count of baked keys the runner could read (`DR-AUTOINSTALL-ROOT-KEYS baked=N`), and a sentence when a key file exists but yields nothing usable, so an install whose key set vanished is visible on the same console as the rest of the install.
+
+## DR-153 — A failing first-boot generator shows nothing on the console
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** P-rollback-cred-fix1, poc/install-btrfs.sh, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** When `/usr/local/sbin/dr-firstboot-password` fails (no `chpasswd`, an unwritable `/run`, genrandom trouble), it removes the issue file, keeps the flag and exits non-zero, so the next boot retries — but the console then shows only a failed systemd unit, and the login prompt shows no password and no explanation. With the flag kept, a repeated failure repeats that silent state on every boot, and nothing on the console tells an operator standing at the machine what is wrong.
+**Wanted.** On failure write a second, separate issue file (for example `/run/issue.d/50-dr-root-password-failed.issue`) naming the failed step in one line and *not* the password, remove it on the next success, and document it; the automated check then reads the failed unit's journal rather than the console.
+
+## DR-154 — The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user
+
+**State:** open · **Severity:** high · **Owner:** rollback · **Links:** DR-147, P-rollback-cred-fix1, P-rollback-cred-step3, poc/seed/user-data, docs/DESIGN-GUIDE.md §3
+
+**Problem.** The cloud-init payload for the next step of this programme has four defaults that contradict what the installer just did. `ssh_deletekeys` defaults to `true`, so the first boot regenerates the host keys and every `DR-AUTOINSTALL-HOSTKEY` pin recorded beside the image (DR-147) becomes stale. `ssh_pwauth` and `disable_root` decide password login and root's SSH access, and cloud-init writes its own `sshd` drop-in, which the installer's `00-dr-no-password.conf` shadows only because it sorts first — a drop-in or `Match` added later wins (DR-150). And cloud-init's default user needs a login shell that the `profile.d` hook must not end for it. None of this is decided or tested yet, and it is the identity contract of the product.
+**Wanted.** Set `ssh_deletekeys: false` explicitly, settle `ssh_pwauth: false`, `disable_root: true` and the default user's password/login shape, and add a test that the generated cloud-init config carries exactly those values (a value left at cloud-init's default is the defect this item exists to prevent).
+
+## DR-155 — vm-lab serial captures should redact the first-boot password block
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** P-rollback-cred-fix1, vm-lab, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** The installed kernel command line carries `console=ttyS0,115200`, so the first-boot issue block (`/run/issue.d/50-dr-root-password.issue`) is printed by `serial-getty@ttyS0` on every prompt until the first root login, and a VM's `serial.log` keeps it. vm-lab captures are copied around as evidence, so a capture of a `first-boot` install currently holds a working root password in clear text; the product documents this (review m7 in P-rollback-cred-fix1) but nothing enforces it.
+**Wanted.** In vm-lab, redact the two-line password block from every stored serial log (a marker in its place, with the raw log kept only where the host already treats it as a credential), and state in the project's own docs that a serial capture of a first-boot install is credential-shaped.
