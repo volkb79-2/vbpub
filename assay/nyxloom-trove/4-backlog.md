@@ -14841,7 +14841,7 @@ rather than in its own registered lane until that image ships `pip`.
 
 ## B525 — R2 lane explicit test-file selections silently omit newly added tests that cover the mutated target
 
-**Status: OPEN, partly fixed 2026-11-30 on branch `assay-20261130_011644-b646` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`, lane inventories `aee3f8dc7`, record contract `f1840e397`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
+**Status: OPEN, partly fixed 2026-11-30 on branch `assay-20261130_011644-b646` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`, lane inventories `aee3f8dc7`, record contract `f1840e397`, self-check repairs `87fe0fad1`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
 
 **Problem.** An R2 lane may select tests with an explicit file list in `assay.toml` `[lanes.<x>_r2] argv`. A test file added later to kill surviving mutants can pass in the unit lane but remain outside that list, so its mutants are reported as `survived` and the lane ends `FAIL/MUTANTS_SURVIVED`. Lane validation gives no warning that a test importing a mutated target is outside the declared selection. B144 changes per-candidate test order while preserving full suite membership; this item is the distinct selection-completeness problem.
 
@@ -14885,7 +14885,9 @@ existing 2048-byte bound; the run's outcomes and exit codes are unchanged.
 `strict_test_selection` turns that omission into `ERROR`/`BAD_LANE_CONFIG` with
 the same text before discovery, and the loader refuses the key where the check
 cannot run (not `judge.language = "python"`, argv that does not invoke pytest,
-ingested R2). No verdict schema change, no new reason code, no new claim or
+a pytest option assay cannot read, ingested R2); an appended argument that makes
+the options unreadable refuses a strict lane at run time, and without the key
+such an argv is not checked. No verdict schema change, no new reason code, no new claim or
 judgment field. Implementation: `src/assay/selection_check.py` plus the
 runner's PASS-arm check; tests `tests/core/test_b525_selection_check.py`; docs
 in `docs/CONSUMERS.md` ("An explicit test-file list that omits tests of the
@@ -14898,7 +14900,17 @@ GLOB-DECLARED selection: argv is not glob-expanded, so nothing is built for an
 `--ignore-glob`-style list; it would need a new selection contract. (c)
 Indirect (transitive) and relative imports are documented limits, not
 findings. (d) The self-qualification lanes themselves declare directories, so
-this item's new check is inert on them.
+this item's new check is inert on them. (e) A pytest option outside the shared
+option tables, or a test file named by an absolute path, is not understood (the
+first skips the check unless the lane is strict, the second reports the file).
+(f) An R2 input error raised as a whole-lane refusal after the check (invalid
+rejudge id or candidate selection, command-proof or manifest failure) does not
+carry the warning in its detail. (g) `assay verify` rejects a payload-free
+R2-only `BUDGET_EXCEEDED`/`LANE_TIMEOUT` claim beside a passing R0 ("disagrees
+with the re-derived judgment", seen 2026-11-30 in remote-gate run
+`rgw-changed-tests-20261130T071748-v1001`); a lane deadline in this check or in
+another R2 step before the mutation payload exists renders that shape. Not
+changed by this item.
 
 ## B526 — over-cap mutation runs report `candidate_total` as `max_mutants + 1` instead of the real selected inventory
 
