@@ -186,6 +186,38 @@ def test_sql_context_union_of_overlapping_roots_reads_each_manifest_path_once(
         )
 
 
+def test_sql_context_is_replayable_for_the_second_pass(
+    git_repo: GitRepo, tmp_path: Path
+):
+    """(B526) ``run_mutation`` reads its context sources twice -- the bounded
+    collection and the over-cap count. The runner's stream is therefore
+    re-iterable: each pass reads the prepared files afresh and yields the
+    same paths and texts, so the second pass neither sees an empty stream nor
+    holds the first pass's text."""
+    git_repo.write("src/root.sql", "SELECT 0;\n")
+    git_repo.write("src/migrations/one.sql", "SELECT 1;\n")
+    head = git_repo.commit_all("add replayable SQL sources")
+    scratch = tmp_path / "snapshot-seed"
+    scratch.mkdir()
+
+    with prepared_snapshot(git_repo, commit=head, scratch_root=scratch) as prepared:
+        context = runner._mutation_context_sources(
+            prepared=prepared,
+            snapshot_repo_top=prepared.spec.repo_top,
+            source_root_paths=(git_repo.path / "src",),
+            adapter=SqlAdapter(),
+            deadline=runner.LaneDeadline(expires_at=60.0, monotonic=lambda: 0.0),
+        )
+        assert context is not None
+        first = tuple(context)
+        second = tuple(context)
+
+    assert first == second == (
+        ("src/migrations/one.sql", "SELECT 1;\n"),
+        ("src/root.sql", "SELECT 0;\n"),
+    )
+
+
 def test_sql_context_invalidates_type_after_cross_file_column_drop_and_readd():
     enum_source = "CREATE TYPE public.task_status AS ENUM ('open', 'closed');\n"
     table_source = "CREATE TABLE public.task (status text);\n"
