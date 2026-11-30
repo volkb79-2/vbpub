@@ -285,6 +285,7 @@ items:
   - {id: B643, title: "No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window", type: bugfix, component: gate, context_estimate: small}
   - {id: B644, title: "Two B630 changes and the B636 package keyword have no oracle", type: bugfix, component: mutation, context_estimate: small}
   - {id: B645, title: "SPEC line citations into mutation.py point at unrelated lines", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B648, title: "load-dependent assertion in tests/core/test_observer_lane.py", type: bugfix, component: tests, context_estimate: small}
 ---
 
 # assay — backlog
@@ -14840,7 +14841,7 @@ rather than in its own registered lane until that image ships `pip`.
 
 ## B525 — R2 lane explicit test-file selections silently omit newly added tests that cover the mutated target
 
-**Status:** OPEN (filed 2026-11-11); severity: high (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session; no implementation in this documentation-only filing.
+**Status: OPEN, partly fixed 2026-11-30 in `4f0b5e536` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
 
 **Problem.** An R2 lane may select tests with an explicit file list in `assay.toml` `[lanes.<x>_r2] argv`. A test file added later to kill surviving mutants can pass in the unit lane but remain outside that list, so its mutants are reported as `survived` and the lane ends `FAIL/MUTANTS_SURVIVED`. Lane validation gives no warning that a test importing a mutated target is outside the declared selection. B144 changes per-candidate test order while preserving full suite membership; this item is the distinct selection-completeness problem.
 
@@ -14859,6 +14860,45 @@ rather than in its own registered lane until that image ships `pip`.
 **Priority.** High because a passing kill test outside the lane changes a mutant from killed to survived and can invalidate a multi-hour campaign.
 
 **Close when.** Explicit-list and glob R2 lanes have focused warning/refusal oracles, the test-root rule has no hidden default, and the user documentation passes with the implementation on a clean final commit.
+
+**Decision (2026-11-30).** WARN by default, never refuse (main controller
+ruling); refusal only behind the opt-in lane key
+`judge.mutation.strict_test_selection = true`. The check applies to a native
+Python R2 lane whose effective argv invokes pytest and holds at least one
+positional test FILE selector (`path.py` or `path.py::node`); directory-only
+selections, `-k`/`-m` filters, shell or script wrappers, other languages and
+ingested R2 are unchanged, and there is no new lane key or switch that turns
+the check off. Test files are every `test_*.py` or `*_test.py` under the lane's
+project directory in the judged commit (no assumed `tests/` directory,
+dot-directories skipped, and a file the run's own command created cannot
+count). A test file "imports a mutated target" by static AST only: `import m`,
+`from m import x`, `from p import m` and a literal-string
+`importlib.import_module("m")`/`__import__("m")`. An unselected, un-ignored
+test file that cannot be read or parsed is reported too, named as such. A
+deliberate omission is declared per file with `--ignore=<path>` or the two
+tokens `--ignore <path>`, resolved the way pytest resolves it from the command's
+working directory; a directory ignore, `--ignore-glob` and `--deselect` do NOT
+count. The warning (count, each `test file -> target`, the remedy) goes to the
+diagnostics stream before the first mutant runs, and the same text is appended
+to a non-`PASS` R2 claim's `detail` after any detail it already had, under the
+existing 2048-byte bound; the run's outcomes and exit codes are unchanged.
+`strict_test_selection` turns that omission into `ERROR`/`BAD_LANE_CONFIG` with
+the same text before discovery, and the loader refuses the key where the check
+cannot run (not `judge.language = "python"`, argv that does not invoke pytest,
+ingested R2). No verdict schema change, no new reason code, no new claim or
+judgment field. Implementation: `src/assay/selection_check.py` plus the
+runner's PASS-arm check; tests `tests/core/test_b525_selection_check.py`; docs
+in `docs/CONSUMERS.md` ("An explicit test-file list that omits tests of the
+mutated code (B525)"), README and DESIGN-GUIDE.
+
+**Still open.** (a) A PASSING verdict cannot carry the warning: the detail
+split is schema and verifier, and carrying it there would be a verdict model
+change (a non-`PASS`-only `detail`, or a separate advisory field). (b) A
+GLOB-DECLARED selection: argv is not glob-expanded, so nothing is built for an
+`--ignore-glob`-style list; it would need a new selection contract. (c)
+Indirect (transitive) and relative imports are documented limits, not
+findings. (d) The self-qualification lanes themselves declare directories, so
+this item's new check is inert on them.
 
 ## B526 — over-cap mutation runs report `candidate_total` as `max_mutants + 1` instead of the real selected inventory
 
@@ -17128,3 +17168,31 @@ test. A second review's reading of the code supports all three and narrowed item
 recorded as by design with a reason.
 Source: pi review assay-b555-review1; items 1 and 3 narrowed after pi review
 assay-m-review1.
+
+## B648 — load-dependent assertion in tests/core/test_observer_lane.py
+
+**Status: OPEN (filed 2026-11-30); severity: medium (a suite that fails under
+host load reports a product defect that is not there, and a rerun is not a
+resolution).**
+
+`tests/core/test_observer_lane.py::test_each_failure_reason_is_recorded_per_candidate_and_never_changes_the_verdict`
+failed for the `OBSERVER_REFUSED` and `OBSERVER_ERROR` cases only: line 160
+asserts `len(opens) == asked` and read `1 == 2`, where `asked` is 2 for those
+two reasons, on `rgw-tester-unified-20261130T014409-r1002` at `59e81904e`. The
+same lane passed at `6b7458d4a` (`rgw-tester-unified-20261130T020359-r1002`) and
+on a rerun of `59e81904e`.
+
+Cause (not yet proven). The fake observer (`tests/core/observer_support.py`)
+serves one request line per connection from a background thread, and both
+failing replies carry no window handle the client keeps; the count is taken by
+sampling `observer.requests` after the run returns. Whether the second
+candidate's `window-open` had reached the socket by then is then a function of
+scheduling, which is exactly a result that must not depend on host load. The
+assertion is the contract (each candidate is asked once) and must not be
+weakened; the repair is to make the observation wait for the request (or serve
+it deterministically), not to loosen the count.
+
+**Close when.** The assertion holds on a loaded host without a rerun, with the
+timing dependence removed rather than the count loosened.
+
+Source: remote-gate run `rgw-tester-unified-20261130T014409-r1002` (r1002).
