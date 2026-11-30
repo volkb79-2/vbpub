@@ -342,8 +342,9 @@ MiB (`MAX_STATE_RECORD_BYTES`) rather than at the frame cap; a state document
 that pushes the reply frame above 64 KiB is readable by the executor but cannot
 be answered, so the write raises `FrameError` and the connection answers the
 exit-3 error frame with no job data (FD-093). For `submit` that refusal can
-arrive after the job has already started, because the reply is composed
-after `executor.start`. A server error response
+arrive after the job has already started: a fresh submit composes its reply
+after `executor.start`, and a repeated submit of a running job returns the state
+already on disk. A server error response
 carries `error: {exit_code, reason}` inside the normal envelope; `error` has
 exactly those fields, with an integer exit code and string reason. Error
 responses omit top-level `exit_code` and `reason`. Success responses omit
