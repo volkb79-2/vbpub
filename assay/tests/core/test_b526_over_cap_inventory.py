@@ -226,7 +226,8 @@ def _digit_sites(text: str, count: int, tag: str) -> tuple[MutationSite, ...]:
     offset = 0
     for index in range(count):
         start = offset + len(f"v{index}_{tag} = ")
-        end = start + len(str(index))
+        # One digit per line: the span is exactly the ``1`` after ``= ``.
+        end = start + 1
         digits = text[start:end]
         sites.append(
             MutationSite(
@@ -313,7 +314,7 @@ def test_a_discovery_fault_keeps_the_lower_bound_from_earlier_targets():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3, "a"), _plain_target("b.py", 9)),
+        (_digit_target("a.py", 3, "a"), _digit_target("b.py", 9, "b")),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -348,7 +349,7 @@ def test_a_lane_deadline_stops_counting_with_a_lower_bound():
             )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_plain_target("a.py", 3), _plain_target("b.py", 9)),
+        (_digit_target("a.py", 3, "a"), _digit_target("b.py", 9, "b")),
         adapter=adapter,
         operators=("python:compare-swap",),
         deadline_check=deadline_check,
@@ -743,7 +744,7 @@ def test_k_a_non_assay_fault_in_the_count_is_a_lower_bound():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_plain_target("a.py", 3), _plain_target("b.py", 9)),
+        (_digit_target("a.py", 3, "a"), _digit_target("b.py", 9, "b")),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -761,7 +762,7 @@ def test_k2_unsupported_mid_stream_is_a_lower_bound():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_plain_target("a.py", 3),),
+        (_digit_target("a.py", 3, "a"),),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -784,7 +785,7 @@ def test_k3_a_later_unsupported_answer_is_a_lower_bound_too():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_plain_target("a.py", 3), _plain_target("b.py", 9)),
+        (_digit_target("a.py", 3, "a"), _digit_target("b.py", 9, "b")),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -836,6 +837,7 @@ def test_l_the_count_is_bounded_to_a_tenth_of_the_lane_time(tmp_path, monkeypatc
         progress=True,
         adapter=_counting_adapter(target, 1001),
         deadline=deadline,
+        operators=("python:compare-swap",),
     )
 
     assert isinstance(result, Mutation)
@@ -872,6 +874,7 @@ def test_l2_an_unbounded_lane_still_caps_the_count_at_sixty_seconds(
         progress=True,
         adapter=_counting_adapter(target, 1001),
         deadline=deadline,
+        operators=("python:compare-swap",),
     )
 
     assert isinstance(result, Mutation)
