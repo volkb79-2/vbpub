@@ -3491,13 +3491,19 @@ _BASELINE_NEVER_READ = object()
 #: R2 ``PASS`` is unconstructible (``Claim.
 #: _check_a_judged_status_carries_its_own_payload``).
 #:
-#: ``refuse_lane``'s ``BAD_LANE_CONFIG`` is deliberately absent: it renders
-#: the IDENTICAL pair on every declared level including R0, so the ordinary
-#: baseline comparison below already re-derives it correctly.
+#: ``refuse_lane``'s ``BAD_LANE_CONFIG`` is NOT a whole-lane-only name. One
+#: producer renders it INSIDE the ``result.outcome is Outcome.PASS`` arm --
+#: B525's ``strict_test_selection`` refusal -- so an R2-only
+#: ``ERROR``/``BAD_LANE_CONFIG`` beside a PASSing R0 is a truthful artifact
+#: (the producer refuses after its baseline passed) and must be accepted here.
+#: The ordinary baseline comparison still re-derives the WHOLE-LANE spelling
+#: correctly: ``refuse_lane`` renders the identical pair on every declared
+#: level, R0 included, and ``_POST_BASELINE_R2_TERMINALS``'s equal-pair
+#: escape below accepts exactly that verbatim propagation.
 #:
-#: (P33/A-228) ``ALL_MUTANTS_EQUIVALENT`` is deliberately absent too, and for
-#: the opposite reason to ``BAD_LANE_CONFIG``'s: this set exists for
-#: PAYLOAD-FREE R2 terminals, and the new one is the reverse -- it is read
+#: (P33/A-228) ``ALL_MUTANTS_EQUIVALENT`` is deliberately absent, and for
+#: the opposite reason: this set exists for PAYLOAD-FREE R2 terminals, and the
+#: new one is the reverse -- it is read
 #: off the ``equivalent``/``killed``/``survived`` buckets and cannot exist
 #: without them (``_MUTATION_ONLY_REASON_CODES`` refuses the payload-free
 #: form at construction, and the schema pins it to a ``mutation`` payload and
@@ -3516,6 +3522,8 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
         ReasonCode.EXEC_FAILED,
         ReasonCode.CGROUP_OBSERVATION_UNAVAILABLE,
         ReasonCode.FORMAT_MISMATCH,
+        # (B525) `strict_test_selection`, refused inside the PASS arm.
+        ReasonCode.BAD_LANE_CONFIG,
     }
 )
 
@@ -3571,6 +3579,11 @@ _POST_BASELINE_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
         ReasonCode.EXEC_FAILED,
         ReasonCode.CGROUP_OBSERVATION_UNAVAILABLE,
         ReasonCode.FORMAT_MISMATCH,
+        # (B525) `strict_test_selection` refuses inside the same PASS arm where
+        # R2 resolves its targets, so an R2-ONLY refusal is reachable only
+        # after a passing baseline. The whole-lane spelling is the exception,
+        # and the equal-pair escape below keeps it accepted.
+        ReasonCode.BAD_LANE_CONFIG,
     }
 )
 
