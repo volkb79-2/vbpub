@@ -36,6 +36,19 @@ from .contracts import ContractError, HostFacts, validate_host_facts
 _ADMITTED_JOB_SCHEMAS = (ADMITTED_JOB_SCHEMA, "fleet-admission-job/1")
 
 
+def _retained_start_never_requested(job_id: str) -> str:
+    return (
+        f"job '{job_id}' admitted, executor start never requested; "
+        "cancel releases its admission charge"
+    )
+
+
+_RELEASED_NEVER_STARTED = (
+    "job '{job_id}' admitted, executor start never requested; "
+    "the admission charge is released and this job id will not start"
+)
+
+
 class AgentExecutor(Protocol):
     """The C3b boundary; start takes ownership of the live admission handle."""
 
@@ -408,12 +421,30 @@ class AgentAdmission:
                 return {"job_id": model.job_id, "state": "queued", "reason": None}
             if result.record.get("schema") == "fleet-admission-terminal/1":
                 return self._terminal_state(model.job_id, result.record)
+            if (
+                result.record.get("start_requested") is False
+                and not self.book.is_live(model.job_id)
+            ):
+                raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _retained_start_never_requested(model.job_id))
             state = executor.read_state(model.job_id)
             if state is None:
                 raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor has no state for the admitted idempotent job")
             return dict(state)
         if not isinstance(result.handle, AdmissionHandle):
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "job admission returned a non-job handle")
+        if result.record.get("start_requested") is False:
+            try:
+                self.book.mark_start_requested(result.handle)
+            except BaseException as exc:
+                result.handle.close()
+                if not isinstance(exc, Exception):
+                    raise
+                raise AdmissionError(
+                    ExitCode.RUNNER_FAILURE,
+                    "the executor start was not requested and the admission charge is retained: "
+                    f"{exc}",
+                ) from exc
+            result = AdmissionResult(dict(result.handle.record), result.handle, result.existing)
         try:
             state = executor.start(request, result.handle)
         except BaseException as exc:
@@ -443,10 +474,41 @@ class AgentAdmission:
             raise AdmissionError(ExitCode.REFUSAL, f"record for {job_id!r} is not an admitted job")
         if executor is None:
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor unavailable: cannot read admitted job state")
+        if record.get("start_requested") is False and not self.book.is_live(job_id):
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _retained_start_never_requested(job_id))
         state = executor.read_state(job_id)
         if state is None:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"executor has no state for job {job_id!r}")
         return dict(state)
+
+    def _release_never_started(
+        self, job_id: str, identity: AgentIdentity,
+    ) -> tuple[str, Mapping[str, object] | None]:
+        """Release a charge only for a job whose start request provably never happened.
+
+        The per-job submit lock is the same lock every start path holds, so a
+        writer that is about to record the start marker and the caller that
+        releases the charge cannot both win. The record is re-read under that
+        lock: the `cancel` read happened before it.
+        """
+
+        lock_fd = self._submit_lock(job_id)
+        handle: AdmissionHandle | None = None
+        try:
+            resumed = self.book.resume_job(job_id, identity.group)
+            if resumed.handle is None:
+                if resumed.record.get("schema") != "fleet-admission-terminal/1":
+                    return "live", resumed.record
+                return "terminal", resumed.record
+            handle = resumed.handle
+            if resumed.record.get("start_requested") is not False:
+                return "retained", resumed.record
+            self.book.complete(handle)
+            return "released", resumed.record
+        finally:
+            if handle is not None:
+                handle.close()
+            os.close(lock_fd)
 
     @staticmethod
     def _terminal_state(job_id: str, record: Mapping[str, object]) -> Mapping[str, object]:
@@ -474,6 +536,15 @@ class AgentAdmission:
             raise AdmissionError(ExitCode.REFUSAL, f"record for {job_id!r} is not an admitted job")
         if executor is None:
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor unavailable: cannot stop admitted job")
+        if record.get("start_requested") is False:
+            # Only a False marker can be released, and only under the lock that
+            # every start path holds. book.cancel above stays outside that lock:
+            # a queued submit holds it while it waits.
+            outcome, current = self._release_never_started(job_id, identity)
+            if outcome == "released":
+                raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _RELEASED_NEVER_STARTED.format(job_id=job_id))
+            if outcome == "terminal":
+                raise AdmissionError(ExitCode.REFUSAL, f"finished job {job_id!r} cannot be cancelled")
         state = executor.request_stop(job_id, reason)
         if state is None:
             state = executor.read_state(job_id)
