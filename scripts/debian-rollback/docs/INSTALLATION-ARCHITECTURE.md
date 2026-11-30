@@ -129,7 +129,11 @@ currently supports UEFI only. The M2 installer needs network access for
 
 `poc/install-btrfs.sh` wipes the selected whole target disk, creates a 512 MiB
 EFI System Partition and a btrfs root partition, then uses Debian
-`debootstrap` to create a fresh Debian system. The OS lives in a writable
+`debootstrap` to create a fresh Debian system. The target's package list names
+`dbus`, `dbus-user-session` and `libpam-systemd` explicitly (rather than relying
+on `debootstrap`'s choice among alternative dependencies), so `systemd-logind` is
+active on the installed system and an ACPI power-button press powers it off. The
+OS lives in a writable
 subvolume such as `@os-000001-20261121-120000Z-install`. Separate subvolumes hold `/home`, `/root`, `/srv`,
 `/var/www`, `/var/log`, `/var/lib/docker`, `/var/lib/containers`,
 `/var/lib/postgresql`, `/var/lib/mysql`, and `/usr/local`; rolling back the OS
@@ -148,7 +152,7 @@ unmounted `/boot/efi`; a `--sysroot DIR` tree that an operator assembled is only
 checked, never mounted. `poc/install-btrfs.sh` therefore does not need to mount
 `/.top` inside the chroot, and it verifies after unmounting the target that
 nothing of it is still mounted. A mount table that cannot be read is not an
-empty one: the installer then refuses to report a finished install as verified
+empty one: the installer then refuses to report a finished install as successful
 (and a failed run says its unmount could not be checked) instead of claiming
 success with nothing looked at.
 
