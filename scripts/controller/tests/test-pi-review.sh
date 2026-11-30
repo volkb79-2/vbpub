@@ -289,7 +289,10 @@ ENV
     fail "a review without a local PI_THINKING exited $rc"
   fi
   argv_has '--thinking high' 'a review with no local PI_THINKING runs at the high default'
-  ! argv_has '--thinking max' 'a review with no local PI_THINKING does not run at max'
+  # argv_has() reports failure by calling fail, which exits the run, so it can
+  # never be negated with `!`: a matching argv must be checked directly here.
+  [[ $(last_argv) != *'--thinking max'* ]] \
+    || fail "a review with no local PI_THINKING does not run at max (argv: $(last_argv))"
 }
 
 # An automatic implementer route records the account only on its session
