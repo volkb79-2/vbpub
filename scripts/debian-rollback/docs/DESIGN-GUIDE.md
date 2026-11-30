@@ -61,7 +61,8 @@ not transfer (section 6).
 | D34 | No automatic retention yet (operator 2026-11-24); `prune` stays manual with a `check` warning; revisit after the P-rollback-40 ESP-exhaustion evidence; source DESIGN-CORE-SPLIT D34. |
 | D35 | Operator 2026-11-30: no user may log in over SSH with a password, on every install, with or without a key. The installer writes `/etc/ssh/sshd_config.d/00-dr-no-password.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`) and leaves `PermitRootLogin` at Debian's default, which admits key login. Console and serial logins are unchanged. |
 | D36 | The install authorises **one** OpenSSH public key for root, from the install config (`ROOT_SSH_AUTHORIZED_KEY`) or `install-btrfs.sh --root-ssh-authorized-key` (NoCloud seed: `build-seed.sh --root-ssh-authorized-key-file`), written to the data subvolume mounted at `/root`. Without one, nothing is created and the install says SSH login is impossible. |
-| D37 | The installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` console markers, and `iso/dr-parse-hostkeys` turns them into pins. Only the parsed pins are stored with a base; the raw install/serial log is not a base's record (it also holds the generated root password, DR-146). |
+| D37 | The installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` console markers, and `iso/dr-parse-hostkeys` turns them into pins. Only the parsed pins are stored with a base; the raw install/serial log is not a base's record, and no root password or hash is written to it any more (D38, DR-146). |
+| D38 | Operator 2026-11-30: the ISO build chooses what the image ships for root access, and the build writes a document saying what it chose. `build-iso.sh --root-ssh-keys FILE` bakes `authorized_keys`-style root keys in (or none), staged as `/dr/root-authorized-keys`; `--root-password first-boot|fixed` (default `first-boot`) stages `/dr/root-password-mode`, and a `fixed` build generates a 12-character `A-Z0-9` password, hashes it with `openssl passwd -6 -stdin`, and stages only the hash as `/dr/root-password-hash` while the plaintext goes to `<OUT>.credentials.md` (`0600`, atomic, path printed) and nowhere else. `install-btrfs.sh --root-ssh-authorized-key` is repeatable and gains `--root-password-first-boot`; `dr-autoinstall` reports `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` instead of logging a generated password. There is no "no password" image. The accepted key types gain `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`. |
 
 ## 3. What "the operating system" means here
 
@@ -414,3 +415,46 @@ at all. The whole set is validated before the first line so a partial set cannot
 read as a complete one, and the parser (`iso/dr-parse-hostkeys`) is the single
 place that decides what a line means; the base rebuild consumes parsed pins, not
 log text.
+
+**Why the key rule gained two types (D38).** The rule has always been "one of
+the OpenSSH types an operator actually holds", and the operator's own key is
+`ecdsa-sha2-nistp521`. A narrower list than the keys in use is not a security
+boundary: the point of the rule is that a *key* is validated as one key line
+(no options, no quotes, no second line, no private-key text), which the type
+alternation does not weaken. Every validator (`iso/dr-plan`,
+`poc/install-btrfs.sh`, `poc/build-seed.sh`, `iso/build-iso.sh`) carries the
+same five types, so a key one entry point accepts is never refused by the next
+stop. The host-key *printer* and `iso/dr-parse-hostkeys` rules were left alone:
+they read what the target generated, not what an operator typed.
+
+**Why the password is chosen at build time, and why a document.** Two
+constraints collide: the unattended installer must not ask a question, and the
+operator must end up able to log in on the console of a machine that has no key
+baked in. So the mode is fixed by the image and not by the config, and every
+image has a console login (a locked-password image with no documented way in is
+worse than a fixed password in a file only the operator reads). The `fixed`
+plaintext exists only in `<OUT>.credentials.md`, created `0600` and moved into
+place after the ISO, because every other channel the build has is either
+copied (the ISO, the scratch), printed (stdout, `xorriso` output) or
+argument-shaped (a process list). A `first-boot` image keeps the plaintext
+nowhere at all until the installed system generates it and shows it above the
+console login prompt; that is also why the marker carries only
+`source=config|fixed|first-boot` and never the secret — the serial log is
+copied as build evidence (DR-146).
+
+**Why the generator ships inside the installer.** `poc/dr-serial.py` treats
+`files/usr/local` as the installed rollback runtime and refuses a member it does
+not know, so a console-side helper there would break the acceptance driver. The
+installer therefore writes the generator from an embedded heredoc. The same
+argument keeps the flag, the unit and the `profile.d` hook out of `files/`: they
+belong to the installed state of a `first-boot` image only, and no other mode
+may see them.
+
+**Why the first-boot mode is the default but not the only safe choice.**
+`first-boot` leaves no password anywhere before the machine boots, which is the
+best available answer for a host whose console the operator controls; `fixed`
+exists because a console is not always reachable and because an image built for
+someone else cannot rely on "the operator is standing there". Neither is
+forced: `--root-password` with a `--config` that sets a password is refused
+rather than silently outvoted, since the document would then name the wrong
+source.

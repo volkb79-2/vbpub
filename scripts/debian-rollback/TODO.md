@@ -20,6 +20,20 @@ guide; work packages are tracked below.
   the installed-target behaviour still needs a VM or real host (see
   [INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) "SSH on the
   installed target").
+- **Build-time credentials (P-rollback-cred):** `build-iso.sh --root-ssh-keys
+  FILE` bakes root keys in, `--root-password first-boot|fixed` chooses where the
+  target's root password comes from, `install-btrfs.sh`
+  `--root-ssh-authorized-key` is repeatable and gained
+  `--root-password-first-boot`, and every successful build writes
+  `<OUT>.credentials.md` (0600, atomic). `dr-autoinstall` reads
+  `/dr/root-password-mode` (refusing before any disk write when it is missing or
+  invalid) and reports `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot`
+  instead of logging a generated password (DR-146 closed). The accepted key types
+  now include `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`. Offline lane
+  covered; first-boot behaviour (issue file above the console prompt, `chpasswd`,
+  the profile.d removal) still needs a VM or real host (see
+  [INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) "Root password
+  and the credentials document").
 
 2026-11-24: `poc/dr-qemu.sh` retired in favour of `vm-lab start --plain-host` (vm-lab VML-BL-07); source at `a5802b837:scripts/debian-rollback/poc/dr-qemu.sh`
 
