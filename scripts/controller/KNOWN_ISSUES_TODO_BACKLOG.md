@@ -85,7 +85,7 @@ together.
 | CTL-86 | `start_job` prints `job-check.sh` with the requested Codex route, not the effective configured route | Medium | OPEN |
 | CTL-87 | pi implementers got no yield block unless the controller pasted an untracked file, so a run auto-compacted instead of yielding | Medium | FIXED 2026-11-29 (P-plat-CTX item 1) |
 | CTL-88 | A headless pi implementer cannot see its context size, so it spends tool calls reading `.live` or never yields | High | FIXED 2026-11-29 (extension); remainders in CTL-90 |
-| CTL-89 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2) |
+| CTL-89 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2); its precedence sentence is false, see CTL-92 |
 | CTL-90 | remainders of the pi context extension (CTL-88): preflight, docs ties, unused mutation targets | Low | OPEN 2026-11-29 |
 | CTL-91 | remainders of the review of P-plat-CTX items 1+2 (L2, L3, L5, L7, L9, L10, L11) | Low | OPEN 2026-11-29 |
 | CTL-92 | a caller's non-empty launch variable loses to `controller.local.env` (`set -a`, only two restored), so the stated precedence (caller, then local file, then `start_job` effort) is false for `PI_THINKING`, `E021_SOFT`/`E021_HARD` and `CONTROLLER_LOGS_DIR` | Medium | OPEN 2026-11-30 |
@@ -2344,18 +2344,28 @@ in tracked docs or in the yield-block machinery; none blocks the yield rule.
 **Status:** OPEN 2026-11-30 (findings M1 of the 2026-11-30 delta review); Medium.
 Decision recorded, code fix not done: the caller's NON-EMPTY value wins.
 
-`lib.sh:18-22` sources `controller.local.env` with `set -a` in `controller_init`
-and restores only `CONTROLLER_RUNS_DIR`/`CONTROLLER_RUN_TOKEN` (`:24-30`), so every
-other exported variable is replaced by that file's value (observed: a caller's
-`CONTROLLER_LOGS_DIR`). `pi-review.sh:116` calls it and restores no caller
-`PI_THINKING`/`PI_MODEL`/`E021_*`, so `PI_THINKING=max pi-review.sh ...` and
-`start_job` `effort: max` launch `--thinking high` while
-`controller.local.env.example:53` names that value. `pi-impl.sh` restores the four
-`PI_*` values (`:212-215` capture, `:242-245`) but not `E021_SOFT`/`E021_HARD`.
-`pi-ctl/core.mjs:1129-1135` passes `effort` as the child's `PI_THINKING`, so it
-ranks as the caller, not third. **False because of this:** `CHANGES.md:17`,
-`pi-review.sh:82-87`, `README.md:606-608`, the CTL-89 resolution (now marked there).
-Fix: restore from a copy taken before the `set -a` source, or fail loudly.
+`lib.sh:18-30` sources `controller.local.env` with `set -a` in `controller_init`
+and restores only `CONTROLLER_RUNS_DIR`/`CONTROLLER_RUN_TOKEN` (`:24-30`), so a
+variable that file ASSIGNS replaces the caller's exported value (observed: a
+caller's `CONTROLLER_LOGS_DIR`). `pi-review.sh:116` calls it and restores no
+caller `PI_THINKING`/`PI_MODEL`/`E021_*`, so `PI_THINKING=max pi-review.sh ...`
+and `start_job` `effort: max` launch `--thinking high` while
+`controller.local.env.example:53` names that value. `pi-impl.sh` restores a
+caller's `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, `PI_SESSION_DIR` (`:212-215`
+captured, `:242-245` restored) and — only when the caller SET it, empty included
+— `PI_EXTRA_ARGS` (`:216-221`/`:250`) and `PI_RUN_MODE` (`:222-224`/`:256`), but
+not `E021_SOFT`/`E021_HARD`. `pi-ctl/core.mjs:1129-1135` passes `effort` as the
+child's `PI_THINKING`, so it ranks as the caller, not third. The same shape
+reaches the gate allow-list: `remote-gate.sh:28` calls `controller_init` before
+`:98-100` reads `CONTROLLER_REMOTE_GATE_HOSTS`, and
+`controller.local.env.example:59-60` tells the operator to set that variable in
+the local file, whose value then replaces a `CONTROLLER_REMOTE_GATE_HOSTS="v1001
+r1002"` prefix — a local list without `r1002` refuses the documented fallback
+host. **False because of this:** `CHANGES.md:17`, `pi-review.sh:82-87`,
+`README.md:613-615`, the CTL-89 resolution and row (now marked there).
+Fix: restore from a copy taken before the `set -a` source, or fail loudly. Also
+cite `README.md:169` (an exported `E021_SOFT`/`E021_HARD` "wins") as the same
+unqualified claim.
 
 ## CTL-93 — remainders of the 2026-11-30 review of `59006efce..c9f459ae6`
 
@@ -2363,35 +2373,57 @@ Fix: restore from a copy taken before the `set -a` source, or fail loudly.
 the 9b sentence this package fixed is not repeated.
 
 - **L1** — "an unusable policy file refuses the launch before the claim" is false:
-  `CHANGES.md:21`, `BRIEF-TEMPLATE.md:162-163`, `docs/CONSUMERS.md:178`,
-  `README.md:166-168`, `pi-impl.sh:868-870` (both variables exported → invalid JSON
-  passes the preflight and fails inside pi after the name is claimed).
+  `CHANGES.md:21`, `BRIEF-TEMPLATE.md:162-164`, `docs/CONSUMERS.md:178-179`,
+  `README.md:171-174`, `pi-impl.sh:868-870` (both variables exported → invalid JSON
+  passes the preflight and fails inside pi after the name is claimed). The code
+  gap is filed as CTL-90; the sentences contradict `docs/CONFIGURATION.md:98-101`.
+  Its second failure case is unchanged by that gap: with both variables exported
+  a bad `step_tokens` or a missing `texts.how` text always passes the preflight.
 - **L2** — `docs/CONFIGURATION.md:100-101` ("an invalid other field or a bad variable
   fails the run there"): a bad `E021_*` is now refused before the claim, so no
   `ERROR` marker and no used-up name follow.
 - **L3** — `CHANGES.md:21` says prompt and enforcement "cannot disagree", but only
   `PI_CTX_RUN`/`PI_CTX_PRIME` are exported (`pi-impl.sh:1347`) and the extension
   re-reads the policy: a mid-run edit leaves a continuation with the old numbers.
-- **L4** — `pi-impl.sh:823-824` ("`-` and not `:-` on both") describes a removed
+- **L4** — `pi-impl.sh:823-825` ("`-` and not `:-` on both") describes a removed
   expansion; the code uses `${E021_SOFT+x}` (`:877`).
-- **L5** — `docs/CONSUMERS.md:180-181` and `BRIEF-TEMPLATE.md:177-178` say a yield
+- **L5** — `docs/CONSUMERS.md:180-181` and `BRIEF-TEMPLATE.md:178-179` say a yield
   ends `NO-REPORT`/`UNCOMMITTED`, `docs/CONSUMERS.md:401` says
   `SUCCESS`/`UNCOMMITTED`: `classify_run` gives `NO-REPORT` only with a named missing
   report (`pi-impl.sh:1567`) and `SUCCESS` otherwise (`:1569`).
-- **L6** — `BRIEF-TEMPLATE.md:189` claims a REJECT for headings "not in order";
-  `check-prime` (`e021-pi-measure.py:167-170`) checks size and one occurrence only.
+- **L6** — `BRIEF-TEMPLATE.md:189-190` claims a REJECT for headings "not in
+  order"; `check-prime` (`e021-pi-measure.py:167-170`) checks size and one
+  occurrence only, not order.
 - **L7** — `tests/test-pi-impl.sh:9-17` does not unset `E021_SOFT`/`E021_HARD`, so an
   exported value breaks the 120000/250000 and policy assertions and launches the
   `policy-zero`/`policy-text` cases.
-- **Beyond the questions** — `BRIEF-TEMPLATE.md:228` needs the last `[context]` note
-  for the stall backstop, which 9g's counts-only reading (`:234-249`) cannot see;
-  `docs/CONSUMERS.md:397-412` is a second successor procedure with no secret check
-  and no successor block; `AGENTS.md:766` repeats 120000/250000 and goes stale;
-  `pi-impl.sh:790-791`/`:1642` and `:916-917`/`:1589` accept `^[0-9]+$` into shell
-  arithmetic (`08`/`09`, huge values) instead of the bounded `10#` check; no case
-  covers a bool, an over-999999999 or an unparsable policy and no mutant removes
-  the 9-digit bound alone (`CHANGES.md:25` omits the two new mutants). The stale
-  line refs found there were corrected in CTL-90 and CTL-91.
+- **Beyond the questions** — `BRIEF-TEMPLATE.md:229-230` needs the last
+  `[context]` note for the stall backstop, which 9g's counts-only reading
+  (`:237-250`) cannot see, and the notes also stop after the grace
+  (`pi-ctx-extension.js:97-101,134`), so the backstop loses its input in exactly
+  the state it watches; the fix is to read `latest_total_tokens` from `<run>.live`
+  for the CONTROLLER (the no-gauge rule is for the agent, `:170-171` of the
+  README). `docs/CONSUMERS.md:397-412` is a second successor procedure with no
+  secret check and no successor block; `AGENTS.md:766-768` repeats
+  120000/250000 and goes stale; `pi-impl.sh:790-791`/`:1642` and
+  `:916-917`/`:1589` accept `^[0-9]+$` into shell arithmetic (`08`/`09`, huge
+  values) instead of the bounded `10#` check — the `PI_LIVE_INTERVAL_SECONDS`
+  arithmetic is at `:917` and the accepted value is passed on to `pi-live.py` at
+  `:1589`; no case covers a bool, an over-999999999 or an unparsable policy and
+  no mutant removes the 9-digit bound alone (`CHANGES.md:25` omits the two new
+  mutants). The stale line refs found there were corrected in CTL-90 and CTL-91.
+- **Beyond the questions (2026-11-30 series review)** — (a) the tracked block
+  names host aliases, `/workspaces/vbpub` and a dated artifacts path
+  (`implementer-run-and-selfcheck-block.md:6-8`) while
+  `BRIEF-TEMPLATE.md:57-58` says docs stay agnostic of host, server and container
+  names: verbatim tracking was ordered, so a later change should render host and
+  repository root like `@LANES@`. (b) `BRIEF-TEMPLATE.md:39-42` (hand-mutate each
+  new guard once) states no way for a pi implementer to do it, since that
+  implementer may not run tests in the devcontainer: say whether "red first"
+  replaces the hand mutation, or give the mutant-as-commit form. (c) A simpler
+  design for the house-rule override: let `pi-impl.sh` or one tracked "pi house
+  rules" file carry the pi variant of rules 1-2, so a controller never pastes
+  text that is then overridden elsewhere in the same brief.
 
 **Where:** `scripts/controller/{BRIEF-TEMPLATE.md,CHANGES.md,README.md,pi-impl.sh,pi-review.sh}`,
 `scripts/controller/docs/{CONSUMERS.md,CONFIGURATION.md}`, `scripts/controller/tests/test-pi-impl.sh`.
