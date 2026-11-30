@@ -2588,6 +2588,115 @@ keeps its coverage and runs the whole suite.
   `-x` and omits the key still gets the fail-fast effect, but pays for coverage in
   every candidate and has no witness.
 
+### An explicit test-file list that omits tests of the mutated code (B525)
+
+```toml
+schema_version = 2
+
+[lanes.package]
+scope = "S1"
+rigor = ["R0", "R2"]
+enforcement = "gate"
+argv = ["pytest", "tests/test_a.py", "tests/test_b.py::test_x", "-q"]
+env = {}
+env_passthrough = ["PATH"]
+budget = "30m"
+allow_argv_append = false
+
+[lanes.package.isolation]
+snapshot_selection = "repository"
+
+[lanes.package.judge]
+language = "python"
+source_roots = ["src"]
+base = "main"
+
+[lanes.package.judge.mutation]
+jobs = 1
+max_mutants = 500
+operators = ["python:compare-swap"]
+strict_test_selection = true   # optional; absent means only a warning
+```
+
+A native Python R2 lane may name test FILES in its argv
+(`argv = ["pytest", "tests/test_a.py", "tests/test_b.py::test_x", "-q"]`).
+That list is exactly what runs against every mutant, so a test added later
+outside it never runs and the lane reports false survivors -- after hours of
+work, with no warning. Assay now reads the judged commit and, BEFORE the first
+mutant is discovered or executed, writes a warning to its diagnostics stream
+(stderr) naming every omitted file and the target it reaches:
+
+```
+R2 test selection is narrower than the mutated code: 2 test file(s) in the
+judged commit import a mutated target that no explicit file selector in the
+lane argv names
+  tests/test_c.py -> src/pkg/mod.py
+  tests/test_d.py -> unreadable test file (Python syntax error)
+add each file to the lane argv, or declare --ignore=<file> for a test you
+deliberately leave out (a per-file --ignore, resolved from the lane command's
+working directory; a directory --ignore, --ignore-glob and --deselect do not
+count)
+```
+
+A test file that cannot be inspected is reported with one of three fixed
+reasons: `unreadable test file (the blob could not be read)`, `unreadable test
+file (Python syntax error)`, or `unreadable test file (Python could not parse
+it)`. The bytes are parsed the way Python itself reads a file, so a UTF-8 BOM
+and a `coding` cookie are honoured.
+
+The run then proceeds unchanged: outcomes, reason codes and exit codes are
+those of today. The same text (count first) is also appended to the final R2
+claim's `detail` whenever that claim is not a `PASS` -- most useful beside
+`FAIL`/`MUTANTS_SURVIVED`, which is what an omitted test produces. If the claim
+already had a detail it stays first and the warning follows it, under the
+existing 2048-byte bound and its `detail_dropped_bytes` accounting. **A passing
+run warns on the diagnostics stream only**: a `PASS` claim cannot carry a
+detail, and that does not change.
+
+To refuse instead of merely warning, set
+`judge.mutation.strict_test_selection = true`. That turns an omission into
+`ERROR`/`BAD_LANE_CONFIG` with the same text in `detail`, before any mutant is
+discovered or executed. The loader refuses the key where the check cannot run
+(not `judge.language = "python"`, argv that does not literally invoke pytest,
+an ingested R2 lane, or an option after `pytest` that assay does not know, such
+as `--timeout=5`, or `--rootdir`, `--confcutdir`, `--pyargs`: without knowing
+whether an option takes a value it cannot tell which tokens are test files). An
+appended (`--` command line) argument that makes the options unreadable refuses
+the strict lane the same way at run time. On a readable pytest argv with no
+positional test file the key is accepted and has nothing to check. Without the
+key, an unreadable argv is not checked and prints no warning.
+
+A test you leave out on purpose is declared by naming exactly that file:
+`--ignore=tests/test_c.py` or `--ignore tests/test_c.py` in the lane argv. The
+value is resolved the way pytest resolves it from the command's own working
+directory (the lane's `cwd`). A directory `--ignore`, `--ignore-glob` and
+`--deselect` do NOT silence the warning. A test file that one of them keeps out
+of a selected directory is reported like any other omitted file (a `--deselect`
+counts only without `::`); a file the argv names itself stays selected. The
+declaration is already visible on the verdict in `argv_declared`, so there is no
+new key and no new field.
+
+What the check CANNOT see, and does not claim to: indirect (transitive)
+imports, relative imports (`from . import x`), shell- or script-wrapped argv
+(the argv must invoke pytest directly), an argv with a pytest option assay does
+not know, a test file named by an absolute path (it is reported as omitted),
+JavaScript/TypeScript/SQL/Rust/Go, ingested R2 lanes, directory-only selections, `-k`/`-m` filters, a passing
+verdict (the warning is on the stream only) and merged shard results (each
+shard's own stream carries its own warning). It also cannot see file lists and
+ignores in `addopts`, `PYTEST_ADDOPTS`, `testpaths` and `collect_ignore`;
+`pytest.importorskip` and imports through an aliased or bare `import_module`; the
+other tests of a file selected by `::node` (the whole file counts as selected); a
+symlinked directory; and an absolute `--ignore`, `--ignore-glob` or `--deselect`
+value. It does not match the real import name of a module in a namespace
+package (a directory without `__init__.py`) under a nested or `"."` source root;
+point the source root at the directory the import path starts in. It does not
+see a `--deselect` of a file the argv names itself, or a `--deselect` value
+written relative to a rootdir other than the lane's `cwd` or without the `.py`
+suffix. Test files are `test_*.py` and
+`*_test.py` anywhere under the lane's project directory in the judged commit;
+dot-directories are skipped below the project directory, and no `tests/` layout
+is assumed.
+
 ### Native mutation score vocabulary (B098)
 
 For every mutation payload, the score is `killed / (killed + survived)`.
@@ -4372,7 +4481,9 @@ with their own message. **Assay reads `mutation-testing-report-schema` major
 as unproven rather than as broken: assay has no report in that shape to have
 been measured against, and reading one as if the shape had held is the
 assumption the version field exists to prevent. And a command that writes no report at all is
-`ERROR`/`UNREADABLE_ARTIFACT`, never a pass.
+`ERROR`/`UNREADABLE_ARTIFACT`, never a pass. A report file that is empty, is `{}` or otherwise
+does not match the declared format's signature is `ERROR`/`FORMAT_MISMATCH`, never a pass, and
+`assay verify` accepts that verdict.
 
 **And, new in this release: the report's embedded `source` must be the text
 the judged commit actually carries.** For every measured file, assay reads the

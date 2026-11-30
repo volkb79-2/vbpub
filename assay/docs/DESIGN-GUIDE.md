@@ -671,6 +671,44 @@ failure is not scored as a mutant kill. They are not a resource-usage profile;
 CPU time, peak memory, and pressure measurements belong to separate runtime
 and liveness evidence.
 
+#### The check reads the commit, never the checkout (B525)
+
+An explicit test-file argv is a promise R2 has no way to keep: the list is
+what runs against every mutant, and a test added later outside it silently
+contributes nothing. B525 makes that visible, and three choices are worth
+stating rather than rediscovering.
+
+**Why the judged commit's manifest, not the working tree.** The question is
+"which tests COULD notice this line", and the honest source is the tree R2
+measures. The prepared snapshot's manifest answers it from committed objects,
+so a test file the lane's own command created during the run cannot enter the
+answer -- which is exactly the file that would make the check meaningless.
+Reading a test file goes through the same fail-closed blob reader the mutation
+targets already use.
+
+**Why warn by default, refuse only on request.** A lane may deliberately run
+one file against one target class, and a check that refused would break a
+healthy, intentional lane. The warning names the file, the target it reaches
+and the two remedies, and changes no outcome by itself (the check does spend
+lane time, so a lane deadline can end inside it).
+`strict_test_selection` exists for the lane author who wants the omission to be
+a hard error. The loader refuses the key where assay cannot run the check at
+all; on a readable pytest argv with no positional test file it accepts the key,
+and there is nothing to check.
+
+**Why static AST imports and only the four documented forms.** A transitive
+walk would need the whole import graph of the repository and would still miss
+dynamic imports; a name-based scan would match comments and strings. Static
+syntax is the strongest claim the check makes without pretending to know more
+than it does, and the consumer guide lists what it cannot see:
+indirect and relative imports, wrapped argv, other languages, ingested lanes,
+filters, and merged shard results.
+
+The message text is pinned in one module
+(:mod:`assay.selection_check`), and both the tests and the consumer guide
+quote it, so the wording a consumer greps for cannot drift from the wording a
+run prints.
+
 #### Native and ingested R2 campaign features
 
 Language support does not by itself determine who owns a mutation campaign;
@@ -2059,11 +2097,10 @@ baseline has passed and mutation discovery has run, so the CLI cannot use the
 early `--rejudge` syntax preflight for this check. The check raises
 `ERROR`/`BAD_LANE_CONFIG` through the existing whole-lane refusal, which puts
 the same pair on every declared rigor level and is accepted by `assay verify`.
-That choice deliberately discards any already-measured R0 or R1 result: an
-R2-only `BAD_LANE_CONFIG` beside a passing baseline is not an accepted
-post-baseline terminal. Extending `verify.py`'s accepted reason set would be a
-verification-policy change; this package keeps the existing verifier
-contract. Actual unreadable or corrupt records still report
+That choice deliberately discards any already-measured R0 or R1 result: this is
+an input error. `assay verify` would also accept an R2-only `BAD_LANE_CONFIG`
+beside a passing baseline (the shape B525's `strict_test_selection` refusal
+produces). Actual unreadable or corrupt records still report
 `ERROR`/`UNREADABLE_ARTIFACT`, and a valid id still drops and re-executes
 only its matching record.
 

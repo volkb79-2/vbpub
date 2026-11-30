@@ -118,6 +118,7 @@ from . import (
     result_reports,
     safeio,
     scratch_dirs,
+    selection_check,
     termination,
     vocabulary,
     workspace as workspace_api,
@@ -4485,6 +4486,172 @@ def _schedule_options(config: Any) -> "_schedule.ScheduleOptions":
     )
 
 
+def _test_selection_omissions(
+    *,
+    plan: "CommandPlan",
+    prepared: "isolation.SnapshotRepository",
+    snapshot: "isolation.Snapshot",
+    snapshot_repo_top: Path,
+    project_prefix: PurePosixPath,
+    source_root_paths: Sequence[Path],
+    targets: Sequence["mutation.MutationTarget"],
+    deadline: "LaneDeadline",
+    strict: bool,
+) -> tuple[selection_check.Omission, ...]:
+    """(B525) Every test file of the judged commit under the lane's project
+    directory that imports one of *targets* while the argv's own explicit
+    file selection neither names it nor declares it with ``--ignore``.
+
+    Everything here reads the PREPARED SEED, never the consumer's disk: the
+    manifest decides what counts (so a test file the lane's command created
+    cannot enter the answer), and the bytes come through
+    :meth:`~assay.isolation.SnapshotRepository.read_regular_file`, which is
+    fail-closed on a non-regular leaf. This walks only files under
+    *project_prefix*, which is why no ``tests/`` layout is assumed.
+    """
+    if not targets:
+        # A changed-lines run whose diff resolved no target has nothing whose
+        # omission it could name -- never a claim it cannot substantiate.
+        return ()
+    selectors = selection_check.pytest_selectors(plan.argv_effective)
+    if selectors is None:
+        if strict:
+            # The loader refuses this for a declared argv; an appended token
+            # reaches only here, and strict never passes unchecked.
+            raise LaneConfigError(
+                "judge.mutation.strict_test_selection = true, but assay "
+                "cannot read the pytest options of this argv, so it cannot "
+                f"check the selection: {list(plan.argv_effective)!r}"
+            )
+        return ()
+    if not selection_check.has_file_selector(selectors):
+        return ()
+    # pytest resolves a relative `--ignore` against the directory the command
+    # runs in, which is the declared cwd joined under the lane's project
+    # prefix -- the same spelling `_execute_snapshot_unit` validates against
+    # the commit's own tracked directories.
+    cwd = plan.project_prefix or PurePosixPath(".")
+    if plan.cwd_declared is not None:
+        cwd = cwd / plan.cwd_declared
+    ignored = selection_check.file_ignores(plan.argv_effective, cwd=cwd)
+    paths = prepared.paths_under(project_prefix)
+    tracked = frozenset(paths)
+    package_dirs = frozenset(
+        directory
+        for directory in snapshot.tracked_directories
+        if (directory / "__init__.py") in tracked
+    )
+    source_roots: list[PurePosixPath] = []
+    for root in source_root_paths:
+        # Relocated under the snapshot's own project root, so always inside it.
+        relative_root = root.relative_to(snapshot_repo_top)
+        source_roots.append(PurePosixPath(relative_root.as_posix()))
+    target_modules = tuple(
+        (
+            target.path,
+            selection_check.module_names(
+                target.path,
+                project_prefix=project_prefix,
+                source_roots=source_roots,
+                package_dirs=package_dirs,
+            ),
+        )
+        for target in targets
+    )
+    omissions: list[selection_check.Omission] = []
+    for path in paths:
+        if any(
+            part.startswith(".")
+            for part in path.relative_to(project_prefix).parts
+        ):
+            continue
+        if not selection_check.is_test_file(path.name):
+            continue
+        name = path.as_posix()
+        if selection_check.names_file(
+            selectors,
+            name,
+            cwd=cwd,
+            excluded=selection_check.excluded_from_directories(
+                plan.argv_effective, name, cwd=cwd
+            ),
+        ):
+            continue
+        if name in ignored:
+            continue
+        timeout = deadline.remaining()
+        try:
+            raw = prepared.read_regular_file(path, timeout=timeout)
+        except AssayError as exc:
+            if exc.outcome is Outcome.BUDGET_EXCEEDED:
+                # The lane ran out of time: that says nothing about the file.
+                raise
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_READ,
+                )
+            )
+            continue
+        if len(raw) > MAX_SOURCE_FILE_BYTES:
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_READ,
+                )
+            )
+            continue
+        try:
+            imported = selection_check.imported_modules(raw)
+        except SyntaxError:
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_SYNTAX,
+                )
+            )
+            continue
+        except (ValueError, RecursionError, MemoryError):
+            # ``ast.parse`` can refuse a file with these too: the file is
+            # reported as unreadable and the run goes on.
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_PARSE,
+                )
+            )
+            continue
+        for target_path, modules in target_modules:
+            if not selection_check.names_mutated_module(imported, modules):
+                continue
+            omissions.append(
+                selection_check.Omission(test_file=name, target=target_path)
+            )
+            break
+    return tuple(omissions)
+
+
+def _with_selection_warning(claim: Claim, warning: str | None) -> Claim:
+    """(B525) *claim* with the selection warning appended to its ``detail``.
+
+    A detail the claim already has stays first, and the join is re-bounded
+    through the one helper the model uses; bytes that detail had already
+    dropped stay counted. A ``PASS`` claim cannot carry a detail (schema and
+    verifier forbid it), so a passing run keeps the warning on the diagnostics
+    stream only. Both fields change in ONE ``replace`` because
+    ``Claim.__post_init__`` re-runs and refuses one without the other.
+    """
+    if warning is None or claim.status is Outcome.PASS:
+        return claim
+    bounded = selection_check.with_existing_detail(claim.detail, warning)
+    return replace(
+        claim,
+        detail=bounded.text,
+        detail_dropped_bytes=(claim.detail_dropped_bytes or 0)
+        + bounded.dropped_bytes,
+    )
+
+
 def _mutation_context_sources(
     *,
     prepared: "isolation.SnapshotRepository",
@@ -5465,6 +5632,10 @@ def _run_prepared_lane(
         added: diff.AddedLines | None = None
         targets: tuple[mutation.MutationTarget, ...] | None = None
         r2_early_claim: Claim | None = None
+        # (B525) The composed selection warning, carried out of the snapshot
+        # for the ONE place that can append it to a non-PASS R2 claim.
+        r2_selection_omissions: tuple[selection_check.Omission, ...] = ()
+        r2_selection_warning: str | None = None
         # (B053/DA-R4) The refusal behind `r2_early_claim` when -- and only
         # when -- that claim was built before the lane's own command outcome
         # was known, so its announcement can be deferred to the point where
@@ -5941,9 +6112,73 @@ def _run_prepared_lane(
                         )
                     except AssayError as exc:
                         ingested_r2_error = exc
+        # (B525) The selection check runs LAST inside the snapshot, and only
+        # on a recognised native pytest lane: `targets` is then resolved and
+        # `prepared`'s manifest is still alive, which is exactly what the
+        # check reads. `r2_selection_warning` is carried out of the `with`
+        # like `r2_early_claim`, because the claim assembly that needs it
+        # happens once the baseline snapshot is closed.
+        if (
+            r2_declared
+            and not r2_ingested
+            and r2_early_claim is None
+            and adapter is not None
+            and adapter.name == "python"
+            and targets is not None
+        ):
+            try:
+                r2_selection_omissions = _test_selection_omissions(
+                    plan=plan,
+                    prepared=prepared,
+                    snapshot=baseline_snapshot,
+                    snapshot_repo_top=baseline_snapshot.root,
+                    project_prefix=project_prefix,
+                    source_root_paths=relocated_lane_r2.judge.source_root_paths,
+                    targets=targets,
+                    deadline=deadline,
+                    strict=lane.judge.mutation.strict_test_selection,
+                )
+            except AssayError as exc:
+                # A walk that ran out of lane time, or a strict lane whose
+                # argv cannot be read, is R2's own refusal, announced and
+                # carried exactly like every other one; nothing is guessed
+                # from a partial walk.
+                detail = announce_refusal(exc, diagnostics=diagnostics)
+                r2_early_claim = Claim(
+                    rigor="R2",
+                    source="computed",
+                    status=exc.outcome,
+                    verified_by_assay=True,
+                    reason_code=exc.reason_code,
+                    detail=detail.text if detail else None,
+                    detail_dropped_bytes=(detail.dropped_bytes if detail else None),
+                )
+            if r2_selection_omissions:
+                r2_selection_warning = selection_check.compose_warning(
+                    r2_selection_omissions
+                )
+                if lane.judge.mutation.strict_test_selection:
+                    strict_error = LaneConfigError(
+                        f"lane {lane.name!r} declares "
+                        f"judge.mutation.strict_test_selection = true and its "
+                        f"explicit test-file selection omits tests of the "
+                        f"mutated code: {r2_selection_warning}"
+                    )
+                    detail = announce_refusal(strict_error, diagnostics=diagnostics)
+                    r2_early_claim = Claim(
+                        rigor="R2",
+                        source="computed",
+                        status=strict_error.outcome,
+                        verified_by_assay=True,
+                        reason_code=strict_error.reason_code,
+                        detail=detail.text if detail else None,
+                        detail_dropped_bytes=(
+                            detail.dropped_bytes if detail else None
+                        ),
+                    )
+                elif diagnostics is not None:
+                    print(r2_selection_warning, file=diagnostics)
         _LANE_PHASE.set("cleanup")
-    # `baseline_snapshot` is closed from here on -- R2/R3 use `prepared`
-    # directly, each materialising its own independent snapshot.
 
     judgment_r2: JudgmentR2 | None = None
     #: Reviewer repair: an :class:`~assay.errors.AssayError` ESCAPING
@@ -6594,12 +6829,14 @@ def _run_prepared_lane(
             ):
                 # (B094/A-458) The current candidate set exists only here,
                 # after the baseline (and any R1 result) has been measured.
-                # Let the existing outer whole-lane refusal render
-                # BAD_LANE_CONFIG identically at every declared level; an
-                # R2-only claim beside a passing baseline is not verifiable
-                # for this input error. The whole-lane shape deliberately
-                # discards the earlier measurements rather than widening
-                # verify.py's accepted terminals.
+                # Let the existing outer whole-lane refusal render each of
+                # these at every declared level, which discards the earlier
+                # measurements. For the INPUT errors here (``BAD_LANE_CONFIG``)
+                # that is a choice about scope, not verifier policy: `verify`
+                # does accept a truthful R2-only ``BAD_LANE_CONFIG`` beside a
+                # passing baseline where the producer refuses inside its PASS
+                # arm. It does not accept an R2-only baseline timeout or
+                # manifest write failure beside a passing baseline.
                 raise
             except AssayError as exc:
                 # (B053/A-409) Announced once, here. The SAME error also
@@ -6607,21 +6844,25 @@ def _run_prepared_lane(
                 # announcement there would report one fault twice.
                 r2_fault_detail = announce_refusal(exc, diagnostics=diagnostics)
                 r2_orchestration_fault = exc
-                claims += (
-                    Claim(
-                        rigor="R2",
-                        source="computed",
-                        status=exc.outcome,
-                        verified_by_assay=True,
-                        reason_code=exc.reason_code,
-                        detail=r2_fault_detail.text if r2_fault_detail else None,
-                        detail_dropped_bytes=(
-                            r2_fault_detail.dropped_bytes if r2_fault_detail else None
-                        ),
+                r2_fault_claim = Claim(
+                    rigor="R2",
+                    source="computed",
+                    status=exc.outcome,
+                    verified_by_assay=True,
+                    reason_code=exc.reason_code,
+                    detail=r2_fault_detail.text if r2_fault_detail else None,
+                    detail_dropped_bytes=(
+                        r2_fault_detail.dropped_bytes if r2_fault_detail else None
                     ),
                 )
+                claims += (
+                    _with_selection_warning(r2_fault_claim, r2_selection_warning),
+                )
             else:
-                r2_claim = mutation.build_mutation_claim(result, mutation_result)
+                r2_claim = _with_selection_warning(
+                    mutation.build_mutation_claim(result, mutation_result),
+                    r2_selection_warning,
+                )
                 claims += (r2_claim,)
                 _LANE_PHASE.set("artifact collection")
                 # R2 is attempted on this path even when the adapter reports
@@ -6955,8 +7196,13 @@ def _cargo_workspace_root(
     package manifest of its own, when a manifest is not a regular tracked file
     (a symlink), is larger than :data:`_MAX_CARGO_MANIFEST_BYTES` or cannot be
     parsed. :func:`_run_prepared_lane` calls this BEFORE the lane's command
-    runs: a refusal found after R0 passed would leave a verdict whose R2
-    ``BAD_LANE_CONFIG`` beside a passing R0 is not one ``verify`` accepts."""
+    runs, so an unusable manifest is a whole-lane input refusal rather than an
+    R2-only claim beside a measured baseline: this is a lane-configuration
+    error, and the whole-lane spelling deliberately discards the earlier
+    measurements. (`verify` does accept a truthful R2-only
+    ``BAD_LANE_CONFIG`` beside a passing R0 -- B525's ``strict_test_selection``
+    refusal renders one -- so the choice here is about scope, not verifier
+    policy.)"""
     start = PurePosixPath(run_cwd.relative_to(repo_top).as_posix())
     own_package = False
     for directory in (start, *start.parents):
