@@ -64,7 +64,7 @@ accept_key ecdsa-p384-comment "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzO
 # The operator's own key type. Real shape: 232 base64 characters (comment carries '@', '.' and '-').
 NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
 for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
-NIST521_B64+='AAA='
+NIST521_B64+='AAA=='
 ok_case
 [ "${#NIST521_B64}" = 232 ] || bad "fixture nistp521 base64 has ${#NIST521_B64} characters, want 232"
 accept_key ecdsa-p521      "ecdsa-sha2-nistp521 $NIST521_B64"
