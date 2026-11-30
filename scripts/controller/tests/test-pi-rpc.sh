@@ -811,8 +811,11 @@ for candidate in "$RUNS/retired/$run"/*; do
   [[ -d $candidate ]] && { archive=$candidate; break; }
 done
 [[ -n $archive ]] || fail 'retire: the previous records were not retired'
-[[ -d $archive/ctl ]] || fail 'retire: the retired records do not include the control directory'
-[[ -f $archive/control.jsonl ]] || fail 'retire: the retired records do not include the control journal'
+# The retirement MOVES each record (mv of <name>.<ext>), so the archive keeps
+# the name-qualified basename: `retire-rpc.ctl` is the control directory and
+# `retire-rpc.control.jsonl` the journal. Nothing is renamed on the way in.
+[[ -d $archive/$run.ctl ]] || fail 'retire: the retired records do not include the control directory'
+[[ -f $archive/$run.control.jsonl ]] || fail 'retire: the retired records do not include the control journal'
 
 # --- 9. pi-live counts the same with and without response records ------------
 printf '%s\n' \
