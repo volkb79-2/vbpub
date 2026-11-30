@@ -2066,11 +2066,13 @@ Close when: such a failure answers 75 naming the state record on every path.
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-093.
 
-The worker records deferred finalization with `retry_required: true`, state
-`stopping` and a reason (`executor_worker.py`, `_save_post_start_retry` among
-other writers). The bounded reply does not copy `retry_required`, so a client
-learns of the deferral only from the free-text `reason`; `state` does not say it
-by itself.
+The worker records deferred finalization with `retry_required: true` and state
+`stopping` (`executor_worker.py`). Some writers add a reason and `exit_code` 75
+(`_save_post_start_retry` among them), some a reason only, and the
+running-container writers neither, only `live_containers`. The bounded reply
+copies neither `retry_required` nor `live_containers`, so a client sees a
+deferral only where `reason` or `exit_code` shows it; `state` `stopping` alone
+does not say it.
 
 Close when: the reply carries a typed field for it, or the documents say that no
 client may depend on telling a deferred finalization apart.
