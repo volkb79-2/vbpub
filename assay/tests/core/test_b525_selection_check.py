@@ -564,7 +564,7 @@ _FILES_ARGV = '["python", "-m", "pytest", "tests/test_a.py", "-q"]'
 def _lane_text(extra: str, *, argv: str = _FILES_ARGV, language: str = "python") -> str:
     body = set_key(R0_LANE, "rigor", '["R0", "R2"]')
     body = set_key(body, "argv", argv)
-    judge = _LANE_JUDGE.replace('language = "python"', f'language = "{language}"')
+    judge = _LANE_JUDGE.format(language=language)
     return body + _LANE_ISOLATION + judge + _LANE_MUTATION + extra
 
 
