@@ -15471,7 +15471,7 @@ def _seed_commit(tmp_path, *, lane="r0-r1", lane_body=None):
 def _admitted_lane_job(
     tmp_path, *, verdict="PASS", events=True, kind="lane", lane_body=None, base=None, cancel=False,
     start_requested=True, waiter_hook=None, lane_started=None, docker=None,
-    gate_cgroup_parent=None, gate_unit_loaded=None,
+    gate_cgroup_parent=None, gate_unit_loaded=None, default_lane_modes=False,
 ):
     """A really admitted lane job whose real job lock the worker holds (FD-105)."""
 
@@ -15635,7 +15635,10 @@ def _admitted_lane_job(
         run_gate_finder=lambda _name: _RG2,
         scope_process_reader=lambda _unit: (os.getpid(),),
         process_signals=_Signals(),
-        allowed_lane_modes=frozenset({"host", "exec", "ephemeral"}),
+        allowed_lane_modes=(
+            executor_worker_module._DEFAULT_LANE_MODES if default_lane_modes
+            else frozenset({"host", "exec", "ephemeral"})
+        ),
     )
     outcome = {}
 
@@ -16077,6 +16080,119 @@ def test_a_finished_lane_job_completes_when_the_directory_fsync_after_the_rename
         _close_chains(context)
 
 
+def _completion_publication_fault(tmp_path, monkeypatch, *, failures):
+    """A real-book lane job whose post-completion publication fails `failures` times.
+
+    The fault is the worker's own directory fsync after the result rename, which
+    runs on every publication retry. Inside the fault the test snapshots the
+    durable state record, so a retry note written over the completed outcome is
+    caught.
+    """
+
+    real_fsync_dir = executor_worker_module._fsync_dir
+    fault = {"left": failures}
+    observed = {}
+
+    def failing_fsync_dir(path):
+        if fault["left"] > 0 and _after_the_result_rename(path):
+            fault["left"] -= 1
+            if not observed:
+                job_dir = Path(path)
+                state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+                observed.update(
+                    state=state.get("state"), reason=state.get("reason"),
+                    exit_code=state.get("exit_code"), log=(job_dir / "job.log").read_text(encoding="utf-8"),
+                )
+            raise OSError(errno.EIO, "simulated directory fsync failure after the result rename")
+        return real_fsync_dir(path)
+
+    monkeypatch.setattr(executor_worker_module, "_fsync_dir", failing_fsync_dir)
+    context = _admitted_lane_job(tmp_path)
+    return context, fault, observed
+
+
+def test_a_publication_that_keeps_failing_logs_its_reason_and_keeps_the_completed_state(
+    tmp_path, monkeypatch,
+):
+    """FD-105 M-B: a persistent publication failure leaves a reason, not a rewritten state.
+
+    The completed state record must stay exactly as the publication first wrote
+    it: a retry note may not replace the job's real outcome (FD-105 M1/L1), and
+    the reason for the deferred publication must be visible in `job.log`.
+    """
+
+    context, fault, observed = _completion_publication_fault(tmp_path, monkeypatch, failures=3)
+    try:
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        assert fault["left"] == 0, "the publication fsync never failed: " + _diagnosis(context)
+        assert observed, "the fault never saw a published result: " + _diagnosis(context)
+        # The state record during the fault is the completed one, not a retry note.
+        assert observed["state"] == "done", observed["state"]
+        assert observed["exit_code"] == 0, observed["exit_code"]
+        assert observed["reason"] in (None, ""), observed["reason"]
+        log = (context.job_dir / "job.log").read_text(encoding="utf-8")
+        deferrals = [line for line in log.splitlines() if "publication-deferred" in line]
+        assert len(deferrals) == 1, (deferrals, _diagnosis(context))
+        assert deferrals[0].count("simulated directory fsync failure") == 1, deferrals[0]
+        state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
+        assert state["state"] == "done" and state.get("reason") in (None, ""), state
+        # The final state is saved only after a successful publication fsync: every
+        # completed save during this re-run sees the renamed result (the fsync
+        # makes result.json present, and the pending terminal is already gone).
+        saved = []
+        real_save_state = context.worker._save_state
+
+        def recording_save_state(**updates):
+            saved.append((updates.get("state"), _after_the_result_rename(context.job_dir)))
+            return real_save_state(**updates)
+
+        context.worker._save_state = recording_save_state
+        try:
+            context.worker._publish_terminal(
+                {"verdict": "PASS", "exit_code": 0}, final_state="done", reason=None,
+            )
+        finally:
+            context.worker._save_state = real_save_state
+        assert saved and all(after_fsync for _state, after_fsync in saved), saved
+    finally:
+        _close_chains(context)
+
+
+def _state_record(job_dir):
+    """The durable state record, for an assertion message."""
+
+    try:
+        return json.loads((Path(job_dir) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def test_the_pre_lane_retry_does_not_rewrite_a_completed_state(tmp_path):
+    """FD-105 M-B: `_save_post_start_retry` leaves a completed admission's state alone.
+
+    A retry on the pre-lane path used to write `stopping` over the completed state
+    record. The state, its reason and its exit code stay as the publication wrote
+    them, and the retry reason is visible once in `job.log` (FD-105 M-B).
+    """
+
+    worker, _runner, job_dir, _checkout = _ready_worker(tmp_path)
+    try:
+        worker._retry_state_save(state="done", verdict="PASS", exit_code=0, retry_required=False)
+        worker.terminal_completed = True
+        worker.terminal_record = {"verdict": "PASS", "exit_code": 0}
+        before = (job_dir / "state.json").read_bytes()
+        worker._save_post_start_retry("a post-start step failed again")
+        assert (job_dir / "state.json").read_bytes() == before, _state_record(job_dir)
+        log = (job_dir / "job.log").read_text(encoding="utf-8")
+        assert "post-start retry required: a post-start step failed again" in log, log
+        worker._save_post_start_retry("a post-start step failed again")
+        assert log.count("post-start retry required") == 1, "the same reason was logged twice"
+    finally:
+        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
 def test_a_finished_lane_job_completes_when_the_terminal_pending_unlink_fails_once(tmp_path, monkeypatch):
     """FD-105 M1: the same completion also finishes when the terminal-pending unlink fails once."""
 
@@ -16158,19 +16274,15 @@ def test_an_ephemeral_lane_job_tears_its_container_down_before_the_release(tmp_p
             }
 
         def remove_stopped(self, container_id):
-            order.append(("remove", container_id))
+            order.append(("remove", container_id, holder["book"]._terminal_path(holder["job_id"]).exists()))
             assert container_id == _FDS3_CID, container_id
-            # The order that matters: the retained container is gone before the
-            # book holds a terminal record for this job.
-            assert not holder["book"]._terminal_path(holder["job_id"]).exists(), (
-                "the admission was released before the retained container was removed"
-            )
             self.present = False
 
     docker = _EphemeralDocker()
     context = _admitted_lane_job(
         tmp_path, lane_body=_EPHEMERAL_LANE_BODY, lane_started=_FDS3_CID, docker=docker,
         gate_cgroup_parent="dev-gates.slice", gate_unit_loaded=lambda _unit: True,
+        default_lane_modes=True,
     )
     holder.update(
         worker=context.worker, book=context.book, job_id=context.request["job_id"],
@@ -16180,7 +16292,16 @@ def test_an_ephemeral_lane_job_tears_its_container_down_before_the_release(tmp_p
         _terminal, published, state = _assert_completed(
             context, verdict="PASS", exit_code=0, final_state="done",
         )
-        assert ("remove", _FDS3_CID) in order, order
+        removals = [item for item in order if item[0] == "remove"]
+        assert removals, order
+        # The order that matters is read AFTER the run, outside the worker thread
+        # where a failed assertion would be swallowed by the finalization retry:
+        # the retained container was gone before the book held a terminal record.
+        assert all(item[2] is False for item in removals), (
+            "the admission was released before the retained container was removed: " + repr(removals)
+        )
+        assert all(item[1] == _FDS3_CID for item in removals), removals
+        assert docker.present is False, "the retained container was not removed"
         bindings = state.get("container_bindings") or []
         assert bindings and all(item.get("status") == "verified" for item in bindings), bindings
         assert bindings[0]["id"] == _FDS3_CID and bindings[0]["mode"] == "ephemeral", bindings[0]
