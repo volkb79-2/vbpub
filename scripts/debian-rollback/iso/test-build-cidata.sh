@@ -70,7 +70,7 @@ cdbuild success --out "$SUCCESS/cidata.img"
 cd_member "$SUCCESS/cidata.img" /dr-install.conf "$WORK/success.conf" || bad "success: no /dr-install.conf in the image"
 cmp -s "$CONF" "$WORK/success.conf" || bad "success: /dr-install.conf differs from the input config"
 # dr-autoinstall finds the config medium by the CIDATA label and by nothing else, so one wrong -V on the writer makes
-the whole image useless on the physical host while every other assertion here still passes.
+# the whole image useless on the physical host while every other assertion here still passes.
 VOLID=$(xorriso -indev "$SUCCESS/cidata.img" -pvd_info 2>/dev/null \
   | awk '/^Volume Id[[:space:]]*:/ { sub(/^Volume Id[[:space:]]*:[[:space:]]*/, ""); print }')
 [ "$VOLID" = CIDATA ] \
