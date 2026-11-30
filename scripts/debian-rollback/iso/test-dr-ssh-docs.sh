@@ -174,6 +174,8 @@ DR-155 — vm-lab serial captures should redact the first-boot password block
 DR-157 — Install markers print before the suite refusal
 DR-158 — The host-key parser can pin a damaged key
 DR-159 — The NoCloud serial log may carry host-key lines the parser refuses
+DR-160 — The CIDATA image holds the install config under the caller's umask
+DR-161 — A base ISO that already carries /dr keeps old secrets
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -217,6 +219,30 @@ for term in 'first-boot' 'fixed' '0600'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the password modes and the document's mode)"
 done
+
+# --- the limits of the guarantee are stated, not implied (review m5/B4): a filesystem without POSIX modes, a separate
+# --scratch that is never checked, and the leftovers of a killed build or an older version of the script.
+for term in 'POSIX modes' 'is not checked at all' '.dr-iso.*' 'a later build'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the limits of the 0600 guarantee)"
+done
+for term in 'POSIX modes' '.dr-iso.*'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$README" || bad "README.md lacks '$term' (the limits of the 0600 guarantee)"
+done
+# the read-back does not turn a writer that ignores the umask into a refusal (review m1)
+for term in 'refuses a filesystem that does not apply that' 'repairs'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (what the read-back does and does not prove)"
+done
+cases=$((cases + 1))
+grep -Fq 'ignores the umask' "$GUIDE" \
+  || bad "docs/DESIGN-GUIDE.md does not say that a writer that ignores the umask is not turned into a refusal"
+# the CIDATA medium is built by another script that has not got the mechanism yet (DR-160)
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # the backticks are literal text of the document, not a substitution
+grep -Fq 'build it under `umask 077`' "$ARCH" \
+  || bad "the architecture page does not tell the operator to build the CIDATA medium under umask 077 until DR-160 lands"
 
 # --- the ISO is a credential when it embeds a secret (DR-156): the architecture page states the claim, the mode it
 # creates, and that a copy loses it; the README says the same thing where an adopter chooses the build options.
