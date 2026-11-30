@@ -166,5 +166,52 @@ if [ "$rc" != 0 ] || ! grep -qx 'CONFIG=ok' <<<"$out" || grep -q s3cret <<<"$out
 "$PLAN" --check-config --config "$(conf 'NOPE=1')" >/dev/null 2>&1; rc=$?
 [ "$rc" = 3 ] || { echo "FAIL check-config-unknown-key: rc=$rc"; fail=1; }
 
+# --- root SSH authorised key (contract 1 of P-rollback-31b) ------------------------------------------------------
+# It has its OWN rule: one OpenSSH public key, not the generic value charset (which has no space). Optional and at
+# most once. The refusals never echo the value: a public key is a credential-shaped string that must not land in a log.
+KEY_ED=AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdKeyBase64Pad=
+KEY_ECDSA=AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBexampleEcdsaKey
+KEY_RSA=AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleRsaKey
+keyconf() { echo "$WORK/keyconf"; printf '%s\n' "$@" > "$WORK/keyconf"; }
+# refuses_quiet LABEL LINE: expected exit 3, the refusal names the key, and the base64 never appears in any output.
+refuses_quiet() {
+  local label=$1 line=$2 out rc
+  out=$("$PLAN" --check-config --config "$(keyconf "$line")" 2>&1); rc=$?
+  [ "$rc" = 3 ] || { echo "FAIL $label: rc=$rc, want 3 ($out)"; fail=1; }
+  grep -qF 'ROOT_SSH_AUTHORIZED_KEY' <<<"$out" \
+    || { echo "FAIL $label: the refusal does not name ROOT_SSH_AUTHORIZED_KEY ($out)"; fail=1; }
+  grep -qF 'AAAAIexample' <<<"$out" \
+    && { echo "FAIL $label: the refusal echoed the value ($out)"; fail=1; }
+  return 0
+}
+expect key-ed25519                            install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED")"
+expect key-ed25519-with-comment                install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED root@example-host")"
+expect key-ecdsa                              install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp256 $KEY_ECDSA")"
+expect key-ecdsa-with-comment                 install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp256 $KEY_ECDSA me@box:22")"
+expect key-rsa                                install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-rsa $KEY_RSA")"
+expect key-rsa-with-comment                   install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-rsa $KEY_RSA admin_1@host.example.org")"
+expect key-optional-absent                    install /dev/vda "$ONE" "$(keyconf 'HOSTNAME=h1')"
+# refusals: one rule, so every one of them is refused by name and none echoes the value
+refuses_quiet key-options-REFUSES            "ROOT_SSH_AUTHORIZED_KEY=command=\"/bin/true\" ssh-ed25519 $KEY_ED"
+refuses_quiet key-quoted-REFUSES             "ROOT_SSH_AUTHORIZED_KEY=\"ssh-ed25519 $KEY_ED\""
+refuses_quiet key-tab-separated-REFUSES      "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519"$'\t'"$KEY_ED"
+refuses_quiet key-type-only-REFUSES          "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519"
+refuses_quiet key-unknown-type-REFUSES       "ROOT_SSH_AUTHORIZED_KEY=ssh-dss $KEY_ED"
+refuses_quiet key-private-key-body-REFUSES   "ROOT_SSH_AUTHORIZED_KEY=b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+refuses_quiet key-padding-in-middle-REFUSES  "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA=${KEY_ED#AAAAIexample}"
+refuses_quiet key-second-key-REFUSES         "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED ssh-rsa $KEY_RSA"
+refuses_quiet key-trailing-space-REFUSES     "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED "
+refuses_quiet key-two-comments-REFUSES       "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED root@a b@c"
+refuses_quiet key-duplicate-REFUSES          "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED"$'\n'"ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED"
+# --check-config reports the key as set and never echoes it
+out=$("$PLAN" --check-config --config "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED host")" 2>/dev/null); rc=$?
+[ "$rc" = 0 ] || { echo "FAIL check-config-key: rc=$rc $out"; fail=1; }
+grep -qx 'ROOT_SSH_AUTHORIZED_KEY=(set)' <<<"$out" || { echo "FAIL check-config-key-set: $out"; fail=1; }
+grep -qF 'AAAAIexample' <<<"$out" && { echo "FAIL check-config-key-echoed: $out"; fail=1; }
+# the value travels out of emit_settings unchanged, spaces and '=' padding included
+out=$("$PLAN" --lsblk "$ONE" --config "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED me@host")" 2>/dev/null) || true
+grep -qx "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED me@host" <<<"$out" \
+  || { echo "FAIL settings-carry-key: $out"; fail=1; }
+
 [ "$fail" = 0 ] && echo "test-dr-plan: OK"
 exit "$fail"
