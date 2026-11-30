@@ -79,6 +79,35 @@ cases=$((cases + 1))
 grep -Fq 'interactive root' "$ARCH" \
   || bad "the architecture page does not say the first INTERACTIVE root login removes the shown password"
 
+# --- what a password set BEFORE that login means is stated, and so is what the console can do before the first boot
+# r4: a password set without an interactive root login is overwritten at the next boot while the flag exists.
+for term in \
+  'log in interactively first' \
+  'is overwritten at the next boot'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md does not tell the operator '$term' (r4)"
+done
+cases=$((cases + 1))
+grep -Fq 'must remove the first-boot flag' "$BACKLOG" \
+  || bad "DR-154 does not require a later password-setting step to remove the first-boot flag (r4)"
+# r5: before the first boot root's password is locked, so only a baked SSH key gets in - the console cannot log in yet
+# either, and the first login sets no password. The unproven 0700 claim is gone with it.
+cases=$((cases + 1))
+grep -Fq 'only a baked SSH key gets in' "$ARCH" \
+  || bad "the architecture page does not say only a baked SSH key gets in before the first boot has set a password (r5)"
+cases=$((cases + 1))
+grep -Fq 'login sets no password' "$ARCH" \
+  || bad "the architecture page still implies the first interactive root login sets a password (it sets none, r5)"
+for wrong in \
+  'keeps the password that login set' \
+  'only the console or a baked SSH key' \
+  'shows nothing'; do
+  cases=$((cases + 1))
+  hit=$(grep -rlnF -- "$wrong" "$ARCH" "$GUIDE" "$ROOT/poc/install-btrfs.sh" "$ROOT/iso/build-iso.sh" \
+    "$ROOT/poc/test-firstboot-password.sh" 2>/dev/null | tr '\n' ' ')
+  [ -z "$hit" ] || bad "the unproven or wrong claim '$wrong' is still stated in: $hit (r5)"
+done
+
 # --- every public key type the rule accepts is named as accepted, including the two P-rollback-cred added
 for type in ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 ssh-rsa; do
   cases=$((cases + 1))
