@@ -44,6 +44,7 @@ command -v xorriso >/dev/null || die "xorriso missing"
 # environment (an exported CIDATA_STAGE or CIDATA_TREE) must never name something this run did not create. The trap
 # removes the private output directory FIRST, then the temp tree, and nothing else.
 CIDATA_TREE=""
+CIDATA_STAGE=""
 trap 'if [ -n "${CIDATA_STAGE:-}" ]; then rm -rf -- "$CIDATA_STAGE"; fi; if [ -n "${CIDATA_TREE:-}" ]; then rm -rf -- "$CIDATA_TREE"; fi' EXIT
 
 CIDATA_TREE=$(mktemp -d "${TMPDIR:-/tmp}/cidata.XXXXXX") || die "cannot create the temporary tree"
