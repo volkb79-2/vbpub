@@ -171,7 +171,6 @@ DR-152 — Nothing says how many root keys were baked in
 DR-153 — A failing first-boot generator shows nothing on the console
 DR-154 — The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user
 DR-155 — vm-lab serial captures should redact the first-boot password block
-DR-156 — A built ISO is world-readable although it may carry a password hash
 DR-157 — Install markers print before the suite refusal
 DR-158 — The host-key parser can pin a damaged key
 DR-159 — The NoCloud serial log may carry host-key lines the parser refuses
@@ -204,10 +203,31 @@ grep -A2 -x '## DR-146 — The generated root password marker lands in every ser
 cases=$((cases + 1))
 grep -q '^DR-146 | ' "$ARCHIVE" || bad "archive/2026-Q4.md has no one-line record for DR-146"
 
+# --- DR-156 is closed by this package (the ISO that embeds a secret is created 0600): its entry left the backlog and
+# the archive carries its one line with the fix commit and the UTC close date. A close that lost the entry without an
+# archive line would make the item vanish silently, so both halves are asserted.
+cases=$((cases + 1))
+grep -q '^## DR-156 ' "$BACKLOG" && bad "DR-156 is still an open backlog entry although this package closed it"
+cases=$((cases + 1))
+grep -q '^DR-156 | A built ISO is world-readable although it may carry a password hash | 1d6fb12b0 | 2026-11-30$' "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no one-line record for DR-156 (fix commit 1d6fb12b0, closed 2026-11-30)"
+
 # --- the credentials document describes an ISO build, so the build options and their staged payload are documented
 for term in 'first-boot' 'fixed' '0600'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the password modes and the document's mode)"
+done
+
+# --- the ISO is a credential when it embeds a secret (DR-156): the architecture page states the claim, the mode it
+# creates, and that a copy loses it; the README says the same thing where an adopter chooses the build options.
+for term in 'ISO is a credential' 'ISO is a credential: yes' 'ISO is a credential: no' 'a copy does not keep the file mode' \
+            'keeps the caller' "s umask"; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the ISO's credential status)"
+done
+for term in 'ISO is a credential' 'keeps the caller'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$README" || bad "README.md lacks '$term' (the ISO's credential status)"
 done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
