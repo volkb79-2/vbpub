@@ -105,9 +105,10 @@ iso_member() { # iso_member ISO MEMBER OUT -> exit 0 when the member exists and 
 }
 build() { # build LABEL [ARGS...] -> $WORK/LABEL.out, .err; sets BUILD_RC
   local label=$1; shift
+  # called from a condition, so a refused build reports its status instead of ending the test under set -e
+  BUILD_RC=0
   "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub "$@" \
-    >"$WORK/$label.out" 2>"$WORK/$label.err"
-  BUILD_RC=$?
+    >"$WORK/$label.out" 2>"$WORK/$label.err" || BUILD_RC=$?
 }
 
 # default mode: first-boot, no key file, a plain document
