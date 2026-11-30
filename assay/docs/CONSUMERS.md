@@ -2687,7 +2687,12 @@ ignores in `addopts`, `PYTEST_ADDOPTS`, `testpaths` and `collect_ignore`;
 `pytest.importorskip` and imports through an aliased or bare `import_module`; the
 other tests of a file selected by `::node` (the whole file counts as selected); a
 symlinked directory; and an absolute `--ignore`, `--ignore-glob` or `--deselect`
-value. Test files are `test_*.py` and
+value. It does not match the real import name of a module in a namespace package (a
+directory without `__init__.py`) under a nested or `"."` source root; point the
+source root at the directory the import path starts in. It does not see a
+`--deselect` of a file the argv names itself, or a `--deselect` value written
+relative to a rootdir other than the lane's `cwd` or without the `.py` suffix.
+Test files are `test_*.py` and
 `*_test.py` anywhere under the lane's project directory in the judged commit;
 dot-directories are skipped below the project directory, and no `tests/` layout
 is assumed.
