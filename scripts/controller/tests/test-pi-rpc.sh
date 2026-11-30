@@ -838,8 +838,10 @@ printf '%s\n' \
   '{"type":"agent_end"}' \
   '{"type":"agent_settled","aborted":false}' > "$ROOT/live-rpc.jsonl"
 for kind in plain rpc; do
+  # `--interval` is required (the snapshot cadence) and `--once` still reads
+  # the stream once: neither changes what is counted, which is the point.
   python3 -I "$SCRIPT_DIR/../pi-live.py" --stream "$ROOT/live-$kind.jsonl" --worktree "$WORKTREE" \
-    --out "$ROOT/live-$kind.json" --run "live-$kind" --wrapper-pid $$ --once \
+    --out "$ROOT/live-$kind.json" --run "live-$kind" --wrapper-pid $$ --interval 1 --once \
     || fail "live: pi-live.py failed on the $kind stream"
 done
 plain_turns=$(sed -n 's/.*"turns":\([0-9]*\).*/\1/p' "$ROOT/live-plain.json")
