@@ -57,7 +57,7 @@ OUT_NAME=$(basename "$OUT")
 # rename on one filesystem. The part file keeps its name: <basename of --out>.part.
 CIDATA_STAGE=$(mktemp -d "$OUT_DIR/.dr-cidata.XXXXXX") || die "cannot create a private build directory beside $OUT"
 chmod 700 "$CIDATA_STAGE" || { rm -rf -- "$CIDATA_STAGE"; CIDATA_STAGE=""; die "cannot set 0700 on the private build directory $OUT_DIR/.dr-cidata.XXXXXX"; }
-OUT_PART=$CIDATA_STAGE/${OUT_NAME}x.part
+OUT_PART=$CIDATA_STAGE/$OUT_NAME.part
 # The image carries the config from its first byte: the writer runs under umask 077 inside the 0700 directory, the
 # finished file is then set to 0600 and read back. The read-back refuses a filesystem that does not apply that mode; it
 # does not turn a writer that ignored the umask into a failed build (the chmod repairs the finished file, and the 0700
