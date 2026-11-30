@@ -292,7 +292,14 @@ SH
 chmod 0755 "$ROOT/bin/pi"
 
 # --- helpers ------------------------------------------------------------------
-contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2 in ${1#"$ROOT"/})"; }
+contains() { # $1 file, $2 needle, $3 description
+  if ! grep -qF -- "$2" "$1"; then
+    printf -- '--- %s (no match for %s) ---\n' "${1#"$ROOT"/}" "$2" >&2
+    head -c 4000 -- "$1" >&2 || :
+    printf '\n' >&2
+    fail "$3"
+  fi
+}
 absent() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2 in ${1#"$ROOT"/})"; }
 
 TRANSPORT_ENV=(PI_TRANSPORT=rpc)
@@ -597,7 +604,7 @@ stdin_window > "$ROOT/$run.stdin"
 contains "$CTL_OUT" '"status":"done"' 'compact: the compact result is not done'
 contains "$ROOT/$run.stdin" ',"customInstructions":"focus on the open tests"' \
   'compact: the custom instructions did not reach pi'
-contains "$ROOT/$run.stdin" '"type":"prompt","id":"drv-resume-1"' 'compact: no resume prompt was sent'
+contains "$ROOT/$run.stdin" '"id":"drv-resume-1","type":"prompt"' 'compact: no resume prompt was sent'
 contains "$ROOT/$run.stdin" 'compaction succeeded' 'compact: the resume prompt does not report the compaction'
 contains "$ROOT/$run.stdin" 'Continue the task.' 'compact: the resume prompt does not ask for continuation'
 [[ $(done_outcome "$run") == SUCCESS ]] || fail "compact: outcome is $(done_outcome "$run"), expected SUCCESS"
@@ -609,7 +616,7 @@ wait_open "$run"
 ctl_cmd "$ROOT/$run.compact.out" --from tester "$run" compact || fail 'compact-fail: pi-run-ctl.sh compact failed'
 wait_bg "$run" 0
 stdin_window > "$ROOT/$run.stdin"
-contains "$ROOT/$run.stdin" '"type":"prompt","id":"drv-resume-1"' 'compact-fail: no resume prompt was sent'
+contains "$ROOT/$run.stdin" '"id":"drv-resume-1","type":"prompt"' 'compact-fail: no resume prompt was sent'
 contains "$ROOT/$run.stdin" 'compaction failed: boom' 'compact-fail: the resume prompt does not report the failure'
 [[ $(done_outcome "$run") == SUCCESS ]] || fail "compact-fail: outcome is $(done_outcome "$run"), expected SUCCESS"
 
