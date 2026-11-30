@@ -681,8 +681,10 @@ class MutationConfig:
     #: omits a test file of the judged commit that imports a mutated target;
     #: `True` refuses `ERROR`/`BAD_LANE_CONFIG` with the same text instead.
     #: A directory selection has nothing to omit, so the loader accepts the
-    #: key there and it has nothing to check; it refuses it where the check
-    #: cannot run at all, so the key is never silently ineffective.
+    #: key there and it has nothing to check; on an argv with no positional
+    #: test file it is accepted too and has nothing to check. It refuses it
+    #: where the check cannot run at all, so the key is never silently
+    #: ineffective.
     strict_test_selection: bool = False
     #: (B207) Runtime admission budget in bytes, selected by the run path
     #: (``--memory-budget-bytes``), never declared in a lane file.
