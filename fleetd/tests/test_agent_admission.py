@@ -605,9 +605,53 @@ def test_submit_returns_queue_and_idempotent_state_or_refuses_missing_executor_s
 
     request["job_id"] = "controller-run-3"
     missing = SimpleNamespace(read_state=lambda _job_id: None)
-    with pytest.raises(AdmissionError, match="no state for the admitted idempotent job") as no_state:
+    with pytest.raises(AdmissionError, match="executor has no state for job") as no_state:
         agent.submit(request, identity, missing)
-    assert no_state.value.exit_code == ExitCode.RUNNER_FAILURE
+    assert no_state.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+
+
+@pytest.mark.parametrize("marker", [True, _ABSENT_MARKER])
+def test_a_missing_executor_state_record_answers_seventy_five_three_times(tmp_path, marker):
+    """A marker of True or an absent marker retains the charge when no state record exists."""
+
+    model = _request(job_id="ops-job-1")
+    document = _request_document(model)
+    agent, identity, result = _really_admitted_job(tmp_path)
+    job_id = model.job_id
+    try:
+        _rewrite_admitted_record(agent, job_id, marker)
+        record_path = agent.book._record_path(job_id)
+        durable = record_path.read_bytes()
+        executor, starts = _executor_without_a_state_record(tmp_path, agent.policy, job_id)
+        absent_reason = f"executor has no state for job {job_id!r}"
+        retained_reason = (
+            f"job {job_id!r} admitted, executor start never requested; "
+            "cancel releases its admission charge"
+        )
+
+        with pytest.raises(AdmissionError, match="executor has no state for job") as resubmit:
+            agent.submit(document, identity, executor)
+        assert resubmit.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert resubmit.value.reason == absent_reason
+
+        with pytest.raises(AdmissionError, match="executor has no state for job") as status_error:
+            agent.status(job_id, identity, executor)
+        assert status_error.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert status_error.value.reason == absent_reason
+        assert status_error.value.reason != retained_reason
+
+        # Cancel takes the executor's own stop path once the marker is not False.
+        with pytest.raises(AdmissionError) as cancel_error:
+            agent.cancel(job_id, "operator request", identity, executor)
+        assert cancel_error.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert cancel_error.value.reason.startswith(absent_reason)
+        assert cancel_error.value.reason != retained_reason
+
+        assert starts == [], "the executor started a job whose durable state record is absent"
+        assert record_path.read_bytes() == durable, "the admitted record changed"
+        assert not agent.book._terminal_path(job_id).exists(), "a terminal record released the charge"
+    finally:
+        result.handle.close()
 
 
 def test_terminal_submit_replay_after_restart_uses_only_the_durable_record(tmp_path):
@@ -1042,6 +1086,55 @@ def test_bind_revoke_and_reconcile_lease_results_preserve_exact_records(tmp_path
 
     agent.book.reconcile_lease = reconcile
     assert agent.reconcile_leases() == ({"lease_id": "reconciled", "state": "released"},)
+
+
+def _request_document(model):
+    """The submit request document whose admission digest equals `model.digest()`."""
+
+    return {
+        "verb": "submit",
+        "job_id": model.job_id,
+        "repo": model.repo,
+        "sha": model.sha,
+        "base": model.base,
+        "project": model.project,
+        "lane": model.lane,
+        "shard": model.shard,
+        "resources": {
+            "planned_cores": model.resources.planned_cores,
+            "cpu_set": model.resources.cpu_set,
+            "footprint": model.resources.footprint,
+            "declared_peak_bytes": model.resources.declared_peak_bytes,
+        },
+        "priority": model.priority,
+        "requested_by": {
+            "client": model.requested_by_client,
+            "version": model.requested_by_version,
+            "run": model.requested_by_run,
+        },
+        "stores": model.stores,
+        "extra_argv": list(model.extra_argv),
+        "env": model.env,
+        "dev": model.dev,
+        "kind": model.kind,
+    }
+
+
+def _executor_without_a_state_record(tmp_path, policy, job_id):
+    """A real HostJobExecutor whose private job directory holds no state record."""
+
+    state_dir = tmp_path / "host-state"
+    jobs_dir = state_dir / "jobs"
+    jobs_dir.mkdir(parents=True, mode=0o700)
+    jobs_dir.chmod(0o700)
+    (jobs_dir / job_id).mkdir(mode=0o700)
+    executor = HostJobExecutor(state_dir, policy, policy_path=tmp_path / "agent.toml")
+    starts = []
+    return SimpleNamespace(
+        read_state=executor.read_state,
+        request_stop=executor.request_stop,
+        start=lambda *args: starts.append(args),
+    ), starts
 
 
 def _really_admitted_job(tmp_path):
