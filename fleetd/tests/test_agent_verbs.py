@@ -3871,6 +3871,15 @@ def _worst_case_job_state(job_id):
     return state
 
 
+def _fresh_service(tmp_path, name):
+    """A second service, because one job id is admitted once per admission book."""
+
+    directory = tmp_path / name
+    directory.mkdir()
+    service, identity, _checkout = _service(directory)
+    return service, identity
+
+
 def _job_reply(service, identity, verb, state):
     """Handle one submit, status or cancel request whose result is ``state``."""
 
@@ -3950,10 +3959,23 @@ def test_job_state_reply_omits_a_value_of_another_type_or_an_oversized_number(tm
     assert set(reply.document) == {"schema", "agent_version", "lane", "api"}
     assert reply.document["lane"] == "r0-r1"
 
+    # Each further case needs its own service: one job id is admitted once per book.
     oversized = {
         "job_id": "controller-run-1", "lane": "r0-r1", "api": "fleet-host-agent/1",
         "exit_code": 2 ** 31 + 1, "result_size": -(2 ** 31) - 1,
         "completed_at": float("inf"),
     }
-    reply, _job_id = _job_reply(service, identity, verb, oversized)
+    reply, _job_id = _job_reply(*_fresh_service(tmp_path, "oversized"), verb, oversized)
+    assert set(reply.document) == {"schema", "agent_version", "job_id", "lane", "api"}
+
+    reply, _job_id = _job_reply(*_fresh_service(tmp_path, "int-oversized"), verb, {
+        "job_id": "controller-run-1", "completed_at": 2 ** 60,
+    })
+    assert set(reply.document) == {"schema", "agent_version", "job_id"}
+
+    # A lone surrogate cannot be encoded in a UTF-8 frame at all, so its field is omitted.
+    reply, _job_id = _job_reply(*_fresh_service(tmp_path, "surrogate"), verb, {
+        "job_id": "controller-run-1", "lane": "r0-r1", "api": "fleet-host-agent/1",
+        "reason": "\ud800", "cancel_reason": "\ud800",
+    })
     assert set(reply.document) == {"schema", "agent_version", "job_id", "lane", "api"}
