@@ -219,7 +219,9 @@ live agent, worker and Run-Gate run on a host has shown a retained lane
 container being removed (FD-097; needed after the Run-Gate release). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
-and the whole path with `start_confirmed` false is not verified.
+and the whole path with `start_confirmed` false is not verified. FD-105 is a
+blocker too: the worker cannot complete an admission, so a lane that finishes
+keeps its charge at `stopping`.
 
 A submit
 whose `extra_argv` holds the element `--` is refused with exit 2 before any
@@ -396,7 +398,10 @@ state. That release and the repeated-submit answer both take
 lock file: when either is a symlink, not a directory, accessible by other
 users or not a private regular file, cancel and a repeated submit exit 2 with
 the lock's refusal and release nothing, while status still answers the
-never-requested 75. After the release the job id reads `completed` (from the
+never-requested 75. Two bad shapes fail earlier and exit 70 instead: a
+`submit.lock` that is a symlink or a directory in its place cannot be opened
+("cannot lock durable job state"), and a job path that is a regular file fails
+the directory creation the same way. After the release the job id reads `completed` (from the
 durable terminal record, without a verdict) to status and to a repeated submit,
 and running the work again needs a new job id.
 
@@ -427,7 +432,8 @@ FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
 retain and removal run on a host has passed (FD-097), and check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
 supported release, and the whole path with `start_confirmed` false is not
-verified. The
+verified. FD-105 blocks it as well: a lane that finishes normally cannot be
+completed, so it keeps its charge at `stopping`. The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With

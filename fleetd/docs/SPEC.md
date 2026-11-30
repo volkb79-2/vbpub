@@ -520,7 +520,10 @@ host has shown a retained lane container being removed (FD-097). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release
 here, and the whole path of a `start_confirmed` false job (the worker, the
-retained charge and the record a caller then sees) is not verified.
+retained charge and the record a caller then sees) is not verified. FD-105 is a
+further blocker: the worker cannot complete an admission at all, so a lane that
+finishes normally keeps its charge at `stopping`, and it must be closed first
+too.
 
 A `submit` whose `extra_argv` holds the element `--` is refused with exit 2
 before any request record or admission charge, even when the host allow-lists it,
@@ -751,9 +754,13 @@ executor, so it also wins over a missing job directory (which otherwise exits
 75, since FD-094). The release and the repeated-submit answer also need a
 private `jobs/<job_id>` directory and a private `jobs/<job_id>/submit.lock`:
 they take that lock, so a symlinked, non-directory or other-user-accessible
-directory or a lock that is not a private regular file makes `cancel` and a
-repeated submit exit 2 with the lock's refusal while `status`, which takes no
-lock there, still answers the never-requested 75. A record whose
+directory, an other-user-accessible `submit.lock`, or a non-regular lock that
+can still be opened makes `cancel` and a repeated submit exit 2 with the lock's
+refusal while `status`, which takes no lock there, still answers the
+never-requested 75. A `submit.lock` that is a symlink, or that is a directory in
+its place, cannot be opened at all, so those exit 70 with "cannot lock durable
+job state"; a job path that is a regular file fails the directory creation and
+exits 70 the same way. A record whose
 `start_requested` is exactly `false` and that has no live holder of its job lock
 is "never requested": status and a repeated submit answer 75 with the reason
 "job '<id>' admitted, executor start never requested; cancel releases its
