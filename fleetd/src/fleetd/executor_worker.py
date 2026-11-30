@@ -4034,6 +4034,12 @@ class HostJobWorker:
                 self.waiter(1)
 
     def _finish_unstarted(self, exit_code: int, reason: str) -> int:
+        completed = self._terminal_completed_exit_code()
+        if completed is not None:
+            # The admission was already completed on this run: a later fault of any
+            # type must not overwrite the failure or the cancellation with a
+            # `stopping` retry note, and the job lock is already gone (FD-105 L1).
+            return completed
         try:
             current = self._state()
         except AdmissionError:
@@ -4061,9 +4067,6 @@ class HostJobWorker:
         final_state = "cancelled" if verdict == "CANCELLED" else "failed"
         while True:
             try:
-                completed = self._terminal_completed_exit_code()
-                if completed is not None:
-                    return completed
                 pending_path = self.job_dir / "terminal-pending.json"
                 if pending_path.is_file():
                     terminal = self._read_pending_terminal()
