@@ -186,7 +186,7 @@ CONFIG=""; CONFIG_SRC=none; CONFIG_DISK=""
 # target.
 udevadm settle --timeout=30 2>/dev/null \
   || say "udevadm settle failed (continuing: a stick or disk may still be missing from the first listing)"
-devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null || true)
+devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null) || refuse "cannot list block devices (lsblk failed): the config stick could not be told apart from a target"
 stick=$(awk 'tolower($2)=="cidata" {print $1}' <<<"$devlist" | sort | sed -n 1p)
 [ "$(awk 'tolower($2)=="cidata"' <<<"$devlist" | wc -l)" -le 1 ] || say "WARNING: more than one CIDATA medium; using $stick"
 if [ -n "$stick" ]; then
