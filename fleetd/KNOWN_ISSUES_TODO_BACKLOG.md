@@ -105,7 +105,7 @@
 | FD-102 | A failed read of an opened `state.json` answered 70 through status, not 75 | P3 | FIXED | 2026-11-30 |
 | FD-103 | The job reply has no field for deferred finalization (`retry_required` is not copied) | P3 | OPEN | 2026-11-30 |
 | FD-104 | A start requested and never confirmed keeps its charge with no supported release; check before executor enable | P2 | OPEN | 2026-11-30 |
-| FD-105 | The worker cannot complete an admission: it omits the book's `clock` and `waiter`, and the lane path hands `complete` eight keys where it requires seven | P1 | OPEN; BLOCKER BEFORE ENABLEMENT | 2026-11-30 |
+| FD-105 | The worker cannot complete an admission: it omits the book's `clock` and `waiter`, and the lane path hands `complete` eight keys where it requires seven | P1 | FIXED | 2026-11-30 |
 | FD-106 | A cancel's never-requested release does not retain when `state.json` exists but the marker is `false` | P3 | OPEN | 2026-11-30 |
 | FD-107 | A job a cancel released reads `completed` with no verdict | P3 | OPEN | 2026-11-30 |
 | FD-108 | Recovery spends one job per tick on never-requested records | P3 | OPEN | 2026-11-30 |
@@ -1346,11 +1346,10 @@ equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item is closed and Run-Gate revision 78 is released and
 deployed, and until the live retain and removal run on a host of FD-097 has
-passed, the requested-but-unconfirmed case of FD-104 has been checked, FD-105
-(the worker cannot complete an admission) is closed and the FD-109 check (a
-cancel may not stop a running lane: guard presence true or unknown) has been
-made. FD-068 blocks only exec mode since the lane mode refusal (main
-controller ruling 2026-11-29).
+passed, the requested-but-unconfirmed case of FD-104 has been checked and the
+FD-109 check (a cancel may not stop a running lane: guard presence true or
+unknown) has been made. FD-068 blocks only exec mode since the lane mode refusal
+(main controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
 accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
@@ -1358,7 +1357,7 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check, FD-105 closed (the worker cannot complete an admission) and the FD-109 check (a cancel may not stop a running lane).
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (a cancel may not stop a running lane).
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
@@ -1387,9 +1386,8 @@ run-gate, because Run-Gate could resolve another lane or mode. The global
 `executor_enabled` policy stays false until FD-067 is closed and Run-Gate
 revision 78 is released and deployed, a live retain and removal run on a host
 has passed (FD-097), the requested-but-unconfirmed case has been checked
-(FD-104: its charge is retained with no supported release), FD-105 is closed
-(the worker cannot complete an admission) and the FD-109 check (a cancel may
-not stop a running lane: guard presence true or unknown) has been made.
+(FD-104: its charge is retained with no supported release) and the FD-109 check (a cancel
+may not stop a running lane: guard presence true or unknown) has been made.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H4 (2026-11-27).
 
@@ -2173,7 +2171,7 @@ What is NOT verified is the whole path: no test proves, for a job whose start
 was requested and never confirmed, that the charge stays held to the end and
 what terminal record, if any, the caller then sees.
 
-Must be checked before `executor_enabled = true`, in addition to FD-097, FD-105
+Must be checked before `executor_enabled = true`, in addition to FD-097
 and the FD-109 check.
 
 Close when: worker and recovery behaviour for this case is confirmed by tests
@@ -2182,73 +2180,71 @@ accepts the retention.
 
 ## FD-105 — The worker cannot complete an admission
 
-**State:** OPEN; BLOCKER BEFORE ENABLEMENT. **Priority:** P1. **Filed:**
-2026-11-30. **Links:** FD-100, FD-104, FD-109, FD-067.
+**State:** FIXED (2026-11-30, branch `core-fd105`: `18bf2632c`, tests from
+`bc5ecb12e`, `9fd1b5f86` and `181691476`). **Priority:** P1. **Filed:**
+2026-11-30. **Links:** FD-097, FD-104, FD-109, FD-100, FD-067.
 
-Two errors stack here, and both are read from source in this worktree.
+Two errors stacked here, both read from source at the 2026-11-30 base.
 
-1. `_complete_admission` (`executor_worker.py:3783-3797`) builds
-   `AdmissionBook(self.state_dir)` (`:3790`) without the keyword-only `clock`
-   and `waiter` the constructor requires (`admission.py:971-977`), so every
-   completion raises `TypeError`.
-2. Once item 1 is fixed, the normal lane path hands `complete` eight keys. `_bind_verdict`
-   returns `verdict`, `exit_code`, `result_sha256`, `result_size`, `lane`, `api`,
-   `collected_at` and `binding_reasons` (`:3583-3592`). `_finalize_lane`
-   persists a seven-key copy into `terminal-pending.json`
-   (`_persist_pending_terminal`, `:3691-3695`) but passes the original eight-key
-   dict to `_publish_terminal` (`:3910-3911`, `:3944`), and
-   `AdmissionBook.complete` requires exactly `TERMINAL_RESULT_FIELDS`
-   (`admission.py:2095`, seven keys, `:35-37`), so it raises `REFUSAL`.
+1. `_complete_admission` built `AdmissionBook(self.state_dir)` without the
+   keyword-only `clock` and `waiter` the constructor requires
+   (`admission.py:971-977`), so every completion raised `TypeError`.
+2. The normal lane path handed `complete` eight keys. `_bind_verdict` returns
+   `verdict`, `exit_code`, `result_sha256`, `result_size`, `lane`, `api`,
+   `collected_at` and `binding_reasons`; `AdmissionBook.complete` requires
+   exactly `TERMINAL_RESULT_FIELDS` (`admission.py:2095`, seven keys,
+   `:35-37`), so once item 1 was fixed it raised `REFUSAL`.
 
-What happens today: only the first error is reached. `_complete_admission`
-raises `TypeError` before `complete` is called. On the lane path (PASS, FAIL,
-ERROR or CANCELLED) `_finalize_lane_with_retry` (`:2092-2100`) catches it, saves
-state `stopping` with a "finalization deferred: ..." retry reason, waits one
-second and calls `_finalize_lane` again, which reloads the seven-key
-`terminal-pending.json` and raises the same `TypeError`. A failure or refusal
-before the lane starts cannot complete either: `_finish_unstarted` lets the
-`TypeError` reach `_handle_run_error`, and `_settle_worker_interruption`
-(`:2154-2190`) retries it for ever with state `stopping`. The worker does not
-die; it loops, holds its job lock and keeps the admission charge, and recovery
-skips the job while the lock is held (`recovery.py:135`, reason "live owner or
-terminal record").
+What happened before the fix: only the first error was reached, because item 1
+failed before `complete` was called. On the lane path `_finalize_lane_with_retry`
+caught the `TypeError`, saved state `stopping` with a "finalization deferred"
+retry reason and called `_finalize_lane` again, which raised the same error; a
+failure or refusal before the lane started reached `_handle_run_error` and
+`_settle_worker_interruption` retried it for ever. The worker therefore looped,
+held its job lock and kept the admission charge with no terminal record, and
+recovery skipped the job while the lock was held (`recovery.py:135`). Both
+errors had been hidden by fakes: a one-argument fake of `AdmissionBook`
+(`tests/test_agent_executor.py`), stubs of `_complete_admission` and
+`_publish_terminal`, and lane tests that returned `binding_reasons` while
+stubbing `_publish_terminal`. No test ran the real book across the lane
+boundary.
 
-What follows once only the constructor is fixed: on the lane path `complete`
-would refuse the eight keys with "executor terminal details do not match the
-closed field set", and `_publish_terminal` (`:3749-3764`) would retry that
-refusal for ever.
+How it is fixed:
 
-Further defects of the same completion path, each read from source:
+- `_complete_admission` builds the book with a real `clock` and `waiter`
+  (`time.time`, `time.sleep`) and passes `complete` exactly the seven
+  `TERMINAL_RESULT_FIELDS`, copied from the details; `binding_reasons` is not
+  stripped earlier, so `_publish_terminal` still receives it and the reasons
+  stay in `result.json` and the job state where they were already recorded.
+- The only existing test fake of the book now has the real signature
+  (`__init__(self, state_dir, *, clock, waiter)`) and records both, asserting
+  `clock is time.time` and `waiter is time.sleep`; no other existing test was
+  changed.
+- New tests run a job admitted through the real `AdmissionBook` in the worker's
+  state directory, whose real job lock the worker holds with the real group and
+  digest, from `run()` to the durable terminal record: a finished lane (PASS, and
+  a binding failure as ERROR with its reasons), a refusal before the lane starts,
+  a setup failure before the lane starts (NOT_RUN), and a cancellation with
+  guard presence `false`. Each asserts the terminal record with exactly the
+  seven result fields, the admitted record and charge gone, `result.json`
+  published, the job state `done`/`failed`/`cancelled`, the book's status
+  answering the verdict, and the binding reasons still readable.
+- Also tested against the real book: a terminal write that fails keeps the charge
+  and the job lock with a visible reason, writes no terminal record and completes
+  exactly once when the write succeeds; a cancel and a recovery pass release
+  nothing while the worker holds the job lock, for a job whose start was
+  requested but whose marker is `false`; and a second completion after the
+  terminal record refuses and changes nothing.
 
-- Three further defects of the same completion path are filed separately:
-  FD-110, FD-111 and FD-112.
-- The pre-lane path, the `terminal-pending.json` reload and the cleanup-error
-  rewrite pass seven keys, which is why no test sees the lane path's eight.
-- Both errors were hidden by fakes and stubs: a one-argument fake of
-  `AdmissionBook` (`tests/test_agent_executor.py:9459-9494`), stubs of
-  `_complete_admission` and `_publish_terminal`, and lane tests that return
-  `binding_reasons` while stubbing `_publish_terminal`
-  (`tests/test_agent_executor.py`, the `_finalize_lane` cases). No test
-  exercised the real book across the lane boundary.
+Still open around this path: FD-109 (a cancel does not stop a running lane, so a
+running lane's cancellation still defers), FD-110 and FD-111; no live host run
+happened (FD-097), and a live lane being cancelled is not covered by a test.
 
-The B1 constructor change was tried and is not shipped: it was taken out
-because this second error means it never let a lane finish. Commit
-`9c55e70c1` (with `e1d4bae16`) holds the new worker completion tests and
-`42588399f` the constructor change, for the later fix. Those tests are not
-ready for reuse as they are:
-`test_a_cancel_while_the_worker_holds_the_lock_releases_nothing` uses a marker
-of `true`, so it never enters the release path and proves nothing about lock
-exclusion, and the completion tests pass a seven-key dict, so they cannot catch
-the second error. The commits are reachable only while the series history is
-kept (a squash merge loses them).
+Must be checked before `executor_enabled = true`, in addition to FD-097, the
+FD-104 check and the FD-109 check.
 
-Must be closed before `executor_enabled = true`, in addition to FD-097, the
-FD-104 check and the FD-109 check. Close when both of these pass through the
-real `AdmissionBook` with no completion stubs: a test that runs a lane from
-`run()` to the terminal record, and a test in which a failure or refusal before
-the lane starts reaches its terminal record.
-
-Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2).
+Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2); fixed in
+branch `core-fd105` (FD-105 series).
 
 ## FD-106 — A cancel's never-requested release does not retain when `state.json` exists but the marker is `false`
 
@@ -2344,12 +2340,14 @@ that is `None`, not a boolean, when the collection fails
 `true` or `false` was not proven in source.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097,
-FD-104 and FD-105.
+FD-104.
 
 Close when: a cancel on a host with guard presence true or unknown stops the
 running lane and the job reaches its terminal record with the charge released,
 or the main controller rules that behaviour acceptable and the documents state
-it. Today FD-105 also prevents the terminal record.
+it. A job cancelled before its lane starts, with guard presence `false`,
+leaves its terminal record with the charge released (FD-105 covers that case
+against the real book); the running-lane case above still defers.
 
 Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
@@ -2358,8 +2356,9 @@ Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 **State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
 
 `_publish_terminal` (`executor_worker.py:3749-3764`) retries every
-`AdmissionError`, a `REFUSAL` included, instead of failing visibly. Reached only
-once FD-105 error 1 is fixed.
+`AdmissionError`, a `REFUSAL` included, instead of failing visibly. Before the
+FD-105 fix a `TypeError` from the constructor was reached first, so this came
+after it; no test covers a permanent refusal yet.
 
 Close when: a permanent refusal ends in a visible, bounded failure that keeps
 the charge, proven by a test.

@@ -219,22 +219,29 @@ live agent, worker and Run-Gate run on a host has shown a retained lane
 container being removed (FD-097; needed after the Run-Gate release). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
-and the whole path with `start_confirmed` false is not verified. FD-105 is a
-blocker too: the worker cannot complete an admission: today every completion
-raises `TypeError`, so a job stays `stopping` with its charge held. Check
+and the whole path with `start_confirmed` false is not verified. Check
 FD-109 as well: a cancel may not stop a running lane (guard presence true or
 unknown).
 
-Until FD-105 is closed, every statement in this document that the worker
-releases a charge, or that a job it runs ends `done`, `failed` or `cancelled`,
-describes the intended behaviour, not today's.
+A job a worker admitted through the real `AdmissionBook` now completes through
+that book: the worker builds the book with a real `clock` and `waiter`, and
+passes `complete` exactly its seven terminal result fields and no more, so the
+binding reasons stay in `result.json` and in the job state where they were
+already recorded. Tests cover a finished lane, a binding failure, a refusal
+before the lane starts, a setup failure before the lane starts and a pre-lane
+cancellation, each from `run()` to the durable terminal record: the admitted
+record and its charge are gone, `result.json` is published, the job state is
+`done`, `failed` or `cancelled`, and `AgentAdmission.status` answers the
+terminal verdict (FD-105). These are tests against the real book in the
+worker's state directory, not a live host run (FD-097).
 
 A submit
 whose `extra_argv` holds the element `--` is refused with exit 2 before any
 durable request record or admission charge, even when the host allow-lists it;
 the worker also refuses a stored request holding it before the lane starts, and
-the job is meant to end `failed` with verdict `ERROR` and its charge released
-(today it stays `stopping` with the charge held, FD-105). A `--` entry
+the job ends `failed` with verdict `ERROR` and its charge released, as any
+refusal before the lane starts does (FD-105 tests that path with a request kind
+outside the lane executor). A `--` entry
 in the `extra_argv` allow-list of the policy is accepted when the policy loads,
 but it can never be used: every request carrying it is refused with exit 2
 (FD-101). The worker
@@ -242,8 +249,8 @@ runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
 that resolves to `exec` or `host` mode, a lane whose mode cannot be determined
 (a `sequence` lane included), and a lane whose `argv` or `assay_command` invokes
 run-gate itself, because its member modes cannot be determined; the same applies
-to that refusal: the job is meant to end `failed` with verdict `ERROR` and its
-charge released. It likewise refuses,
+to that refusal: the job ends `failed` with verdict `ERROR` and its
+charge released (the same pre-lane path FD-105 tests). It likewise refuses,
 as one whose mode cannot be determined, a request whose `extra_argv` holds
 `--worktree` or `--project` (or an abbreviation) or whose `env` names `PATH`,
 `HOME` or a `PYTHON*`, `LD_*` or `GIT_*` variable, a project below an
@@ -441,9 +448,7 @@ FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
 retain and removal run on a host has passed (FD-097), and check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
 supported release, and the whole path with `start_confirmed` false is not
-verified. FD-105 blocks it as well: the worker cannot complete an admission:
-today every completion raises `TypeError`, so a job stays `stopping` with its
-charge held, and FD-109 must be checked too: a cancel may not stop a running
+verified. FD-109 must be checked too: a cancel may not stop a running
 lane (guard presence true or unknown). The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
