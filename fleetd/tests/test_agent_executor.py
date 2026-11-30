@@ -1282,6 +1282,73 @@ def test_read_state_returns_none_for_missing_and_rejects_symlink_or_invalid_stat
         executor.read_state(request["job_id"])
 
 
+@pytest.mark.parametrize("denied", ["fstat", "read"])
+def test_state_record_descriptor_errors_are_wrapped_and_the_descriptor_is_closed(
+    tmp_path, monkeypatch, denied,
+):
+    """An fstat or read failure of an opened state record answers 75 and still closes it."""
+
+    executor, _policy_value, state = _executor(tmp_path)
+    request = _submit()
+    job_dir = _durable_job(state, request)
+    state_path = job_dir / "state.json"
+    state_path.write_text(json.dumps({
+        "schema": "fleet-host-job-state/1", "job_id": request["job_id"], "state": "running",
+    }), encoding="utf-8")
+    assert executor.read_state(request["job_id"])["state"] == "running"
+
+    real_open = os.open
+    real_fstat = os.fstat
+    real_read = os.read
+    opened = []
+    # The descriptor of the state record currently open; it is emptied when the
+    # kernel call is denied, because the number is reused by the next open.
+    subject = []
+
+    def record_state_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        if Path(path) == state_path:
+            opened.append(fd)
+            subject[:] = [fd]
+        return fd
+
+    def deny_fstat(fd):
+        if denied == "fstat" and subject and fd == subject[0]:
+            subject.clear()
+            raise OSError(errno.EIO, "state record fstat failed")
+        return real_fstat(fd)
+
+    def deny_read(fd, size):
+        if denied == "read" and subject and fd == subject[0]:
+            subject.clear()
+            raise OSError(errno.EIO, "state record read failed")
+        return real_read(fd, size)
+
+    monkeypatch.setattr(executor_module.os, "open", record_state_open)
+    monkeypatch.setattr(executor_module.os, "fstat", deny_fstat)
+    monkeypatch.setattr(executor_module.os, "read", deny_read)
+
+    with pytest.raises(AdmissionError, match="cannot read executor state record") as refused:
+        executor.read_state(request["job_id"])
+    assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert "executor state record" in refused.value.reason
+
+    assert opened, "the state record descriptor was never opened"
+    with pytest.raises(OSError) as closed:
+        real_fstat(opened[-1])
+    assert closed.value.errno == errno.EBADF, "the refused state read left its descriptor open"
+
+    with pytest.raises(AdmissionError, match="cannot read executor state record") as stopped:
+        executor.request_stop(request["job_id"], "stop")
+    assert stopped.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert stopped.value.reason == refused.value.reason
+    assert "cannot lock executor state" not in stopped.value.reason
+
+    with pytest.raises(OSError) as closed_stop:
+        real_fstat(opened[-1])
+    assert closed_stop.value.errno == errno.EBADF, "the refused stop read left its descriptor open"
+
+
 def test_systemd_scope_launcher_uses_argv_and_inherits_only_the_job_lock():
     popen_calls = []
     command_calls = []

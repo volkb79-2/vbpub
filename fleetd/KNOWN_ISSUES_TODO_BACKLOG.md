@@ -94,16 +94,26 @@
 | FD-091 | Unused admitted-job schema name still accepted | P3 | OPEN | 2026-11-29 |
 | FD-092 | Job state replaced the agent reply schema | P1 | FIXED | 2026-11-29 |
 | FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | FIXED | 2026-11-30 |
-| FD-094 | An admitted job that really never started gets no distinct exit-75 reason (the absent-directory refusal is closed) | P3 | OPEN | 2026-11-30 |
+| FD-094 | An admitted job that never started had no distinct exit-75 reason (the absent-directory refusal is closed; the never-requested reason is FD-100) | P3 | FIXED | 2026-11-30 |
 | FD-095 | A job reply has no discriminator for the state document version (its `schema` is not copied); the `length` part is closed | P3 | OPEN | 2026-11-30 |
 | FD-096 | Test gap on the state-reply path: the end-to-end test serves a fixed six connections | P3 | OPEN | 2026-11-30 |
 | FD-097 | No live agent, worker and Run-Gate retain and removal run on a host is known | P1 | OPEN | 2026-11-30 |
 | FD-098 | An error frame above 64 KiB is dropped silently, so the request gets no reply | P3 | OPEN | 2026-11-30 |
-| FD-099 | A repeated submit of an admitted job with no state record answers 70 while status and cancel answer 75 | P3 | OPEN | 2026-11-30 |
-| FD-100 | No agent verb releases the charge of an admitted job that never started; check before executor enable | P2 | OPEN | 2026-11-30 |
-| FD-101 | Policy load accepts `--` in the `extra_argv` allow-list | P3 | OPEN | 2026-11-30 |
-| FD-102 | A failed read of an opened `state.json` answers 70 through status, not 75 | P3 | OPEN | 2026-11-30 |
+| FD-099 | A repeated submit of an admitted job with no state record answered 70 while status and cancel answer 75 | P3 | FIXED | 2026-11-30 |
+| FD-100 | No agent verb released the charge of an admitted job that never started; check the requested-but-unconfirmed case (FD-104) before executor enable | P2 | FIXED FOR THE NEVER-REQUESTED CASE | 2026-11-30 |
+| FD-101 | Policy load accepts `--` in the `extra_argv` allow-list | P3 | FIXED BY DOCUMENTATION | 2026-11-30 |
+| FD-102 | A failed read of an opened `state.json` answered 70 through status, not 75 | P3 | FIXED | 2026-11-30 |
 | FD-103 | The job reply has no field for deferred finalization (`retry_required` is not copied) | P3 | OPEN | 2026-11-30 |
+| FD-104 | A start requested and never confirmed keeps its charge with no supported release; check before executor enable | P2 | OPEN | 2026-11-30 |
+| FD-105 | The worker cannot complete an admission: it omits the book's `clock` and `waiter`, and the lane path hands `complete` eight keys where it requires seven | P1 | OPEN; BLOCKER BEFORE ENABLEMENT | 2026-11-30 |
+| FD-106 | A cancel's never-requested release does not retain when `state.json` exists but the marker is `false` | P3 | OPEN | 2026-11-30 |
+| FD-107 | A job a cancel released reads `completed` with no verdict | P3 | OPEN | 2026-11-30 |
+| FD-108 | Recovery spends one job per tick on never-requested records | P3 | OPEN | 2026-11-30 |
+| FD-109 | A cancel does not stop a running lane and its finalization defers, because the worker has no deregister client | P2 | OPEN | 2026-11-30 |
+| FD-110 | A permanent completion refusal is retried for ever | P2 | OPEN | 2026-11-30 |
+| FD-111 | A second completion silently drops different result details | P3 | OPEN | 2026-11-30 |
+| FD-112 | Nothing finishes result.json after a worker death between the terminal record and the rename | P2 | OPEN | 2026-11-30 |
+| FD-113 | Small simplifications in the never-requested release | P3 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1336,7 +1346,10 @@ equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item is closed and Run-Gate revision 78 is released and
 deployed, and until the live retain and removal run on a host of FD-097 has
-passed. FD-068 blocks only exec mode since the lane mode refusal (main
+passed, the requested-but-unconfirmed case of FD-104 has been checked, FD-105
+(the worker cannot complete an admission) is closed and the FD-109 check (a
+cancel may not stop a running lane: guard presence true or unknown) has been
+made. FD-068 blocks only exec mode since the lane mode refusal (main
 controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
@@ -1345,7 +1358,7 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slice FD-s4.
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check, FD-105 closed (the worker cannot complete an admission) and the FD-109 check (a cancel may not stop a running lane).
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
@@ -1372,7 +1385,11 @@ project `.` that does not declare the lane and its environment in its own
 `run-gate.toml` (an assay lane there without its own `assay_command` also needs an `[assay]` `command` in that file, because Run-Gate takes an inherited one for project `.` from a root config above the job checkout, which fleetd does not read), and an assay lane that inherits an `[assay]` command invoking
 run-gate, because Run-Gate could resolve another lane or mode. The global
 `executor_enabled` policy stays false until FD-067 is closed and Run-Gate
-revision 78 is released and deployed.
+revision 78 is released and deployed, a live retain and removal run on a host
+has passed (FD-097), the requested-but-unconfirmed case has been checked
+(FD-104: its charge is retained with no supported release), FD-105 is closed
+(the worker cannot complete an admission) and the FD-109 check (a cancel may
+not stop a running lane: guard presence true or unknown) has been made.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H4 (2026-11-27).
 
@@ -1862,21 +1879,27 @@ Source: FD-089/FD-092 review (2026-11-30, finding M-2).
 
 ## FD-094 — A missing executor job directory reads as a permission refusal
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
-FD-067.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
+FD-067, FD-100.
 
-Updated 2026-11-30. Closed: an absent job directory raises exit 75 "executor has
-no state for job ...: the executor job directory does not exist, so whether the
-job started is unknown"; a symlinked, non-directory, non-private or
-uninspectable one still exits 2; `cancel` of a job directory without
-`state.json` now exits 75 (it exited 2) and names the missing durable record.
-Open: an admitted job that really never started gets no distinct reason. Agent
-submit creates the job directory and writes `request.json` into it before
+Fixed. An absent job directory raises exit 75 "executor has no state for job
+...: the executor job directory does not exist, so whether the job started is
+unknown"; a symlinked, non-directory, non-private or uninspectable one still
+exits 2; `cancel` of a job directory without `state.json` exits 75 (it exited
+2) and names the missing durable record. The second part is closed by FD-100: an
+admitted job whose start was never requested (a durable `start_requested` of
+exactly `false` and no live holder of the job lock) now gets its own reason,
+"job '<id>' admitted, executor start never requested; ...", distinct from a
+missing directory and from a tampered or unreadable record, and `cancel`
+releases its charge. The remaining case, a requested-but-unconfirmed start,
+keeps its charge with no supported release and is FD-104.
+
+Agent submit creates the job directory and writes `request.json` into it before
 admission, so a submit that stopped before the executor's first state write
 normally leaves the directory: `status` answers "executor has no state for job"
-and `cancel` "the durable state record is missing". The text below describes the
-code before this change; its premise that such a job answers exit 2 for
-`status` holds only without that directory.
+and `cancel` "the durable state record is missing".
+
+The text below describes the code before these changes.
 
 `HostJobExecutor._job_dir(create=False)` (`executor.py:339-353`) checks
 `path.is_symlink()`, then `not path.is_dir()` in the same test as the mode bits,
@@ -2007,9 +2030,17 @@ error frame above it, and the caller gets no reply.
 
 Close when: every error reason is bounded so that the error frame is written.
 
-## FD-099 — A repeated submit answers 70 where status and cancel answer 75
+## FD-099 — A repeated submit answered 70 where status and cancel answer 75
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-094.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-094.
+
+Fixed: `_submit_locked` now answers exit 75 `executor has no state for job
+'<id>'` when the executor returns no state for an admitted idempotent job
+(`agent_admission.py`), the same condition and code `status` answers, instead of
+the 70 "executor has no state for the admitted idempotent job". Tested in
+`tests/test_agent_admission.py` (`test_a_missing_executor_state_record_answers_seventy_five_three_times`).
+
+The text below describes the code before the fix.
 
 A repeated submit of an admitted job with no `state.json` answers exit 70
 "executor has no state for the admitted idempotent job"
@@ -2018,40 +2049,57 @@ exit 75.
 
 Close when: the three verbs answer one documented exit code for this condition.
 
-## FD-100 — No agent verb releases the charge of a job that never started
+## FD-100 — No agent verb released the charge of a job that never started
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-067,
-FD-094, FD-099.
+**State:** FIXED for the never-requested case; the rest is FD-104.
+**Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-067, FD-094, FD-099,
+FD-104.
 
-An admission charge is completed by the worker (`executor_worker.py`,
-`_complete_admission`) or by dead-worker recovery after its proofs
-(`recovery.py`, `_recover_one`). For an admitted job that never started, no
-agent verb releases it: `cancel` keeps admitted charges
-(`AdmissionBook.cancel`) and then finds no executor state, and a repeated submit
-does not start the job. By the source, recovery retains such a job too: it needs
-a readable `state.json` with `start_confirmed` true. A start that failed in the
-running agent also keeps its handle (`_uncertain_start_handles`, never removed).
+Fixed. A job is "never requested" when its admitted record holds
+`start_requested` as exactly `false` (`AdmissionBook._admit_locked` writes
+`false`; `AdmissionBook.mark_start_requested` is the only writer that sets it to
+`true`, and agent `submit` does that durably before `executor.start`) and no
+live holder of its job lock exists. `status` and a repeated submit answer 75
+with `_retained_start_never_requested` (`agent_admission.py`), without reading
+executor state; `cancel` takes `jobs/<job_id>/submit.lock`, which every start
+path holds, re-reads the record under it and releases the charge
+(`_release_never_started`), answering 75 with `_RELEASED_NEVER_STARTED` and
+leaving a durable terminal record, so the id reads `completed` and never starts.
+A marker of `true`, an absent marker or a non-boolean one is retained and
+behaves as before. Recovery retention for this case is tested
+(`tests/test_agent_admission.py`:
+`test_recovery_retains_a_never_requested_job_and_a_later_cancel_releases_it`).
 
+The rest is FD-104: a start that was requested keeps its charge with no
+supported release, whether it failed in the running agent
+(`_uncertain_start_handles`, never removed) or the agent died during launch.
 Must be checked before `executor_enabled = true`.
-
-Close when: the recovery behaviour for this case is confirmed by a test, and
-there is a stated way to release such a charge.
 
 ## FD-101 — Policy load accepts `--` in the `extra_argv` allow-list
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-088.
+**State:** FIXED by documentation. **Priority:** P3. **Filed:** 2026-11-30.
+**Links:** FD-088.
 
-`_argv_set` (`agent_policy.py:156-167`) accepts any non-empty string token, so
-`agent.toml.extra_argv` may list an entry holding `--`. Request validation
-refuses every such request, so the entry can never be used and the host gets no
-notice.
-
-Close when: policy loading refuses a `--` token in `extra_argv`, or the entry is
-documented as unusable.
+Fixed as documentation rather than a loader refusal: the entry is documented as
+unusable. `_argv_set` (`agent_policy.py:156-167`) accepts any non-empty string
+token, so `agent.toml.extra_argv` may list an entry holding `--`, and every
+request carrying it is refused with exit 2 before any request record or
+admission charge, so the entry can never be used. The documents say so
+(`docs/SPEC.md`, `docs/CONSUMERS.md`). No loader refusal was added because
+existing tests load `--` in a policy (`tests/test_agent_verbs.py:4037`,
+`tests/test_agent_protocol.py:635`).
 
 ## FD-102 — A failed read of an opened `state.json` is not wrapped
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-094.
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-094.
+
+Fixed: `HostJobExecutor.read_state` now wraps an `OSError` from the following
+`os.fstat` or `os.read` of the opened `state.json` as
+`QUEUED_WITHDRAWN` (75) with the reason `cannot read executor state record: ...`
+(`executor.py`), naming the state record on every path; `cancel` reaches the same
+reason through `_job_state_lock`. Tested in `tests/test_agent_executor.py`.
+
+The text below describes the code before the fix.
 
 `HostJobExecutor.read_state` wraps a failed open, but an `OSError` from the
 following `os.fstat` or `os.read` (`executor.py:535`) escapes it. Through
@@ -2076,4 +2124,282 @@ does not say it.
 
 Close when: the reply carries a typed field for it, or the documents say that no
 client may depend on telling a deferred finalization apart.
+
+## FD-104 — A start requested and never confirmed keeps its charge with no supported release
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
+FD-094, FD-067.
+
+A job whose start was requested keeps its admission charge and no supported
+agent verb releases it. The release in FD-100 needs `start_requested` to be
+exactly `false` (`agent_admission.py`), so it does not reach this case; here the
+marker is `true`, absent or a non-boolean, and all three are retained.
+
+Ways a start is requested and never confirmed:
+
+- A start that failed in the running agent: `_submit_locked` files the handle in
+  `_uncertain_start_handles` (`agent_admission.py`) and never removes it, and
+  `cancel` records stop intent through `executor.request_stop` and releases no
+  charge.
+- An agent that died during launch, before `executor.start` confirmed the start.
+- A marker write that landed and whose directory fsync then failed: `_atomic_json`
+  renames the record first and fsyncs its directory after, so a failure after the
+  rename leaves `start_requested` as `true`, requests no start, closes the handle
+  and keeps the charge unreleasable
+  (`tests/test_agent_admission.py`:
+  `test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_the_charge`).
+- A refusal inside `executor.start` after the marker
+  (`executor.py:392-413`: an unknown `runner_user` from `_resolve_runner`, a
+  missing or unusable `request.json`): the marker reads `true`, no lane was
+  launched, and nothing releases the charge (B2 of the series review).
+
+An agent that died between the marker and the worker's first `state.json` write
+is retained for a different reason: `_recover_one` reads the state before it
+looks at `start_confirmed`, that read raises "cannot open state.json: ...", and
+the caller wraps it as "recovery proof or finalization failed: cannot open
+state.json: ..." (`recovery.py:139-146,178-179`,
+`executor_worker.py:491-495,1212-1213`, FD-108).
+
+Recovery retains such a job unless `start_confirmed` is true: `_recover_one`
+(`recovery.py`) reasons "worker start was not confirmed" and leaves the charge
+held (`tests/test_recovery.py` covers that reason). The worker's own
+unconfirmed-start path is tested in isolation
+(`tests/test_agent_executor.py`:
+`test_worker_does_not_consume_or_complete_an_unconfirmed_start` returns 70,
+writes no `result.json` and leaves the state at `starting`), and the executor
+keeps its admission handle in that case
+(`test_executor_keeps_the_admission_handle_when_scope_start_is_unconfirmed`).
+What is NOT verified is the whole path: no test proves, for a job whose start
+was requested and never confirmed, that the charge stays held to the end and
+what terminal record, if any, the caller then sees.
+
+Must be checked before `executor_enabled = true`, in addition to FD-097, FD-105
+and the FD-109 check.
+
+Close when: worker and recovery behaviour for this case is confirmed by tests
+and there is either a stated, ruled way to release the charge or a ruling that
+accepts the retention.
+
+## FD-105 — The worker cannot complete an admission
+
+**State:** OPEN; BLOCKER BEFORE ENABLEMENT. **Priority:** P1. **Filed:**
+2026-11-30. **Links:** FD-100, FD-104, FD-109, FD-067.
+
+Two errors stack here, and both are read from source in this worktree.
+
+1. `_complete_admission` (`executor_worker.py:3783-3797`) builds
+   `AdmissionBook(self.state_dir)` (`:3790`) without the keyword-only `clock`
+   and `waiter` the constructor requires (`admission.py:971-977`), so every
+   completion raises `TypeError`.
+2. Once item 1 is fixed, the normal lane path hands `complete` eight keys. `_bind_verdict`
+   returns `verdict`, `exit_code`, `result_sha256`, `result_size`, `lane`, `api`,
+   `collected_at` and `binding_reasons` (`:3583-3592`). `_finalize_lane`
+   persists a seven-key copy into `terminal-pending.json`
+   (`_persist_pending_terminal`, `:3691-3695`) but passes the original eight-key
+   dict to `_publish_terminal` (`:3910-3911`, `:3944`), and
+   `AdmissionBook.complete` requires exactly `TERMINAL_RESULT_FIELDS`
+   (`admission.py:2095`, seven keys, `:35-37`), so it raises `REFUSAL`.
+
+What happens today: only the first error is reached. `_complete_admission`
+raises `TypeError` before `complete` is called. On the lane path (PASS, FAIL,
+ERROR or CANCELLED) `_finalize_lane_with_retry` (`:2092-2100`) catches it, saves
+state `stopping` with a "finalization deferred: ..." retry reason, waits one
+second and calls `_finalize_lane` again, which reloads the seven-key
+`terminal-pending.json` and raises the same `TypeError`. A failure or refusal
+before the lane starts cannot complete either: `_finish_unstarted` lets the
+`TypeError` reach `_handle_run_error`, and `_settle_worker_interruption`
+(`:2154-2190`) retries it for ever with state `stopping`. The worker does not
+die; it loops, holds its job lock and keeps the admission charge, and recovery
+skips the job while the lock is held (`recovery.py:135`, reason "live owner or
+terminal record").
+
+What follows once only the constructor is fixed: on the lane path `complete`
+would refuse the eight keys with "executor terminal details do not match the
+closed field set", and `_publish_terminal` (`:3749-3764`) would retry that
+refusal for ever.
+
+Further defects of the same completion path, each read from source:
+
+- Three further defects of the same completion path are filed separately:
+  FD-110, FD-111 and FD-112.
+- The pre-lane path, the `terminal-pending.json` reload and the cleanup-error
+  rewrite pass seven keys, which is why no test sees the lane path's eight.
+- Both errors were hidden by fakes and stubs: a one-argument fake of
+  `AdmissionBook` (`tests/test_agent_executor.py:9459-9494`), stubs of
+  `_complete_admission` and `_publish_terminal`, and lane tests that return
+  `binding_reasons` while stubbing `_publish_terminal`
+  (`tests/test_agent_executor.py`, the `_finalize_lane` cases). No test
+  exercised the real book across the lane boundary.
+
+The B1 constructor change was tried and is not shipped: it was taken out
+because this second error means it never let a lane finish. Commit
+`9c55e70c1` (with `e1d4bae16`) holds the new worker completion tests and
+`42588399f` the constructor change, for the later fix. Those tests are not
+ready for reuse as they are:
+`test_a_cancel_while_the_worker_holds_the_lock_releases_nothing` uses a marker
+of `true`, so it never enters the release path and proves nothing about lock
+exclusion, and the completion tests pass a seven-key dict, so they cannot catch
+the second error. The commits are reachable only while the series history is
+kept (a squash merge loses them).
+
+Must be closed before `executor_enabled = true`, in addition to FD-097, the
+FD-104 check and the FD-109 check. Close when both of these pass through the
+real `AdmissionBook` with no completion stubs: a test that runs a lane from
+`run()` to the terminal record, and a test in which a failure or refusal before
+the lane starts reaches its terminal record.
+
+Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2).
+
+## FD-106 — A cancel's never-requested release does not retain when `state.json` exists but the marker is `false`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-100,
+FD-104.
+
+The component that releases a never-requested charge is `cancel`'s
+`_release_never_started` (`agent_admission.py:502-527`), not recovery. Recovery
+does not read `start_requested` (`_recover_one`). Without `state.json` it
+retains such a job with "cannot open state.json"; but in this scenario, a
+restored `state.json` with `start_confirmed` true, recovery could finalize the
+job if its other proofs pass, so the safeguard in `cancel` does not cover
+recovery.
+
+The series review's cheap extra safeguard (its B3) belongs in that release: it
+could retain a carried-over job also when `jobs/<id>/state.json` exists, not only
+when the state is unreadable. A restored, copied or otherwise inconsistent state
+directory can show `start_requested` as `false` while a child of the same state
+directory exists; the release then frees a job that may be running, because a
+restored copy gets a new job-lock inode, so the flock `cancel` re-reads under
+`submit.lock` does not show the holder.
+
+This only adds retention to the one release, so the smaller risk is the delay
+of a release that would have been correct.
+
+Close when: `cancel`'s release retains an admitted job whose state directory
+holds any `state.json`, or a test proves why the marker `false` alone is enough
+even for a restored state directory, and recovery's handling of the same
+inconsistent record is decided and tested.
+
+## FD-107 — A job a cancel released reads `completed` with no verdict
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-100.
+
+The never-requested release leaves a `fleet-admission-terminal/1` record whose
+`state` is `completed` and whose only other fields are `completed_at` and the
+identity (`admission.py:2087-2149`; the terminal record carries no `verdict`
+and no `exit_code` at all, and `agent_admission.py:532-544` `_terminal_state`
+copies only the keys that are there). A poller that reads `state` alone, as the review
+noted (B4), can take a released job for a passing run although no work ran.
+
+Close when: a released job answers a state or verdict that cannot be read as a
+successful run, or `docs/SPEC.md` and `docs/CONSUMERS.md` state the exact
+terminal shape of a released job and warn pollers off `state` alone.
+
+## FD-108 — Recovery spends one job per tick on never-requested records
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-100.
+
+Recovery handles one job per tick and keeps retrying records it must retain
+(`recovery.py:126-157`). A never-requested record is retained on every pass, so
+a few of them delay real recoveries. A job that died between the marker and the
+first `state.json` write is retained with "cannot open state.json" from the
+state read that precedes the `start_confirmed` check
+(`recovery.py:177-183`), not with "worker start was not confirmed"; the reason
+that names the real cause is the one a caller sees.
+
+Close when: never-requested records are skipped or released without costing a
+tick, and a missing `state.json` is reported with the reason that names the true
+condition.
+
+Source: FD-100 series review (2026-11-30, findings B4 and B5, and L4).
+
+## FD-109 — A cancel does not stop a running lane and its finalization defers, because the worker has no deregister client
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
+FD-105, FD-067.
+
+`_worker_main` builds its worker with `HostJobWorker(args.state_dir, policy,
+args.job_id, args.lock_fd)` (`executor_worker.py:4565`) and passes no
+`thrashguard_client`, so the worker's `thrashguard_client` stays `None`
+(`:923`, `:950`). In `_finalize_lane` a cancelled lane reads the recorded
+guard presence and, when it is `true` and no `deregister` callable is
+available, saves `stopping` with "thrashguard-deregister-unavailable" and
+defers one second at a time (`:3855-3868`); when the presence is neither `true`
+nor `false` it does the same with "thrashguard-presence-unknown"
+(`:3874-3878`).
+
+While the lane is running, `_request_worker_stop` (`:2573-2625`) with presence
+`true` and no `deregister` callable, or with presence neither `true` nor
+`false`, records `cancel_refused` and returns without sending TERM. The cancel
+therefore does not stop the lane: it runs to its own end, and only then does
+finalization defer. By then the lane has exited, and the charge is held and
+nothing releases it. The same guard also stops the log-ceiling and checkout-ceiling
+stop requests, which call the same method (`_check_lane_log_limit`,
+`:1190-1210`, `_check_checkout_limit`, `:1046-1059`).
+
+Unverified: which presence value production records. `HostJobExecutor.start`
+records whatever `agent_entry.guard_presence()` returns from host facts, and
+that is `None`, not a boolean, when the collection fails
+(`executor.py:415-436`, `agent_entry.py:93-101`). A cancelled lane with
+`present is None` takes the "unknown" branch; whether an ordinary host records
+`true` or `false` was not proven in source.
+
+Must be checked before `executor_enabled = true`, in addition to FD-097,
+FD-104 and FD-105.
+
+Close when: a cancel on a host with guard presence true or unknown stops the
+running lane and the job reaches its terminal record with the charge released,
+or the main controller rules that behaviour acceptable and the documents state
+it. Today FD-105 also prevents the terminal record.
+
+Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
+
+## FD-110 — A permanent completion refusal is retried for ever
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
+
+`_publish_terminal` (`executor_worker.py:3749-3764`) retries every
+`AdmissionError`, a `REFUSAL` included, instead of failing visibly. Reached only
+once FD-105 error 1 is fixed.
+
+Close when: a permanent refusal ends in a visible, bounded failure that keeps
+the charge, proven by a test.
+
+Source: FD-100 series re-check (2026-11-30, finding L1).
+
+## FD-111 — A second completion silently drops different result details
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-105.
+
+`AdmissionBook.complete` compares only `group` and `digest` for a job with a
+terminal record (`admission.py:2123-2127`); the worker would then write its own
+details into `state.json` and `result.json`.
+
+Close when: differing details are refused or reported, proven by a test.
+
+Source: FD-100 series re-check (2026-11-30, finding L1).
+
+## FD-112 — Nothing finishes result.json after a worker death between the terminal record and the rename
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
+
+Nothing finishes `result.json` if the worker dies between the durable terminal
+record and the rename (`executor_worker.py:3765-3769`): the book reads
+`completed`, recovery skips the job and `result-pending.json` is never
+published.
+
+Close when: a test shows the artifact published after such a death.
+
+Source: FD-100 series re-check (2026-11-30, finding L1).
+
+## FD-113 — Small simplifications in the never-requested release
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-105.
+
+The `if ... is False` guard before `mark_start_requested` in
+`agent_admission.py` could be unconditional for a fresh handle, and the record
+returned by `_release_never_started` is unused (verify both with grep).
+
+Close when: simplified, or kept with a stated reason.
+
+Source: FD-100 series re-check (2026-11-30, unfiled minor findings B6).
 

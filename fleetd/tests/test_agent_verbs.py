@@ -3847,6 +3847,15 @@ def test_job_reply_truncation_keeps_the_longest_prefix_that_fits_the_budget(name
     assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) == budget
 
 
+@pytest.mark.parametrize(("name", "budget"), [("lane", 512), ("reason", 1024)])
+def test_job_reply_keeps_a_string_exactly_at_the_budget(name, budget):
+    # Exactly the budget is inside the budget: the frame fills it and nothing is cut.
+    value = "a" * (budget - len('""'))
+    assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) == budget
+
+    assert agent_verbs.job_reply_fields({name: value})[name] == value
+
+
 @pytest.mark.parametrize(
     "completed_at", [float("nan"), 1e300, -1e300], ids=["nan", "large-float", "large-negative-float"],
 )

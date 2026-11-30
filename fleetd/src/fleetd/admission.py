@@ -1233,6 +1233,7 @@ class AdmissionBook:
             "current_warm_bytes": 0,
             "state": "admitted",
             "created_at": created_at,
+            "start_requested": False,
         }
         try:
             _atomic_new_json(self._record_path(job_id), record)
@@ -1829,6 +1830,29 @@ class AdmissionBook:
             if lock_fd is None:
                 return AdmissionResult(record, None, True)
             return AdmissionResult(record, AdmissionHandle(self, record, lock_fd), False)
+        finally:
+            _unlock_close(queue_fd)
+
+    def mark_start_requested(self, handle: AdmissionHandle) -> Mapping[str, object]:
+        """Durably record that this job's executor start is about to be requested.
+
+        The marker is the positive proof that a later caller may never rely on
+        absence for: only a record it was written to can be released as never
+        started, and a failed write raises so no start is requested at all.
+        """
+
+        if handle._book is not self or not handle.live:
+            raise AdmissionError(ExitCode.REFUSAL, "start request marking requires this book's live job handle")
+        job_id = str(handle.record["job_id"])
+        queue_fd = self._queue_lock()
+        try:
+            record = _read_json_record(self._record_path(job_id), expected_id=job_id)
+            if record["group"] != handle.record["group"] or record["digest"] != handle.record["digest"]:
+                raise AdmissionError(ExitCode.REFUSAL, "admission record changed before the start request marker")
+            record["start_requested"] = True
+            _atomic_json(self._record_path(job_id), record)
+            handle.record = dict(record)
+            return record
         finally:
             _unlock_close(queue_fd)
 

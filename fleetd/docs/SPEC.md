@@ -46,6 +46,15 @@ unreadable charged record refuses further admission with 75 and keeps its
 charge. Dead waiting entries are removed only after their waiter flock can be
 acquired; they cannot reserve capacity.
 
+Every admitted job record the book writes carries `start_requested`; a new
+record holds it as `false` (`AdmissionBook._admit_locked`), and
+`AdmissionBook.mark_start_requested` is the only writer that sets it to `true`,
+which agent `submit` does durably before it calls `executor.start`; a failed
+write raises, so no start is requested, the submit answers 70 and the charge is
+retained. Absence, `true` and any non-boolean value all mean the marker proves
+nothing, so a job is "never requested" only when its record holds exactly
+`false` and no live holder of its job lock exists.
+
 A new charged record is written through a temporary file, a file fsync, and an
 atomic rename. A write failure that is positively known to precede the rename
 (an OSError, TypeError or ValueError raised up to and including `os.replace`)
@@ -215,8 +224,13 @@ The closed exit-code table assigns 79 to prerequisite-missing; 73 is reserved
 by fleetd's runner. Code 75 is a missing required fact, a held admission, or a
 wait withdrawn before start; code 2 is a request or static-eligibility refusal.
 The host agent's `status` and `cancel` also answer 75 when the executor state of
-an admitted job is missing or unreadable; that 75 does not show that the job
-never started or was withdrawn (see the executor state table below).
+an admitted job is missing or unreadable. One of those answers does show that the
+job never started: 75 with the reason "job ... admitted, executor start never
+requested" shows that the start was never requested, from a record holding
+`start_requested` as exactly `false` and no live holder of the job lock. The
+other 75 answers (a missing job directory, a missing or unreadable `state.json`)
+do not show that the job never started or was withdrawn (see the executor state
+table below).
 
 ## Host agent protocol, admission providers and executor (P-fd-05 C3a, C3b-1, C3b-2a)
 
@@ -254,6 +268,10 @@ Recovery reacquires the job flock and accepts only matching
 `fleet-host-job-state/1` state, confirmed worker start, an allowed state of
 `starting`, `running`, `lane-starting`, or `stopping`, and a request whose digest
 and group match admission. Ambiguous lane starts remain charged for slice 2.
+Recovery never calls `executor.start`, and it does not release a job whose
+start was never requested: a never-requested job without `state.json` stays
+retained and charged, and only a caller's `cancel` releases it (FD-100). Recovery does not read `start_requested`, so a restored `state.json`
+that reports a confirmed start is judged by its other proofs (FD-106).
 The scope name must equal `fleetd-job-<job_id>.scope`. One successful read-only
 `systemctl show` must include `LoadState`, `ActiveState`, and `ControlGroup`,
 with `ActiveState` equal to `inactive` or `failed`. An empty control-group path
@@ -498,18 +516,34 @@ charging admission, while status and cancel of an admitted job answer exit 70
 and run-gate 25.11.0 or later (revision 78) is released and deployed on the
 host, with a fleetd that includes the FD-s4 slice of FD-067 and the lane mode
 refusal described here, and until a live agent, worker and Run-Gate run on a
-host has shown a retained lane container being removed (FD-097). A `submit`
-whose `extra_argv` holds the element `--` is refused with exit 2 before any
-request record or admission charge, even when the host allow-lists it, because
-the worker appends its `--event-file` and `--job-id` options after
-`extra_argv`; the worker refuses a stored request holding it before the lane
-starts, and the job ends `failed` with verdict `ERROR` and its charge
-released. The worker runs `ephemeral` lanes only. Before any lane
+host has shown a retained lane container being removed (FD-097). Check the
+start-requested-but-unconfirmed case first as well (FD-104): a job whose start
+was requested and never confirmed keeps its charge and has no supported release
+here, and the whole path of a `start_confirmed` false job (the worker, the
+retained charge and the record a caller then sees) is not verified. FD-105 is a
+further blocker: the worker cannot complete an admission: today every
+completion raises `TypeError`, so a job stays `stopping` with its charge held,
+and it must be closed first too. Check FD-109 as well: a cancel may not stop a
+running lane (guard presence true or unknown).
+
+Until FD-105 is closed, every statement in this document that the worker
+releases a charge, or that a job it runs ends `done`, `failed` or `cancelled`,
+describes the intended behaviour, not today's.
+
+A `submit` whose `extra_argv` holds the element `--` is refused with exit 2
+before any request record or admission charge, even when the host allow-lists it,
+because the worker appends its `--event-file` and `--job-id` options after
+`extra_argv`; policy loading accepts such a `--` entry in the `extra_argv`
+allow-list, and the entry is unusable because every request carrying it is
+refused with exit 2 (FD-101). The worker also refuses a stored request holding
+it before the lane starts, and the job is meant to end `failed` with verdict
+`ERROR` and its charge released (today it stays `stopping` with the charge held,
+FD-105). The worker runs `ephemeral` lanes only. Before any lane
 runner starts it refuses a lane that resolves to `exec` or `host` mode, a lane
 whose mode cannot be determined (a `sequence` lane included), and a lane whose
 `argv` or `assay_command` invokes run-gate itself, because its member modes
-cannot be determined; the job ends `failed` with verdict `ERROR` and its charge
-is released. It likewise refuses, as one whose mode cannot be determined, a
+cannot be determined; the same applies to that refusal: the job is meant to end
+`failed` with verdict `ERROR` and its charge released. It likewise refuses, as one whose mode cannot be determined, a
 request whose `extra_argv` holds `--worktree` or `--project` (or an
 abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
 `GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
@@ -672,9 +706,13 @@ host-mode submissions are enabled.
 
 Submits for the same job ID serialize the `request.json` write, admission,
 failure cleanup, and executor start under `jobs/<job_id>/submit.lock`. The lock
-is a private regular file opened without following symlinks. Status and cancel
-do not acquire it, so an admission waiter cannot block those verbs behind the
-submit transaction.
+is a private regular file opened without following symlinks. Status does not
+acquire it, and neither does the ordinary cancel path, so an admission waiter
+cannot block those verbs behind the submit transaction. Cancel of a
+never-requested job does acquire it, after the admission book's own cancel: a
+queued submit may hold that lock while it waits, or start the job, so the
+release re-reads the record and the job lock under the same lock every start
+path holds.
 
 Status of a durable `fleet-admission-terminal/1` record returns its recorded
 `job_id`, state and completion time, plus C3b-1's seven executor result fields
@@ -688,10 +726,19 @@ producers are the agent and recovery tests (FD-091); that acceptance is a
 legacy of those tests, not an input a caller should use. Without a
 configured executor both exit 70 for an admitted job. Cancel records stop intent
 through the executor (`request_stop` writes the `stopping` state) and releases no
-charge itself; the worker releases the charge only at terminal completion.
+charge itself; the worker releases the charge only at terminal completion. The
+one exception is the never-requested release below.
 
-With a configured executor, status and cancel of an admitted job answer by what
-the executor finds under its state directory (FD-094):
+With a configured executor, status, cancel and a repeated submit of an admitted
+job answer by what the executor finds under its state directory (FD-094).
+Status and cancel answer the rows below; a repeated submit answers them too,
+except that it answers the queued and terminal schemas first (its own queued
+action, or the terminal state for a completed id) and except that its reasons do
+not carry cancel's extra wording, and except the missing-directory row, which a
+repeated submit never answers: it takes `jobs/<job_id>/submit.lock`, and that
+path recreates the job directory first (`_job_dir`), so it goes on to answer the
+missing-`state.json` row below. Cancel of a never-requested job recreates the
+directory the same way.
 
 | Executor state | Status and cancel exit |
 |---|---|
@@ -700,7 +747,47 @@ the executor finds under its state directory (FD-094):
 | `jobs/<job_id>` is a symlink, not a directory, accessible by other users, or cannot be inspected | 2 |
 | `state.json` does not exist | 75, `executor has no state for job` (cancel adds that the durable state record is missing) |
 | `state.json` is a symlink, cannot be opened, is not a regular file, exceeds 1 MiB, is not valid JSON, or has another schema or job id | 75; the reason names the state record |
+| the opened `state.json` cannot be `fstat`ed or read | 75, `cannot read executor state record: ...` (FD-102) |
 | cancel only: `state.lock` cannot be opened or locked, or is not a private regular file with one link | 75 |
+
+A repeated submit of an admitted job that is not never-requested and has no
+`state.json` answers 75 `executor has no state for job '<id>'`, as status and
+cancel do, instead of the 70 a missing state record used to answer there
+(FD-099).
+
+The never-requested case is decided before every row above, with a configured
+executor, so it also wins over a missing job directory (which otherwise exits
+75, since FD-094). The release and the repeated-submit answer also need a
+private `jobs/<job_id>` directory and a private `jobs/<job_id>/submit.lock`:
+they take that lock, so a symlinked or other-user-accessible
+directory, an other-user-accessible `submit.lock`, or a non-regular lock that
+can still be opened makes `cancel` and a repeated submit exit 2 with the lock's
+refusal while `status`, which takes no lock there, still answers the
+never-requested 75. A `submit.lock` that is a symlink, or that is a directory in
+its place, cannot be opened at all, so those exit 70 with "cannot lock durable
+job state"; a job path (or the `jobs` path) that is not a directory fails the
+directory creation and exits 70 the same way. A record whose
+`start_requested` is exactly `false` and that has no live holder of its job lock
+is "never requested": status and a repeated submit answer 75 with the reason
+"job '<id>' admitted, executor start never requested; cancel releases its
+admission charge", without reading executor state. Status takes the admission
+book's queue lock twice, so a job that is marked, started and finished between
+those two reads would answer from a stale record: once the job lock shows
+nothing is running, status re-reads the record and gives the never-requested
+answer only while it is still an admitted record whose `start_requested` is
+exactly `false`; a record that finished in that window answers its completed
+state instead, and any other record takes the ordinary path. That re-read
+releases nothing. Cancel releases the charge
+and answers 75 with "...; the admission charge is released and this job id will
+not start"; the durable terminal record it leaves makes status and a repeated
+submit answer the completed state, without a verdict, and that job id never
+starts. This is the only release of a job's charge an agent verb makes; the
+`lease` verb separately releases an unbound lease through revoke and reconcile.
+Cancel reads the record
+before taking `jobs/<job_id>/submit.lock`; if a concurrent submit then starts the
+job, the marker is no longer `false`, or the job lock is held, it behaves as
+before. A marker of `true`, an absent marker or a non-boolean one is retained and
+behaves as before.
 
 Cancel also refuses with exit 2 a state that is already `done`, `failed` or
 `cancelled`, or whose lane process has exited and is being finalized.
@@ -711,7 +798,9 @@ before the executor wrote its first state therefore normally has a job directory
 and answers the missing-`state.json` row, whose reason does not say whether the
 job started. For a job agent submit admitted, a missing directory means it was
 removed afterwards, and the job may still be running; neither answer is proof
-that a job never started.
+that a job never started. The only answer that proves a start was never
+requested is the never-requested reason above, which needs a durable
+`start_requested` of `false` and no live holder.
 
 ## Contracts
 
