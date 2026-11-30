@@ -49,7 +49,7 @@ trap 'if [ -n "${CIDATA_STAGE:-}" ]; then rm -rf -- "$CIDATA_STAGE"; fi; if [ -n
 
 CIDATA_TREE=$(mktemp -d "${TMPDIR:-/tmp}/cidata.XXXXXX") || die "cannot create the temporary tree"
 mkdir "$CIDATA_TREE/tree"   # only this directory is imaged; the error log lives next to it, never inside
-install -m 0644 "$CONF" "$CIDATA_TREE/tree/other.conf"
+install -m 0644 "$CONF" "$CIDATA_TREE/tree/dr-install.conf"
 
 OUT_DIR=$(dirname "$OUT")
 OUT_NAME=$(basename "$OUT")
