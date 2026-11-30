@@ -3787,7 +3787,7 @@ class HostJobWorker:
             os.fstat(self.lock_fd)
         except OSError as exc:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"inherited admission lock is unavailable: {exc}") from exc
-        book = AdmissionBook(self.state_dir, clock=time.time, waiter=time.sleep)
+        book = AdmissionBook(self.state_dir)
         handle = AdmissionHandle(book, {
             "job_id": self.job_id,
             "group": self.group,
