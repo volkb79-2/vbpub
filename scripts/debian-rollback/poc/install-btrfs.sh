@@ -60,6 +60,9 @@ write_root_authorized_keys() { # write_root_authorized_keys TARGET KEY... (in th
   done | write_file "$target/root/.ssh/authorized_keys"
   run chmod 700 "$target/root/.ssh"
   run chmod 600 "$target/root/.ssh/authorized_keys"
+  # both the directory and the file, as separate calls: a pre-existing /root/.ssh from an earlier attempt may belong
+  # to another uid, and sshd refuses a .ssh directory its user does not own.
+  run own_target "$target/root/.ssh"
   run own_target "$target/root/.ssh/authorized_keys"
 }
 sshd_no_password_file() { # sshd_no_password_file TARGET -> the drop-in this installer writes
@@ -202,6 +205,12 @@ done
 [ "$ROOTPW_FIRSTBOOT" = 0 ] \
   || [ "$ROOTPW_EXPLICIT" = 0 ] \
   || die "--root-password-first-boot is exclusive with --root-password and --root-password-hash: give one of them"
+# The first-boot password is shown through /run/issue.d above the console login prompt, which agetty reads only from
+# util-linux 2.41 (Debian trixie). On any other suite nothing would ever display the password the first boot sets, so the
+# mode is refused here, before anything touches a disk, by name. A config password or --root-password(-hash) carries the
+# password elsewhere and is allowed with any suite.
+[ "$ROOTPW_FIRSTBOOT" = 0 ] || [ "$SUITE" = trixie ] \
+  || die "--root-password-first-boot is only supported with --suite trixie: the first-boot password is shown through /run/issue.d above the console login prompt, and agetty reads that directory only from util-linux 2.41 (Debian trixie); SUITE=$SUITE would set a password nothing ever displays. Give --root-password or --root-password-hash instead"
 if [ -d "$HERE/files" ]; then
   FILES_PAYLOAD=$HERE/files
 elif [ -d "$HERE/../files" ]; then
@@ -483,12 +492,15 @@ FIRSTBOOT_LOCKED_HASH='!'
 install_first_boot_password() { # install_first_boot_password TARGET
   local target=$1
   # The flag, the generated password's only output channel and the shadow entry all live in the installed state (or in
-  # /run), so a rollback to a state from before the first boot makes the next boot generate a new password.
+  # /run), so a rollback to a state from before the first boot makes the next boot generate a new password. The flag is
+  # removed by the first interactive root login (see the profile.d hook below), not by the generator: until that login
+  # every boot makes and shows a new password, so a reboot before the login cannot leave a machine with no way in.
   run mkdir -p "$target/$(dirname "$FIRSTBOOT_FLAG")" "$target/$(dirname "$FIRSTBOOT_SCRIPT")" \
     "$target/$(dirname "$FIRSTBOOT_UNIT")" "$target/$(dirname "$FIRSTBOOT_PROFILE")"
-  printf '%s\n' "# written by install-btrfs.sh (debian-rollback): the first boot sets the root password and then removes" \
-    '# this flag. The flag lives in the root state, so a rollback to a state from before the first boot' \
-    '# generates a new password on the next boot.' \
+  printf '%s\n' "# written by install-btrfs.sh (debian-rollback): the first boot sets the root password and shows it." \
+    '# The flag is removed by the first INTERACTIVE ROOT login (/etc/profile.d/dr-firstboot-password.sh), not by the' \
+    '# generator, so until that login every boot makes and shows a new password. The flag lives in the root state, so' \
+    '# a rollback to a state from before the first root login generates a new password on the next boot.' \
     'Set by install-btrfs.sh --root-password-first-boot.' | write_file "$target/$FIRSTBOOT_FLAG"
   run chmod 600 "$target/$FIRSTBOOT_FLAG"
   # The generator ships INSIDE this installer rather than as a files/ payload member: the files/ tree is the installed
@@ -506,13 +518,18 @@ install_first_boot_password() { # install_first_boot_password TARGET
 # The installer leaves root's password locked ('!') and writes the flag /etc/dr-firstboot-password.pending. Its unit
 # dr-firstboot-password.service (oneshot, before getty-pre.target) runs this script, which generates 12 characters from
 # A-Z0-9, writes them to /run/issue.d/50-dr-root-password.issue (0600; agetty prints every *.issue file there above the
-# login prompt), sets the password with chpasswd on STDIN, and only then removes the flag. Any failure removes the issue
-# file, keeps the flag and exits non-zero, so the next boot tries again. The password never reaches stdout, stderr, the
-# journal, an argument list or another file; this script does not use `set -x`.
+# login prompt), and sets the password with chpasswd on STDIN. Any failure removes the issue file, KEEPS the flag and
+# exits non-zero, so the next boot tries again. The password never reaches stdout, stderr, the journal, an argument list
+# or another file; this script does not use `set -x`.
 #
-# The flag and the shadow entry both live in the root state, so a rollback to a state from before the first boot makes
-# the next boot generate a new password. A reboot before the first root login shows the password again; before the first
-# boot has set one, only an SSH key is a way in, because root's password is locked.
+# The flag is NOT removed here. Until the first interactive root login (the profile.d hook removes the flag and the issue
+# file) every boot makes and shows a NEW password, so a reboot or a power cut before that login can never leave a
+# machine with no password to read. One consequence: the password above the login prompt belongs to the boot that
+# printed it, and a further boot replaces it.
+#
+# The flag and the shadow entry both live in the root state, so a rollback to a state from before the first root login
+# makes the next boot generate a new password. Until the first boot has set one, only an SSH key (or the console) is a
+# way in, because root's password is locked.
 #
 # Offline test hook: DR_FIRSTBOOT_ROOT prefixes every path this script reads or writes (its flag and /run/issue.d), and
 # `chpasswd` is looked up on PATH, so a test runs this file as an unprivileged user against a temporary tree with a
@@ -541,6 +558,8 @@ password=$( (head -c 4096 /dev/urandom || true) | tr -dc 'A-Z0-9' | head -c 12) 
 command -v chpasswd >/dev/null 2>&1 || fail "chpasswd is not installed; root's password stays locked"
 
 mkdir -p -- "$ISSUE_DIR" || fail "cannot create $ISSUE_DIR"
+# agetty reads the directory, so it must be traversable: 755, not the umask's 700 (a 0700 /run/issue.d shows nothing).
+chmod 755 -- "$ISSUE_DIR" || fail "cannot set 0755 on $ISSUE_DIR"
 # Written before the password is set: agetty prints it above the login prompt of the next console, and a failure below
 # removes it again. umask 077 makes it 0600 from creation; the chmod states that the mode is intended, not inherited.
 printf '%s\n%s\n' \
@@ -551,8 +570,8 @@ chmod 600 -- "$ISSUE" || fail "cannot set 0600 on $ISSUE"
 # The password travels on STDIN only: chpasswd is the one consumer, and it is never an argument, a log line or a file.
 printf 'root:%s\n' "$password" | chpasswd || fail "chpasswd failed; the password was not set"
 
-# The issue file stays: agetty shows it until a root login shell (profile.d) or the next reboot removes it.
-rm -f -- "$FLAG" || fail "the password was set but the flag $FLAG could not be removed"
+# The issue file and the flag stay: agetty shows the password until the first interactive root login (the profile.d
+# hook removes both), and the flag keeps the generator repeating on every boot until that login.
 exit 0
 DR_FIRSTBOOT_SCRIPT_HEREDOC
     chmod 755 "$target/$FIRSTBOOT_SCRIPT" || return 1
@@ -571,14 +590,23 @@ DR_FIRSTBOOT_SCRIPT_HEREDOC
     '[Install]' \
     'WantedBy=multi-user.target' | write_file "$target/$FIRSTBOOT_UNIT"
   run chmod 644 "$target/$FIRSTBOOT_UNIT"
-  # POSIX sh: the console login prompt must stop advertising the password once a root shell has logged in.
+  # POSIX sh and SOURCED: /etc/profile runs `. $i` for every /etc/profile.d/*.sh, so this file must never call `exit`
+  # (nor `return`) at top level: that would end the login shell of every user, root's and everyone else's. It acts only
+  # in an INTERACTIVE ROOT shell and only when the issue file exists, and then removes the issue file and the flag, so
+  # the password stops being advertised and the next boot keeps the password it already set.
+  # DR_FIRSTBOOT_ROOT is the same offline test hook the generator carries: a test sources this file against a temporary
+  # tree instead of this machine's /etc and /run. Unset (the default, every installed system) means the real paths.
   # shellcheck disable=SC2016  # the single-quoted lines are the profile.d file's literal text, never expansions here
   printf '%s\n' \
     '#!/bin/sh' \
-    '# written by install-btrfs.sh (debian-rollback): a root login shell removes the shown root password.' \
-    '# The password is displayed until the first root login or the next reboot, and only once it exists.' \
-    '[ "$(id -u)" = 0 ] || exit 0' \
-    'rm -f /run/issue.d/50-dr-root-password.issue' | write_file "$target/$FIRSTBOOT_PROFILE"
+    '# written by install-btrfs.sh (debian-rollback): the first interactive root login removes the shown root password.' \
+    '# This file is SOURCED by /etc/profile, so it must never exit or return: it would end every user'\''s login shell.' \
+    'ROOT=${DR_FIRSTBOOT_ROOT:-}' \
+    'ISSUE=$ROOT/run/issue.d/50-dr-root-password.issue' \
+    'FLAG=$ROOT/etc/dr-firstboot-password.pending' \
+    'if [ "$(id -u)" = 0 ] && [ -f "$ISSUE" ]; then' \
+    '  case $- in *i*) rm -f -- "$ISSUE" "$FLAG" 2>/dev/null || true ;; esac' \
+    'fi' | write_file "$target/$FIRSTBOOT_PROFILE"
   run chmod 644 "$target/$FIRSTBOOT_PROFILE"
   run chroot "$target" systemctl enable dr-firstboot-password.service
 }

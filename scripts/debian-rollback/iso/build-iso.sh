@@ -62,11 +62,25 @@ esac
 # A build that selects the password mode explicitly must not also embed a config that sets a password: the config
 # would silently win at install time and the credentials document would name the wrong source.
 CONF_PW_KEY=""
+CONF_SUITE=""
 if [ -n "$CONF" ]; then
-  CONF_PW_KEY=$(tr -d '\r' <"$CONF" | sed -n -E 's/^(ROOT_PASSWORD|ROOT_PASSWORD_HASH)=.*/\1/p' | head -n1)
+  # An EMPTY ROOT_PASSWORD=/ROOT_PASSWORD_HASH= is not a config password: dr-plan drops it and the install falls back to
+  # the image's own source, so it must not count here either (the document would name the wrong source).
+  CONF_PW_KEY=$(tr -d '\r' <"$CONF" | sed -n -E 's/^(ROOT_PASSWORD|ROOT_PASSWORD_HASH)=.+$/\1/p' | head -n1)
+  CONF_SUITE=$(tr -d '\r' <"$CONF" | sed -n -E 's/^SUITE=([A-Za-z0-9_.-]+)$/\1/p' | head -n1)
 fi
 if [ "$ROOT_PASSWORD_EXPLICIT" = 1 ] && [ -n "$CONF_PW_KEY" ]; then
   die "--root-password and a --config that sets $CONF_PW_KEY are exclusive: the config's password would win at install time; drop either one"
+fi
+# The first-boot password is shown through /run/issue.d above the console login prompt, which agetty reads only from
+# util-linux 2.41 (Debian trixie). An embedded config that asks for another suite while the image's password would come
+# from the first boot therefore builds an image that installs a password nothing ever displays: refuse here, where the
+# combination is still visible, instead of at install time on the target. A config password keeps any suite working.
+if [ "${ROOT_PASSWORD_MODE:-first-boot}" = first-boot ] && [ -z "$CONF_PW_KEY" ]; then
+  case "$CONF_SUITE" in
+    ''|trixie) ;;
+    *) die "this image's root password would come from the first boot, which is only supported on trixie (agetty shows /run/issue.d from util-linux 2.41), but the --config asks for SUITE=$CONF_SUITE: set ROOT_PASSWORD or ROOT_PASSWORD_HASH in the config, or build with --root-password fixed" ;;
+  esac
 fi
 [ -z "$ROOT_PASSWORD_MODE" ] || [ "$ROOT_PASSWORD_MODE" = first-boot ] || command -v openssl >/dev/null \
   || die "openssl is required to hash the fixed root password (openssl passwd -6 -stdin)"
@@ -86,7 +100,9 @@ fi
 [ -n "$SCRATCH_PARENT" ] || SCRATCH_PARENT=$(dirname "$OUT")
 mkdir -p "$SCRATCH_PARENT"
 SCRATCH=$(mktemp -d "$SCRATCH_PARENT/dr-build.XXXXXX")
-trap 'rm -rf "$SCRATCH"; if [ -n "${CRED_TMP:-}" ]; then rm -f "$CRED_TMP"; fi' EXIT
+# The scratch, a half-written credentials document and OUT.part (which holds the baked hash and any embedded config
+# password) are removed on every exit, including an interruption between the two moves at the end.
+trap 'rm -rf -- "${SCRATCH:-}"; if [ -n "${CRED_TMP:-}" ]; then rm -f -- "$CRED_TMP"; fi; if [ -n "${OUT:-}" ]; then rm -f -- "$OUT.part"; fi' EXIT
 STAGE=$SCRATCH/stage
 mkdir -p "$STAGE/dr/files" "$STAGE/hooks"
 printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
@@ -185,17 +201,24 @@ xorriso -indev "$BASE" -outdev "$OUT.part" -boot_image any replay \
   -commit >"$SCRATCH/xorriso.log" 2>&1 || { tail -n 20 "$SCRATCH/xorriso.log" >&2; rm -f "$OUT.part"; die "xorriso failed"; }
 
 # --- credentials document (<OUT>.credentials.md) ------------------------------------
-# Written for every successful build, mode 0600 from the moment it exists and moved into place atomically. The ISO is
-# moved first: a document that would describe an ISO that is not there must never appear. The plaintext of a fixed
-# password appears on this file and nowhere else.
+# Written for every successful build, mode 0600 from the moment it exists. The checksum is computed BEFORE the document
+# is written and outside any `|| ...` group (which would disable errexit inside it): a failing sha256sum must fail the
+# build, never produce a document with an empty checksum beside a real ISO.
 CRED=$OUT.credentials.md
+ISO_SHA256=$(sha256sum "$OUT.part" | cut -d' ' -f1) \
+  || { rm -f "$OUT.part"; die "cannot compute the ISO's sha256; refusing to write a credentials document without it"; }
+[ -n "$ISO_SHA256" ] \
+  || { rm -f "$OUT.part"; die "the ISO's sha256 came out empty; refusing to write a credentials document without it"; }
+# An OLD document of the same --out is removed before the new ISO takes its place: interrupted between the two moves it
+# would otherwise stay beside a newer ISO and describe a different image (old password, old keys, old checksum).
+rm -f -- "$CRED" || { rm -f "$OUT.part"; die "cannot remove the previous credentials document $CRED"; }
 CRED_TMP=$(mktemp "$CRED.tmp.XXXXXX") || { rm -f "$OUT.part"; die "cannot create the credentials document"; }
 chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 on the credentials document"; }
 {
   echo "# debian-rollback installer credentials"
   echo
   echo "ISO file: $(basename "$OUT")"
-  echo "ISO sha256: $(sha256sum "$OUT.part" | cut -d' ' -f1)"
+  echo "ISO sha256: $ISO_SHA256"
   echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "Target bootloader: $BOOTLOADER"
   echo
@@ -206,10 +229,18 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
   else
     case "$ROOT_PASSWORD_MODE" in
       first-boot)
-        echo "Source: first boot of the installed system. The installer locks root's password and the"
-        echo "first boot generates a 12-character password (A-Z0-9) and shows it above the console login"
-        echo "prompt; it is never written to a log. Until that first boot, and after a reboot before the"
-        echo "first login, only the root SSH key (if one is baked in) is a way in." ;;
+        echo "Source: first boot of the installed system. The installer locks root's password; until the first"
+        echo "INTERACTIVE ROOT login, EVERY boot generates a new 12-character password (A-Z0-9) and shows it"
+        echo "above the console login prompt. The password of a boot belongs to that boot: a further boot"
+        echo "replaces it, and so does a rollback to a state from before that login."
+        echo
+        echo "The installed kernel command line also carries console=ttyS0, so the SERIAL console prints the"
+        echo "same block: a serial capture, an IPMI/SoL log or a VM console recording of the first boot holds"
+        echo "this password in clear text. Treat such a capture like a credential."
+        echo
+        echo "Run 'passwd' after the first login, so the shown password stops being the one that works. Until"
+        echo "that first boot root's password is locked, so before it only the console or a baked SSH key is a"
+        echo "way in. First-boot mode is only supported on trixie (only its agetty shows /run/issue.d)." ;;
       fixed)
         echo "Source: fixed at ISO build time; this line is the only place it is written."
         echo "Root password: $FIXED_PASSWORD" ;;
@@ -226,11 +257,15 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
   echo "## SSH"
   echo "Password login is refused for every user (PasswordAuthentication no, KbdInteractiveAuthentication no)."
   echo "Root is reachable over SSH with the baked key(s) only; without a key, SSH login is impossible."
+  echo "That holds for global sshd settings: a Match block added later in any sshd config file, or a drop-in"
+  echo "whose name sorts before 00-dr-no-password.conf, can turn password login back on. 'sshd -T' shows it."
   echo
-  echo "## The install config can still add to it"
-  echo "A dr-install.conf embedded at build time (--config) or attached as a CIDATA stick may add one"
-  echo "more root key (ROOT_SSH_AUTHORIZED_KEY) and may set the root password (ROOT_PASSWORD or"
-  echo "ROOT_PASSWORD_HASH). Its password wins over the baked one; its key is added after the baked keys."
+  echo "## An install config replaces or extends this"
+  echo "A dr-install.conf attached as a CIDATA medium REPLACES the config embedded at build time (--config);"
+  echo "with no CIDATA config, the embedded one is used. Either may add one more root key"
+  echo "(ROOT_SSH_AUTHORIZED_KEY) and may set the root password (ROOT_PASSWORD or ROOT_PASSWORD_HASH)."
+  echo "Its password wins over the baked one; its key is added after the baked keys. An empty"
+  echo "ROOT_PASSWORD= or ROOT_PASSWORD_HASH= is not a password and changes nothing."
 } >"$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot write the credentials document"; }
 mv "$OUT.part" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move $OUT.part into place"; }
 mv "$CRED_TMP" "$CRED" || { rm -f "$OUT"; die "cannot move the credentials document into place"; }

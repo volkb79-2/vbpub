@@ -6,7 +6,8 @@
 #
 # install-btrfs.sh prints one `DR-AUTOINSTALL-HOSTKEY <type> <base64>` line per target host public key on stdout, which
 # the console and the serial log carry. A base is a disk image with its own host keys, so those pins must be recorded
-# beside it; these lines are what gets recorded, never the raw install log (it also holds the generated root password).
+# beside it; these lines are what gets recorded, never the raw install log (the log also carries the console's own copy
+# of the install's other lines, and a recorded serial log of a first boot holds the generated root password).
 #
 # Prints `<type> <base64>` per marker line, unique, in order of first appearance. One trailing CR per line is ignored
 # (a serial log may carry CRLF). Exit 0 on success and 2 on a usage error, otherwise 1 with nothing on stdout when:
