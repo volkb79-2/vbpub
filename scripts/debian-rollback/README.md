@@ -58,12 +58,12 @@ keeps the caller's umask. Baked root SSH keys are public keys, not a secret.
 **A rebuild to the same `--out` replaces the earlier credentials document**, so
 save a `fixed` root password somewhere else before rebuilding: that document is
 the only record of the password of a machine already installed from the older
-ISO. A rebuild never keeps an earlier image's payload: a base ISO that already
-carries /dr is refused — that base is not a stock Debian live ISO, and the
-remaster would otherwise keep its earlier keys, config or hash while the new
-document describes only the payload this build staged. `iso/build-cidata.sh` creates the `CIDATA` config image
-owner-only (`0600`) the same way, in a fresh `.dr-cidata.*` directory beside
-`--out`: the config it carries may hold a clear-text password.
+ISO. A rebuild refuses a base ISO that already carries /dr: such a base is not
+a stock Debian live ISO, and the remaster would otherwise keep its earlier keys,
+config or hash while the new document describes only the payload this build
+staged. `iso/build-cidata.sh` creates the `CIDATA` config image owner-only
+(`0600`) the same way, in a fresh `.dr-cidata.*` directory beside `--out`: the
+config it carries may hold a clear-text password.
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out`.
 On vfat/exFAT (a stick) `chmod` does not apply: the secret bytes lie under the

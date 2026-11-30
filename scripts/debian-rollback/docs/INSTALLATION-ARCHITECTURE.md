@@ -390,12 +390,13 @@ the two cannot disagree silently (DR-156).
   into the same private directory, but it is not `chmod`ed (a plain `first-boot`
   image with no `--config` is `0644` under `umask 022`, `0640` under `umask 027`).
 - **The base must be a stock Debian live ISO.** The build lists the base's
-  root read-only before anything is created, and a base ISO that already
-  carries /dr is refused by name: xorriso merges the mapped payload tree into
-  the base's tree, so an earlier build's `/dr/root-authorized-keys` (the
+  root read-only before anything is created. The remaster merges the mapped
+  payload tree into the base's tree, so a base ISO that already carries /dr is
+  refused by name: an earlier build's `/dr/root-authorized-keys` (the
   installer passes those keys to the target while this build's document says
-  `none`), `/dr/dr-install.conf` or `/dr/root-password-hash` would survive into
-  an image whose new document describes only what this build staged. A listing
+  `none`), `/dr/dr-install.conf` or `/dr/root-password-hash` would otherwise
+  survive into an image whose new document describes only what this build
+  staged. A listing
   that fails, or one that does not name `/boot`, refuses the same way: absence
   of `/dr` is decided from a successful root listing, never from a failed lookup
   of `/dr` (DR-161).
