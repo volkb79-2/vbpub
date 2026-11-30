@@ -380,10 +380,10 @@ the two cannot disagree silently (DR-156).
   `ISO is a credential: yes (root password hash[, embedded install config]), file
   mode 0600`, or `ISO is a credential: no (no password hash and no install config
   embedded)`. After a `yes` line one sentence follows: anyone who can read the
-  ISO, or a stick or a copy made from it, can read what it embeds, and a copy
-  does not keep the file mode. **A copy loses that protection** (a Ventoy stick,
-  an upload, another user's job directory), so a copy must be handled like the
-  credentials document.
+  ISO, or a stick or a copy made from it, can read what it embeds, and
+  a copy does not keep the file mode. **A copy loses that protection** (a Ventoy
+  stick, an upload, another user's job directory), so a copy must be handled like
+  the credentials document.
 
 #### The first boot of a `first-boot` image
 

@@ -46,8 +46,9 @@ set `ROOT_PASSWORD` in clear text), so such a build writes the ISO into a privat
 first byte, which the build reads back and refuses to publish otherwise; the
 credentials document then says `ISO is a credential: yes (...), file mode 0600`.
 Anyone who can read that ISO, **or a stick or copy made from it** (Ventoy, an
-upload, another user's job directory), can read what it embeds, and a copy does
-not keep the file mode: treat every copy like the credentials document. A build
+upload, another user's job directory), can read what it embeds, and
+a copy does not keep the file mode: treat every copy like the credentials
+document. A build
 that embeds no secret (no `fixed` password, no `--config`) claims
 `ISO is a credential: no (no password hash and no install config embedded)` and
 keeps the caller's umask. Baked root SSH keys are public keys, not a secret.
