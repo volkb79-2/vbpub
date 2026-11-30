@@ -143,36 +143,77 @@ state_data() {
 stats_data() {
   printf '{"sessionId":"%s","sessionFile":"/fake/session.jsonl","userMessages":1,"assistantMessages":1,"toolCalls":2,"totalMessages":4,"tokens":{"total":7},"contextUsage":{"tokens":1234,"contextWindow":200000,"percent":1}}' "$session_id"
 }
+# The real protocol facts this fake reproduces, because the driver's end-of-run
+# rules depend on them (review items H1 and M4):
+#  * pi emits `agent_settled` exactly ONCE per STARTED run, from that run's own
+#    `finally`. A run that was never started emits none.
+#  * `compact` aborts the running agent first, so that settle arrives INSIDE the
+#    compaction cycle and is the run's own; the compaction then runs on an idle
+#    agent.
+#  * `abort` on an idle agent (a compaction in progress) stops the compaction,
+#    answers the abort and the pending compact, and emits NO further settle. pi
+#    stays alive and serves commands until its stdin closes -- it never exits
+#    on an abort.
+#  * `abort` on a RUNNING agent emits that run's `agent_settled` BEFORE the
+#    abort answer arrives (real ordering; a `send` must not read it as a lost
+#    answer).
+# So `run_active` tracks whether a run is in progress, and only `end_run`
+# settles it.
+steer_count=0
+pending_compact_id=''
+pending_abort_id=''
+held_resume_id=''
+run_active=0
+rr=0
+line=''
+end_run() { # $1 = aborted: true|false
+  emit '{"type":"agent_end"}'
+  printf '{"type":"agent_settled","aborted":%s}\n' "$1"
+  run_active=0
+}
 emit_success_end() {
   printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2}}}\n' "$final_text"
-  emit '{"type":"agent_end"}'
-  emit '{"type":"agent_settled","aborted":false}'
+  end_run false
 }
 emit_empty_end() {
   emit '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"stop","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2}}}'
-  emit '{"type":"agent_end"}'
-  emit '{"type":"agent_settled","aborted":false}'
+  end_run false
 }
 emit_steer_delivery() { # $1 = the steer request id (ctl-<inbox id>)
   printf '{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"[controller note | from tester | 2026-01-01T00:00:00Z | id %s]"}]}}\n' "${1#ctl-}"
 }
-wait_marker() { # $1 marker path
-  local path=$1 tries=0
-  while [[ ! -e $path ]]; do
-    sleep 0.05
-    tries=$((tries + 1))
-    (( tries < 1200 )) || { printf 'fake pi: marker never appeared: %s\n' "$path" >&2; exit 92; }
-  done
+# A held resume answer is released ONCE the check's marker exists, by the fake's
+# own timed read loop -- never by a blocking wait: real pi keeps answering an
+# earlier unsettled request's neighbours, which is what a check needs to prove
+# the driver is alive during the cycle (a `state` round trip).
+release_held_resume() {
+  local rid=$held_resume_id
+  [[ -n $rid ]] || return 0
+  held_resume_id=''
+  reply "$rid" prompt true '"data":{"disposition":"started"}'
+  run_active=1
+  [[ $scenario == compact-steer || $scenario == compact-hold ]] || emit_success_end
 }
-steer_count=0
-pending_compact_id=''
-while IFS= read -r line; do
+handle_line() {
+  local line=$1 rid rtype fixture
   printf '%s\n' "$line" >> "$stdin_log"
   rid=$(printf '%s' "$line" | sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
   rtype=$(printf '%s' "$line" | sed -n 's/^{"id":"[^"]*","type":"\([^"]*\)".*/\1/p')
   [[ -n $rtype ]] || rtype=$(printf '%s' "$line" | sed -n 's/^{"type":"\([^"]*\)".*/\1/p')
   case $rtype in
     get_state)
+      if [[ $scenario == exit-record ]]; then
+        # A child that dies AFTER writing a record and BEFORE the session header:
+        # the record must still reach the stream, and the driver must report the
+        # child's own status instead of losing both.
+        emit '{"type":"agent_start"}'
+        exit "${FAKE_RPC_RC:-0}"
+      fi
+      if [[ $scenario == slow-state && $rid == ctl-* ]]; then
+        # A taken command whose answer never arrives: the L6 timeout message
+        # must know the command was sent, not still queued.
+        return 0
+      fi
       reply "$rid" get_state true "\"data\":$(state_data "${FAKE_RPC_MODEL_EXTRA-}")"
       ;;
     get_session_stats)
@@ -189,18 +230,35 @@ while IFS= read -r line; do
       fi
       ;;
     abort)
-      reply "$rid" abort true
       if [[ -n $pending_compact_id ]]; then
-        reply "$pending_compact_id" compact true '"data":{"tokensBefore":100,"estimatedTokensAfter":10}'
+        if [[ $scenario == compact-abort-reverse ]]; then
+          # Abort answer first, the pending compaction's refusal second.
+          reply "$rid" abort true
+          reply "$pending_compact_id" compact false '"error":"aborted"'
+        else
+          reply "$pending_compact_id" compact false '"error":"aborted"'
+          reply "$rid" abort true
+        fi
         pending_compact_id=''
+      elif (( run_active == 1 )); then
+        # A running agent: its settle, then the abort answer.
+        end_run true
+        if [[ $scenario == abort-hold && -n ${FAKE_RPC_SETTLE_MARKER:-} ]]; then
+          # The check needs a deterministic window: the settle is out, the
+          # abort answer is held until the check releases it.
+          : > "$FAKE_RPC_SETTLE_MARKER"
+          pending_abort_id=$rid
+        else
+          reply "$rid" abort true
+        fi
+      else
+        # An idle agent: nothing to settle, and pi stays alive.
+        reply "$rid" abort true
       fi
-      emit '{"type":"agent_settled","aborted":true}'
-      # An abort ends the low-level run; pi then stops serving commands.
-      exit "${FAKE_RPC_RC:-0}"
       ;;
     steer)
       if [[ $scenario == ignore ]]; then
-        continue      # a command the check lets time out: never answered
+        return 0      # a command the check lets time out: never answered
       fi
       steer_count=$((steer_count + 1))
       reply "$rid" steer true '"data":{"disposition":"queued"}'
@@ -212,6 +270,9 @@ while IFS= read -r line; do
           emit_steer_delivery "$rid"
           emit_success_end
           ;;
+        compact-hold)
+          emit_steer_delivery "$rid"
+          ;;
         steer)
           emit_steer_delivery "$rid"
           emit_success_end
@@ -220,21 +281,31 @@ while IFS= read -r line; do
       ;;
     compact)
       case $scenario in
-        compact-abort)
-          emit '{"type":"agent_settled","aborted":true}'
+        compact-abort | compact-abort-reverse)
+          # The compact's own abort settles the run; the compaction itself is
+          # still running, so the answer is held until an abort arrives.
+          end_run true
           pending_compact_id=$rid
+          [[ -z ${FAKE_RPC_COMPACT_MARKER:-} ]] || : > "$FAKE_RPC_COMPACT_MARKER"
+          ;;
+        compact-hold)
+          # The compaction succeeds and its resume prompt is HELD (see the
+          # prompt branch): the cycle is still open while the check acts.
+          end_run true
+          reply "$rid" compact true '"data":{"tokensBefore":100,"estimatedTokensAfter":10}'
+          [[ -z ${FAKE_RPC_COMPACT_MARKER:-} ]] || : > "$FAKE_RPC_COMPACT_MARKER"
           ;;
         compact-steer)
-          emit '{"type":"agent_settled","aborted":true}'
+          end_run true
           reply "$rid" compact true '"data":{"tokensBefore":100,"estimatedTokensAfter":10}'
           [[ -z ${FAKE_RPC_COMPACT_MARKER:-} ]] || : > "$FAKE_RPC_COMPACT_MARKER"
           ;;
         compact-fail)
-          emit '{"type":"agent_settled","aborted":true}'
+          end_run true
           reply "$rid" compact false '"error":"boom"'
           ;;
         *)
-          emit '{"type":"agent_settled","aborted":true}'
+          end_run true
           reply "$rid" compact true '"data":{"tokensBefore":100,"estimatedTokensAfter":10}'
           ;;
       esac
@@ -242,11 +313,17 @@ while IFS= read -r line; do
     prompt)
       if [[ -n ${FAKE_RPC_PROMPT_SEEN:-} ]]; then : > "$FAKE_RPC_PROMPT_SEEN"; fi
       if [[ $rid == drv-resume-* ]]; then
-        if [[ -n ${FAKE_RPC_HOLD_RESUME:-} ]]; then wait_marker "$FAKE_RPC_HOLD_RESUME"; fi
-        reply "$rid" prompt true '"data":{"disposition":"started"}'
-        # The compaction cycle ends here: a run resumed after it settles next.
-        # The compact-steer case settles through its own steer instead.
-        [[ $scenario == compact-steer ]] || emit_success_end
+        if [[ $scenario == reject-resume ]]; then
+          reply "$rid" prompt false
+        elif [[ -n ${FAKE_RPC_HOLD_RESUME:-} && ! -e $FAKE_RPC_HOLD_RESUME ]]; then
+          held_resume_id=$rid
+        else
+          reply "$rid" prompt true '"data":{"disposition":"started"}'
+          run_active=1
+          # The compaction cycle ends here: a run resumed after it settles next.
+          # A hold/steer scenario settles through its own steer or abort instead.
+          [[ $scenario == compact-steer || $scenario == compact-hold ]] || emit_success_end
+        fi
       else
         case $scenario in
           reject-prompt) reply "$rid" prompt false ;;
@@ -254,6 +331,12 @@ while IFS= read -r line; do
           exit-early)
             reply "$rid" prompt true '"data":{"disposition":"started"}'
             exit "${FAKE_RPC_RC:-0}"
+            ;;
+          child-open | abort-hold | slow-state | wait | ignore)
+            # A run that stays open until the check's own command (or abort)
+            # settles it; `abort-hold` holds the abort ANSWER behind a marker.
+            reply "$rid" prompt true '"data":{"disposition":"started"}'
+            run_active=1
             ;;
           sequence)
             reply "$rid" prompt true '"data":{"disposition":"started"}'
@@ -280,12 +363,37 @@ while IFS= read -r line; do
             # Driven by a control command: the run stays open until that command
             # (or the check's closing abort) settles it.
             reply "$rid" prompt true '"data":{"disposition":"started"}'
+            run_active=1
             ;;
         esac
       fi
       ;;
     *) : ;;
   esac
+}
+# One timed read at a time: this is how the fake notices the check's marker (a
+# release of the held resume answer) and how it ends on stdin EOF. A read that
+# exceeds the timeout returns >128; 1 is EOF, which is the driver closing stdin.
+while :; do
+  rr=0
+  IFS= read -r -t 0.05 line || rr=$?
+  if (( rr == 0 )); then
+    handle_line "$line"
+  elif (( rr <= 128 )); then
+    break
+  fi
+  if [[ -n $held_resume_id && -n ${FAKE_RPC_HOLD_RESUME:-} && -e $FAKE_RPC_HOLD_RESUME ]]; then
+    release_held_resume
+  fi
+  if [[ -n $pending_abort_id && -n ${FAKE_RPC_RELEASE_ABORT:-} && -e $FAKE_RPC_RELEASE_ABORT ]]; then
+    reply "$pending_abort_id" abort true
+    pending_abort_id=''
+  fi
+  if [[ -n ${FAKE_RPC_EXIT_MARKER:-} && -e $FAKE_RPC_EXIT_MARKER ]]; then
+    # pi dies on its own (a crash, an OOM kill, an unhandled error): the driver
+    # must answer and log every command it had taken.
+    exit "${FAKE_RPC_RC:-0}"
+  fi
 done
 exit "${FAKE_RPC_RC:-0}"
 SH
@@ -316,10 +424,31 @@ while_launch() { # $1 = run, $2 = scenario, rest = extra env assignments
     FAKE_RPC_PROMPT_SEEN="$ROOT/$run.prompt-seen" \
     FAKE_RPC_HOLD_RESUME="${HOLD_RESUME_MARKER:-}" \
     FAKE_RPC_COMPACT_MARKER="$ROOT/$run.compact-replied" \
+    FAKE_RPC_SETTLE_MARKER="$ROOT/$run.settled-notice" \
+    FAKE_RPC_RELEASE_ABORT="${RELEASE_ABORT_MARKER:-}" \
+    FAKE_RPC_EXIT_MARKER="${EXIT_MARKER:-}" \
     "$SRC" "$WORKTREE" "$PROMPT" "$run" > "$ROOT/$run.launch.log" 2>&1 < /dev/null
 }
 LAUNCH_PID=''
 start_bg() { while_launch "$@" & LAUNCH_PID=$!; }
+# A `resume` launch of an existing session: it reuses the same `<run>.ctl`
+# directory (and its inbox) as the run it resumes.
+while_launch_resume() { # $1 = run, $2 = scenario, $3 = session id, rest = env
+  local run=$1 scenario=$2 session=$3
+  shift 3
+  env "${TRANSPORT_ENV[@]}" "$@" PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" \
+    CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_OD_STATE="$STATE" \
+    PI_LIVE=0 \
+    FAKE_RPC_SCENARIO="$scenario" FAKE_RPC_SESSION_ID="$session" \
+    FAKE_RPC_ARGV0_LOG="$ARGV0_LOG" FAKE_RPC_ARGV_LINE_LOG="$ARGV_LINE_LOG" \
+    FAKE_RPC_STDIN_LOG="$STDIN_LOG" FAKE_RPC_ENV_LOG="$ENV_LOG" FAKE_RPC_UI_LOG="$UI_LOG" \
+    FAKE_RPC_COUNTER="$ROOT/$run.counter" FAKE_RPC_SEQUENCE_FILE="$ROOT/$run.sequence" \
+    FAKE_RPC_PROMPT_SEEN="$ROOT/$run.prompt-seen" \
+    FAKE_RPC_HOLD_RESUME="${HOLD_RESUME_MARKER:-}" \
+    FAKE_RPC_COMPACT_MARKER="$ROOT/$run.compact-replied" \
+    "$SRC" "$WORKTREE" "$PROMPT" "$run" resume "$session" \
+    > "$ROOT/$run.launch.log" 2>&1 < /dev/null
+}
 wait_bg() { # $1 run, $2 expected exit status
   local run=$1 expected=$2 rc=0
   wait "$LAUNCH_PID" || rc=$?
@@ -366,6 +495,22 @@ wait_for_path() { # $1 path, $2 description
 }
 # A live run: pi accepted the prompt and has not settled yet.
 wait_open() { wait_for_path "$RUNS/$1.ctl/open" "the control directory of $1 to open"; }
+wait_for_line() { # $1 file, $2 needle, $3 description
+  local path=$1 needle=$2 what=$3 tries=0
+  while ! grep -qF -- "$needle" "$path"; do
+    tries=$((tries + 1))
+    (( tries < 240 )) || fail "timed out waiting for $what (no '$needle' in ${path#"$ROOT"/})"
+    sleep 0.05
+  done
+}
+wait_gone() { # $1 path, $2 description -- the path disappears (bounded, event-driven)
+  local path=$1 what=$2 tries=0
+  while [[ -e $path ]]; do
+    tries=$((tries + 1))
+    (( tries < 240 )) || fail "timed out waiting for $what to disappear ($path)"
+    sleep 0.05
+  done
+}
 
 STDIN_BASE=1
 stdin_mark() { STDIN_BASE=$(( $(wc -l < "$STDIN_LOG") + 1 )); }
@@ -441,6 +586,22 @@ done_outcome() { # $1 run: prints the OUTCOME word of its .done marker
   esac
 }
 
+# A command file is written to a dot-prefixed TEMPORARY name and renamed into
+# place, exactly like `pi-run-ctl.sh`/`send` does. Writing it straight to its
+# final name lets the driver read a half-written file and reject it: a check
+# that is meant to prove a rejection proves a race instead.
+queue_command() { # $1 run, $2 id, $3 JSON body
+  local run=$1 id=$2 body=$3
+  printf '%s\n' "$body" > "$RUNS/$run.ctl/inbox/.$id.json.tmp"
+  mv -- "$RUNS/$run.ctl/inbox/.$id.json.tmp" "$RUNS/$run.ctl/inbox/$id.json"
+}
+run_failed() { # $1 run, $2 description
+  local err=''
+  [[ -s $RUNS/$1.err ]] && err=$(tail -n 3 -- "$RUNS/$1.err")
+  cat "$ROOT/$1.launch.log" >&2
+  fail "$2 (driver stderr: ${err:-empty})"
+}
+
 # --- 1. an implementer run over rpc, start to finish -------------------------
 stdin_mark
 run=success-rpc
@@ -467,7 +628,17 @@ contains "$ROOT/$run.stdin" "$(head -n 1 "$SCRIPT_DIR/../implementer-prompt-rule
   'implementer success: the prompt carries no implementer rule paragraph'
 contains "$ROOT/$run.launch.log" "pi-run-ctl.sh $run" 'implementer success: no stderr line names the control command'
 [[ $(done_outcome "$run") == SUCCESS ]] || fail "implementer success: outcome is $(done_outcome "$run"), expected SUCCESS"
-[[ -f $RUNS/$run.control.jsonl ]] || fail 'implementer success: no control journal was written'
+[[ -f $RUNS/$run.control.journal ]] || fail 'implementer success: no control journal was written'
+# M1: the journal is `<run>.control.JOURNAL`, never `*.jsonl`, so `runs/*.jsonl`
+# (ctl-status.sh, resume-usage-limited.sh, pi-impl.sh's session scan) sees the
+# run's stream and nothing else. One phantom match would list this run twice,
+# once with no `.done`, and take one of ctl-status.sh's 20 slots.
+streams=()
+for candidate in "$RUNS"/*.jsonl; do
+  streams+=("${candidate##*/}")
+done
+[[ ${#streams[@]} == 1 && ${streams[0]} == "$run.jsonl" ]] \
+  || fail "the runs dir holds more than this run's stream: ${streams[*]}"
 [[ -f $RUNS/$run.ctl/lock ]] || fail 'implementer success: the control lock file is missing'
 [[ -d $RUNS/$run.ctl/inbox && -d $RUNS/$run.ctl/results ]] || fail 'implementer success: the inbox or results directory is missing'
 [[ ! -e $RUNS/$run.ctl/open ]] || fail 'implementer success: the open marker survived a settled run'
@@ -490,6 +661,11 @@ contains "$ROOT/$run.stdin" "$(head -n 1 "$SCRIPT_DIR/../review-prompt-rules.md"
 absent "$ROOT/$run.stdin" 'Voluntary yield (experiment E-021' 'review: a review prompt carries the implementer yield block'
 
 # --- 3. state responses never leak the model headers -------------------------
+# Two cases: an idle run (no command is sent, only the driver's own get_state) and
+# a LIVE run whose `state` answer a check can read. `FAKE_RPC_MODEL_EXTRA` puts a
+# sentinel INSIDE the model object, which is exactly where real pi keeps the
+# request headers; the whitelist must cut it before it reaches the stream, the
+# result file, the journal or stderr.
 stdin_mark
 run=secrets-rpc
 sentinel='FAKE-SENTINEL-RPC-7011'
@@ -497,10 +673,24 @@ start_bg "$run" secrets FAKE_RPC_MODEL_EXTRA=',"headers":{"x-api-key":"'"$sentin
 wait_bg "$run" 0
 absent "$RUNS/$run.jsonl" "$sentinel" 'secrets: the get_state sentinel reached the run stream'
 absent "$RUNS/$run.err" "$sentinel" 'secrets: the get_state sentinel reached stderr'
-absent "$RUNS/$run.control.jsonl" "$sentinel" 'secrets: the get_state sentinel reached the control journal'
+absent "$RUNS/$run.control.journal" "$sentinel" 'secrets: the get_state sentinel reached the control journal'
 contains "$RUNS/$run.jsonl" '"isStreaming"' 'secrets: the whitelisted state facts are missing from the stream'
 contains "$RUNS/$run.jsonl" '"sessionId"' 'secrets: the whitelisted session id is missing from the stream'
 absent "$RUNS/$run.jsonl" '"sessionFile"' 'secrets: a non-whitelisted state field reached the stream'
+
+stdin_mark
+run=secrets-state
+start_bg "$run" state-secret FAKE_RPC_MODEL_EXTRA=',"headers":{"x-api-key":"'"$sentinel"'"}'
+wait_open "$run"
+ctl_cmd "$ROOT/$run.state.out" --from tester "$run" state || fail 'secrets-state: the state command failed'
+contains "$CTL_OUT" '"status":"done"' 'secrets-state: the state result is not done'
+contains "$CTL_OUT" '"provider":"opendesign_volker"' 'secrets-state: the result carries no model provider'
+absent "$CTL_OUT" "$sentinel" 'secrets-state: the sentinel reached the RESULT of a state command'
+for file in "$RUNS/$run.jsonl" "$RUNS/$run.err" "$RUNS/$run.control.journal" "$ROOT/$run.launch.log"; do
+  absent "$file" "$sentinel" "secrets-state: the sentinel reached ${file#"$ROOT"/}"
+done
+ctl_cmd "$ROOT/$run.abort.out" --from tester "$run" abort || fail 'secrets-state: the closing abort failed'
+wait_bg "$run" 0
 
 # --- 4. the prompt response decides the start ---------------------------------
 stdin_mark
@@ -553,9 +743,9 @@ contains "$CTL_OUT" '"ok":true' 'steer: the result is not ok'
 contains "$ROOT/$run.stdin" '"type":"steer"' 'steer: the steer command did not reach pi'
 contains "$ROOT/$run.stdin" 'check the failing test first' 'steer: the note text is not delivered to pi'
 contains "$ROOT/$run.stdin" '[controller note | from tester' 'steer: the note carries no controller-note label'
-contains "$RUNS/$run.control.jsonl" '"action":"steer"' 'steer: the control journal has no steer record'
-contains "$RUNS/$run.control.jsonl" '"phase":"delivered"' 'steer: the journal never recorded the delivery'
-absent "$RUNS/$run.control.jsonl" '"phase":"undelivered"' 'steer: a delivered steer was reported undelivered'
+contains "$RUNS/$run.control.journal" '"action":"steer"' 'steer: the control journal has no steer record'
+contains "$RUNS/$run.control.journal" '"phase":"delivered"' 'steer: the journal never recorded the delivery'
+absent "$RUNS/$run.control.journal" '"phase":"undelivered"' 'steer: a delivered steer was reported undelivered'
 [[ $(done_outcome "$run") == SUCCESS ]] || fail "steer: outcome is $(done_outcome "$run"), expected SUCCESS"
 
 stdin_mark
@@ -574,7 +764,39 @@ clear_line=$(grep -n -F -- '"type":"clear_queue"' "$ROOT/$run.stdin" | head -n 1
 abort_line=$(grep -n -F -- '"type":"abort"' "$ROOT/$run.stdin" | head -n 1 | cut -d: -f1)
 [[ -n $clear_line && -n $abort_line ]] || fail 'abort: clear_queue and abort are not both sent'
 (( clear_line < abort_line )) || fail 'abort: abort was sent before clear_queue'
-contains "$RUNS/$run.control.jsonl" '"phase":"undelivered"' 'abort: a queued steer was not reported undelivered'
+contains "$RUNS/$run.control.journal" '"phase":"undelivered"' 'abort: a queued steer was not reported undelivered'
+# ... and it must be the DRIVER's own line, not the `clear_queue` payload's text:
+# the detail names the state, so deleting that journal write cannot pass.
+contains "$RUNS/$run.control.journal" 'accepted, never delivered' \
+  'abort: the undelivered line does not say the note was accepted and never delivered'
+contains "$RUNS/$run.control.journal" '"action":"steer"' 'abort: the undelivered line does not name the action'
+
+# M3: `send` must not report a command as lost while its answer is still coming.
+# The driver removes `<run>.ctl/open` when the run settles and only THEN drains
+# the responses of commands it already sent; a poll in that window used to exit
+# 3 ('the driver ended without a result') for an abort that was about to succeed.
+# The fake holds the abort answer until the check releases it, so the window is
+# a fact, not a race.
+stdin_mark
+run=ctl-slow-abort
+settle_marker=$ROOT/$run.settled-notice
+RELEASE_ABORT_MARKER=$ROOT/$run.abort-go
+start_bg "$run" abort-hold
+wait_open "$run"
+ctl_cmd "$ROOT/$run.abort.out" --from tester "$run" abort & abort_pid=$!
+wait_for_path "$settle_marker" 'the settle the aborted run emitted'
+wait_for_line "$STDIN_LOG" '"type":"abort"' 'the fake to read the abort command'
+# The settle is in, the abort answer is held: `open` is gone and the result is
+# not there yet. That is exactly the window that produced the false exit 3.
+wait_gone "$RUNS/$run.ctl/open" 'the open marker of the settled run'
+: > "$RELEASE_ABORT_MARKER"
+rc=0
+wait "$abort_pid" || rc=$?
+[[ $rc == 0 ]] || { cat "$ROOT/$run.abort.out" >&2; fail "M3: an abort that succeeded was reported with exit $rc, expected 0"; }
+contains "$ROOT/$run.abort.out" '"status":"done"' 'M3: the abort result after the window is not done'
+RELEASE_ABORT_MARKER=''
+wait_bg "$run" 0
+[[ $(done_outcome "$run") == INCOMPLETE ]] || fail "slow-abort: outcome is $(done_outcome "$run"), expected INCOMPLETE"
 [[ $(done_outcome "$run") == INCOMPLETE ]] || fail "abort: outcome is $(done_outcome "$run"), expected INCOMPLETE"
 
 stdin_mark
@@ -629,45 +851,121 @@ contains "$ROOT/$run.stdin" 'compaction failed: boom' 'compact-fail: the resume 
 [[ $(done_outcome "$run") == SUCCESS ]] || fail "compact-fail: outcome is $(done_outcome "$run"), expected SUCCESS"
 
 # An abort during a compaction cycle ends it without a resume prompt: the run
-# ends as settled instead.
+# ends as settled instead. Two orders of the two answers, plus both commands
+# taken in ONE inbox pass in either order.
+#
+# The fake answers the pending compact (`compact:false, error "aborted"`, real
+# pi stops the compaction) and then the abort, with NO further `agent_settled`
+# and no exit: only the compaction's OWN abort settle was emitted, inside the
+# cycle. The driver has to end the run from that settle it already saw.
+for variant in compact-abort compact-abort-reverse; do
+  stdin_mark
+  run=ctl-$variant
+  base=20260101T000000Z
+  start_bg "$run" "$variant"
+  wait_open "$run"
+  queue_command "$run" "$base-000000000001" \
+    "{\"id\":\"$base-000000000001\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\",\"text\":\"compact now\"}"
+  wait_for_path "$ROOT/$run.compact-replied" "the compaction command of $run to reach the fake pi"
+  queue_command "$run" "$base-000000000002" \
+    "{\"id\":\"$base-000000000002\",\"action\":\"abort\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:01Z\"}"
+  wait_bg "$run" 0 || run_failed "$run" 'compact-abort: the run did not end after an abort during the cycle'
+  stdin_window > "$ROOT/$run.stdin"
+  contains "$RUNS/$run.ctl/results/$base-000000000001.json" '"ok":false' \
+    "$variant: the stopped compaction is not reported as a failure"
+  contains "$RUNS/$run.ctl/results/$base-000000000002.json" '"status":"done"' \
+    "$variant: the abort result is not done"
+  absent "$ROOT/$run.stdin" 'drv-resume' "$variant: a resume prompt was sent after an abort"
+  [[ $(done_outcome "$run") == INCOMPLETE ]] \
+    || fail "$variant: outcome is $(done_outcome "$run"), expected INCOMPLETE"
+done
+
+# Both commands in ONE inbox pass, abort first: the abort flag must reject the
+# compact that is taken in the same pass with it, instead of starting a cycle
+# whose answers nobody would wait for.
 stdin_mark
-run=ctl-compact-abort
+run=ctl-one-pass
 base=20260101T000000Z
 start_bg "$run" compact-abort
 wait_open "$run"
-printf '{"id":"%s-000000000001","action":"compact","from":"tester","created":"2026-01-01T00:00:00Z","text":"compact now"}\n' "$base" \
-  > "$RUNS/$run.ctl/inbox/$base-000000000001.json"
-printf '{"id":"%s-000000000002","action":"abort","from":"tester","created":"2026-01-01T00:00:01Z"}\n' "$base" \
-  > "$RUNS/$run.ctl/inbox/$base-000000000002.json"
-wait_bg "$run" 0
+queue_command "$run" "$base-000000000005" \
+  "{\"id\":\"$base-000000000005\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
+queue_command "$run" "$base-000000000004" \
+  "{\"id\":\"$base-000000000004\",\"action\":\"abort\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:01Z\"}"
+# The abort sorts first (000000000004 < 000000000005), so one pass takes it
+# before the compact.
+wait_bg "$run" 0 || run_failed "$run" 'one-pass: the run did not end after abort+compact in one pass'
 stdin_window > "$ROOT/$run.stdin"
-contains "$RUNS/$run.ctl/results/$base-000000000002.json" '"status":"done"' 'compact-abort: the abort result is not done'
-absent "$ROOT/$run.stdin" 'drv-resume' 'compact-abort: a resume prompt was sent after an abort'
-[[ $(done_outcome "$run") == INCOMPLETE ]] || fail "compact-abort: outcome is $(done_outcome "$run"), expected INCOMPLETE"
+contains "$RUNS/$run.ctl/results/$base-000000000004.json" '"status":"done"' 'one-pass: the abort result is not done'
+contains "$RUNS/$run.ctl/results/$base-000000000005.json" '"status":"rejected"' 'one-pass: the compact was not rejected'
+contains "$RUNS/$run.ctl/results/$base-000000000005.json" 'abort requested' \
+  'one-pass: the rejection does not say an abort was requested'
+absent "$ROOT/$run.stdin" 'drv-resume' 'one-pass: a resume prompt was sent after an abort'
+contains "$ROOT/$run.stdin" '"type":"compact"' 'one-pass: the fake never received the compact command it was to reject'
+[[ $(done_outcome "$run") == INCOMPLETE ]] || fail "one-pass: outcome is $(done_outcome "$run"), expected INCOMPLETE"
 
-# A steer queued during the cycle is HELD in the inbox and delivered after it.
+# An abort that arrives while the compaction's resume prompt is sent and NOT
+# yet answered stays in the inbox, like a `steer` (it may only act on an active
+# run). Once the resume is answered, the abort is taken and ends the run.
+stdin_mark
+run=ctl-abort-in-cycle
+base=20260101T000000Z
+compact_id=$base-000000000006
+abort_id=$base-000000000007
+HOLD_RESUME_MARKER=$ROOT/$run.resume-go
+start_bg "$run" compact-hold
+wait_open "$run"
+queue_command "$run" "$compact_id" \
+  "{\"id\":\"$compact_id\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
+wait_for_path "$ROOT/$run.compact-replied" 'the compaction response of the fake pi'
+queue_command "$run" "$abort_id" \
+  "{\"id\":\"$abort_id\",\"action\":\"abort\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:01Z\"}"
+# A `state` round trip proves the driver HAS served the inbox while the resume
+# answer was still held: the abort is held back, not merely not yet read.
+ctl_cmd "$ROOT/$run.state.out" --from tester "$run" state \
+  || fail 'abort-in-cycle: the state command during the held cycle failed'
+[[ -f $RUNS/$run.ctl/inbox/$abort_id.json ]] \
+  || fail 'abort-in-cycle: the abort did not stay in the inbox while the resume answer was held'
+absent "$STDIN_LOG" "ctl-$abort_id" 'abort-in-cycle: the abort reached pi before the resume was answered'
+: > "$ROOT/$run.resume-go"
+HOLD_RESUME_MARKER=''
+wait_bg "$run" 0 || run_failed "$run" 'abort-in-cycle: the run did not end after the abort'
+contains "$RUNS/$run.ctl/results/$abort_id.json" '"status":"done"' 'abort-in-cycle: the taken abort result is not done'
+contains "$RUNS/$run.ctl/results/$compact_id.json" '"status":"done"' 'abort-in-cycle: the compact result is not done'
+contains "$RUNS/$run.control.journal" 'compaction succeeded' 'abort-in-cycle: the journal does not record the compaction result'
+[[ $(done_outcome "$run") == INCOMPLETE ]] || fail "abort-in-cycle: outcome is $(done_outcome "$run"), expected INCOMPLETE"
+
+# A steer queued during the cycle is HELD in the inbox until the cycle ends AND
+# a run is active again; a `state` round trip while the resume answer is still
+# held proves both: the file is still there and the fake received no steer.
 stdin_mark
 run=ctl-compact-steer
+base=20260101T000000Z
 HOLD_RESUME_MARKER=$ROOT/$run.resume-go
-start_bg "$run" compact-steer
+start_bg "$run" compact-hold
 wait_open "$run"
-printf '{"id":"%s-000000000003","action":"compact","from":"tester","created":"2026-01-01T00:00:00Z"}\n' "$base" \
-  > "$RUNS/$run.ctl/inbox/$base-000000000003.json"
+queue_command "$run" "$base-000000000003" \
+  "{\"id\":\"$base-000000000003\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
 wait_for_path "$ROOT/$run.compact-replied" 'the compaction response of the fake pi'
-printf '{"id":"%s-000000000004","action":"steer","from":"tester","created":"2026-01-01T00:00:02Z","text":"after the compaction"}\n' "$base" \
-  > "$RUNS/$run.ctl/inbox/$base-000000000004.json"
+queue_command "$run" "$base-000000000004" \
+  "{\"id\":\"$base-000000000004\",\"action\":\"steer\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:02Z\",\"text\":\"after the compaction\"}"
+# A command that is NOT held proves the driver is still serving the inbox.
+ctl_cmd "$ROOT/$run.state.out" --from tester "$run" state \
+  || fail 'compact-steer: the state command during the held cycle failed'
+contains "$CTL_OUT" '"status":"done"' 'compact-steer: the state result during the cycle is not done'
 # The steer file is there BEFORE the cycle ends: it may only reach pi after it.
 [[ -f $RUNS/$run.ctl/inbox/$base-000000000004.json ]] \
   || fail 'compact-steer: the steer did not stay in the inbox during the cycle'
+absent "$STDIN_LOG" "\"id\":\"ctl-$base-000000000004\"" 'compact-steer: the held steer reached the fake pi during the cycle'
 : > "$ROOT/$run.resume-go"
 HOLD_RESUME_MARKER=''
-wait_bg "$run" 0
+wait_bg "$run" 0 || run_failed "$run" 'compact-steer: the run did not end'
 stdin_window > "$ROOT/$run.stdin"
 resume_line=$(grep -n -F -- '"id":"drv-resume-1"' "$ROOT/$run.stdin" | head -n 1 | cut -d: -f1)
 steer_line=$(grep -n -F -- '"type":"steer"' "$ROOT/$run.stdin" | head -n 1 | cut -d: -f1)
 [[ -n $resume_line && -n $steer_line ]] || fail 'compact-steer: the resume prompt or the steer is missing'
 (( steer_line > resume_line )) || fail 'compact-steer: the steer was sent before the compaction cycle ended'
-contains "$RUNS/$run.control.jsonl" '"phase":"delivered"' 'compact-steer: the held steer was never delivered'
+contains "$RUNS/$run.control.journal" '"phase":"delivered"' 'compact-steer: the held steer was never delivered'
 contains "$RUNS/$run.ctl/results/$base-000000000004.json" '"status":"queued"' \
   'compact-steer: the held steer result is not queued'
 [[ $(done_outcome "$run") == SUCCESS ]] || fail "compact-steer: outcome is $(done_outcome "$run"), expected SUCCESS"
@@ -678,25 +976,34 @@ run=ctl-invalid
 start_bg "$run" wait
 wait_open "$run"
 bad_sender=20260101T000000Z-00000000000a
+trailing_sender=20260101T000000Z-00000000000e
 oversize=20260101T000000Z-00000000000b
 symlink=20260101T000000Z-00000000000c
 unknown=20260101T000000Z-00000000000d
-printf '{"id":"%s","action":"steer","from":"-bad","created":"2026-01-01T00:00:00Z","text":"x"}\n' "$bad_sender" \
-  > "$RUNS/$run.ctl/inbox/$bad_sender.json"
+bad_created=20260101T000000Z-00000000000f
+queue_command "$run" "$bad_sender" "{\"id\":\"$bad_sender\",\"action\":\"steer\",\"from\":\"-bad\",\"created\":\"2026-01-01T00:00:00Z\",\"text\":\"x\"}"
+# L4: `^...$` with re.match accepts a trailing newline. A sender that ends in
+# one must be REFUSED, not silently trimmed by the pattern.
+queue_command "$run" "$trailing_sender" "{\"id\":\"$trailing_sender\",\"action\":\"steer\",\"from\":\"tester\n\",\"created\":\"2026-01-01T00:00:00Z\",\"text\":\"x\"}"
 printf -v huge '%*s' 40000 ''
-printf '{"id":"%s","action":"steer","from":"tester","created":"2026-01-01T00:00:00Z","text":"%s"}\n' "$oversize" "${huge// /x}" \
-  > "$RUNS/$run.ctl/inbox/$oversize.json"
+queue_command "$run" "$oversize" "{\"id\":\"$oversize\",\"action\":\"steer\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\",\"text\":\"${huge// /x}\"}"
 printf '{"id":"%s","action":"steer","from":"tester","created":"2026-01-01T00:00:00Z","text":"x"}\n' "$symlink" \
   > "$ROOT/$symlink.json"
 ln -s "$ROOT/$symlink.json" "$RUNS/$run.ctl/inbox/$symlink.json"
-printf '{"id":"%s","action":"dance","from":"tester","created":"2026-01-01T00:00:00Z"}\n' "$unknown" \
-  > "$RUNS/$run.ctl/inbox/$unknown.json"
-for id in "$bad_sender" "$oversize" "$symlink" "$unknown"; do
+queue_command "$run" "$unknown" "{\"id\":\"$unknown\",\"action\":\"dance\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
+# L4: `created` must be the ISO UTC form `send` writes: it goes into the
+# controller-note label the agent reads, so anything else is rejected.
+queue_command "$run" "$bad_created" "{\"id\":\"$bad_created\",\"action\":\"steer\",\"from\":\"tester\",\"created\":\"yesterday\",\"text\":\"x\"}"
+for id in "$bad_sender" "$trailing_sender" "$oversize" "$symlink" "$unknown" "$bad_created"; do
   wait_for_path "$RUNS/$run.ctl/results/$id.json" "the rejection result for $id"
   contains "$RUNS/$run.ctl/results/$id.json" '"status":"rejected"' "invalid command $id was not rejected"
   [[ ! -e $RUNS/$run.ctl/inbox/$id.json ]] || fail "invalid command $id was left in the inbox"
 done
-contains "$RUNS/$run.control.jsonl" '"phase":"rejected"' 'invalid commands: the journal records no rejection'
+contains "$RUNS/$run.ctl/results/$trailing_sender.json" 'invalid sender' \
+  'L4: a sender with a trailing newline is not refused as an invalid sender'
+contains "$RUNS/$run.ctl/results/$bad_created.json" 'created is not' \
+  "L4: a non-ISO created time is not refused"
+contains "$RUNS/$run.control.journal" '"phase":"rejected"' 'invalid commands: the journal records no rejection'
 ctl_cmd "$ROOT/$run.abort.out" --from tester "$run" abort || fail 'invalid commands: the closing abort failed'
 wait_bg "$run" 0
 [[ $(done_outcome "$run") == INCOMPLETE ]] || fail "invalid commands: outcome is $(done_outcome "$run"), expected INCOMPLETE"
@@ -722,8 +1029,9 @@ ctl_cmd "$ROOT/dead.send.out" --from tester dead-driver state || rc=$?
 [[ $rc == 2 ]] || fail "send-refusals: a run with no live driver was not refused with exit 2 (got $rc)"
 contains "$CTL_OUT" 'driver' 'send-refusals: the refusal does not name the missing driver'
 
-# A command nobody answers keeps `send` polling until its budget, and says that
-# the command stays queued.
+# A command nobody answers keeps `send` polling until its budget. L6: the
+# message says what is TRUE -- the file is still in the inbox, so it is still
+# queued; a command that was already sent says so instead.
 stdin_mark
 run=ctl-timeout
 start_bg "$run" ignore
@@ -731,11 +1039,26 @@ wait_open "$run"
 rc=0
 ctl_cmd "$ROOT/$run.steer.out" --wait 1 --from tester "$run" steer 'ignored note' || rc=$?
 [[ $rc == 4 ]] || fail "timeout: send exited $rc, expected 4"
-contains "$CTL_OUT" 'queued' 'timeout: the message does not say the command stays queued'
+contains "$CTL_OUT" 'still queued in the inbox' 'timeout: the message does not say the command stays queued'
 # A result nobody wrote cannot appear: the run must still be open here, so the
 # timeout did not come from a dead driver.
 [[ -e $RUNS/$run.ctl/open ]] || fail 'timeout: the run was not live when the command timed out'
 ctl_cmd "$ROOT/$run.abort.out" --from tester "$run" abort || fail 'timeout: the closing abort failed'
+wait_bg "$run" 0
+
+# L6: a command the driver TOOK (it is gone from the inbox) but pi never answered
+# is NOT still queued: the timeout must say it was sent to pi and has no result
+# yet. `slow-state` holds a `state` answer that never arrives.
+stdin_mark
+run=ctl-timeout-sent
+start_bg "$run" slow-state
+wait_open "$run"
+rc=0
+ctl_cmd "$ROOT/$run.state.out" --wait 1 --from tester "$run" state || rc=$?
+[[ $rc == 4 ]] || fail "timeout-sent: send exited $rc, expected 4"
+contains "$CTL_OUT" 'sent to pi, no result yet' 'L6: a sent command is still reported as queued in the inbox'
+absent "$CTL_OUT" 'still queued in the inbox' 'L6: a sent command is still claimed to be queued in the inbox'
+ctl_cmd "$ROOT/$run.abort.out" --from tester "$run" abort || fail 'timeout-sent: the closing abort failed'
 wait_bg "$run" 0
 
 # --- 7. a dialog is cancelled, a notification is not answered ----------------
@@ -746,7 +1069,7 @@ wait_bg "$run" 0
 contains "$UI_LOG" '"id":"ui-select-1"' 'dialog: the select dialog was not answered'
 contains "$UI_LOG" '"cancelled":true' 'dialog: the dialog answer is not a cancellation'
 absent "$UI_LOG" 'ui-notify-1' 'dialog: a fire-and-forget notification was answered'
-contains "$RUNS/$run.control.jsonl" '"phase":"ui-cancelled"' 'dialog: the journal records no cancelled dialog'
+contains "$RUNS/$run.control.journal" '"phase":"ui-cancelled"' 'dialog: the journal records no cancelled dialog'
 
 # --- 8. transport selection, precedence and forced retirement ----------------
 run=bogus-transport
@@ -776,7 +1099,9 @@ done
 [[ ! -e $RUNS/$run.ctl ]] || fail 'transport: the print transport created a control directory'
 
 # A caller's non-empty value beats controller.local.env, restored like
-# PI_THINKING and PI_RUN_MODE; an unset caller takes the file's value.
+# PI_THINKING; an unset caller takes the file's value, and an explicitly EMPTY
+# caller value also takes the file's value (L8: only a NON-EMPTY caller value
+# wins -- `print` is the default only when nothing anywhere names rpc).
 TRANSPORT_ENV=(PI_TRANSPORT=rpc)
 printf 'PI_TRANSPORT="print"\n' >> "$CONTROLLER_ROOT/controller.local.env"
 run=precedence-rpc
@@ -784,17 +1109,152 @@ start_bg "$run" success
 wait_bg "$run" 0
 argv_elements
 argv_has_pair --mode rpc 'precedence: the caller PI_TRANSPORT=rpc lost to controller.local.env'
+# The file says rpc here: an unset caller AND an explicitly empty caller both
+# take it. With `print` in the file this case could not fail (print is the
+# default), which is what the review objected to.
+sed -i '$d' "$CONTROLLER_ROOT/controller.local.env"
+printf 'PI_TRANSPORT="rpc"\n' >> "$CONTROLLER_ROOT/controller.local.env"
 TRANSPORT_ENV=()
+run=precedence-file-rpc
+start_bg "$run" success
+wait_bg "$run" 0
+argv_elements
+argv_has_pair --mode rpc 'precedence: the rpc value of controller.local.env did not reach an unset caller launch'
+run=precedence-empty-rpc
+start_bg "$run" success PI_TRANSPORT=
+wait_bg "$run" 0
+argv_elements
+argv_has_pair --mode rpc 'L8: an explicitly EMPTY caller PI_TRANSPORT beat controller.local.env'
+# Print mode IS `-p --mode json`: the file's `print` must reach the launch as
+# exactly that pair, and an empty caller must NOT turn rpc into print.
+sed -i '$d' "$CONTROLLER_ROOT/controller.local.env"
+printf 'PI_TRANSPORT="print"\n' >> "$CONTROLLER_ROOT/controller.local.env"
 run=precedence-file-print
-rc=0
-while_launch "$run" success || rc=$?
-(( rc == 0 )) || { cat "$ROOT/$run.launch.log" >&2; fail "precedence: the print launch failed (exit $rc)"; }
+start_bg "$run" success
+wait_bg "$run" 0
 argv_elements
 argv_has -p 'precedence: the value of controller.local.env did not reach the launch'
-# Print mode IS `-p --mode json`: the file's `print` must reach the launch as
-# exactly that pair.
 argv_has_pair --mode json 'precedence: the print launch did not name --mode json'
 sed -i '$d' "$CONTROLLER_ROOT/controller.local.env"
+# No transport in the file check below? The file is back to its own content.
+
+# --- 5b. an end leaves nothing behind and loses no record -------------------
+# H2/M2: a command file that is still in the inbox when a run ends is removed
+# and answered, a command already taken is answered `failed`, and a
+# dot-prefixed temporary file belongs to a sender that is STILL WRITING (L5),
+# so it is neither removed nor answered.
+#
+# A child that dies while a command file is HELD in the inbox (a `steer`
+# during a compaction cycle) and a dot-prefixed temporary file is present: the
+# held file is removed and answered `rejected`/`stale` with its sender, action
+# and text in the journal, and the temporary file is left to its writer (L5).
+stdin_mark
+run=ctl-exit-held
+base=20260101T000000Z
+tmp_id=$base-000000000033
+held_id=$base-000000000032
+EXIT_MARKER=$ROOT/$run.die
+HOLD_RESUME_MARKER=$ROOT/$run.resume-go
+start_bg "$run" compact-hold
+wait_open "$run"
+queue_command "$run" "$base-000000000031" \
+  "{\"id\":\"$base-000000000031\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
+wait_for_path "$ROOT/$run.compact-replied" 'the compaction response of the fake pi'
+queue_command "$run" "$held_id" \
+  "{\"id\":\"$held_id\",\"action\":\"steer\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:02Z\",\"text\":\"held note\"}"
+printf 'half a command' > "$RUNS/$run.ctl/inbox/.$tmp_id.json.tmp"
+: > "$EXIT_MARKER"
+wait_bg "$run" 1 || run_failed "$run" 'exit-held: the driver did not exit with the child status'
+contains "$RUNS/$run.ctl/results/$held_id.json" '"status":"rejected"' \
+  'exit-held: the held steer got no rejected result'
+contains "$RUNS/$run.control.journal" '"action":"steer"' 'exit-held: the held steer got no journal line'
+contains "$RUNS/$run.control.journal" 'held note' 'exit-held: the held steer journal line carries no text'
+contains "$RUNS/$run.control.journal" '"from":"tester"' 'exit-held: the journal line carries no sender'
+[[ -e $RUNS/$run.ctl/inbox/$held_id.json ]] && fail 'exit-held: a held steer file survived the end'
+[[ -f $RUNS/$run.ctl/inbox/.$tmp_id.json.tmp ]] || fail "L5: the sender's temporary file was removed by the driver"
+[[ ! -e $RUNS/$run.ctl/results/.$tmp_id.json ]] || fail 'L5: a dot-prefixed temporary was answered'
+absent "$RUNS/$run.control.journal" "$tmp_id" 'L5: a dot-prefixed temporary reached the journal'
+absent "$STDIN_LOG" "ctl-$held_id" 'exit-held: a file the driver never took was executed'
+contains "$RUNS/$run.err" 'pi exited' 'exit-held: the driver does not say the child exited'
+[[ $(done_outcome "$run") == ERROR ]] || fail "exit-held: outcome is $(done_outcome "$run"), expected ERROR"
+
+# The child-gone path also answers a command it TOOK and never got an answer
+# for: `failed`, with a journal line (the abort answer is held by the fake, and
+# the child then dies).
+stdin_mark
+run=ctl-child-open
+abort_marker=$ROOT/$run.die
+settle_marker=$ROOT/$run.settled-notice
+abort_id=$base-000000000036
+start_bg "$run" abort-hold EXIT_MARKER="$abort_marker"
+wait_open "$run"
+queue_command "$run" "$abort_id" \
+  "{\"id\":\"$abort_id\",\"action\":\"abort\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:06Z\"}"
+wait_for_path "$settle_marker" 'the settle the aborted run emitted'
+wait_for_line "$STDIN_LOG" "\"type\":\"abort\"" 'the fake to read the abort command'
+# The abort answer is still held: the command is taken and unanswered when the
+# child dies.
+: > "$abort_marker"
+rc=0
+wait "$LAUNCH_PID" || rc=$?
+[[ $rc == 1 ]] || fail "child-open: the driver exited $rc, expected 1"
+contains "$RUNS/$run.ctl/results/$abort_id.json" '"status":"failed"' \
+  'child-open: a taken command got no failed result when the child exited'
+contains "$RUNS/$run.control.journal" '"action":"abort"' 'child-open: the taken command got no journal line'
+contains "$RUNS/$run.control.journal" '"ok":false' 'child-open: the journal line is not a failure'
+[[ -f $RUNS/$run.control.journal ]] || fail 'child-open: no journal was written'
+[[ $(done_outcome "$run") == ERROR ]] || fail "child-open: outcome is $(done_outcome "$run"), expected ERROR"
+
+# H2: files already in `inbox/` when the run STARTS are journalled, answered
+# `rejected`/`stale` and removed -- never executed. This is reachable without a
+# crash: an empty-completion continuation and a `resume` launch reuse the SAME
+# `<run>.ctl` directory, so a command left over from the previous child is
+# still there when the next one starts.
+base=20260101T000000Z
+stale_id=$base-000000000041
+run2=ctl-stale-start
+mkdir -p "$RUNS/$run2.ctl/inbox"
+printf '{"id":"%s","action":"compact","from":"tester","created":"2026-01-01T00:00:04Z","text":"queued before the run"}\n' "$stale_id" \
+  > "$RUNS/$run2.ctl/inbox/$stale_id.json"
+stdin_mark
+while_launch_resume "$run2" success "$run2-session"
+contains "$RUNS/$run2.ctl/results/$stale_id.json" '"status":"rejected"' \
+  'stale-start: a file already in the inbox at start was not answered'
+contains "$RUNS/$run2.ctl/results/$stale_id.json" '"detail":"stale"' \
+  'stale-start: the answer does not say the command was stale'
+[[ -e $RUNS/$run2.ctl/inbox/$stale_id.json ]] && fail 'stale-start: a stale file survived the start'
+contains "$RUNS/$run2.control.journal" '"from":"tester"' 'stale-start: the stale journal line carries no sender'
+contains "$RUNS/$run2.control.journal" 'queued before the run' 'stale-start: the stale journal line carries no text'
+contains "$RUNS/$run2.control.journal" '"action":"compact"' 'stale-start: the stale journal line carries no action'
+absent "$STDIN_LOG" "ctl-$stale_id" 'stale-start: a stale file was executed'
+[[ $(done_outcome "$run2") == SUCCESS ]] || fail "stale-start: outcome is $(done_outcome "$run2"), expected SUCCESS"
+
+# A resume prompt pi REFUSES ends the run there, without losing the run's own
+# records.
+stdin_mark
+run=ctl-reject-resume
+base=20260101T000000Z
+start_bg "$run" reject-resume
+wait_open "$run"
+queue_command "$run" "$base-000000000050" \
+  "{\"id\":\"$base-000000000050\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
+ctl_cmd "$ROOT/$run.compact.out" --from tester "$run" compact || fail 'reject-resume: the compact command failed'
+wait_bg "$run" 1 || run_failed "$run" 'reject-resume: a refused resume prompt did not fail the run'
+stdin_window > "$ROOT/$run.stdin"
+contains "$ROOT/$run.stdin" '"id":"drv-resume-1","type":"prompt"' 'reject-resume: no resume prompt was sent'
+contains "$RUNS/$run.err" 'resume prompt' 'reject-resume: the driver does not name the refused resume'
+[[ $(done_outcome "$run") == ERROR ]] || fail "reject-resume: outcome is $(done_outcome "$run"), expected ERROR"
+
+# Records pi wrote BEFORE an error exit still reach the stream, and the driver
+# reports the child's own status.
+stdin_mark
+run=rpc-exit-record
+rc=0
+while_launch "$run" exit-record FAKE_RPC_RC=7 || rc=$?
+[[ $rc == 7 ]] || fail "exit-record: the driver exited $rc, expected the child's 7"
+contains "$RUNS/$run.jsonl" '"type":"agent_start"' 'exit-record: the record pi wrote before dying was lost'
+contains "$RUNS/$run.err" 'pi exited' 'exit-record: the driver printed no message about the dead child'
+[[ -f $RUNS/$run.control.journal ]] || fail 'exit-record: no control journal was created'
 
 # A forced reuse of a name retires the control directory and the journal too.
 TRANSPORT_ENV=(PI_TRANSPORT=rpc)
@@ -802,7 +1262,7 @@ run=retire-rpc
 start_bg "$run" success
 wait_bg "$run" 0
 [[ -d $RUNS/$run.ctl ]] || fail 'retire: the first run left no control directory to retire'
-[[ -f $RUNS/$run.control.jsonl ]] || fail 'retire: the first run left no control journal to retire'
+[[ -f $RUNS/$run.control.journal ]] || fail 'retire: the first run left no control journal to retire'
 rc=0
 while_launch "$run" success CONTROLLER_RUN_FORCE=1 || rc=$?
 (( rc == 0 )) || { cat "$ROOT/$run.launch.log" >&2; fail "retire: the forced reuse failed (exit $rc)"; }
@@ -813,9 +1273,9 @@ done
 [[ -n $archive ]] || fail 'retire: the previous records were not retired'
 # The retirement MOVES each record (mv of <name>.<ext>), so the archive keeps
 # the name-qualified basename: `retire-rpc.ctl` is the control directory and
-# `retire-rpc.control.jsonl` the journal. Nothing is renamed on the way in.
+# `retire-rpc.control.journal` the journal. Nothing is renamed on the way in.
 [[ -d $archive/$run.ctl ]] || fail 'retire: the retired records do not include the control directory'
-[[ -f $archive/$run.control.jsonl ]] || fail 'retire: the retired records do not include the control journal'
+[[ -f $archive/$run.control.journal ]] || fail 'retire: the retired records do not include the control journal'
 
 # --- 9. pi-live counts the same with and without response records ------------
 printf '%s\n' \
