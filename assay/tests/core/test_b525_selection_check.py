@@ -1,0 +1,621 @@
+"""B525: an R2 lane whose argv names test FILES explicitly must not silently
+leave out tests of the mutated code.
+
+The defect: ``argv = ["pytest", "tests/test_a.py"]`` selects exactly that file.
+A test added later, outside that list, never runs against a mutant, so the lane
+reports false survivors after hours of work and says nothing. After this
+package such a lane WARNS before any mutant runs (default) or refuses
+(``judge.mutation.strict_test_selection = true``), and a test left out on
+purpose is declared by naming that file with ``--ignore``.
+
+Every row of the handoff's test list (a-m) has its test below, named after it.
+"""
+
+from __future__ import annotations
+
+import io
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from conftest import (
+    R0_LANE,
+    GitRepo,
+    Project,
+    completed_process,
+    make_lane,
+    make_r2_judge,
+    set_key,
+)
+
+from assay import runner, selection_check, verify
+from assay.adapters.python import PythonAdapter
+from assay.config import MutationConfig, load_lane_file
+from assay.errors import LaneConfigError, Outcome, ReasonCode
+
+#: One ``compare-swap`` site: the adapter's own closed catalogue turns
+#: ``x > 0`` into exactly one mutant (``>=``).
+SOURCE = "def f(x):\n    return x > 0\n"
+
+_IMPORTS_TARGET = "import src.mod\n"
+
+#: The lane's argv shape this package is about: pytest plus ONE explicit
+#: positional test FILE selector.
+_ARGV = ("python", "-m", "pytest", "-q", "tests/test_selected.py")
+
+
+def _mutation(**kwargs) -> MutationConfig:
+    base = {
+        "jobs": 1,
+        "max_mutants": 10,
+        "operators": ("python:compare-swap",),
+        # Liveness is orthogonal here and would inject a plugin into the
+        # project root; off keeps these fixtures to what this package judges.
+        "liveness": "false",
+    }
+    base.update(kwargs)
+    return MutationConfig(**base)
+
+
+def _whole_target_lane(repo: GitRepo, files: dict[str, str], *, argv=_ARGV, strict=False):
+    for name, text in files.items():
+        repo.write(name, text)
+    head = repo.commit_all("seed the B525 whole-target fixture")
+    judge = make_r2_judge(
+        source_root_paths=(repo.path / "src",),
+        base=head,
+        mutation=_mutation(strict_test_selection=strict),
+    )
+    judge = replace(judge, mode="whole_target", targets=("src/mod.py",), base=None)
+    return head, make_lane(rigor=("R0", "R2"), judge=judge, argv=tuple(argv))
+
+
+def _changed_lines_lane(repo: GitRepo, *, argv=_ARGV, strict=False, subject=SOURCE):
+    repo.write(".gitignore", "cov.json\n")
+    repo.write("src/mod.py", "def f(x):\n    return 0\n")
+    repo.write("src/other.py", "def g(y):\n    return 1\n")
+    repo.write("tests/test_mod.py", "from src import mod\n")
+    repo.write("tests/test_other.py", "from src import other\n")
+    repo.write("tests/test_selected.py", "\n")
+    base = repo.commit_all("seed the B525 changed-lines base")
+    repo.write("src/mod.py", subject)
+    repo.write("README.md", "changed\n")
+    head = repo.commit_all("change src/mod.py")
+    judge = make_r2_judge(
+        source_root_paths=(repo.path / "src",),
+        base=base,
+        mutation=_mutation(strict_test_selection=strict),
+    )
+    judge = replace(judge, mode="changed_lines", targets=None)
+    return head, make_lane(rigor=("R0", "R2"), judge=judge, argv=tuple(argv))
+
+
+def _run(repo: GitRepo, head: str, lane, process_runner, *, diagnostics=None):
+    return runner.run_lane(
+        lane,
+        commit=head,
+        repo=repo.path,
+        project_root=repo.path,
+        adapter=PythonAdapter(),
+        assay_version="0.1.0",
+        process_runner=process_runner,
+        diagnostics=diagnostics,
+    )
+
+
+def _survivors(argv, *, env, cwd, timeout):
+    """A passing baseline and a passing ``>=``-mutated copy: the mutant
+    SURVIVES, which is the FAIL/MUTANTS_SURVIVED shape a lane with an
+    unlisted test really produces."""
+    return completed_process(list(argv), returncode=0, stdout="", stderr="")
+
+
+def _kill_on_mutation(argv, *, env, cwd, timeout):
+    text = (Path(cwd) / "src" / "mod.py").read_text(encoding="utf-8")
+    return completed_process(
+        list(argv), returncode=0 if "x > 0" in text else 1, stdout="", stderr=""
+    )
+
+
+class _Recording:
+    def __init__(self, inner):
+        self.inner = inner
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, argv, *, env, cwd, timeout):
+        self.calls.append(tuple(argv))
+        return self.inner(argv, env=env, cwd=cwd, timeout=timeout)
+
+
+def _files(omitted: str = _IMPORTS_TARGET) -> dict[str, str]:
+    return {
+        "src/mod.py": SOURCE,
+        "tests/test_selected.py": "import src.mod\n",
+        "tests/test_omitted.py": omitted,
+    }
+
+
+def _diagnostics() -> io.StringIO:
+    return io.StringIO()
+
+
+# --- (a) the default: warn, name the file and target, and still measure -----
+
+
+def test_a_an_unlisted_importing_test_file_warns_and_the_fail_claim_carries_it(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(git_repo, _files())
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    r2 = verdict.claims[1]
+    assert r2.status is Outcome.FAIL
+    assert r2.reason_code is ReasonCode.MUTANTS_SURVIVED
+    # The candidates still ran: the warning never changes what R2 measures.
+    assert r2.mutation is not None and r2.mutation.total == 1
+    text = diagnostics.getvalue()
+    assert "1 test file(s)" in text
+    assert "tests/test_omitted.py -> src/mod.py" in text
+    assert "--ignore=<file>" in text
+    assert r2.detail is not None
+    assert "tests/test_omitted.py -> src/mod.py" in r2.detail
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+# --- (b) a passing run warns on the stream only -----------------------------
+
+
+def test_b_all_mutants_killed_is_a_detail_free_pass_that_saw_the_warning(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(git_repo, _files())
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _kill_on_mutation, diagnostics=diagnostics)
+
+    r2 = verdict.claims[1]
+    assert r2.status is Outcome.PASS
+    # A PASS claim cannot carry a detail (schema and verifier): stream only.
+    assert r2.detail is None and r2.detail_dropped_bytes is None
+    assert "tests/test_omitted.py -> src/mod.py" in diagnostics.getvalue()
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+# --- (c) an existing claim detail is kept FIRST, then the join is bounded ---
+
+
+def test_c_an_existing_detail_stays_first_and_the_join_respects_the_bound():
+    from assay.verdict import CLAIM_DETAIL_BYTES
+
+    existing = "B531: this report names no survived mutant its selection ran"
+    detail = selection_check.with_existing_detail(existing, "WARNING: selection")
+    assert detail.text.startswith(existing)
+    assert "WARNING: selection" in detail.text
+    assert detail.dropped_bytes == 0
+
+    long_existing = "x" * (CLAIM_DETAIL_BYTES + 50)
+    bounded = selection_check.with_existing_detail(long_existing, "WARNING: selection")
+    assert bounded.text.startswith("x" * 10)
+    assert len(bounded.text.encode("utf-8")) <= CLAIM_DETAIL_BYTES
+    assert bounded.dropped_bytes > 0
+
+    warning_only = selection_check.with_existing_detail(None, "WARNING: selection")
+    assert warning_only.text == "WARNING: selection"
+    assert warning_only.dropped_bytes == 0
+
+    # The guard that makes the return type non-Optional is reachable and says
+    # why: this module never composes an empty warning.
+    with pytest.raises(ValueError, match="never empty"):
+        selection_check.with_existing_detail(None, "")
+
+
+# --- (d) strict: refuse before any mutant is discovered ---------------------
+
+
+def test_d_strict_refuses_with_the_same_text_and_runs_no_candidate(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(git_repo, _files(), strict=True)
+    diagnostics = _diagnostics()
+    recording = _Recording(_survivors)
+
+    verdict = _run(git_repo, head, lane, recording, diagnostics=diagnostics)
+
+    assert verdict.outcome is Outcome.ERROR
+    r2 = verdict.claims[1]
+    assert r2.status is Outcome.ERROR
+    assert r2.reason_code is ReasonCode.BAD_LANE_CONFIG
+    assert r2.detail is not None
+    assert "tests/test_omitted.py -> src/mod.py" in r2.detail
+    assert "assay: ERROR/BAD_LANE_CONFIG" in diagnostics.getvalue()
+    # Only the baseline ran: the refusal precedes discovery and execution.
+    assert len(recording.calls) == 1
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+# --- (e) a per-file --ignore declares the omission --------------------------
+
+
+@pytest.mark.parametrize(
+    "ignore_tokens",
+    [("--ignore=tests/test_omitted.py",), ("--ignore", "tests/test_omitted.py")],
+    ids=["inline", "two-tokens"],
+)
+def test_e_a_per_file_ignore_silences_the_warning_and_satisfies_strict(
+    git_repo: GitRepo, ignore_tokens
+):
+    head, lane = _whole_target_lane(
+        git_repo, _files(), argv=(*_ARGV, *ignore_tokens), strict=True
+    )
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+    r2 = verdict.claims[1]
+    # Strict did not fire: the ordinary measured outcome stands.
+    assert r2.reason_code is ReasonCode.MUTANTS_SURVIVED
+    # The declaration is already visible on the verdict, no new field needed.
+    assert all(token in verdict.argv_declared for token in ignore_tokens)
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+# --- (f) a directory ignore, --ignore-glob and --deselect never silence -----
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ("--ignore=tests",),
+        ("--ignore=tests/",),
+        ("--ignore-glob=tests/*.py",),
+        ("--deselect", "tests/test_omitted.py::test_x"),
+    ],
+    ids=["directory", "directory-slash", "ignore-glob", "deselect"],
+)
+def test_f_a_directory_ignore_a_glob_and_a_deselect_still_report(
+    git_repo: GitRepo, tokens
+):
+    head, lane = _whole_target_lane(git_repo, _files(), argv=(*_ARGV, *tokens))
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "tests/test_omitted.py -> src/mod.py" in diagnostics.getvalue()
+
+
+# --- (g) naming the file, or a directory containing it, satisfies the check -
+
+
+@pytest.mark.parametrize(
+    "selectors",
+    [
+        ("tests/test_omitted.py",),
+        ("tests/test_omitted.py::test_x",),
+        ("tests/test_omitted.py", "tests"),
+        ("tests/test_omitted.py", "tests/"),
+    ],
+    ids=["file", "node", "directory", "directory-slash"],
+)
+def test_g_naming_the_file_or_its_directory_satisfies_the_check(
+    git_repo: GitRepo, selectors
+):
+    head, lane = _whole_target_lane(
+        git_repo, _files(), argv=("python", "-m", "pytest", "-q", *selectors)
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+
+
+# --- (h) the check is inert wherever it cannot be sure ----------------------
+
+
+def test_h_an_unlisted_test_file_that_imports_nothing_is_not_reported(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(
+        git_repo,
+        {
+            "src/mod.py": SOURCE,
+            "tests/test_selected.py": "\n",
+            "tests/test_unlisted.py": "def test_y():\n    assert True\n",
+        },
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        # Directory-only selections, -k filters, no positional selector, non-
+        # pytest argv and a shell wrapper are all out of the decided scope.
+        ("python", "-m", "pytest", "-q", "tests"),
+        ("python", "-m", "pytest", "-q", "-k", "test_x"),
+        ("python", "-m", "pytest", "-q"),
+        ("check",),
+        ("/bin/sh", "-c", "pytest tests/test_selected.py"),
+    ],
+    ids=["directory", "k-filter", "no-selector", "not-pytest", "shell-wrapper"],
+)
+def test_h_out_of_scope_argv_shapes_never_report(git_repo: GitRepo, argv):
+    # An importing, unlisted test file EXISTS, so a warning here would be the
+    # check running where the decided behaviour says it must not.
+    head, lane = _whole_target_lane(
+        git_repo,
+        {
+            "src/mod.py": SOURCE,
+            "tests/test_selected.py": "def test_x():\n    assert True\n",
+            "tests/test_unlisted.py": _IMPORTS_TARGET,
+        },
+        argv=argv,
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+
+
+# --- (i) the four static import forms, and the package-prefixed source root --
+
+
+@pytest.mark.parametrize(
+    ("source", "modules", "expected"),
+    [
+        ("import m\n", ("m",), True),
+        ("from m import x\n", ("m",), True),
+        ("from p import m\n", ("p.m",), True),
+        ('importlib.import_module("p.m")\n', ("p.m",), True),
+        ('__import__("m")\n', ("m",), True),
+        # A package target is imported by importing any of its submodules.
+        ("import pkg.sub\n", ("pkg",), True),
+        # Relative and indirect imports are documented limits, not evidence.
+        ("from . import m\n", ("m",), False),
+        ("from .m import x\n", ("m",), False),
+        ("import other\n", ("m",), False),
+        # Not a prefix match on a longer name.
+        ("import m_extra\n", ("m",), False),
+    ],
+)
+def test_i_static_import_extraction_sees_only_the_documented_forms(
+    source: str, modules: tuple[str, ...], expected: bool
+):
+    imported = selection_check.imported_modules(source)
+    assert selection_check.names_mutated_module(imported, modules) is expected
+
+
+def test_i_module_names_cover_the_project_path_and_a_package_prefixed_root():
+    from pathlib import PurePosixPath
+
+    root = PurePosixPath("src/assay")
+    names = selection_check.module_names(
+        "src/assay/verdict.py",
+        project_prefix=PurePosixPath("."),
+        source_roots=(root, PurePosixPath("src")),
+        package_dirs=frozenset({root}),
+    )
+    # The project-relative dotted path, and the source-root-relative name
+    # prefixed by the root's own name when that directory is a package.
+    assert names == ("src.assay.verdict", "assay.verdict")
+
+    init_names = selection_check.module_names(
+        "src/assay/__init__.py",
+        project_prefix=PurePosixPath("."),
+        source_roots=(root, PurePosixPath("src")),
+        package_dirs=frozenset({root}),
+    )
+    # `__init__.py` maps to the package itself.
+    assert init_names == ("src.assay", "assay")
+
+
+def test_i_a_transitive_import_is_not_followed(git_repo: GitRepo):
+    head, lane = _whole_target_lane(
+        git_repo,
+        {
+            "src/mod.py": SOURCE,
+            "src/helper.py": "import src.mod\n",
+            "tests/test_selected.py": "import src.helper\n",
+            "tests/test_omitted.py": "import src.helper\n",
+        },
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+
+
+# --- (j) changed_lines: only importers of CHANGED files count ---------------
+
+
+def test_j_a_changed_lines_lane_names_only_the_changed_targets_importers(
+    git_repo: GitRepo,
+):
+    head, lane = _changed_lines_lane(git_repo)
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    text = diagnostics.getvalue()
+    assert "tests/test_mod.py -> src/mod.py" in text
+    # src/other.py did not change, so its importer is not a target's test.
+    assert "tests/test_other.py" not in text
+    assert verdict.claims[1].mutation is not None
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+def test_j_an_empty_target_list_warns_nothing_and_does_not_crash(
+    git_repo: GitRepo,
+):
+    # The second commit leaves the only source file byte-identical: no added
+    # line resolves a target, so there is no omission it could name.
+    head, lane = _changed_lines_lane(
+        git_repo, subject="def f(x):\n    return 0\n"
+    )
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert verdict.outcome is Outcome.INCONCLUSIVE
+    assert "test file(s)" not in diagnostics.getvalue()
+
+
+# --- (k) an unreadable or unparseable unlisted test file is reported --------
+
+
+def _unparseable_files() -> dict[str, str]:
+    return {
+        "src/mod.py": SOURCE,
+        "tests/test_selected.py": "\n",
+        "tests/test_broken.py": _IMPORTS_TARGET + "def f(:\n",
+    }
+
+
+def test_k_an_unparseable_unlisted_test_file_is_reported_by_name(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(git_repo, _unparseable_files())
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    text = diagnostics.getvalue()
+    assert "tests/test_broken.py -> unreadable test file" in text
+    assert "syntax" in text
+
+
+def test_k_strict_refuses_an_unparseable_unlisted_test_file(git_repo: GitRepo):
+    head, lane = _whole_target_lane(git_repo, _unparseable_files(), strict=True)
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert verdict.claims[1].reason_code is ReasonCode.BAD_LANE_CONFIG
+    assert "tests/test_broken.py" in diagnostics.getvalue()
+
+
+def test_k_a_test_file_that_is_not_valid_utf8_is_reported_by_name(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(git_repo, _files())
+    # Committed after the fixture so it is a tracked file of the judged
+    # commit that cannot be decoded at all.
+    broken = git_repo.path / "tests" / "test_bytes.py"
+    broken.write_bytes(b"\xff\xfe\n")
+    head = git_repo.commit_all("add a non-UTF-8 test file")
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "tests/test_bytes.py -> unreadable test file" in diagnostics.getvalue()
+    assert "UTF-8" in diagnostics.getvalue()
+
+
+# --- (l) a file the lane's own command created does not count ---------------
+
+
+def test_l_an_untracked_test_file_written_by_the_command_does_not_count(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(
+        git_repo,
+        {
+            ".gitignore": "created/\n",
+            "src/mod.py": SOURCE,
+            "tests/test_selected.py": "\n",
+        },
+    )
+    diagnostics = _diagnostics()
+
+    def writes_a_test(argv, *, env, cwd, timeout):
+        target = Path(cwd) / "created" / "test_new.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_IMPORTS_TARGET, encoding="utf-8")
+        return completed_process(list(argv), returncode=0, stdout="", stderr="")
+
+    _run(git_repo, head, lane, writes_a_test, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+
+
+# --- (m) the lane key -------------------------------------------------------
+
+_LANE_JUDGE = (
+    '\n[lanes.package.judge]\nlanguage = "{language}"\nsource_roots = ["src"]\n'
+    'base = "main"\n'
+)
+_LANE_ISOLATION = '\n[lanes.package.isolation]\nsnapshot_selection = "repository"\n'
+_LANE_MUTATION = (
+    '\n[lanes.package.judge.mutation]\njobs = 1\nmax_mutants = 50\n'
+    'operators = ["python:compare-swap"]\n'
+)
+_FILES_ARGV = '["python", "-m", "pytest", "tests/test_a.py", "-q"]'
+
+
+def _lane_text(extra: str, *, argv: str = _FILES_ARGV, language: str = "python") -> str:
+    body = set_key(R0_LANE, "rigor", '["R0", "R2"]')
+    body = set_key(body, "argv", argv)
+    judge = _LANE_JUDGE.replace('language = "python"', f'language = "{language}"')
+    return body + _LANE_ISOLATION + judge + _LANE_MUTATION + extra
+
+
+def test_m_the_key_is_absent_when_undeclared_and_false_by_default(project: Project):
+    mutation = load_lane_file(project.write(_lane_text(""))).lane("package").judge.mutation
+    assert mutation.strict_test_selection is False
+    assert "strict_test_selection" not in mutation.as_declared()
+
+
+def test_m_the_key_loads_and_is_echoed(project: Project):
+    path = project.write(_lane_text("strict_test_selection = true\n"))
+    mutation = load_lane_file(path).lane("package").judge.mutation
+    assert mutation.strict_test_selection is True
+    assert mutation.as_declared()["strict_test_selection"] is True
+
+
+@pytest.mark.parametrize(
+    "extra,argv,language,message",
+    [
+        ('strict_test_selection = "yes"\n', _FILES_ARGV, "python", "must be a boolean"),
+        (
+            "strict_test_selection = true\n",
+            '["make", "test"]',
+            "python",
+            "literally invokes pytest",
+        ),
+        (
+            "strict_test_selection = true\n",
+            _FILES_ARGV,
+            "javascript",
+            "judge.language = 'python'",
+        ),
+    ],
+)
+def test_m_inapplicable_or_malformed_strict_keys_refuse_at_load(
+    project: Project, extra, argv, language, message
+):
+    with pytest.raises(LaneConfigError, match=message):
+        load_lane_file(project.write(_lane_text(extra, argv=argv, language=language)))
+
+
+def test_m_a_recognised_pytest_argv_without_file_selectors_is_accepted(
+    project: Project,
+):
+    # Decided behaviour: the key is accepted there and has nothing to check,
+    # rather than being refused as ineffective.
+    path = project.write(
+        _lane_text(
+            "strict_test_selection = true\n",
+            argv='["python", "-m", "pytest", "tests", "-q"]',
+        )
+    )
+    mutation = load_lane_file(path).lane("package").judge.mutation
+    assert mutation.strict_test_selection is True
