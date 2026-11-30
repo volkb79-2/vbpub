@@ -3979,3 +3979,25 @@ def test_job_state_reply_omits_a_value_of_another_type_or_an_oversized_number(tm
         "reason": "\ud800", "cancel_reason": "\ud800",
     })
     assert set(reply.document) == {"schema", "agent_version", "job_id", "lane", "api"}
+
+
+def test_submit_with_a_double_dash_is_refused_before_a_request_record_or_admission_charge(tmp_path):
+    service, identity, _checkout = _service(tmp_path, extra_argv='[["--"]]')
+    job_id = _submit()["job_id"]
+    charged = []
+    # An accepted request would reach this stand-in and answer from the executor state.
+    service.admission.book.submit = lambda *args, **_kwargs: charged.append(args) or AdmissionResult(
+        {"schema": "fleet-admission/1", "job_id": job_id}, None, True,
+    )
+    service.executor = SimpleNamespace(read_state=lambda _job_id: {"job_id": job_id, "state": "running"})
+    request = _submit()
+    request["extra_argv"] = ["--"]
+
+    with pytest.raises(AdmissionError, match="extra_argv may not contain '--'") as raised:
+        service.handle(request, identity)
+
+    assert raised.value.exit_code == ExitCode.REFUSAL
+    assert charged == []
+    assert list(service.paths.jobs_dir.iterdir()) == []
+    assert list(service.admission.book.admitted_dir.iterdir()) == []
+    assert list(service.admission.book.waiting_dir.iterdir()) == []
