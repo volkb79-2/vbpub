@@ -131,8 +131,41 @@ class Guest:
         self.log.flush()
         return True
 
-    def send(self, text):
-        self.sock.sendall(text.encode())
+    def send(self, text, timeout=300):
+        """Write every byte of text to the non-blocking serial socket.
+
+        sendall on a non-blocking socket raises BlockingIOError once the kernel send buffer is full, which a
+        multi-megabyte payload reaches easily. Instead we wait for the socket to become writable and drain what the
+        guest echoes back while we wait: the chardev is a pty pair, so an echod guest line that nobody reads fills
+        the reverse buffer and blocks our write. If the peer closes and _pump reconnects to a new socket with bytes
+        still unsent, the command is half-delivered: continuing on the new socket would splice two streams.
+        """
+        rest = text.encode()
+        sock = self.sock
+        deadline = time.monotonic() + timeout
+        while rest:
+            if self.sock is not sock:  # _pump reconnected underneath a partially sent command
+                raise RuntimeError(
+                    f"serial socket was replaced by a reconnect with {len(rest)} bytes of a command unsent"
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"timeout {timeout}s sending to the guest; {len(rest)} bytes unsent")
+            r, w, _ = select.select([self.sock], [self.sock], [], remaining)
+            if r:
+                self._pump(0)
+                if self.sock is not sock:  # the peer closed and _pump reconnected: see above
+                    raise RuntimeError(
+                        f"serial socket was replaced by a reconnect with {len(rest)} bytes of a command unsent"
+                    )
+            if not w:
+                continue
+            try:
+                sent = self.sock.send(rest)
+            except BlockingIOError:  # the buffer filled again between select and send: wait once more
+                continue
+            if sent:
+                rest = rest[sent:]
 
     def expect(self, pattern, timeout):
         rx = pattern if isinstance(pattern, re.Pattern) else re.compile(pattern if isinstance(pattern, bytes) else pattern.encode())
