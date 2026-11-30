@@ -20,6 +20,8 @@
 #     another user's job directory) does not keep it, so treat every copy exactly like the config it holds,
 #   * and this needs a filesystem with POSIX modes for --out's directory: on vfat/exFAT, or on a mount whose modes are
 #     decided by the mount, chmod does not apply and the refusal comes only after the bytes were written.
+# No credentials document is written beside the image (unlike iso/build-iso.sh, whose document records the password hash
+# and the baked keys): the config file the caller passes is its own record, so keep it as carefully as the image.
 # A killed build leaves .dr-cidata.* beside --out and a cidata.* directory in $TMPDIR (default /tmp), both holding a copy
 # of the config; a later build does not clean them up. Check for them and delete them.
 set -euo pipefail
