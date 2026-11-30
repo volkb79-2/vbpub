@@ -1860,13 +1860,13 @@ FD-067.
 
 Fixed 2026-11-30: an absent job directory raises exit 75 "executor has no state
 for job ...: the executor never started this job"; a symlinked, non-directory,
-non-private or uninspectable one still exits 2; a missing `state.json` under
-`cancel` names the missing durable record. Submit writes `request.json` into the
-job directory before admission, so a submit that stopped before the executor's
-first state write normally leaves the directory and answers 75 without the
-never-started wording (`docs/SPEC.md`). The text below describes the code before
-the fix; its premise that such a job answers exit 2 holds only without that
-directory.
+non-private or uninspectable one still exits 2; `cancel` of a job directory
+without `state.json` now exits 75 (it exited 2) and names the missing durable
+record. Submit writes `request.json` into the job directory before admission, so
+a submit that stopped before the executor's first state write normally leaves
+the directory and answers 75 without the never-started wording
+(`docs/SPEC.md`). The text below describes the code before the fix; its premise
+that `status` of such a job answers exit 2 holds only without that directory.
 
 `HostJobExecutor._job_dir(create=False)` (`executor.py:339-353`) checks
 `path.is_symlink()`, then `not path.is_dir()` in the same test as the mode bits,
