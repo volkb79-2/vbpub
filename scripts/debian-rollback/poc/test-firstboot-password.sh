@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# Offline test of the shipped first-boot password generator (files/usr/local/sbin/dr-firstboot-password): the password
-# it generates, the issue file agetty shows, the chpasswd call it makes, and what it does when a step fails.
+# Offline test of the shipped first-boot password generator: the password it generates, the issue file agetty shows,
+# the chpasswd call it makes, and what it does when a step fails. Together with the unit and the profile.d hook.
 #
-# Nothing here touches this machine's /etc, shadow or /run. The script under test takes DR_FIRSTBOOT_ROOT as a path
-# prefix (its own comment states that) and finds `chpasswd` on PATH, so this file runs it as an unprivileged user
-# against a temporary tree with a stubbed chpasswd that records what it was given.
+# Where the file lives: poc/install-btrfs.sh writes it, embedded as a heredoc, into the target's /usr/local/sbin. It is
+# not a files/ payload member, because the files/ tree is the installed rollback runtime whose every member
+# poc/dr-serial.py verifies and hot-patches. The installer's own output is what this file tests.
+#
+# Nothing here touches this machine's /etc, shadow or /run. The generator takes DR_FIRSTBOOT_ROOT as a path prefix (its
+# own comment states that) and finds `chpasswd` on PATH, so this file runs the installer's real output as an
+# unprivileged user against a temporary tree with a stubbed chpasswd that records what it was given.
 set -uo pipefail
 umask 022
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT=$HERE/../files/usr/local/sbin/dr-firstboot-password
+INSTALL=$HERE/install-btrfs.sh
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 fail=0
@@ -20,16 +24,63 @@ assert_rc() { # assert_rc LABEL WANT_RC GOT_RC
   [ "$2" = "$3" ] || bad "$1: exit $3, want $2"
 }
 
-[ -f "$SCRIPT" ] || bad "the shipped first-boot script $SCRIPT is missing"
+# --- the installer's first-boot install, in a real (non-dry) run against a temporary target
+# The installer's own functions are extracted and driven directly: a full install would need a disk, a mount and a
+# chroot. `run`/`write_file` are the installer's primitives, lifted here as the other offline tests do.
+DRY=0
+# shellcheck disable=SC2329  # called by the sourced installer helpers, which shellcheck cannot see
+run() { echo "+ $*" >&2; [ "$DRY" = 1 ] || "$@"; }
+# shellcheck disable=SC2317,SC2329  # called by the sourced helpers
+write_file() { if [ "$DRY" = 1 ]; then cat; else cat >"$1"; fi; }
+# shellcheck disable=SC2317,SC2329  # called by the sourced helpers
+chroot() { return 0; }   # systemctl enable inside the target: recorded, not run
+sed -n '/^# BEGIN first-boot password helpers$/,/^# END first-boot password helpers$/p' "$INSTALL" >"$WORK/helpers.sh"
 ok_case
-[ -x "$SCRIPT" ] || bad "the first-boot script is not executable; systemd cannot run it"
+grep -Fq 'install_first_boot_password() {' "$WORK/helpers.sh" \
+  || bad "the installer no longer carries the first-boot install function"
 ok_case
-[ "$(stat -c %a "$SCRIPT")" = 755 ] || bad "the first-boot script mode is $(stat -c %a "$SCRIPT"), want 755"
+grep -Fq "FIRSTBOOT_SCRIPT=usr/local/sbin/dr-firstboot-password" "$WORK/helpers.sh" \
+  || bad "the first-boot generator's target path changed"
+# shellcheck disable=SC1091  # extracted from the installer under test
+source "$WORK/helpers.sh"
+
+TARGET=$WORK/target
+mkdir -p "$TARGET"
+install_first_boot_password "$TARGET" >"$WORK/firstboot-files.out" 2>"$WORK/firstboot-files.err"
+assert_rc first-boot-installed 0 $?
+SCRIPT=$TARGET/$FIRSTBOOT_SCRIPT
 ok_case
-if sed 's/#.*//' "$SCRIPT" | grep -q 'set -x'; then bad "the first-boot script uses set -x, which would trace the password"; fi
+[ -f "$SCRIPT" ] || bad "the installer wrote no first-boot generator to /$FIRSTBOOT_SCRIPT"
+ok_case
+[ -x "$SCRIPT" ] || bad "the installed generator is not executable; systemd cannot run it"
+ok_case
+[ "$(stat -c %a "$SCRIPT")" = 755 ] || bad "the installed generator mode is $(stat -c %a "$SCRIPT"), want 755"
+ok_case
+if sed 's/#.*//' "$SCRIPT" | grep -q 'set -x'; then bad "the generator uses set -x, which would trace the password"; fi
 ok_case
 [ "$(head -n 1 "$SCRIPT")" = '#!/bin/sh' ] \
-  || bad "the first-boot script does not start with a POSIX sh shebang: $(head -n 1 "$SCRIPT")"
+  || bad "the generator does not start with a POSIX sh shebang: $(head -n 1 "$SCRIPT")"
+ok_case
+sh -n "$SCRIPT" || bad "the written generator does not parse as a POSIX sh script"
+ok_case
+[ "$(stat -c %a "$TARGET/$FIRSTBOOT_FLAG")" = 600 ] || bad "the first-boot flag mode is not 0600"
+ok_case
+[ -f "$TARGET/$FIRSTBOOT_UNIT" ] || bad "the installer wrote no first-boot unit"
+ok_case
+[ -f "$TARGET/$FIRSTBOOT_PROFILE" ] || bad "the installer wrote no profile.d hook"
+ok_case
+grep -q 'systemctl enable dr-firstboot-password.service' "$WORK/firstboot-files.err" \
+  || bad "the installer does not enable the first-boot unit"
+DRY=1
+# a dry run writes nothing: the same function with DRY=1 must not create files
+TARGET_DRY=$WORK/target-dry
+mkdir -p "$TARGET_DRY"
+install_first_boot_password "$TARGET_DRY" >/dev/null 2>&1
+ok_case
+[ ! -e "$TARGET_DRY/$FIRSTBOOT_FLAG" ] || bad "a dry run wrote the first-boot flag"
+ok_case
+[ ! -e "$TARGET_DRY/$FIRSTBOOT_SCRIPT" ] || bad "a dry run wrote the first-boot generator"
+DRY=0
 
 # chpasswd stub: records the arguments it was given (the password must never be one) and the stdin it read.
 mkdir -p "$WORK/bin"
