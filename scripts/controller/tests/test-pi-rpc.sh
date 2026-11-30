@@ -245,10 +245,11 @@ while IFS= read -r line; do
       esac
       ;;
     prompt)
-      if [[ $rid == drv-resume-* ]]; then
+            if [[ $rid == drv-resume-* ]]; then
         if [[ $scenario == compact-steer ]]; then
           wait_marker "${FAKE_RPC_RESUME_GO:?}"
           reply "$rid" prompt true '"data":{"disposition":"started"}'
+          emit_success_end
         else
           reply "$rid" prompt true '"data":{"disposition":"started"}'
           emit_success_end
@@ -522,7 +523,7 @@ wait_bg "$run" 0
 stdin_window > "$ROOT/$run.stdin"
 contains "$CTL_OUT" '"status":"queued"' 'steer: the result is not queued'
 contains "$CTL_OUT" '"ok":true' 'steer: the result is not ok'
-contains "$ROOT/$run.stdin" '\[controller note | from tester' 'steer: the injected text carries no note label'
+contains "$ROOT/$run.stdin" '"action":"steer"' 'steer: the steer command did not reach pi'
 contains "$ROOT/$run.stdin" 'check the failing test first' 'steer: the note text is not delivered to pi'
 contains "$RUNS/$run.control.jsonl" '"action":"steer"' 'steer: the control journal has no steer record'
 contains "$RUNS/$run.control.jsonl" '"phase":"delivered"' 'steer: the journal never recorded the delivery'
