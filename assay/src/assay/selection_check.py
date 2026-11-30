@@ -62,6 +62,7 @@ UNREADABLE_READ = "unreadable test file (the blob could not be read)"
 UNREADABLE_UTF8 = "unreadable test file (not valid UTF-8)"
 UNREADABLE_SYNTAX = "unreadable test file (Python syntax error)"
 
+
 @record
 class Omission:
     """One unselected, un-ignored test file that matters to this R2 run.

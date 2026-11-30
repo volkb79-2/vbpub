@@ -4567,19 +4567,28 @@ def _test_selection_omissions(
             raw = prepared.read_regular_file(path, timeout=deadline.remaining())
         except AssayError:
             omissions.append(
-                selection_check.Omission(path.as_posix(), problem=selection_check.UNREADABLE_READ)
+                selection_check.Omission(
+                    test_file=path.as_posix(),
+                    problem=selection_check.UNREADABLE_READ,
+                )
             )
             continue
         if len(raw) > MAX_SOURCE_FILE_BYTES:
             omissions.append(
-                selection_check.Omission(path.as_posix(), problem=selection_check.UNREADABLE_READ)
+                selection_check.Omission(
+                    test_file=path.as_posix(),
+                    problem=selection_check.UNREADABLE_READ,
+                )
             )
             continue
         try:
             source = raw.decode("utf-8")
         except UnicodeDecodeError:
             omissions.append(
-                selection_check.Omission(path.as_posix(), problem=selection_check.UNREADABLE_UTF8)
+                selection_check.Omission(
+                    test_file=path.as_posix(),
+                    problem=selection_check.UNREADABLE_UTF8,
+                )
             )
             continue
         try:
@@ -4587,7 +4596,8 @@ def _test_selection_omissions(
         except SyntaxError:
             omissions.append(
                 selection_check.Omission(
-                    path.as_posix(), problem=selection_check.UNREADABLE_SYNTAX
+                    test_file=path.as_posix(),
+                    problem=selection_check.UNREADABLE_SYNTAX,
                 )
             )
             continue
@@ -4595,7 +4605,7 @@ def _test_selection_omissions(
             if not selection_check.names_mutated_module(imported, modules):
                 continue
             omissions.append(
-                selection_check.Omission(path.as_posix(), target=target_path)
+                selection_check.Omission(test_file=path.as_posix(), target=target_path)
             )
             break
     return tuple(omissions)
