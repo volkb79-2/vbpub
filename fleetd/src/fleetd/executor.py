@@ -530,9 +530,16 @@ class HostJobExecutor:
         except OSError as exc:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"cannot open executor state record: {exc}") from exc
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "executor state record is not a regular file")
-            raw = os.read(fd, _EXECUTOR_JSON_MAX + 1)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "executor state record is not a regular file")
+                raw = os.read(fd, _EXECUTOR_JSON_MAX + 1)
+            except OSError as exc:
+                # The descriptor is open and the record is there, but the kernel
+                # refused the stat or the read: no state can be reported.
+                raise AdmissionError(
+                    ExitCode.QUEUED_WITHDRAWN, f"cannot read executor state record: {exc}",
+                ) from exc
         finally:
             os.close(fd)
         if len(raw) > _EXECUTOR_JSON_MAX:
