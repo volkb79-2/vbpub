@@ -34,15 +34,21 @@
 # next to the output), no docker, no write to any device (output is a file), scratch removed on exit. The base ISO is
 # read-only and its sha256 is checked against BASE.iso.sha256 when that file exists.
 #
+# The 0600 guarantee needs a filesystem with POSIX modes for --out's directory and for --scratch. On vfat/exFAT, or on a
+# mount whose modes are decided by the mount, chmod does not apply: the build is refused unless the mount itself shows the
+# finished part file as 0600, and that refusal comes only after the bytes were written.
+#
 # The base must be a stock Debian live ISO: its root is listed read-only before anything is created, and a base whose
 # root already carries /dr is refused. xorriso merges the mapped payload tree into the base's tree, so a base that is an
 # earlier output of this script would keep every /dr member the new tree does not overwrite (`root-authorized-keys`,
 # `dr-install.conf`, ...) while the new document describes only what this build staged. A build that cannot list the
 # base's root refuses instead of assuming there is no /dr. DR-161.
 #
-# A successful build to the same --out REPLACES the earlier credentials document, without asking: for a `fixed` image it
-# is the only record of the root password of a machine already installed from the older ISO, so save that password
-# elsewhere before rebuilding (or build to a different --out). Operator decision 2026-11-30, D40.
+# A build to the same --out REPLACES the earlier credentials document, without asking: for a `fixed` image it is the only
+# record of the root password of a machine already installed from the older ISO. The old document is removed just before
+# the new ISO is moved into place (the credentials document last), so a build that fails in those two moves can lose it
+# too - and when the document move fails, no ISO is left at --out. Save that password before any rebuild (or build to a
+# different --out). Operator decision 2026-11-30, D40.
 set -euo pipefail
 
 BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0
