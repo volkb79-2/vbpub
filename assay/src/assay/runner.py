@@ -4508,13 +4508,14 @@ def _test_selection_omissions(
     fail-closed on a non-regular leaf. This walks only files under
     *project_prefix*, which is why no ``tests/`` layout is assumed.
     """
+    selectors = selection_check.pytest_file_selectors(plan.argv_effective)
     if not targets:
         # A changed-lines run whose diff resolved no target has nothing whose
         # omission it could name -- never a claim it cannot substantiate.
         return ()
-    selectors = selection_check.pytest_file_selectors(plan.argv_effective)
-    if not selectors:
-        return ()
+    # The caller only calls this for an argv with at least one file selector,
+    # so `selectors` cannot be None or empty here.
+    assert selectors is not None and selectors
     # pytest resolves a relative `--ignore` against the directory the command
     # runs in, which is the declared cwd joined under the lane's project
     # prefix -- the same spelling `_execute_snapshot_unit` validates against
