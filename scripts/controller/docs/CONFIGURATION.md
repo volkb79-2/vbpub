@@ -91,6 +91,24 @@ Useful settings:
 | `CTX_HOOK_LOG` | Hook log path; defaults to `<state dir>/hooks/hook-log.jsonl`. |
 | `CTX_SESSION_KIND` | `controller` or `spawned`; selects the pressure-note wording (persist and continue / handover at the soft threshold, vs finish or PARTIAL). Default: `spawned` inside an Agent-tool subagent (hook input has `agent_id`), otherwise `controller`. |
 
+## `context-policy.json` (pi implementer context signals)
+
+Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
+reads it at every implementer launch. A missing or unreadable file refuses the
+launch. An invalid file or variable fails it inside pi: the run ends `ERROR`, the
+reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
+retires its records). No text in `texts.how` may name `{how}`.
+
+| Field or variable | Meaning |
+|---|---|
+| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; default `120000`; positive. The variable, set on the launch, wins. |
+| `hard_tokens` / `E021_HARD` | At this size the yield is forced; default `250000`; positive and not below the soft value. The variable, set on the launch, wins. |
+| `step_tokens` | Growth between two status notes; default `20000`. |
+| `window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); default `40000`. |
+| `hard_grace_calls` | Tool calls that still run after the forced yield begins; default `8`. |
+| `hard_max_blocked` | Blocked calls tolerated after the grace before the run is ended; default `8`. |
+| `texts` | The note texts. Fields: `{used} {window} {soft} {hard} {left} {run} {prime} {how}`. `blocked` and `blocked_repeat` must start with `[context] Blocked`, which `pi-impl.sh` reads to classify `CONTEXT-BLOCKED`. |
+
 ## `hosts.local.json`
 
 The file follows the `remote-gate.py` private host-table shape: `hosts` maps

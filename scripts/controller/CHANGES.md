@@ -6,6 +6,9 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Context signals for pi implementers (CTL-88)
+- `pi-impl.sh` implementer runs load `pi-ctx-extension.js`: context-size notes on tool results (no tool call spent), a yield instruction from the soft threshold, and at the hard limit or after a compaction a short grace, then only the calls needed to write the priming brief. Thresholds and texts: `context-policy.json` (`E021_SOFT`/`E021_HARD` override). New outcome `CONTEXT-BLOCKED` when the guard ends a run; `<run>.prime.md` is a name-owned run record. `job-check.sh` reports that outcome red. Starting the successor stays with the controller. Review runs are unchanged. Open remainders: CTL-90.
+
 ### Pi controller detached jobs (P-plat-CTL84)
 - Added `start_job` for the allowlisted `codex-impl`, `pi-impl`, and `pi-review` launchers. It validates worktree and launcher-specific arguments, resolves controller run/log paths through `lib.sh`, writes a private append-only launch log, and detaches the job from the pi session. Codex runs through `pi-pidns-bash`; pi launchers run directly because the wrapper cannot be nested, while `pi-impl.sh` starts its agent bash calls inside that wrapper. Jobs have no lifetime cap or stop tool; the tool returns after the owner record changes (or reports early exit / ongoing preflight), and one `pi-ctl-job` notice reports completion while the session remains alive. Fake-pi coverage pins validation, argv, environment, stdio, start/exit/preflight, notice, and shutdown behavior.
 - Owner records use the PID and start ticks read from the current shell's visible `/proc/self/stat`, with `CONTROLLER_SELF_STAT` as the test seam. `job-check.sh` treats a recorded owner as gone only when its procfs entry is absent and `kill -0` fails, retaining boot-id, start-ticks and held-lock checks.
