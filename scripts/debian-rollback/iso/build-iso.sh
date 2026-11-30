@@ -250,8 +250,8 @@ ISO_SHA256=$(sha256sum "$OUT_PART" | cut -d' ' -f1) \
 # ISO and describe a different image (old password, old keys, old checksum). Removing it earlier is worse the other way
 # round: a failure while the NEW document is produced (no space, an unwritable directory entry) would leave the older
 # ISO without its only description - for a `fixed` image, the only copy of its password.
-CRED_TMP=$(mktemp "$CRED.tmp.XXXXXX") || { rm -f "$OUT.part"; die "cannot create the credentials document"; }
-chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 on the credentials document"; }
+CRED_TMP=$(mktemp "$CRED.tmp.XXXXXX") || die "cannot create the credentials document"
+chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the credentials document"; }
 {
   echo "# debian-rollback installer credentials"
   echo
@@ -319,7 +319,7 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
   echo "Its password wins over the baked one; its key is added after the baked keys. An empty"
   echo "ROOT_PASSWORD= is not a password and changes nothing; an empty ROOT_PASSWORD_HASH= is"
   echo "refused by the installer's config check as not a crypt hash."
-} >"$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot write the credentials document"; }
+} >"$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot write the credentials document"; }
 rm -f -- "$CRED" || { rm -f "$CRED_TMP"; die "cannot remove the previous credentials document $CRED"; }
 mv "$OUT_PART" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move the ISO from $OUT_PART into place"; }
 mv "$CRED_TMP" "$CRED" || { rm -f "$OUT"; die "cannot move the credentials document into place"; }
