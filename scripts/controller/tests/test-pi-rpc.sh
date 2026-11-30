@@ -612,10 +612,18 @@ dump_run_control() { # $1 run: the control channel of a case that failed mid-way
   ls -la -- "$RUNS/$run.ctl/results" >&2 || :
   printf -- '--- %s inbox ---\n' "$run" >&2
   ls -la -- "$RUNS/$run.ctl/inbox" >&2 || :
-  printf -- '--- %s stream tail ---\n' "$run" >&2
-  tail -n 20 -- "$RUNS/$run.jsonl" >&2 || :
+  printf -- '--- %s control dir ---\n' "$run" >&2
+  ls -la -- "$RUNS/$run.ctl" >&2 || :
+  printf -- '--- %s what pi READ ---\n' "$run" >&2
+  tail -n 40 -- "$STDIN_LOG" >&2 || :
+  printf -- '--- %s stream ---\n' "$run" >&2
+  tail -n 40 -- "$RUNS/$run.jsonl" >&2 || :
+  printf -- '--- %s completion ---\n' "$run" >&2
+  cat -- "$RUNS/$run.done" >&2 || :
   printf -- '--- %s stderr ---\n' "$run" >&2
   cat -- "$RUNS/$run.err" >&2 || :
+  printf -- '--- %s events ---\n' "$run" >&2
+  cat -- "$RUNS/$run.events" >&2 || :
   printf -- '--- %s launch log ---\n' "$run" >&2
   cat -- "$ROOT/$run.launch.log" >&2 || :
 }
