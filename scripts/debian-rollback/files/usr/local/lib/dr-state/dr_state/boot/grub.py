@@ -71,7 +71,7 @@ class GrubBoot:
         if marker is None:
             raise Refused(
                 f"bootloader marker {self.paths.esp_marker} is missing; "
-                "run install-grub first"
+                f"check that the ESP {self.paths.esp} is mounted, and run install-grub only if it is"
             )
         if marker != self.name:
             raise BootConfigError(

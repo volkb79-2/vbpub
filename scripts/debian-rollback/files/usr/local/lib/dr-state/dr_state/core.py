@@ -170,7 +170,7 @@ def _require_boot(context: Context) -> Boot:
     if marker is None:
         raise Refused(
             f"bootloader marker {context.paths.esp_marker} is missing; "
-            "run install-grub first"
+            f"check that the ESP {context.paths.esp} is mounted, and run install-grub only if it is"
         )
     if not marker:
         raise Refused(
