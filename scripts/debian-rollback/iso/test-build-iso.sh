@@ -116,8 +116,8 @@ build default-mode --out "$WORK/default.iso"
 [ "$BUILD_RC" = 0 ] || bad "default-mode: build failed ($(tr '\n' ' ' <"$WORK/default-mode.err"))"
 iso_member "$WORK/default.iso" /dr/root-password-mode "$WORK/mode-default" || bad "default-mode: no /dr/root-password-mode in the ISO"
 [ "$(cat "$WORK/mode-default")" = first-boot ] || bad "default-mode: root-password-mode is '$(cat "$WORK/mode-default" 2>/dev/null)', want first-boot"
-iso_member "$WORK/default.iso" /dr/root-password-hash "$WORK/hash-default" && bad "default-mode: a fixed password hash was staged for first-boot"
-iso_member "$WORK/default.iso" /dr/root-authorized-keys "$WORK/keys-default" && bad "default-mode: a key file was staged without --root-ssh-keys"
+if iso_member "$WORK/default.iso" /dr/root-password-hash "$WORK/hash-default"; then bad "default-mode: a fixed password hash was staged for first-boot"; fi
+if iso_member "$WORK/default.iso" /dr/root-authorized-keys "$WORK/keys-default"; then bad "default-mode: a key file was staged without --root-ssh-keys"; fi
 [ -f "$WORK/default.iso.credentials.md" ] || bad "default-mode: no credentials document beside the ISO"
 [ "$(stat -c %a "$WORK/default.iso.credentials.md")" = 600 ] || bad "default-mode: the document mode is $(stat -c %a "$WORK/default.iso.credentials.md"), want 600"
 grep -qx 'Target bootloader: grub' "$WORK/default.iso.credentials.md" || bad "default-mode: the document does not name the target bootloader"
@@ -142,21 +142,21 @@ iso_member "$WORK/keys.iso" /dr/root-authorized-keys "$WORK/keys-staged" || bad 
   || bad "with-keys: the second staged key lost its CRLF or its comment"
 grep -qF "$KEY_ED" "$WORK/keys.iso.credentials.md" || bad "with-keys: the document does not carry the baked public key"
 grep -qF "$NIST521_B64" "$WORK/keys.iso.credentials.md" || bad "with-keys: the document does not carry the nistp521 key"
-grep -qF '# operator keys' "$WORK/keys.iso.credentials.md" && bad "with-keys: a comment line of the key file became a baked key"
+if grep -qF '# operator keys' "$WORK/keys.iso.credentials.md"; then bad "with-keys: a comment line of the key file became a baked key"; fi
 
 # a key file with a bad line refuses, names the line number, and never echoes the line
 printf '%s\n' "ssh-ed25519 $KEY_ED ok@host" 'ssh-ed25519 not-a-key' >"$WORK/keys.bad-line"
 build bad-line --out "$WORK/bad-line.iso" --root-ssh-keys "$WORK/keys.bad-line"
 [ "$BUILD_RC" != 0 ] || bad "bad-line: a key file with a bad line was accepted"
 grep -q 'line 2' "$WORK/bad-line.err" || bad "bad-line: the refusal does not name line 2 ($(tr '\n' ' ' <"$WORK/bad-line.err"))"
-grep -qF 'not-a-key' "$WORK/bad-line.err" && bad "bad-line: the refusal echoed the line"
+if grep -qF 'not-a-key' "$WORK/bad-line.err"; then bad "bad-line: the refusal echoed the line"; fi
 [ ! -e "$WORK/bad-line.iso" ] || bad "bad-line: a refused build left an ISO"
 [ ! -e "$WORK/bad-line.iso.credentials.md" ] || bad "bad-line: a refused build left a credentials document"
 # a key file with no key line at all refuses too
 printf '%s\n' '# only comments' '' >"$WORK/keys.empty"
 build empty-keys --out "$WORK/empty-keys.iso" --root-ssh-keys "$WORK/keys.empty"
 [ "$BUILD_RC" != 0 ] || bad "empty-keys: a key file with no key line was accepted"
-iso_member "$WORK/empty-keys.iso" /dr/root-authorized-keys "$WORK/empty-staged" && bad "empty-keys: a refused build still staged a key file"
+if iso_member "$WORK/empty-keys.iso" /dr/root-authorized-keys "$WORK/empty-staged"; then bad "empty-keys: a refused build still staged a key file"; fi
 
 # fixed mode: 12 characters from A-Z0-9, the staged hash verifies against them, the plaintext is nowhere but the document
 build fixed-mode --out "$WORK/fixed.iso" --root-password fixed
@@ -175,11 +175,11 @@ if [ -n "$FIXED_PW" ]; then
   [ "$want" = "$(cat "$WORK/hash-fixed")" ] || bad "fixed-mode: the staged hash does not verify against the document's password"
   # the plaintext exists on the document and nowhere else: not in the build's output, not inside the ISO
   for f in "$WORK/fixed-mode.out" "$WORK/fixed-mode.err"; do
-    grep -qF "$FIXED_PW" "$f" && bad "fixed-mode: the plaintext appears in $(basename "$f")"
+if grep -qF "$FIXED_PW" "$f"; then bad "fixed-mode: the plaintext appears in $(basename "$f")"; fi
   done
   xorriso -osirrox on -indev "$WORK/fixed.iso" -extract /dr "$WORK/fixed-dr" >/dev/null 2>&1 \
     || bad "fixed-mode: cannot extract /dr from the ISO"
-  grep -rqF "$FIXED_PW" "$WORK/fixed-dr" && bad "fixed-mode: the plaintext appears inside the ISO payload"
+if grep -rqF "$FIXED_PW" "$WORK/fixed-dr"; then bad "fixed-mode: the plaintext appears inside the ISO payload"; fi
   [ "$(grep -rlF "$FIXED_PW" "$WORK" 2>/dev/null | grep -v '\.credentials\.md$' | head -n1)" = "" ] \
     || bad "fixed-mode: the plaintext appears in a file other than the credentials document"
 fi
@@ -189,13 +189,13 @@ printf 'HOSTNAME=fixture\nROOT_PASSWORD=s3cret\n' >"$WORK/dr-install-pw.conf"
 build exclusive --out "$WORK/exclusive.iso" --root-password first-boot --config "$WORK/dr-install-pw.conf"
 [ "$BUILD_RC" != 0 ] || bad "exclusive: --root-password with a password-setting config was accepted"
 grep -q 'ROOT_PASSWORD' "$WORK/exclusive.err" || bad "exclusive: the refusal does not name the key the config sets"
-grep -qF 's3cret' "$WORK/exclusive.err" && bad "exclusive: the refusal echoed the config's password"
+if grep -qF 's3cret' "$WORK/exclusive.err"; then bad "exclusive: the refusal echoed the config's password"; fi
 [ ! -e "$WORK/exclusive.iso" ] || bad "exclusive: a refused build left an ISO"
 # without the option such a config still builds and its password wins at install time
 build config-pw --out "$WORK/config-pw.iso" --config "$WORK/dr-install-pw.conf"
 [ "$BUILD_RC" = 0 ] || bad "config-pw: a config that sets ROOT_PASSWORD was refused without --root-password ($(tr '\n' ' ' <"$WORK/config-pw.err"))"
 grep -qF 'ROOT_PASSWORD' "$WORK/config-pw.iso.credentials.md" || bad "config-pw: the document does not say the config's password wins"
-grep -qF 's3cret' "$WORK/config-pw.iso.credentials.md" && bad "config-pw: the document copied the config's password"
+if grep -qF 's3cret' "$WORK/config-pw.iso.credentials.md"; then bad "config-pw: the document copied the config's password"; fi
 
 # a failed build leaves no document, and a stale document of the same --out never survives a newer ISO
 build fails-late --out "$WORK/fails.iso" --root-ssh-keys "$WORK/no-such-key-file"
@@ -204,7 +204,7 @@ build fails-late --out "$WORK/fails.iso" --root-ssh-keys "$WORK/no-such-key-file
 printf 'stale\n' >"$WORK/stale.iso.credentials.md"
 build stale-doc --out "$WORK/stale.iso"
 [ "$BUILD_RC" = 0 ] || bad "stale-doc: build failed ($(tr '\n' ' ' <"$WORK/stale-doc.err"))"
-grep -qx 'stale' "$WORK/stale.iso.credentials.md" && bad "stale-doc: an earlier build's document survived beside the newer ISO"
+if grep -qx 'stale' "$WORK/stale.iso.credentials.md"; then bad "stale-doc: an earlier build's document survived beside the newer ISO"; fi
 grep -qF "ISO file: stale.iso" "$WORK/stale.iso.credentials.md" || bad "stale-doc: the document beside the ISO does not describe it"
 
 # an unknown password mode and a non-file key path are refused by name
