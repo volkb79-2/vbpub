@@ -913,6 +913,15 @@ def command_run(args: argparse.Namespace, command: list) -> int:
         return EXIT_BAD_CONFIG
     journal = Journal(runs_dir / ("%s.control.jsonl" % args.run))
     driver = Driver(args, command, control, journal)
+    # The journal is a run RECORD: create it with the control directory, so a
+    # run that accepts no command still has the (empty) audit trail beside its
+    # other records instead of one that appears only after the first command.
+    try:
+        with journal.path.open("a", encoding="utf-8"):
+            pass
+    except OSError as error:
+        say("cannot create the control journal %s: %s" % (journal.path, error))
+        return EXIT_BAD_CONFIG
     for identifier in control.stale_commands():
         journal.write("rejected", id=identifier, ok=False, **{"from": "-"},
                       action="-", detail="stale")
