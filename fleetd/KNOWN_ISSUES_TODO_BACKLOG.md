@@ -94,7 +94,7 @@
 | FD-091 | Unused admitted-job schema name still accepted | P3 | OPEN | 2026-11-29 |
 | FD-092 | Job state replaced the agent reply schema | P1 | FIXED | 2026-11-29 |
 | FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | FIXED | 2026-11-30 |
-| FD-094 | A missing executor job directory reads as a permission refusal (exit 2, not 75), and 75 does not distinguish "never started" from tampered state | P3 | FIXED | 2026-11-30 |
+| FD-094 | An admitted job that really never started gets no distinct exit-75 reason (the absent-directory refusal is closed) | P3 | OPEN | 2026-11-30 |
 | FD-095 | A job reply has no discriminator for the state document version (its `schema` is not copied); the `length` part is closed | P3 | OPEN | 2026-11-30 |
 | FD-096 | Test gap on the state-reply path: the end-to-end test serves a fixed six connections | P3 | OPEN | 2026-11-30 |
 | FD-097 | No live agent, worker and Run-Gate retain and removal run on a host is known | P1 | OPEN | 2026-11-30 |
@@ -1855,18 +1855,21 @@ Source: FD-089/FD-092 review (2026-11-30, finding M-2).
 
 ## FD-094 — A missing executor job directory reads as a permission refusal
 
-**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
 FD-067.
 
-Fixed 2026-11-30: an absent job directory raises exit 75 "executor has no state
-for job ...: the executor never started this job"; a symlinked, non-directory,
-non-private or uninspectable one still exits 2; `cancel` of a job directory
-without `state.json` now exits 75 (it exited 2) and names the missing durable
-record. Submit writes `request.json` into the job directory before admission, so
-a submit that stopped before the executor's first state write normally leaves
-the directory and answers 75 without the never-started wording
-(`docs/SPEC.md`). The text below describes the code before the fix; its premise
-that `status` of such a job answers exit 2 holds only without that directory.
+Updated 2026-11-30. Closed: an absent job directory raises exit 75 "executor has
+no state for job ...: the executor job directory does not exist, so whether the
+job started is unknown"; a symlinked, non-directory, non-private or
+uninspectable one still exits 2; `cancel` of a job directory without
+`state.json` now exits 75 (it exited 2) and names the missing durable record.
+Open: an admitted job that really never started gets no distinct reason. Agent
+submit creates the job directory and writes `request.json` into it before
+admission, so a submit that stopped before the executor's first state write
+normally leaves the directory: `status` answers "executor has no state for job"
+and `cancel` "the durable state record is missing". The text below describes the
+code before this change; its premise that such a job answers exit 2 for
+`status` holds only without that directory.
 
 `HostJobExecutor._job_dir(create=False)` (`executor.py:339-353`) checks
 `path.is_symlink()`, then `not path.is_dir()` in the same test as the mode bits,
