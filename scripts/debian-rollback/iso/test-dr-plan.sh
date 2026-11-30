@@ -173,11 +173,11 @@ KEY_ED=AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdKeyBase64Pad=
 KEY_ECDSA=AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBexampleEcdsaKey
 KEY_ECDSA384=AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBexampleEcdsa384Key
 KEY_RSA=AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleRsaKey
-# Shape of a real ecdsa-sha2-nistp521 line: the base64 field is 232 characters (a 173-byte key blob, one '=' of
+# Shape of a real ecdsa-sha2-nistp521 line: the base64 field is 232 characters (a 172-byte key blob, two '=' of
 # padding) and the comment carries '@', '.' and '-'. The rule judges the shape of the line, not a specific key.
 NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
 for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
-NIST521_B64+='AAA='
+NIST521_B64+='AAA=='
 [ "${#NIST521_B64}" = 232 ] || { echo "FAIL fixture: nistp521 base64 has ${#NIST521_B64} characters, want 232"; fail=1; }
 KEY_ECDSA521=$NIST521_B64
 keyconf() { echo "$WORK/keyconf"; printf '%s\n' "$@" > "$WORK/keyconf"; }

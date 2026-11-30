@@ -198,7 +198,7 @@ printf '%s\r\n' "ssh-ed25519 $KEY_ED root@builder" >"$WORK/key-crlf"
 # The operator's own key type and the other accepted types: the same rule, so every accepted type stages.
 NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
 for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
-NIST521_B64+='AAA='
+NIST521_B64+='AAA=='
 [ "${#NIST521_B64}" = 232 ] || bad "fixture nistp521 base64 has ${#NIST521_B64} characters, want 232"
 printf '%s\n' "ecdsa-sha2-nistp521 $NIST521_B64 operator@host.example.net-dot" >"$WORK/key-p521"
 printf '%s\n' 'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQexampleEcdsa384Key' >"$WORK/key-p384"
