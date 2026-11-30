@@ -17089,15 +17089,21 @@ Source: pi review assay-b637-review1, finding 2.
 
 ## B646 — an empty, `{}` or wrong-format ingested mutation report yields a verdict `assay verify` rejects
 
-**Status: OPEN (filed 2026-11-29); severity: medium (a defect, not by design: the runner emits a verdict its own verifier refuses; red, never a silent green).**
+**Status: FIXED 2026-11-30 in `a27c0f745`; registered gate evidence is recorded in the merge commit (filed 2026-11-29); severity: medium (a defect, not by design: the runner emits a verdict its own verifier refuses; red, never a silent green).**
 For a file-kind ingested mutation lane, a report that exists but is empty, is
 `{}` or does not match the declared format gives `ERROR`/`FORMAT_MISMATCH`.
 `src/assay/verify.py` lists `FORMAT_MISMATCH` in neither R2 terminal set, so
 `verify_document` rejects the document. Older than the B555 fix, which covers
 the absent report only. Reported by review; no test reproduces it yet.
 
-**Open decision.** Fail closed in the runner as `ERROR`/`UNREADABLE_ARTIFACT`,
-or have `verify` accept `FORMAT_MISMATCH` as an R2 terminal.
+**Decision (2026-11-30).** `verify` accepts `FORMAT_MISMATCH` as a payload-free
+R2 terminal reachable only after a passing baseline; the runner is unchanged.
+`tests/core/test_runner_ingested_r2.py`'s parametrized `empty`,
+`empty-object` and `wrong-format` cases prove each shape end to end through
+`run_lane` and `verify_document`, and
+`tests/core/test_verify_layer_independence.py` adds `FORMAT_MISMATCH` to
+`_POST_BASELINE_ONLY`, which proves it is rejected beside a failing R0 and
+accepted beside a passing one.
 
 **Close when.** Each of the three report shapes produces a verdict that passes
 `verify_document`, with a test per shape.

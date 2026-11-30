@@ -4372,7 +4372,9 @@ with their own message. **Assay reads `mutation-testing-report-schema` major
 as unproven rather than as broken: assay has no report in that shape to have
 been measured against, and reading one as if the shape had held is the
 assumption the version field exists to prevent. And a command that writes no report at all is
-`ERROR`/`UNREADABLE_ARTIFACT`, never a pass.
+`ERROR`/`UNREADABLE_ARTIFACT`, never a pass. A report file that is empty, is `{}` or otherwise
+does not match the declared format's signature is `ERROR`/`FORMAT_MISMATCH`, never a pass, and
+`assay verify` accepts that verdict.
 
 **And, new in this release: the report's embedded `source` must be the text
 the judged commit actually carries.** For every measured file, assay reads the
