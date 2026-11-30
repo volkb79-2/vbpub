@@ -274,6 +274,7 @@ class Driver:
         self.prompt_accepted = False
         self.settled = False
         self.seen_eof = False
+        self.exit_code = 0
         self.compact_cycle = False
         self.abort_requested = False
         self.abort_inside_cycle = False
@@ -776,16 +777,14 @@ class Driver:
     # ---- the loop ------------------------------------------------------------
     def wait_for(self, request: str) -> bool:
         """Read records until the named response arrives, or the child goes."""
-        while request not in self.responses:
-            if self.session_id is None and self.exit_code != 0:
-                return False
+        while request not in self.responses and self.exit_code == 0:
             kind, line = self.next_record(POLL_SECONDS)
             if kind == "eof":
                 return False
             if kind == "timeout":
                 continue
             self.consume(line)
-        return True
+        return request in self.responses and self.exit_code == 0
 
     def consume(self, line: bytes) -> None:
         """Handle one stdout record."""
