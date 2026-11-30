@@ -19,6 +19,17 @@
 # (isolinux) menu is unchanged: the installer is UEFI-only. md5sum.txt/sha256sum.txt on the medium describe the base
 # files; they are not regenerated (the 'verify checksums' menu entry of the base will report the changed grub.cfg).
 #
+# Every build writes the ISO into a fresh 0700 private directory beside --out, so the final move into place is a
+# rename. An ISO that embeds a secret is a credential: a build embeds one when the root password is `fixed` (the
+# crypt(3) hash is staged as /dr/root-password-hash) or when any --config is given (it is embedded as
+# /dr/dr-install.conf without being inspected, and it may set ROOT_PASSWORD in clear text). Only such a build creates
+# the image 0600: the writer runs under umask 077, the finished part file's mode is set to 0600 and read back, and a
+# filesystem that does not apply that mode is refused. The read-back does NOT turn a writer that ignores the umask
+# into a failed build: the 0700 directory protects the write, and the chmod repairs the finished file. The credentials
+# document beside the image states the claim. A copy of the image (a Ventoy stick, an upload, another user's job
+# directory) does not keep that mode, so a copy must be treated like the credentials document. A build that embeds no
+# secret keeps the caller's umask. Baked root SSH keys are public keys and are not a secret. DR-156.
+#
 # Controller conditions: one process under nice -n 19 / ionice -c3, scratch only inside the given directory (default
 # next to the output), no docker, no write to any device (output is a file), scratch removed on exit. The base ISO is
 # read-only and its sha256 is checked against BASE.iso.sha256 when that file exists.
@@ -26,6 +37,9 @@ set -euo pipefail
 
 BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0
 ROOT_SSH_KEYS="" ROOT_PASSWORD_MODE="" ROOT_PASSWORD_EXPLICIT=0 CRED_TMP=""
+# Every path the EXIT trap removes is initialised here, before the trap is armed: a value inherited from the caller's
+# environment (an exported ISO_STAGE or CRED_TMP) must never name something this run did not create.
+ISO_STAGE=""
 # One OpenSSH public key line: the rule iso/dr-plan applies to ROOT_SSH_AUTHORIZED_KEY, applied here to the key file.
 root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
 ROOT_SSH_TYPES='ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa'
@@ -100,18 +114,29 @@ fi
 [ -n "$SCRATCH_PARENT" ] || SCRATCH_PARENT=$(dirname "$OUT")
 mkdir -p "$SCRATCH_PARENT"
 SCRATCH=$(mktemp -d "$SCRATCH_PARENT/dr-build.XXXXXX")
-# The scratch, a half-written credentials document and OUT.part (which holds the baked hash and any embedded config
-# password) are removed on every exit, including an interruption between the two moves at the end.
-trap 'rm -rf -- "${SCRATCH:-}"; if [ -n "${CRED_TMP:-}" ]; then rm -f -- "$CRED_TMP"; fi; if [ -n "${OUT:-}" ]; then rm -f -- "$OUT.part"; fi' EXIT
+# The private directory that holds the part ISO (it carries the baked hash and any embedded config password) is
+# removed FIRST, then the scratch, then a half-written credentials document, on every exit, including an interruption
+# between the two moves at the end. All three are initialised empty above, so the trap removes only what this run
+# created: a directory the caller had in its environment is never named here.
+trap 'if [ -n "${ISO_STAGE:-}" ]; then rm -rf -- "$ISO_STAGE"; fi; rm -rf -- "${SCRATCH:-}"; if [ -n "${CRED_TMP:-}" ]; then rm -f -- "$CRED_TMP"; fi' EXIT
 STAGE=$SCRATCH/stage
 mkdir -p "$STAGE/dr/files" "$STAGE/hooks"
 printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
+
+# --- what makes this ISO a credential (ONE decision, driving both the file mode and the document's claim) ---------
+# A build embeds a secret when the root password is fixed (the hash is staged) or when any --config is given: the
+# config's content is embedded without being inspected, and it may set ROOT_PASSWORD in clear text. A baked root SSH
+# key is a public key and is not a secret. Any later secret payload (the API key option of DR-148, when it exists) must
+# add its reason HERE, so that the mode and the credentials document cannot disagree with what the image carries.
+ROOT_PASSWORD_MODE=${ROOT_PASSWORD_MODE:-first-boot}
+ISO_SECRET_REASONS=""
+if [ "$ROOT_PASSWORD_MODE" = fixed ]; then ISO_SECRET_REASONS="root password hash"; fi
+if [ -n "$CONF" ]; then ISO_SECRET_REASONS="${ISO_SECRET_REASONS:+$ISO_SECRET_REASONS, }embedded install config"; fi
 
 # --- what the image ships for the root password and the root SSH keys --------------------------------------------
 # The mode marker is always staged (there is no "no password" image: every image ends up with a working console login).
 # The plaintext of a fixed password exists only in the credentials document written at the end; only its crypt(3) hash
 # goes into the ISO. Nothing here prints a password, and no argument list ever carries one.
-ROOT_PASSWORD_MODE=${ROOT_PASSWORD_MODE:-first-boot}
 printf '%s\n' "$ROOT_PASSWORD_MODE" >"$STAGE/dr/root-password-mode"
 FIXED_PASSWORD=""
 if [ "$ROOT_PASSWORD_MODE" = fixed ]; then
@@ -190,37 +215,64 @@ grep -q '^# Live boot' "$SCRATCH/grub.base" || die "base grub.cfg has no '# Live
 grep -qx 'source /boot/grub/config.cfg' "$SCRATCH/grub.cfg" || die "base grub.cfg has no 'source /boot/grub/config.cfg' line to re-assert default/timeout after"
 sed -i 's|^source /boot/grub/config.cfg$|source /boot/grub/config.cfg\nset default=0\nset timeout=10|' "$SCRATCH/grub.cfg"
 
-mkdir -p "$(dirname "$OUT")"
-rm -f "$OUT.part"
-xorriso -indev "$BASE" -outdev "$OUT.part" -boot_image any replay \
+OUT_DIR=$(dirname "$OUT")
+OUT_NAME=$(basename "$OUT")
+mkdir -p "$OUT_DIR"
+# The ISO is written inside a fresh private directory in --out's OWN directory, so the final move into place stays a
+# rename on one filesystem and the image is unreadable to everybody else while it is being written (0700 directory,
+# 0600 file). The part file keeps its name: <basename of --out>.part.
+ISO_STAGE=$(mktemp -d "$OUT_DIR/.dr-iso.XXXXXX") || die "cannot create a private build directory beside $OUT"
+chmod 700 "$ISO_STAGE" || { rm -rf -- "$ISO_STAGE"; ISO_STAGE=""; die "cannot set 0700 on the private build directory $OUT_DIR/.dr-iso.XXXXXX"; }
+OUT_PART=$ISO_STAGE/$OUT_NAME.part
+# A build that embeds a secret creates the image 0600 from its first byte: the writer runs under umask 077 inside the
+# 0700 directory, so no other user can read the image even for an instant. The finished file's mode is then set to
+# 0600 and read back below: the read-back refuses a filesystem that does not apply that mode, and does not repair a
+# writer that ignored the umask (the 0700 directory covers that write).
+CALLER_UMASK=$(umask)
+if [ -n "$ISO_SECRET_REASONS" ]; then umask 077; fi
+xorriso -indev "$BASE" -outdev "$OUT_PART" -boot_image any replay \
   -map "$STAGE/dr" /dr \
   -map "$STAGE/hooks" /live/config-hooks \
   -map "$SCRATCH/grub.cfg" /boot/grub/grub.cfg \
   -chown_r 0 /dr/files -- \
   -chgrp_r 0 /dr/files -- \
-  -commit >"$SCRATCH/xorriso.log" 2>&1 || { tail -n 20 "$SCRATCH/xorriso.log" >&2; rm -f "$OUT.part"; die "xorriso failed"; }
+  -commit >"$SCRATCH/xorriso.log" 2>&1 || { tail -n 20 "$SCRATCH/xorriso.log" >&2; die "xorriso failed"; }
+if [ -n "$ISO_SECRET_REASONS" ]; then
+  umask "$CALLER_UMASK"
+  chmod 600 "$OUT_PART" || die "cannot set 0600 on the ISO $OUT_PART"
+  PART_MODE=$(stat -c %a "$OUT_PART") || die "cannot read the file mode of the ISO $OUT_PART"
+  [ "$PART_MODE" = 600 ] || die "the ISO $OUT_PART is mode $PART_MODE, not 0600, although it embeds a secret ($ISO_SECRET_REASONS); refusing to publish it"
+fi
 
 # --- credentials document (<OUT>.credentials.md) ------------------------------------
 # Written for every successful build, mode 0600 from the moment it exists. The checksum is computed BEFORE the document
 # is written and outside any `|| ...` group (which would disable errexit inside it): a failing sha256sum must fail the
 # build, never produce a document with an empty checksum beside a real ISO.
 CRED=$OUT.credentials.md
-ISO_SHA256=$(sha256sum "$OUT.part" | cut -d' ' -f1) \
-  || { rm -f "$OUT.part"; die "cannot compute the ISO's sha256; refusing to write a credentials document without it"; }
+ISO_SHA256=$(sha256sum "$OUT_PART" | cut -d' ' -f1) \
+  || { die "cannot compute the ISO's sha256; refusing to write a credentials document without it"; }
 [ -n "$ISO_SHA256" ] \
-  || { rm -f "$OUT.part"; die "the ISO's sha256 came out empty; refusing to write a credentials document without it"; }
+  || { die "the ISO's sha256 came out empty; refusing to write a credentials document without it"; }
 # A document of a previous build of the same --out is removed only immediately before the new ISO takes its place,
 # after the new document is completely written: interrupted between the two moves it would otherwise stay beside a newer
 # ISO and describe a different image (old password, old keys, old checksum). Removing it earlier is worse the other way
 # round: a failure while the NEW document is produced (no space, an unwritable directory entry) would leave the older
 # ISO without its only description - for a `fixed` image, the only copy of its password.
-CRED_TMP=$(mktemp "$CRED.tmp.XXXXXX") || { rm -f "$OUT.part"; die "cannot create the credentials document"; }
-chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 on the credentials document"; }
+CRED_TMP=$(mktemp "$CRED.tmp.XXXXXX") || die "cannot create the credentials document"
+chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the credentials document"; }
 {
   echo "# debian-rollback installer credentials"
   echo
   echo "ISO file: $(basename "$OUT")"
   echo "ISO sha256: $ISO_SHA256"
+  # The mode and this line come from the one decision above; a document that claimed "no" beside a 0600 image (or the
+  # other way round) would be the silent disagreement DR-156 was about.
+  if [ -n "$ISO_SECRET_REASONS" ]; then
+    echo "ISO is a credential: yes ($ISO_SECRET_REASONS), file mode 0600"
+    echo "Anyone who can read the ISO, or a stick or a copy made from it, can read what it embeds, and a copy does not keep the file mode."
+  else
+    echo "ISO is a credential: no (no password hash and no install config embedded)"
+  fi
   echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "Target bootloader: $BOOTLOADER"
   echo
@@ -275,10 +327,12 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
   echo "Its password wins over the baked one; its key is added after the baked keys. An empty"
   echo "ROOT_PASSWORD= is not a password and changes nothing; an empty ROOT_PASSWORD_HASH= is"
   echo "refused by the installer's config check as not a crypt hash."
-} >"$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot write the credentials document"; }
-rm -f -- "$CRED" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot remove the previous credentials document $CRED"; }
-mv "$OUT.part" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move $OUT.part into place"; }
+} >"$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot write the credentials document"; }
+rm -f -- "$CRED" || { rm -f "$CRED_TMP"; die "cannot remove the previous credentials document $CRED"; }
+mv "$OUT_PART" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move the ISO from $OUT_PART into place"; }
 mv "$CRED_TMP" "$CRED" || { rm -f "$OUT"; die "cannot move the credentials document into place"; }
+# the private build directory is gone as soon as it is empty; the EXIT trap removes it on every other path
+rm -rf -- "$ISO_STAGE"; ISO_STAGE=""
 CRED_TMP=""
 echo "$OUT $(stat -c %s "$OUT") bytes (target bootloader: $BOOTLOADER)"
 echo "credentials: $CRED"
