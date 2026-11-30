@@ -15445,14 +15445,15 @@ def _ops_capacity(identity):
     ))
 
 
-def _seed_commit(tmp_path, *, lane="r0-r1"):
+def _seed_commit(tmp_path, *, lane="r0-r1", lane_body=None):
     """A seed repository whose only content is the host-mode Run-Gate lane (FD-105)."""
 
     source = tmp_path / "seed-source"
     source.mkdir()
     subprocess.run(["git", "init", "--quiet", "--initial-branch=main", str(source)], check=True)
+    body = "environment = 'host'\n" if lane_body is None else lane_body
     (source / "run-gate.toml").write_text(
-        f"[lanes.{lane}]\nenvironment = 'host'\n\n[environments.host]\nmode = 'host'\n",
+        f"[lanes.{lane}]\n{body}\n[environments.host]\nmode = 'host'\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "-C", str(source), "add", "run-gate.toml"], check=True)
@@ -15465,15 +15466,19 @@ def _seed_commit(tmp_path, *, lane="r0-r1"):
     ).stdout.strip()
 
 
-def _admitted_lane_job(tmp_path, *, runner=None, docker=None, cancel=False, verdict="PASS"):
+def _admitted_lane_job(
+    tmp_path, *, verdict="PASS", events=True, kind="lane", lane_body=None, base=None, cancel=False,
+):
     """A really admitted lane job whose real job lock the worker holds (FD-105)."""
 
     policy, _checkout = _policy(tmp_path, identities=_OPS_IDENTITIES)
     identity = policy.resolve_peer(1000, 100)
-    sha = _seed_commit(tmp_path)
+    sha = _seed_commit(tmp_path, lane_body=lane_body)
     request = dict(_submit())
     request["job_id"] = f"{identity.group}-fd105-run-1"
     request["sha"] = sha
+    request["kind"] = kind
+    request["base"] = base
     state_dir = tmp_path / "worker-state"
     agent = AgentAdmission(state_dir, policy, lambda: {})
     admitted = agent.book.submit(
@@ -15534,11 +15539,12 @@ def _admitted_lane_job(tmp_path, *, runner=None, docker=None, cancel=False, verd
         def start(self, argv, *, cwd_fd, env, output_fd):
             event_path = Path(argv[argv.index("--event-file") + 1])
             code = 0 if verdict == "PASS" else 2
-            event_path.write_text(json.dumps({
-                "api": "fleet-host-agent/1", "job_id": request["job_id"],
-                "event": "lane-verdict", "lane": request["lane"],
-                "verdict": verdict, "exit_code": code, "lane_exit_code": code,
-            }) + "\n", encoding="utf-8")
+            if events:
+                event_path.write_text(json.dumps({
+                    "api": "fleet-host-agent/1", "job_id": request["job_id"],
+                    "event": "lane-verdict", "lane": request["lane"],
+                    "verdict": verdict, "exit_code": code, "lane_exit_code": code,
+                }) + "\n", encoding="utf-8")
             os.write(output_fd, f"run-gate: lane '{request['lane']}' verdict {verdict}; exit_code {code}; log lane.log\n".encode())
             return _Process(code)
 
@@ -15597,7 +15603,7 @@ def _admitted_lane_job(tmp_path, *, runner=None, docker=None, cancel=False, verd
     worker = HostJobWorker(
         state_dir, policy, request["job_id"], lock_fd,
         user_resolver=lambda _name: runner_identity,
-        runner_factory=lambda _identity: runner or _Runner(), docker=docker or _Docker(),
+        runner_factory=lambda _identity: _Runner(), docker=_Docker(),
         pressure_reader=lambda _path: (
             "some avg10=0.00 avg60=0.00 total=0\nfull avg10=0.00 avg60=0.00 total=0\n"
         ),
@@ -15656,37 +15662,109 @@ def _diagnosis(context):
     return " | ".join(parts)
 
 
+def _terminal_fields(record):
+    return set(record) - {
+        "schema", "job_id", "group", "digest", "state", "completed_at",
+    }
+
+
+def _assert_completed(context, *, verdict, exit_code, final_state, reasons=None):
+    """The one durable outcome every real-book completion must leave behind (FD-105)."""
+
+    job_id = context.request["job_id"]
+    context.thread.start()
+    assert context.settled.wait(600), "worker.run() never returned or never reached its wait loop"
+    assert context.stuck == [], (
+        "run() looped instead of completing; the job state reason is: "
+        + repr(context.stuck or context.outcome)
+    )
+    assert "error" not in context.outcome, context.outcome["error"]
+    assert context.outcome["status"] == exit_code, _diagnosis(context)
+    terminal = context.book.status(job_id, context.identity.group)
+    assert terminal["schema"] == "fleet-admission-terminal/1", terminal
+    assert terminal["state"] == "completed"
+    assert _terminal_fields(terminal) == {
+        "verdict", "exit_code", "lane", "api", "collected_at", "result_sha256", "result_size",
+    }, sorted(_terminal_fields(terminal))
+    assert terminal["verdict"] == verdict and terminal["exit_code"] == exit_code
+    assert not context.book._record_path(job_id).exists(), "the admitted record (the charge) survived completion"
+    status = context.agent.status(job_id, context.identity, None)
+    assert status["state"] == "completed" and status["verdict"] == verdict
+    published = json.loads((context.job_dir / "result.json").read_text(encoding="utf-8"))
+    assert published["verdict"] == verdict
+    binding = published["binding"]["reasons"]
+    assert isinstance(binding, list)
+    if reasons is None:
+        assert binding == [], binding
+    else:
+        for reason in reasons:
+            assert any(reason in item for item in binding), (reason, binding)
+    state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
+    assert state["state"] == final_state and state["verdict"] == verdict
+    if reasons is not None:
+        assert any(reason in str(state.get("reason") or "") for reason in reasons), state.get("reason")
+    return terminal, published, state
+
+
 def test_a_really_admitted_job_whose_lane_finishes_pass_completes_through_run(tmp_path):
-    """FD-105: one really admitted lane job runs from the constructor to its terminal record."""
+    """FD-105: a really admitted lane job that finishes PASS completes through run()."""
 
     context = _admitted_lane_job(tmp_path)
-    job_id = context.request["job_id"]
     try:
-        context.thread.start()
-        assert context.settled.wait(600), "worker.run() never returned or never reached its wait loop"
-        assert context.stuck == [], (
-            "run() looped instead of completing; the job state reason is: "
-            + repr(context.stuck or context.outcome)
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+    finally:
+        _close_chains(context)
+
+
+def test_a_really_admitted_job_whose_binding_fails_completes_as_error_with_its_reasons(tmp_path):
+    """FD-105: a finished lane whose binding is refused still completes, and keeps its reasons."""
+
+    context = _admitted_lane_job(tmp_path, events=False)
+    try:
+        _assert_completed(
+            context, verdict="ERROR", exit_code=int(ExitCode.IDENTITY_OR_TRANSPORT),
+            final_state="failed", reasons=["expected exactly one lane-verdict event"],
         )
-        assert "error" not in context.outcome, context.outcome["error"]
-        assert context.outcome["status"] == 0, _diagnosis(context)
-        terminal = context.book.status(job_id, context.identity.group)
-        assert terminal["schema"] == "fleet-admission-terminal/1"
-        assert terminal["state"] == "completed"
-        extra = set(terminal) - {
-            "schema", "job_id", "group", "digest", "state", "completed_at",
-        }
-        assert extra == {
-            "verdict", "exit_code", "lane", "api", "collected_at", "result_sha256", "result_size",
-        }, sorted(extra)
-        assert terminal["verdict"] == "PASS"
-        assert not context.book._record_path(job_id).exists(), "the admitted record (the charge) survived completion"
-        status = context.agent.status(job_id, context.identity, None)
-        assert status["state"] == "completed" and status["verdict"] == "PASS"
-        published = json.loads((context.job_dir / "result.json").read_text(encoding="utf-8"))
-        assert published["verdict"] == "PASS"
-        assert published["binding"]["reasons"] == [], published["binding"]
-        state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
-        assert state["state"] == "done" and state["verdict"] == "PASS"
+    finally:
+        _close_chains(context)
+
+
+def test_a_really_admitted_job_refused_before_the_lane_completes_as_error(tmp_path):
+    """FD-105: a pre-lane refusal (a request kind outside the lane executor) completes as ERROR."""
+
+    context = _admitted_lane_job(tmp_path, kind="dev")
+    try:
+        _terminal, _published, state = _assert_completed(
+            context, verdict="ERROR", exit_code=int(ExitCode.REFUSAL), final_state="failed",
+            reasons=["kind=dev is outside the C3b-1 lane executor"],
+        )
+        assert state.get("lane_pid") is None
+    finally:
+        _close_chains(context)
+
+
+def test_a_really_admitted_job_that_fails_setup_before_the_lane_completes_as_not_run(tmp_path):
+    """FD-105: a setup failure before any lane process completes as NOT_RUN."""
+
+    context = _admitted_lane_job(tmp_path, base="b" * 40)
+    try:
+        terminal, published, state = _assert_completed(
+            context, verdict="NOT_RUN", exit_code=int(ExitCode.CHECKOUT_FAILURE), final_state="failed",
+            reasons=["no verified in.bundle upload contains the requested commit"],
+        )
+        assert terminal["result_size"] > 0 and published["binding"]["status"] != "verified"
+        assert state.get("lane_pid") is None and state.get("lane_may_be_live") is not True
+    finally:
+        _close_chains(context)
+
+
+def test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled(tmp_path):
+    """FD-105: a cancel requested with guard presence false completes as CANCELLED."""
+
+    context = _admitted_lane_job(tmp_path, cancel=True)
+    try:
+        _assert_completed(
+            context, verdict="CANCELLED", exit_code=int(ExitCode.CANCELLED), final_state="cancelled",
+        )
     finally:
         _close_chains(context)
