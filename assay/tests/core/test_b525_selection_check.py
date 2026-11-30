@@ -864,9 +864,72 @@ def test_e_ignore_spellings_that_name_no_file_are_dropped():
     assert selection_check.is_test_file("a_test.py") is True
 
 
+def test_e_exclusion_options_that_name_no_file_are_dropped():
+    from pathlib import PurePosixPath
+
+    # The empty spellings and the absolute ones are dropped for every option,
+    # so an exclusion value that names no judged file hides nothing.
+    argv = (
+        "pytest",
+        "--ignore=",
+        "--ignore=/abs/test_a.py",
+        "--ignore-glob=",
+        "--ignore-glob=/abs/*.py",
+        "--deselect",
+        "../test_b.py::test_x",
+        # An option with no value left is no exclusion at all.
+        "--deselect",
+    )
+    cwd = PurePosixPath(".")
+    for test_file in ("test_a.py", "tests/test_a.py"):
+        assert (
+            selection_check.excluded_from_directories(
+                argv, test_file, cwd=cwd
+            )
+            is False
+        )
+        # A glob that matches no prefix of the file hides nothing.
+        assert (
+            selection_check.excluded_from_directories(
+                ("--ignore-glob=other/*"), test_file, cwd=cwd
+            )
+            is False
+        )
+        assert (
+            selection_check.excluded_from_directories(
+                ("--", "--ignore=tests"), test_file, cwd=cwd
+            )
+            is False
+        )
+        # The whole repository as an exclusion value keeps every file out of
+        # the directory selectors, so the file is reported rather than
+        # counted as selected.
+        assert (
+            selection_check.excluded_from_directories(
+                ("--ignore", "."), test_file, cwd=cwd
+            )
+            is True
+        )
+    # A whole-file `::node` deselect is not an exclusion of the file itself.
+    assert (
+        selection_check.excluded_from_directories(
+            ("--deselect", "tests/test_a.py::test_x"),
+            "tests/test_a.py",
+            cwd=cwd,
+        )
+        is False
+    )
+    assert (
+        selection_check.excluded_from_directories(
+            ("--deselect", "tests/test_a.py"), "tests/test_a.py", cwd=cwd
+        )
+        is True
+    )
+
+
 # --- (n) an argv option that keeps a file out of a selected directory ------
 
-def _exclusion_repo(git_repo: GitRepo) -> dict[str, str]:
+def _exclusion_repo() -> dict[str, str]:
     return {
         "src/mod.py": SOURCE,
         # Selected by the argv below and imports nothing.
@@ -908,7 +971,7 @@ def test_a_a_selected_directory_does_not_select_a_file_an_option_keeps_out(
     git_repo: GitRepo, tokens
 ):
     head, lane = _whole_target_lane(
-        git_repo, _exclusion_repo(git_repo), argv=(*_EXCLUSION_ARGV, *tokens)
+        git_repo, _exclusion_repo(), argv=(*_EXCLUSION_ARGV, *tokens)
     )
     diagnostics = _diagnostics()
 
@@ -932,7 +995,7 @@ def test_a_controls_that_really_select_the_file_never_warn(
     # and a file the argv names itself stays selected whatever keeps it out
     # of a directory selector.
     head, lane = _whole_target_lane(
-        git_repo, _exclusion_repo(git_repo), argv=(*_EXCLUSION_ARGV, *tokens)
+        git_repo, _exclusion_repo(), argv=(*_EXCLUSION_ARGV, *tokens)
     )
     diagnostics = _diagnostics()
 
@@ -963,6 +1026,14 @@ def test_c_module_names_include_the_outermost_package_name():
         source_roots=(PurePosixPath("."),),
         package_dirs=frozenset({PurePosixPath("src/pkg")}),
     ) == ("src.pkg.mod", "pkg.mod")
+    # A file at the repository top has no parent directory to walk, so its
+    # only name is the one the prefix and the source root already give it.
+    assert selection_check.module_names(
+        "mod.py",
+        project_prefix=PurePosixPath("."),
+        source_roots=(PurePosixPath("."),),
+        package_dirs=frozenset(),
+    ) == ("mod",)
 
 
 # --- (p) test files are parsed the way Python reads a file -----------------
