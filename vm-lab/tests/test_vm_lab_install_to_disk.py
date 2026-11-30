@@ -8,7 +8,9 @@ here depends on the UID the gate runs as.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import os
 
 import pytest
 
@@ -200,6 +202,58 @@ def test_a_refused_resume_names_the_field_that_differs(monkeypatch, tmp_path, ca
     assert "resume identity differs" in err
     assert "differing: cpu_shares" in err
     assert manifest_path.read_bytes() == recorded_bytes
+
+
+def test_an_empty_media_value_on_a_media_less_resume_is_refused(monkeypatch, tmp_path, capsys):
+    media = tmp_path / "installer.iso"
+    media.write_bytes(b"installer media")
+    run_to_docker(tmp_path, monkeypatch, "--seed-iso", str(media), "--boot-order", "dc")
+    capsys.readouterr()
+    manifest_path = state_of(tmp_path) / "runner.json"
+    recorded_bytes = manifest_path.read_bytes()
+    installed(tmp_path)
+    # `--seed-iso ""` is what an unset variable behind `--seed-iso "$SEED"` passes: it is refused
+    # rather than read as "no media", so the guest cannot silently boot without its installer.
+    assert_refused(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        "--seed-iso",
+        "",
+        reason="--readonly-media needs a path; omit the option for a start without media",
+    )
+    assert manifest_path.read_bytes() == recorded_bytes
+    assert "readonly_media" in recorded(tmp_path)
+
+
+def test_an_empty_media_value_on_a_first_start_is_refused_too(monkeypatch, tmp_path, capsys):
+    boundary = DockerBoundary()
+    install_start_fakes(monkeypatch, tmp_path, boundary, plain_host=True)
+    result = vm_lab.main(
+        GENERIC_PROFILE, start_arguments(tmp_path, "--readonly-media", "") + ["--plain-host"]
+    )
+    assert result == 1
+    assert boundary.create_argv is None
+    assert "--readonly-media needs a path" in capsys.readouterr().err
+    assert list(state_of(tmp_path).iterdir()) == []
+    assert not (tmp_path.resolve() / "admission.lock").exists()
+
+
+def test_current_uid_is_the_real_uid_without_the_gate_fixture(monkeypatch):
+    monkeypatch.undo()  # drop the autouse fixture's stated UID: the seam must read the real one
+    assert vm_lab.current_uid() == os.getuid()
+
+
+def test_the_root_refusal_names_the_front_not_another_program(monkeypatch, tmp_path, capsys):
+    front = dataclasses.replace(GENERIC_PROFILE, program="tcg_vm.py")
+    monkeypatch.setattr(vm_lab, "docker_run", ForbiddenDocker())
+    monkeypatch.setattr(vm_lab, "current_uid", lambda: 0)
+    monkeypatch.setattr(vm_lab, "vm_start_lock_path", lambda: tmp_path.resolve() / "admission.lock")
+    assert vm_lab.main(front, start_arguments(tmp_path) + ["--plain-host"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("tcg_vm.py: refusing to start a guest as root")
+    assert "vm-lab" not in err
+    assert list(state_of(tmp_path).iterdir()) == []
 
 
 def test_a_guest_recorded_without_media_may_add_one_on_resume(monkeypatch, tmp_path, capsys):

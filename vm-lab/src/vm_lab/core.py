@@ -505,11 +505,15 @@ def require_unprivileged_start() -> None:
 
     The container runs as the invoking UID, so a root invocation would run QEMU as container UID 0
     behind the otherwise hardened container. There is no override.
+
+    The wording names no program: every front reaches this (`vm_lab.py` through `cmd_start`, a
+    `tcg_vm.py` front directly while it prepares its default state directory) and `main` already
+    prefixes the error with the front's own `program`.
     """
     if current_uid() == 0:
         raise RunnerError(
-            "refusing to start a guest as root: run vm-lab as an unprivileged user in the `docker` "
-            "group; as root the guest's QEMU would run as container UID 0"
+            "refusing to start a guest as root: run the start as an unprivileged user in the "
+            "`docker` group; as root the guest's QEMU would run as container UID 0"
         )
 
 
@@ -2214,8 +2218,22 @@ def print_preflight(
         )
 
 
+def validate_readonly_media_value(value: str | None) -> None:
+    """Refuse an empty media option; `None` (the option omitted) is the only way to say "no media".
+
+    `--readonly-media=` (or an unset variable behind `--seed-iso "$SEED"`) used to be read as
+    "no media" silently. On a resume that now means the guest boots with no CD-ROM on a start the
+    operator believed was re-attaching the installer, so an empty value is refused instead, before
+    any write and before any Docker call.
+    """
+    if value is None or value:
+        return
+    raise RunnerError("--readonly-media needs a path; omit the option for a start without media")
+
+
 def cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     require_unprivileged_start()
+    validate_readonly_media_value(getattr(args, "readonly_media", None))
     profile = resolve_profile(profile, args)
     with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
         return _cmd_start(profile, args)

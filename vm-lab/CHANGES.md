@@ -16,12 +16,25 @@ All notable changes to vm-lab are recorded here.
   without media may still add one. `--boot-order dc` still needs media on that
   start. The README recipe, `docs/CONSUMERS.md` and the design guide document
   the installed-disk resume command and the reason for the rule.
+- **A refusal for an empty media value.** `--readonly-media ""` (also `--iso=`
+  and `--seed-iso=`, such as an unset variable behind `--seed-iso "$SEED"`) is
+  refused with "--readonly-media needs a path; omit the option for a start
+  without media", before any write and before any Docker call, on a first start
+  and on a resume. It used to be read as "no media", which since the media
+  omission became legal would silently boot a resumed guest with no CD-ROM.
+- **The resume-identity refusal names the fields that differ.** It keeps its
+  prefix ("resume identity differs from the existing guest in <path>") and now
+  appends the sorted names of the recorded fields whose values actually differ
+  (``; differing: cpu_shares, firmware_code``), including fields present on one
+  side only, instead of a fixed list of fields that may all be unchanged.
 - **A root `start` is refused (VML-BL-14).** `start` refuses `os.getuid() == 0`
   first, in cockpit and plain-host mode and for every profile, before the
   admission lock, before any Docker call and before anything is written, and
-  says to run vm-lab as an unprivileged user in the `docker` group. There is no
-  override flag. The container runs as the invoking UID, so a root start ran
-  QEMU as container UID 0. Other verbs are unchanged.
+  says to run the start as an unprivileged user in the `docker` group — the
+  wording names no program, because `main` already prefixes the refusal with the
+  front's own name (`vm_lab.py`, `tcg_vm.py`). There is no override flag. The
+  container runs as the invoking UID, so a root start ran QEMU as container
+  UID 0. Other verbs are unchanged.
 - **Plain Docker-host start (VML-BL-07).** `start --plain-host` runs directly
   on a local Docker daemon: it skips cockpit/inspector-container lookups,
   translates no bind paths, verifies a loaded `*.slice` and local cgroups
