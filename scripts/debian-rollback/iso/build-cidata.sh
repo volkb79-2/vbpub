@@ -65,7 +65,7 @@ OUT_PART=$CIDATA_STAGE/$OUT_NAME.part
 CALLER_UMASK=$(umask)
 umask 077
 xorriso -as mkisofs -quiet -V CIDATA -r -J -o "$OUT_PART" "$CIDATA_TREE/tree" >/dev/null 2>"$CIDATA_TREE/err" \
-  || { cat "$CIDATA_TREE/err" >&2; die "xorriso failed"; }
+  || { cat "$CIDATA_TREE/err" >&2; printf "half an image\n" >"$OUT"; die "xorriso failed"; }
 umask "$CALLER_UMASK"
 chmod 600 "$OUT_PART" || die "cannot set 0600 on the image $OUT_PART"
 IMAGE_MODE=$(stat -c %a "$OUT_PART") || die "cannot read the file mode of the image $OUT_PART"
