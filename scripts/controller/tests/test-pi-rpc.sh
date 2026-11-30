@@ -604,6 +604,21 @@ run_failed() { # $1 run, $2 description
   cat "$ROOT/$1.launch.log" >&2
   fail "$2 (driver stderr: ${err:-empty})"
 }
+dump_run_control() { # $1 run: the control channel of a case that failed mid-way
+  local run=$1
+  printf -- '--- %s journal ---\n' "$run" >&2
+  cat -- "$RUNS/$run.control.journal" >&2 || :
+  printf -- '--- %s results ---\n' "$run" >&2
+  ls -la -- "$RUNS/$run.ctl/results" >&2 || :
+  printf -- '--- %s inbox ---\n' "$run" >&2
+  ls -la -- "$RUNS/$run.ctl/inbox" >&2 || :
+  printf -- '--- %s stream tail ---\n' "$run" >&2
+  tail -n 20 -- "$RUNS/$run.jsonl" >&2 || :
+  printf -- '--- %s stderr ---\n' "$run" >&2
+  cat -- "$RUNS/$run.err" >&2 || :
+  printf -- '--- %s launch log ---\n' "$run" >&2
+  cat -- "$ROOT/$run.launch.log" >&2 || :
+}
 
 # --- 1. an implementer run over rpc, start to finish -------------------------
 stdin_mark
@@ -822,8 +837,12 @@ stdin_mark
 run=ctl-compact
 start_bg "$run" compact
 wait_open "$run"
-ctl_cmd "$ROOT/$run.compact.out" --from tester "$run" compact 'focus on the open tests' \
-  || fail 'compact: pi-run-ctl.sh compact failed'
+rc=0
+ctl_cmd "$ROOT/$run.compact.out" --wait 20 --from tester "$run" compact 'focus on the open tests' || rc=$?
+if (( rc != 0 )); then
+  dump_run_control "$run"
+  fail "compact: pi-run-ctl.sh compact failed (exit $rc)"
+fi
 wait_bg "$run" 0
 stdin_window > "$ROOT/$run.stdin"
 contains "$CTL_OUT" '"status":"done"' 'compact: the compact result is not done'
@@ -843,8 +862,11 @@ wait_open "$run"
 # 3), and the run is resumed anyway -- losing the compaction is not a reason to
 # lose the work.
 rc=0
-ctl_cmd "$ROOT/$run.compact.out" --from tester "$run" compact || rc=$?
-[[ $rc == 3 ]] || fail "compact-fail: send exited $rc, expected 3 for a failed compaction"
+ctl_cmd "$ROOT/$run.compact.out" --wait 20 --from tester "$run" compact || rc=$?
+if (( rc != 3 )); then
+  dump_run_control "$run"
+  fail "compact-fail: send exited $rc, expected 3 for a failed compaction"
+fi
 contains "$CTL_OUT" '"status":"done"' 'compact-fail: the result is not done'
 contains "$CTL_OUT" '"detail":"compaction failed: boom"' 'compact-fail: the result does not report the failure'
 wait_bg "$run" 0
