@@ -181,17 +181,21 @@ def test_over_cap_inventory_counts_targets_after_the_cap(tmp_path):
 # fake adapter below returns real one-digit spans of its own target text: a
 # fake that skipped those rules would make each test fail for the wrong reason.
 
-def _digit_text(count: int) -> str:
-    return "".join(f"v{index} = 1\n" for index in range(count))
+def _digit_text(count: int, tag: str) -> str:
+    """*count* lines, each carrying one digit; *tag* keeps every target's
+    text distinct, which is how the fake adapter identifies its caller."""
+    return "".join(f"v{index}_{tag} = 1\n" for index in range(count))
 
 
-def _digit_target(path: str, count: int) -> MutationTarget:
+def _digit_target(path: str, count: int, tag: str) -> MutationTarget:
     return MutationTarget(
-        path=path, text=_digit_text(count), lines=frozenset(range(1, count + 1))
+        path=path,
+        text=_digit_text(count, tag),
+        lines=frozenset(range(1, count + 1)),
     )
 
 
-def _digit_sites(text: str, count: int) -> tuple[MutationSite, ...]:
+def _digit_sites(text: str, count: int, tag: str) -> tuple[MutationSite, ...]:
     """*count* real digit spans of *text*, one per line, identity-ordered.
 
     The replacement must never be a no-op (``_validate_sites`` refuses one),
@@ -201,7 +205,7 @@ def _digit_sites(text: str, count: int) -> tuple[MutationSite, ...]:
     sites: list[MutationSite] = []
     offset = 0
     for index in range(count):
-        start = offset + len(f"v{index} = ")
+        start = offset + len(f"v{index}_{tag} = ")
         end = start + len(str(index))
         digits = text[start:end]
         sites.append(
@@ -214,7 +218,7 @@ def _digit_sites(text: str, count: int) -> tuple[MutationSite, ...]:
                 description=f"site-{index}",
             )
         )
-        offset += len(f"v{index} = 1\n")
+        offset += len(f"v{index}_{tag} = 1\n")
     return tuple(sites)
 
 
@@ -244,21 +248,25 @@ def test_every_target_is_asked_for_the_full_ceiling_and_the_count_is_exact():
     """Counting wants the INVENTORY, not the run's bounded job list, so each
     target gets the whole per-call ceiling and the descriptors are dropped
     before the next target is visited."""
-    texts = {"a.py": _digit_text(3), "b.py": _digit_text(9), "c.py": _digit_text(9)}
+    texts = {
+        "a.py": _digit_text(3, "a"),
+        "b.py": _digit_text(9, "b"),
+        "c.py": _digit_text(9, "c"),
+    }
     adapter = _RecordingAdapter(
         {
-            "a.py": _digit_sites(texts["a.py"], 3),
-            "b.py": _digit_sites(texts["b.py"], 9),
-            "c.py": _digit_sites(texts["c.py"], 9),
+            "a.py": _digit_sites(texts["a.py"], 3, "a"),
+            "b.py": _digit_sites(texts["b.py"], 9, "b"),
+            "c.py": _digit_sites(texts["c.py"], 9, "c"),
         },
         texts,
     )
 
     counted, exact = mutation.count_mutation_inventory(
         (
-            _digit_target("c.py", 9),
-            _digit_target("a.py", 3),
-            _digit_target("b.py", 9),
+            _digit_target("c.py", 9, "c"),
+            _digit_target("a.py", 3, "a"),
+            _digit_target("b.py", 9, "b"),
         ),
         adapter=adapter,
         operators=("python:compare-swap",),
@@ -275,17 +283,17 @@ def test_every_target_is_asked_for_the_full_ceiling_and_the_count_is_exact():
 def test_a_discovery_fault_keeps_the_lower_bound_from_earlier_targets():
     """A fault after three real sites does not throw away the measurement,
     and it does not claim it was complete either."""
-    texts = {"a.py": _digit_text(3), "b.py": _digit_text(9)}
+    texts = {"a.py": _digit_text(3, "a"), "b.py": _digit_text(9, "b")}
     adapter = _RecordingAdapter(
         {
-            "a.py": _digit_sites(texts["a.py"], 3),
+            "a.py": _digit_sites(texts["a.py"], 3, "a"),
             "b.py": MutationDiscoveryError("discovery failed"),
         },
         texts,
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3), _digit_target("b.py", 9)),
+        (_digit_target("a.py", 3, "a"), _digit_target("b.py", 9, "b")),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -297,18 +305,22 @@ def test_a_lane_deadline_stops_counting_with_a_lower_bound():
     """Counting may spend lane time, but it may never outlive the lane: the
     deadline raises the same ``LANE_TIMEOUT`` ``AssayError`` it always does,
     the count stops, and the answer says it is only a lower bound."""
-    texts = {"a.py": _digit_text(3), "b.py": _digit_text(9)}
+    texts = {"a.py": _digit_text(3, "a"), "b.py": _digit_text(9, "b")}
     adapter = _RecordingAdapter(
         {
-            "a.py": _digit_sites(texts["a.py"], 3),
-            "b.py": _digit_sites(texts["b.py"], 9),
+            "a.py": _digit_sites(texts["a.py"], 3, "a"),
+            "b.py": _digit_sites(texts["b.py"], 9, "b"),
         },
         texts,
     )
+    checks: list[int] = []
+
     def deadline_check():
-        # The FIRST answer (a.py's) is complete by the time the second target
-        # would be visited; expiring there must keep its three sites.
-        if adapter.calls:
+        # Each target costs two checks: one BEFORE its discovery and one after
+        # it. The third check is the one preceding the SECOND target, so the
+        # first target's three sites are already measured and must survive.
+        checks.append(len(checks))
+        if len(checks) >= 3:
             raise AssayError(
                 "the lane-wide deadline expired",
                 outcome=Outcome.BUDGET_EXCEEDED,
@@ -316,7 +328,7 @@ def test_a_lane_deadline_stops_counting_with_a_lower_bound():
             )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3), _digit_target("b.py", 9)),
+        (_digit_target("a.py", 3, "a"), _digit_target("b.py", 9, "b")),
         adapter=adapter,
         operators=("python:compare-swap",),
         deadline_check=deadline_check,
@@ -331,11 +343,11 @@ def test_a_target_at_the_per_call_ceiling_is_only_a_lower_bound(monkeypatch):
     sites it was never asked for. The monkeypatch keeps this test cheap; the
     rule it exercises does not depend on the ceiling's value."""
     monkeypatch.setattr(mutation, "MAX_CANDIDATE_CEILING", 5)
-    texts = {"a.py": _digit_text(5)}
-    adapter = _RecordingAdapter({"a.py": _digit_sites(texts["a.py"], 5)}, texts)
+    texts = {"a.py": _digit_text(5, "a")}
+    adapter = _RecordingAdapter({"a.py": _digit_sites(texts["a.py"], 5, "a")}, texts)
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 5),),
+        (_digit_target("a.py", 5, "a"),),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
