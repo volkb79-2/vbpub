@@ -406,6 +406,27 @@ def test_an_absent_report_with_exit_zero_never_passes(git_repo: GitRepo, tmp_pat
     assert verdict.outcome is not Outcome.PASS
 
 
+def test_a_format_mismatched_directory_report_names_FORMAT_MISMATCH(
+    git_repo: GitRepo, tmp_path: Path
+):
+    """(B646) The DIRECTORY-kind half of the same claim: `outcomes.json`
+    exists and holds `{}`, which does not match the declared format's own
+    signature. The report is the lane's whole evidence, so R2 must refuse it
+    -- and the refusal it names is FORMAT_MISMATCH, the same terminal the
+    file kind reaches, because the same declared-versus-sniffed check owns
+    both kinds (``mutation_parsers.load_mutation_directory``).
+
+    The exit code of this case is 0, so R0 PASSes by exit code (the report is
+    unreadable, B078's fallback) and the ingestion arm really runs.
+    """
+    lane, fake = _case(git_repo, tmp_path, "unicode")
+    (fake.staged / "outcomes.json").write_text("{}", encoding="utf-8")
+
+    verdict = _run(git_repo, lane, fake)
+
+    _refused(verdict, ReasonCode.FORMAT_MISMATCH)
+
+
 def test_the_directory_is_consumed_exactly_once(git_repo: GitRepo, tmp_path: Path, monkeypatch):
     real = safeio.DirectoryArtifactReservation.consume
     calls: list[int] = []
