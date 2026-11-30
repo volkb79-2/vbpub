@@ -283,6 +283,19 @@ assay exists to close that gap mechanically, not by policy:
   mutant lands in the same buckets with and without the key. Remove any `-x`
   from the lane argv when adopting it (a declared `-x` disables the witness). See the
   [consumer guide](docs/CONSUMERS.md#candidate-fail-fast-candidate_fail_fast-wp1).
+- **Native R2 can warn when its explicit test-file list misses tests of the
+  mutated code.** When a native pytest lane names test FILES in its argv
+  (`tests/test_a.py`, `tests/test_b.py::test_x`), assay reads the judged commit
+  and, before the first mutant runs, names every omitted `test_*.py`/`*_test.py`
+  file whose static imports reach a mutated target. Set
+  `judge.mutation.strict_test_selection = true` to refuse instead of warn; a
+  test left out on purpose is declared with `--ignore=<file>`. A passing run
+  warns on the diagnostics stream only; a non-`PASS` R2 claim also carries the
+  text in `detail`. Indirect and relative imports, wrapped argv, filters and
+  ingested lanes are out of scope. See the
+  [consumer guide](docs/CONSUMERS.md#an-explicit-test-file-list-that-omits-tests-of-the-mutated-code-b525)
+  and the
+  [design rationale](docs/DESIGN-GUIDE.md#the-check-reads-the-commit-never-the-checkout-b525).
 - **Native R2 can selectively replay verified kill witnesses after a fresh
   baseline.** `assay plan --reuse-from` previews candidate classifications;
   `assay run --reuse-from` always re-runs R0 first, then replays eligible prior
