@@ -4048,6 +4048,13 @@ class HostJobWorker:
                     value for value in containers
                     if isinstance(value, Mapping) and value.get("status") == "verified"
                 ] if isinstance(containers, list) else []
+                self._publish_terminal(
+                    terminal, final_state=(
+                        "cancelled" if terminal.get("verdict") == "CANCELLED" else (
+                            "done" if terminal.get("verdict") == "PASS" else "failed"
+                        )
+                    ), reason=None,
+                )
                 self._teardown_containers(verified, expected_sha=expected_sha)
                 self._ensure_job_containers_stopped(remove=True)
                 self._ensure_scope_is_only_worker()
