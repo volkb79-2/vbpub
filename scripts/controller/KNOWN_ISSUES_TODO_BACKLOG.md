@@ -88,6 +88,8 @@ together.
 | CTL-89 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2) |
 | CTL-90 | remainders of the pi context extension (CTL-88): preflight, docs ties, unused mutation targets | Low | OPEN 2026-11-29 |
 | CTL-91 | remainders of the review of P-plat-CTX items 1+2 (L2, L3, L5, L7, L9, L10, L11) | Low | OPEN 2026-11-29 |
+| CTL-92 | a caller's non-empty launch variable loses to `controller.local.env` (`set -a`, only two restored), so the stated precedence (caller, then local file, then `start_job` effort) is false for `PI_THINKING`, `E021_SOFT`/`E021_HARD` and `CONTROLLER_LOGS_DIR` | Medium | OPEN 2026-11-30 |
+| CTL-93 | remainders of the 2026-11-30 Sonnet review of `59006efce..c9f459ae6` (L1-L7 and the "Beyond the questions" bullets) | Low | OPEN 2026-11-30 |
 
 ---
 
@@ -2230,9 +2232,11 @@ longer renders an `@E021_LIVE@` placeholder (the placeholder is gone from the
 block, so a leftover replacement would be dead code), while the own-run dedupe
 literal it compares (`Your run name is <name>, your priming-brief path is
 <runs-dir>/<name>.prime.md`) still occurs verbatim in the rendered block. The
-wrapper's thinking default is `high`; what wins over it is a `PI_THINKING` from a
-caller, one from `controller.local.env`, or `start_job`'s `effort` argument.
-`pi-review.sh` sets only `PI_ROUTE` and `PI_REPORT`, so a review takes the same
+wrapper's thinking default is `high`; what was meant to win over it is a
+`PI_THINKING` from a caller, one from `controller.local.env`, or `start_job`'s
+`effort` argument. That precedence sentence is NOT true as written: the caller's
+value loses to `controller.local.env` (see CTL-92). `pi-review.sh` sets only
+`PI_ROUTE` and `PI_REPORT`, so a review takes the same
 `high` default: reviews run at `high` too (P-plat-CTX item 2, rule of 2026-11-29).
 
 **Where:** `scripts/controller/implementer-yield-block.md`,
@@ -2252,6 +2256,9 @@ has the review-default case.
 whose `controller.local.env` names no `PI_THINKING` launches with
 `--thinking high`, and the `pi-default-thinking` mutant is killed by the focused
 `default-thinking` case in `tests/test-mutations.sh`.
+
+**Not true as written (2026-11-30):** the precedence sentence above. See CTL-92
+for the observed behaviour and the recorded decision.
 
 ## CTL-90 — remainders of the pi context extension (CTL-88)
 
@@ -2276,7 +2283,7 @@ whose `controller.local.env` names no `PI_THINKING` launches with
   terminal class in `.done` and in the stream", which its own `CONTEXT-BLOCKED`
   entry (`:13-15`, "Only `.done` shows it") contradicts. Smallest fix: "...in
   `.done`; most also show it in the stream".
-- L2 (CTL-88 review): the record-list loop at `pi-impl.sh:1161-1163` swallows a
+- L2 (CTL-88 review): the record-list loop at `pi-impl.sh:1167-1169` swallows a
   failing `controller_run_record_extensions` through its process substitution
   (fail-open: an empty `existing` launches as if the name had no evidence).
   Smallest fix: capture the function into a variable with `|| exit 2` and loop
@@ -2316,18 +2323,75 @@ in tracked docs or in the yield-block machinery; none blocks the yield rule.
   launch of the same name does not refuse it (`codex-impl.sh:131` still tests
   only `done jsonl err`): one rule, two behaviours.
 - **L7** — the block is read at the point of use with a tolerated failure
-  (`pi-impl.sh:1320`, `|| :`), so a block file that becomes unreadable after the
+  (`pi-impl.sh:1326`, `|| :`), so a block file that becomes unreadable after the
   pre-claim check yields an implementer prompt with no yield section and a
   normal `.done`; the rule file has the same pre-existing shape.
 - **L9** — the cited experiment record still defines the E-021 arms as
   "thinking (`max`, the pi-impl default, `pi-impl.sh:192`)", wrong in both the
   value and the line.
-- **L10** — `BRIEF-TEMPLATE.md:179` makes a HARDCODED absolute path into an
+- **L10** — `BRIEF-TEMPLATE.md:182` makes a HARDCODED absolute path into an
   operator's private state dir a mandatory step, so the step cannot run for any
   other controller or checkout.
-- **L11** — `BRIEF-TEMPLATE.md:239-240` reads the digest with `jq` and `|| echo 0`,
+- **L11** — `BRIEF-TEMPLATE.md:242` reads the digest with `jq` and `|| echo 0`,
   so a host without `jq` degrades to a wait that only ends on `.done`, while
   `job-status.sh` reads the same `.live` without it.
 
 **Where:** `scripts/controller/BRIEF-TEMPLATE.md`, `tests/test-pi-impl.sh`,
 `pi-impl.sh`, `codex-impl.sh`, `nyxloom/docs/design-context-lifecycle-experiments.md`.
+
+## CTL-92 — a caller's launch variable loses to `controller.local.env`
+
+**Status:** OPEN 2026-11-30 (findings M1 of the 2026-11-30 delta review); Medium.
+Decision recorded, code fix not done: the caller's NON-EMPTY value wins.
+
+`lib.sh:18-22` sources `controller.local.env` with `set -a` in `controller_init`
+and restores only `CONTROLLER_RUNS_DIR`/`CONTROLLER_RUN_TOKEN` (`:24-30`), so every
+other exported variable is replaced by that file's value (observed: a caller's
+`CONTROLLER_LOGS_DIR`). `pi-review.sh:116` calls it and restores no caller
+`PI_THINKING`/`PI_MODEL`/`E021_*`, so `PI_THINKING=max pi-review.sh ...` and
+`start_job` `effort: max` launch `--thinking high` while
+`controller.local.env.example:53` names that value. `pi-impl.sh` restores the four
+`PI_*` values (`:212-215` capture, `:242-245`) but not `E021_SOFT`/`E021_HARD`.
+`pi-ctl/core.mjs:1129-1135` passes `effort` as the child's `PI_THINKING`, so it
+ranks as the caller, not third. **False because of this:** `CHANGES.md:17`,
+`pi-review.sh:82-87`, `README.md:606-608`, the CTL-89 resolution (now marked there).
+Fix: restore from a copy taken before the `set -a` source, or fail loudly.
+
+## CTL-93 — remainders of the 2026-11-30 review of `59006efce..c9f459ae6`
+
+**Status:** OPEN 2026-11-30; Low. Lines are checked against this package's head;
+the 9b sentence this package fixed is not repeated.
+
+- **L1** — "an unusable policy file refuses the launch before the claim" is false:
+  `CHANGES.md:21`, `BRIEF-TEMPLATE.md:162-163`, `docs/CONSUMERS.md:178`,
+  `README.md:166-168`, `pi-impl.sh:868-870` (both variables exported → invalid JSON
+  passes the preflight and fails inside pi after the name is claimed).
+- **L2** — `docs/CONFIGURATION.md:100-101` ("an invalid other field or a bad variable
+  fails the run there"): a bad `E021_*` is now refused before the claim, so no
+  `ERROR` marker and no used-up name follow.
+- **L3** — `CHANGES.md:21` says prompt and enforcement "cannot disagree", but only
+  `PI_CTX_RUN`/`PI_CTX_PRIME` are exported (`pi-impl.sh:1347`) and the extension
+  re-reads the policy: a mid-run edit leaves a continuation with the old numbers.
+- **L4** — `pi-impl.sh:823-824` ("`-` and not `:-` on both") describes a removed
+  expansion; the code uses `${E021_SOFT+x}` (`:877`).
+- **L5** — `docs/CONSUMERS.md:180-181` and `BRIEF-TEMPLATE.md:177-178` say a yield
+  ends `NO-REPORT`/`UNCOMMITTED`, `docs/CONSUMERS.md:401` says
+  `SUCCESS`/`UNCOMMITTED`: `classify_run` gives `NO-REPORT` only with a named missing
+  report (`pi-impl.sh:1567`) and `SUCCESS` otherwise (`:1569`).
+- **L6** — `BRIEF-TEMPLATE.md:189` claims a REJECT for headings "not in order";
+  `check-prime` (`e021-pi-measure.py:167-170`) checks size and one occurrence only.
+- **L7** — `tests/test-pi-impl.sh:9-17` does not unset `E021_SOFT`/`E021_HARD`, so an
+  exported value breaks the 120000/250000 and policy assertions and launches the
+  `policy-zero`/`policy-text` cases.
+- **Beyond the questions** — `BRIEF-TEMPLATE.md:228` needs the last `[context]` note
+  for the stall backstop, which 9g's counts-only reading (`:234-249`) cannot see;
+  `docs/CONSUMERS.md:397-412` is a second successor procedure with no secret check
+  and no successor block; `AGENTS.md:766` repeats 120000/250000 and goes stale;
+  `pi-impl.sh:790-791`/`:1642` and `:916-917`/`:1589` accept `^[0-9]+$` into shell
+  arithmetic (`08`/`09`, huge values) instead of the bounded `10#` check; no case
+  covers a bool, an over-999999999 or an unparsable policy and no mutant removes
+  the 9-digit bound alone (`CHANGES.md:25` omits the two new mutants). The stale
+  line refs found there were corrected in CTL-90 and CTL-91.
+
+**Where:** `scripts/controller/{BRIEF-TEMPLATE.md,CHANGES.md,README.md,pi-impl.sh,pi-review.sh}`,
+`scripts/controller/docs/{CONSUMERS.md,CONFIGURATION.md}`, `scripts/controller/tests/test-pi-impl.sh`.
