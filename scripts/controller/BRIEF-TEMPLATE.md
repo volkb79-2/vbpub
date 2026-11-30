@@ -251,9 +251,8 @@ run.
 ### 9h. Run and self-check: every new brief carries the block
 
 Every NEW pi implementer or fix brief carries
-[`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md),
-rendered in place of its two placeholders (the block file itself is tracked
-with them unrendered):
+[`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md)
+with its two placeholders rendered (the tracked file keeps them unrendered):
 
 ```bash
 BR=<briefs-dir>; N=<run-name>
@@ -262,16 +261,11 @@ sed -e "s|@PROJECT@|scripts/controller|g" -e "s|@LANES@|suite|g" \
 ! grep -q '@PROJECT@\|@LANES@' "$BR/$N.block.md" || { echo 'unrendered placeholder'; return 1; }
 ```
 
-What that block binds, in one line each:
-
-- registered lanes, through `remote-gate.sh` on v1001 (fallback r1002 when
-  v1001 refuses or is unreachable), never a test run in the devcontainer;
-- red first: a new or changed behaviour test is committed before its fix (or
-  with the fix reverted in that commit) and the lane fails for the reason it
-  names;
-- green on the FINAL head: the lane PASSES on the exact final sha;
-- DONE only with a PASS bound to that sha; otherwise PARTIAL, naming the run id
-  and the sha a PASS is still owed on.
+What it binds: registered lanes through `remote-gate.sh` on v1001 (fallback
+r1002 when v1001 refuses or is unreachable), never a test run here; red first,
+a new or changed behaviour test committed before its fix so the lane fails for
+the reason it names; green on the FINAL head; and DONE only with a PASS bound to
+that exact sha, otherwise PARTIAL naming the run id and the sha still owed.
 
 This block REPLACES, for a pi brief, every older line that conflicts with it:
 "git/grep/cat/sed only", "no tests, no gates" (including the same statements in
@@ -281,12 +275,10 @@ compile and test through `dev` before each commit or that allow a local
 kill/pkill/signal or trap commands, no `git remote`/`git config`, no writes
 outside the worktree, no `/tmp`, no python3 in the devcontainer.
 
-Two things have no pi-brief tool yet. A single ad-hoc command in a capped
-container (one diagnostic, not a lane) is not expressible today: the platform
-builds that command tool after the RPC driver, so such a brief names it as a
-limitation instead of sending the agent to the devcontainer. A VM guest needs a
-lease from the main controller: a pi implementer does not start, stop or enter a
-VM on its own.
+Two things have no pi-brief tool yet: a single ad-hoc command in a capped
+container (the platform builds that tool after the RPC driver), named in the
+brief as a limitation rather than run here, and a VM guest, which needs a lease
+from the main controller.
 
 ### 9i. Review briefs: ONE final review per series
 
