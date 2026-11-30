@@ -10,10 +10,12 @@ Every implementer brief carries the house rules in [`rules.md`](rules.md)
 (CTL-50): remote dev container before each commit, no direct `hx.sh`/`ssh`/
 `docker`, no tests in the devcontainer, contract plus size, at most 2 review
 rounds, explicit effort, unique run names, DONE/PARTIAL/BLOCKED. A `deepseek-pi`
-brief instead carries
+brief ALSO carries
 [`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md)
-(`BRIEF-TEMPLATE.md` 9h): registered lanes through `remote-gate.sh`, red first,
-green on the final head, DONE only with a PASS bound to that sha.
+(`BRIEF-TEMPLATE.md` 9h), and that block replaces only the compile-and-test
+parts of house rules 1-2 (and the matching standing rules, see 9h): registered
+lanes through `remote-gate.sh`, red first, green on the final head, DONE only
+with a PASS bound to that sha. Every other house rule stands.
 
 **Remote dev tool.** `dev -p <project> <verb>` compiles, tests and lints a project in
 its run-gate environment's capped, network-less container on a gate host, before
@@ -280,16 +282,17 @@ Use this order for each implementation task.
    and a read-only review prompt. Do not have an implementer review its own
    change. There is one final review per SERIES (the named batch of related
    packages), not one per step: a fresh Sonnet agent, read-only, bound to a
-   head, as `BRIEF-TEMPLATE.md` section 9i states. For a Luna implementation,
-   `codex-review.sh` defaults to the Sol review profile. An OpenCode
-   implementation is reviewed by Luna or by a separate review session. A
-   DeepSeek implementation is reviewed by `pi-review.sh`, which runs the
-   reviewer with a shell-less, writer-less tool set on the OTHER Open Design
-   account, under a time-and-output budget, and compares the reviewed worktree
-   before and after the launch; `pi-review.sh` is no longer a required
-   per-step review, but it stays the pi review a controller orders instead of
-   the Sonnet series review, and the pi-review paragraph below lists exactly
-   what that comparison covers and what it does not. Keep the
+   head, as `BRIEF-TEMPLATE.md` section 9i states. `pi-review.sh` and
+   `codex-review.sh` are for a review that the main or topic controller orders
+   IN ADDITION to that series review; only for such an ordered review do the
+   per-route defaults below apply. For a Luna implementation, `codex-review.sh`
+   defaults to the Sol review profile. An OpenCode implementation is reviewed
+   by Luna or by a separate review session. A DeepSeek implementation is
+   reviewed by `pi-review.sh`, which runs the reviewer with a shell-less,
+   writer-less tool set on the OTHER Open Design account, under a
+   time-and-output budget, and compares the reviewed worktree before and after
+   the launch. The pi-review paragraph below lists exactly what that
+   comparison covers and what it does not. Keep the
    review report at an absolute path outside the worktree; an existing report
    file is refused, so a retried review uses a fresh path or deletes the old
    file.
