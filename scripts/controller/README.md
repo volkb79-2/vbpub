@@ -274,14 +274,18 @@ Use this order for each implementation task.
    printed verbatim because its message carries no timezone.
 4. **Review on another route.** Give an independent reviewer the exact commit
    and a read-only review prompt. Do not have an implementer review its own
-   change. For a Luna implementation, `codex-review.sh` defaults to the Sol
-   review profile. An OpenCode implementation is reviewed by Luna or by a
-   separate review session. A DeepSeek implementation is reviewed by
-   `pi-review.sh`, which runs the reviewer with a shell-less, writer-less tool
-   set on the OTHER Open Design account, under a time-and-output budget, and
-   compares the reviewed worktree before and after the launch; the pi-review
-   paragraph below lists exactly what that comparison covers and what it
-   does not. Keep the
+   change. There is one final review per SERIES (the named batch of related
+   packages), not one per step: a fresh Sonnet agent, read-only, bound to a
+   head, as `BRIEF-TEMPLATE.md` section 9i states. For a Luna implementation,
+   `codex-review.sh` defaults to the Sol review profile. An OpenCode
+   implementation is reviewed by Luna or by a separate review session. A
+   DeepSeek implementation is reviewed by `pi-review.sh`, which runs the
+   reviewer with a shell-less, writer-less tool set on the OTHER Open Design
+   account, under a time-and-output budget, and compares the reviewed worktree
+   before and after the launch; `pi-review.sh` is no longer a required
+   per-step review, but it stays the pi review a controller orders instead of
+   the Sonnet series review, and the pi-review paragraph below lists exactly
+   what that comparison covers and what it does not. Keep the
    review report at an absolute path outside the worktree; an existing report
    file is refused, so a retried review uses a fresh path or deletes the old
    file.

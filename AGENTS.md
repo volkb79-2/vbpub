@@ -164,6 +164,15 @@ git status --short
   `SendMessage` for follow-ups, never a fresh reviewer per round) or, when the
   operator names it, to reasonix. Before any release, the delta since the
   tool's last release goes through that same Opus session.
+- **Series review for controller packages (operator, 2026-11-30).** This
+  supersedes the older routing for packages delivered by a controller within
+  one series (the named batch of related packages): implementers run and
+  self-check their own work, there are no per-step reviews, and each series
+  gets ONE final review before its hand-over to the main controller -- a fresh
+  Sonnet agent, read-only, bound to a head, with blocking findings re-checked
+  by the same reviewer. `pi-review.sh` stays available for a pi review a
+  controller orders. Stated in `scripts/controller/BRIEF-TEMPLATE.md` 9h-9i;
+  `pi-review.sh` is no longer a required per-step review.
 - **A review is more than a defect list.** The reviewer may fix low-hanging
   fruit and obvious improvements directly (on the tool's branch, never on
   `main`), AND must critique the chosen design: say plainly when a simpler or
