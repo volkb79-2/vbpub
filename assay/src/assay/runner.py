@@ -4490,6 +4490,7 @@ def _test_selection_omissions(
     *,
     plan: "CommandPlan",
     prepared: "isolation.SnapshotRepository",
+    snapshot: "isolation.Snapshot",
     snapshot_repo_top: Path,
     project_prefix: PurePosixPath,
     source_root_paths: Sequence[Path],
@@ -4526,7 +4527,7 @@ def _test_selection_omissions(
     tracked = frozenset(paths)
     package_dirs = frozenset(
         directory
-        for directory in prepared.tracked_directories
+        for directory in snapshot.tracked_directories
         if (directory / "__init__.py") in tracked
     )
     source_roots: list[PurePosixPath] = []
@@ -6078,6 +6079,7 @@ def _run_prepared_lane(
                 r2_selection_omissions = _test_selection_omissions(
                     plan=plan,
                     prepared=prepared,
+                    snapshot=baseline_snapshot,
                     snapshot_repo_top=baseline_snapshot.root,
                     project_prefix=project_prefix,
                     source_root_paths=relocated_lane_r2.judge.source_root_paths,
