@@ -14904,13 +14904,17 @@ this item's new check is inert on them. (e) A pytest option outside the shared
 option tables, or a test file named by an absolute path, is not understood (the
 first skips the check unless the lane is strict, the second reports the file).
 (f) An R2 input error raised as a whole-lane refusal after the check (invalid
-rejudge id or candidate selection, command-proof or manifest failure) does not
-carry the warning in its detail. (g) `assay verify` rejects a payload-free
-R2-only `BUDGET_EXCEEDED`/`LANE_TIMEOUT` claim beside a passing R0 ("disagrees
-with the re-derived judgment", seen 2026-11-30 in remote-gate run
-`rgw-changed-tests-20261130T071748-v1001`); a lane deadline in this check or in
-another R2 step before the mutation payload exists renders that shape. Not
-changed by this item.
+rejudge id or candidate selection, invalid campaign plan, R2 baseline timeout,
+command-proof or manifest failure -- the re-raise tuple at
+`src/assay/runner.py:6801`) does not carry the warning in its detail. (g) filed
+as B649.
+
+**Series review follow-up (2026-11-30).** A directory selector no longer counts
+a file that `--ignore`, `--ignore-glob` or a whole-file `--deselect` keeps out
+of it; the import name from a target's outermost package is matched; test files
+are parsed from bytes and a parse failure is reported instead of ending the
+run; dot-directories above the project directory no longer hide its tests.
+Remaining points are in B651.
 
 ## B526 — over-cap mutation runs report `candidate_total` as `max_mutants + 1` instead of the real selected inventory
 
@@ -16156,6 +16160,8 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 **Implementation note (2026-11-29, `2cc26d365`).** Wanted 1 is fixed for FAILED `setup` and `teardown` phases: `first_failing_test` (`src/assay/liveness.py:1307`) returns the first failed record in owner-stream order across both record kinds the plugin writes (`test` for `call`, `phase` for `setup`/`teardown`), with a nested-process guard for the case where the first test fails in setup and the file carries no `test` record at all. Collection errors are still not named (a collection error is not a test failure; naming it belongs to Wanted 2), and a crash before any report still yields `null`. The records keep no command output, so WHICH cause produced the three pilot records is NOT established by the stores; a setup or teardown failure is one possible explanation of the null names, not a proven one. Wanted 2 and 3 (the rule for an unattributed non-zero exit, a bucket or reason code, and a verdict count) are P-17 and not started. A setup or teardown name does not prove the mutant caused that failure, so P-17 must still decide it. **Status stays OPEN.**
 
+**Note (2026-11-30, series N cause run).** Until P-17 changes the rule, an unattributed non-zero exit still counts as killed: a clean `FAIL` that no trusted failed-call receipt proves and no other arm explains reaches the fallback `return Termination.FAILED` (`src/assay/termination.py:113`), which `_R2_BUCKETS` maps to `killed`; `first_failing_test` and the reason code are not consulted. Shard 1 of 64 of the pilot has 2 of 63 kills unattributed on r1002 and 1 of 62 on v1001. Decided 2026-11-30: no code now. The considered store-side change (in a lane with an active liveness plugin such a candidate becomes `crashed`; about 50 source and 200 test lines, one new mutation-state record field, no verdict schema change) was not built: one such candidate turns a shard from `FAIL`/`MUTANTS_SURVIVED` into `ERROR`; records written before the new field would have to be executed again, the stored cmru backfill records included; a real kill whose test name was lost would be demoted; and it closes neither this item (the unattributed count in the verdict needs a verdict schema change that the closed v21 delta list does not contain) nor B609. The rule is to change once, together with that schema change (P-17). A rule keyed on the missing name alone is wrong: a lane without the liveness plugin never has a name.
+
 ## B579 — release-gate.sh needs a host, a hosts file and an output dir that nothing supplies
 
 **Status: FIXED 2026-11-25 in `38598081d` (settings) and `58ef72042` (heartbeat), round-1 corrections in `7ef807f80` (refusal sources, controller read, cancel races) and `8801bc5c3` (docs), round-2 follow-ups in `fe15f0efc` (heartbeat trap), `f6b8be0c0` (defaults reason, check order) and `c92c9556c` (tests, shellcheck, docs, CHANGES), round-3 follow-ups in `ae997bd6f` (the trap's job-table targets), `d2efe71a0` (a silent defaults import's exit status) and `ea7f6e542` (CONSUMERS exit-code split, CHANGES); severity was medium (every release stalled).**
@@ -16738,6 +16744,8 @@ test (see B578) may be a failure unrelated to the mutant.
 reproduction, and either the test or classification defect is fixed, or the
 limit is documented for consumers of resumed and merged stores.
 
+**Note (2026-11-30, series N cause run).** The cause is not establishable from the stored runs: the stores keep the candidate records but no command output and no liveness events file, and a record carries no completed-test count. Established: both records describe the same candidate, replacement bytes, judge and shard manifest; r1002 shows a clean exit with code 1 after 153 s, at least one test reaching its call phase and no limit, leak or signal evidence; v1001 passed after 1240 s. The runs staged under `cmru/.assay/r2-staging/` contain this candidate in these two stores only. Not established: which test failed, whether any did, and whether the mutant caused it. Closing needs a reproduction, or the retention step of B650 on a new run. B578 says why such a record still counts as killed.
+
 ## B610 — Assay merges that touch src/assay must pass self-qualification-provisional before merge
 
 **Status: OPEN (filed 2026-11-27 after the assay 12.4.1 release lane failed); severity: high for release readiness, because a known whole-target coverage gap reached a release candidate.**
@@ -17208,3 +17216,61 @@ it deterministically), not to loosen the count.
 timing dependence removed rather than the count loosened.
 
 Source: remote-gate run `rgw-tester-unified-20261130T014409-r1002` (r1002).
+
+## B649 — `assay verify` rejects a payload-free R2-only `BUDGET_EXCEEDED`/`LANE_TIMEOUT` claim beside a passing R0
+
+**Status: OPEN (filed 2026-11-30, found during B525); severity: medium (a
+truthful red verdict is refused by the consumer's verify step; never a false
+green).**
+
+`run_lane` can render such a claim when the lane deadline ends in an R2 step
+before the mutation payload exists (the B525 selection walk is one such step;
+mutation discovery faults rendered the shape before it). `LANE_TIMEOUT` is in
+neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` in
+`src/assay/verify.py`, so verification reports a disagreement with the
+re-derived judgment (seen in remote-gate run
+`rgw-changed-tests-20261130T071748-v1001`).
+
+**Close when.** A `run_lane` test whose lane deadline ends in an R2 step after a
+passing R0 yields a verdict `verify_document` accepts, and a claim that
+disagrees with a non-passing R0 is still refused.
+
+## B650 — keep output and test events for a mutation kill that names no test
+
+**Status: OPEN (filed 2026-11-30 from B609; not built); severity: medium (a
+disputed outcome cannot be diagnosed afterwards).**
+
+For a candidate recorded `killed` with a null `first_failing_test`, keep a
+bounded tail of the command output and the candidate's liveness events file in
+the mutation store, and include them in what a campaign collects.
+
+**Schema.** Keeping files beside the records needs no verdict schema change;
+referring to them from the verdict would. A new key in the mutation-state
+record needs a decision on `MUTATION_STATE_SCHEMA_VERSION`. The shard-merge
+twin is stricter today: `merge_mutation_shards` (`src/assay/mutation_store.py:3002`)
+refuses any key outside `_SHARD_REQUIRED_KEYS` and `_SHARD_OPTIONAL_KEYS`
+outright (`invalid shard summary: unknown keys [...]`), so a new key added to a
+shard summary would be rejected by a merge until those sets are extended in the
+same change.
+
+**Close when.** A fixture kill without a named test leaves both, bounded in size,
+retrievable after the run and after a shard merge; a kill with a named test keeps
+nothing new.
+
+## B651 — B525 selection check: silent skips, infrastructure faults and long warnings
+
+**Status: OPEN (filed 2026-11-30, series review); severity: low (advisory
+check).**
+
+1. A non-strict lane whose pytest options assay cannot read is skipped without
+   any output; one diagnostics line per run (files read and omitted, or why
+   nothing was checked) would show this.
+2. Any non-budget `AssayError` while reading a test blob, a git or object-store
+   failure included, is reported as an unreadable test file, so a strict lane
+   answers `BAD_LANE_CONFIG` for an infrastructure fault.
+3. The blob is read in full before the size bound applies.
+4. The warning puts the remedy last, so a long list cuts it from the bounded
+   `detail`, and an existing detail that fills the bound drops the whole warning.
+
+**Close when.** Each point is fixed with a test that fails without the fix, or is
+documented in `docs/CONSUMERS.md` as a limit.
