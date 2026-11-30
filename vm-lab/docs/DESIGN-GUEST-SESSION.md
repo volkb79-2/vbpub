@@ -284,12 +284,13 @@ key-bearing bases exist and the new driver has passed on them.
    OpenSSH public key, validated by `dr-plan --check-config`), written to `/root/.ssh/authorized_keys`
    (0600) by `install-btrfs.sh`; the same option on the NoCloud seed path. At the end of the install
    the installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` marker
-   lines on the console (the `dr-autoinstall` marker prefix; `iso/dr-parse-hostkeys` turns them into pins). Offline tests compare the installed file and the marker lines. Gate `offline`. After
-   P-rollback-25, which moves the installer payload.
+   lines on the console. Offline tests compare the installed file and the marker lines. Gate `offline`.
+   After P-rollback-25, which moves the installer payload.
 3. **Base rebuild (host time, no code).** Once 31b, P-rollback-24, -25 and -26 are on main, build the
    ISO from the head P-31c is tested against and install GRUB and systemd-boot bases with a generated
-   ed25519 key pair. The rebuild records the `DR-AUTOINSTALL-HOSTKEY` lines from the install run's `serial.log`
-   as the base's host keys, beside the base with the key pair; no first-contact trust is needed. The
+   ed25519 key pair. The rebuild records the `DR-AUTOINSTALL-HOSTKEY` lines from the install run's
+   `serial.log` as the base's host keys (parsed with `iso/dr-parse-hostkeys`, never the raw log), beside
+   the base with the key pair; no first-contact trust is needed. The
    private key is never in the repository or in a state directory: `ssh_endpoint` copies it into the
    driver's private 0700 directory at 0600. If the live run must happen earlier, against bases from
    an older head, it is dev evidence with hot-patching (B15), not release evidence.
