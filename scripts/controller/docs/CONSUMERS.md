@@ -168,6 +168,25 @@ unchanged, the namespace blocks the current command's signal attempts to outer
 PIDs; it does not stop a same-user agent from changing those assets for a later
 command (CTL-65).
 
+### Yielding a pi implementer to a successor
+
+The prompt of every `deepseek-pi` implementer already carries the voluntary-yield
+rule: `pi-impl.sh` appends the tracked `implementer-yield-block.md` (experiment
+E-021), rendered for that run, and applies the two thresholds `E021_SOFT` and
+`E021_HARD`, whose default is `soft_tokens`/`hard_tokens` in
+`context-policy.json` (an exported variable wins). Nothing needs to be pasted,
+and a launch with a missing block file, an unusable policy file or an unusable
+threshold pair is refused
+with exit 2. When a run yields, `.done` reads `OUTCOME=NO-REPORT` or
+`UNCOMMITTED` and the last line of `<run>.last.txt` starts `YIELD run=`: that is
+the expected shape, not a failure. The successor command, the priming-brief
+secret check, the 3-yield chain cap, the STALL-only stop backstop, the start
+check and ~50-tool-call digest, and the review-brief rules (no turn cap, narrow
+questions answered in plain text as they are confirmed, a verbatim "Beyond the
+questions" block) are in
+[`BRIEF-TEMPLATE.md`](../BRIEF-TEMPLATE.md) section 9; the rationale is in the
+[design guide](DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller).
+
 ### Run mode: implementer or review
 
 Every launch runs under a **run mode**; it is the wrapper's own switch, not a

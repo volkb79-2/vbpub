@@ -150,10 +150,27 @@ Use this order for each implementation task.
    it; `PI_EXTRA_ARGS` cannot load or disable extensions in implementer mode.
    Before it claims the run name, the launcher probes the wrapper with
    `-c true`; a missing extension or wrapper, missing bwrap, or failed
-   namespace setup refuses the launch with exit 2. Every prompt also carries
-   `implementer-prompt-rules.md` — signal and TERM-trap tests run only inside a
-   capped container against exact PIDs the test recorded itself; no shell
-   experiments in the shared devcontainer. A review launch carries the read-only
+   namespace setup refuses the launch with exit 2. Every implementer prompt also
+   carries two tracked texts: `implementer-prompt-rules.md` — signal and
+   TERM-trap tests run only inside a capped container against exact PIDs the test
+   recorded itself; no shell experiments in the shared devcontainer — and, after
+   it, the voluntary-yield block `implementer-yield-block.md`, rendered for this
+   run. The block tells the agent to yield at a subtask boundary once the
+   harness's own `[context]` note reaches `E021_SOFT`, at the latest at
+   `E021_HARD`, and how to write the priming brief a successor reads. Neither
+   threshold is a literal in the wrapper: both default to `soft_tokens` and
+   `hard_tokens` in `context-policy.json`, the file the context extension reads,
+   and an `E021_SOFT`/`E021_HARD` exported for the launch wins over it.
+   It never hands the agent a gauge file to read: `gauge=` in the YIELD line is
+   the last figure such a note gave it. Every value must be a positive integer
+   of at most 9 digits and soft must not exceed hard; a bad value, a policy file
+   that is missing, unparsable or states an unusable threshold, or a missing
+   block file, refuses the launch with exit 2
+   before the run name is claimed. The block is not appended when the caller's
+   prompt already renders this run's own block. The rule paragraph and the block
+   go to the first prompt and to the automatic EMPTY-COMPLETION continuation
+   alike; a review prompt carries its own `review-prompt-rules.md` and never the
+   yield block. A review launch carries the read-only
    tool set from `pi-review-argv` in the wrapper's OWN argv (first run, resume
    and every automatic continuation), every prompt carries
    `review-prompt-rules.md` (execute nothing), and `PI_EXTRA_ARGS` that would
@@ -165,7 +182,12 @@ Use this order for each implementation task.
    session-mode records are written.
    It is **sticky per run name and session**: a review resumed under a fresh name
    is still a review, and asking for implementer mode on it is refused. A
-   missing rule file refuses the launch (exit 2).
+   missing rule file refuses the launch (exit 2). An old `<run>.prime.md` is a
+   run record like the others: a new-mode launch of that name refuses it (exit 2)
+   and `CONTROLLER_RUN_FORCE=1` retires it into `retired/` instead of overwriting
+   it. How a controller briefs a pi implementer, sets the two thresholds, and
+   starts a successor after a yield is in
+   [`BRIEF-TEMPLATE.md`](BRIEF-TEMPLATE.md) section 9.
 
    **Context signals (implementer mode, CTL-88).** The wrapper also loads
    `pi-ctx-extension.js`, so the agent learns its context size without a tool
@@ -578,8 +600,9 @@ what the tree looked like. Stop a review through the owner pid in `<run>.lock`
 and, if killed, orphans the guarded launch.
 
 The outcome vocabulary and the run records are `pi-impl.sh`'s; `PI_MODEL` and
-`PI_THINKING` keep working, and the defaults are the eco model at `max`
-thinking. Exit codes: 2 for the refusals (usage, unreadable worktree, report
+`PI_THINKING` keep working, and the defaults are the eco model at `high`
+thinking (`max` only when a caller or `controller.local.env` names it). Exit
+codes: 2 for the refusals (usage, unreadable worktree, report
 inside the worktree, an existing report, an unresolvable report path, an earlier
 review of this name's own before-state, unknown account, account records that
 name none, an invalid budget value) and for `REVIEW-NO-REPORT` or a report that
@@ -612,7 +635,7 @@ are not serialised; each sees the other's writes and both flag.
 `PI_ROUTE=deepseek-pi` selects between the same two Open Design accounts using
 the shared account state and alternation logic. Use
 `PI_ROUTE=deepseek-pi-volker` or `PI_ROUTE=deepseek-pi-github2` to pin an
-account. The default model is `deepseek-v4.1-flash-eco` at `max` thinking;
+account. The default model is `deepseek-v4.1-flash-eco` at `high` thinking;
 override these with `PI_MODEL` and `PI_THINKING`. Pi receives the selected
 provider/model pair (`opendesign_volker/<model>` or
 `opendesign_github2/<model>`).
@@ -707,11 +730,13 @@ the exact mounts and measured namespace limits are in the
 
 See the [design guide](docs/DESIGN-GUIDE.md#pi-open-design-route) for the
 reason Pi runs are classified from the event stream and how its session id
-joins the shared account map, and
+joins the shared account map,
 [why the signal guard is mechanical](docs/DESIGN-GUIDE.md#why-the-pi-signal-guard-is-mechanical-not-advisory)
-for the decisions behind it. The
+for the decisions behind it, and
+[why the yield rule is appended by the wrapper](docs/DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller)
+for the yield block. The
 [consumer guide](docs/CONSUMERS.md#run-pi-on-open-design) has a copyable launch,
-the two launch refusals and how to fix each.
+the two launch refusals and how to fix each, and how to yield a run to a successor.
 
 Check a completed Pi run with its route name, and watch an active one from
 its liveness sidecar while it runs:

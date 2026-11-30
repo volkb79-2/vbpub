@@ -38,7 +38,7 @@ Useful settings:
 | `CODEX_EFFORT` | Optional Codex reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; DeepSeek routes default to `max`, Luna and Sol to `xhigh`. |
 | `CODEX_AUTO_CONTINUE` | Optional non-negative Codex resume count after a reasoning-only completed turn; defaults to `0` for Luna and `2` for DeepSeek. |
 | `CONTROLLER_OD_STATE` | Optional absolute path for key-free Open Design account state; defaults to `$CONTROLLER_RUNS_DIR/opendesign-accounts.json`. |
-| `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `max`. Pi records no thinking level in its `.done` marker. |
+| `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `high` (`max` only when a caller or `controller.local.env` names it). Pi records no thinking level in its `.done` marker. |
 | `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. |
 | `PI_EXTRA_ARGS` | Extra pi argv elements, one per line. Refused for the launch contract `pi-impl.sh` owns. Extension load/disable spellings are classified once and refused in both modes: implementer mode must keep its fixed namespace extension, and review mode cannot enable extensions; review mode also refuses every extra element because its argv owns the tool selection. An explicitly exported empty value suppresses a `controller.local.env` value; unset allows that local value to be used. |
 | `CONTROLLER_OD_PREFER_EXPIRING` | Set to `1` to prefer the available Open Design account with the soonest recorded `window_end_epoch`; defaults to `0`. |
@@ -95,14 +95,17 @@ Useful settings:
 
 Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
 reads it at every implementer launch. A missing or unreadable file refuses the
-launch. An invalid file or variable fails it inside pi: the run ends `ERROR`, the
+launch. `pi-impl.sh` validates the two THRESHOLDS (`soft_tokens`/`hard_tokens`
+when `E021_SOFT`/`E021_HARD` are unset) before the claim, and its rendered
+block uses those values; the rest of the policy is checked only inside pi: an
+invalid other field or a bad variable fails the run there, it ends `ERROR`, the
 reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
 retires its records). No text in `texts.how` may name `{how}`.
 
 | Field or variable | Meaning |
 |---|---|
-| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; default `120000`; positive. The variable, set on the launch, wins. |
-| `hard_tokens` / `E021_HARD` | At this size the yield is forced; default `250000`; positive and not below the soft value. The variable, set on the launch, wins. |
+| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; `120000` here; a positive integer of at most 9 digits. `pi-impl.sh` renders it into the yield block, so it is validated before the run name is claimed. The variable, set on the launch, wins. |
+| `hard_tokens` / `E021_HARD` | At this size the yield is forced; `250000` here; a positive integer of at most 9 digits and not below the soft value. Same pre-claim validation. The variable, set on the launch, wins. |
 | `step_tokens` | Growth between two status notes; default `20000`. |
 | `window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); default `40000`. |
 | `hard_grace_calls` | Tool calls that still run after the forced yield begins; default `8`. |

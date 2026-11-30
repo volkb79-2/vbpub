@@ -79,8 +79,12 @@
 # The rest is pi-impl.sh's, unchanged: its outcome vocabulary and its run
 # records (--report is NOT passed to it, because the reviewer cannot write the
 # file; the wrapper persists the final message instead). The model and thinking
-# level are pi-impl.sh's defaults (the eco model at `max`) unless the caller
-# already set PI_MODEL / PI_THINKING, which pi-impl.sh preserves. The run's mode
+# level are pi-impl.sh's defaults (the eco model at `high`) unless the caller
+# already set PI_MODEL / PI_THINKING, `controller.local.env` names a PI_THINKING,
+# or `start_job` passed `effort` for this launch. This wrapper itself sets only
+# PI_ROUTE and PI_REPORT, so a review that names none of those runs at `high`,
+# the same default as an implementer (operator rule of 2026-11-29, P-plat-CTX
+# item 2). The run's mode
 # record (<run>.mode) is review for a name this launcher starts, and pi-impl.sh
 # also records the learned session id. A manual `pi-impl.sh ... resume
 # <session-id>` of either that name or session is a review too (pi-impl.sh forces

@@ -103,6 +103,11 @@ controller_run_record_extensions() {
   # 'implementer'). It is listed here so a forced reuse RETIRES it like the other
   # name-owned records; a run of the same name never silently inherits the
   # previous run's mode.
+  # 'prime.md' is the E-021 priming brief a pi implementer writes when it yields
+  # (the YIELD block in implementer-yield-block.md names <runs-dir>/<name>.prime.md).
+  # A successor of the SAME name must not read the previous run's position as its
+  # own, so it is an evidence record like the rest: a new-mode launch refuses it
+  # and CONTROLLER_RUN_FORCE=1 retires it instead of overwriting it.
   printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md'
 }
 

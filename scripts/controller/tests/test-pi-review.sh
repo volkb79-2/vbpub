@@ -247,7 +247,7 @@ check_other_account_for_volker() {
   [[ $(cat "$RUNS/rev-from-volker.route") == deepseek-pi-github2 ]] \
     || fail 'a Volker implementation was not reviewed on github2'
   argv_has '--model opendesign_github2/' 'the reviewer model comes from the other account provider'
-  argv_has '--thinking max' 'the reviewer runs at the catalog maximum thinking level'
+  argv_has '--thinking max' 'the reviewer keeps the thinking level its local environment file names'
   [[ $(done_line rev-from-volker) == 'EXIT=0 OUTCOME=SUCCESS' ]] \
     || fail 'a clean review with its report is not SUCCESS'
   contains "$REPORTS/rev-from-volker.md" 'Completed the fixture task.' \
@@ -267,6 +267,32 @@ check_other_account_for_github2() {
   [[ $(cat "$RUNS/rev-from-github2.route") == deepseek-pi-volker ]] \
     || fail 'a github2 implementation was not reviewed on volker'
   argv_has '--model opendesign_volker/' 'the reviewer model comes from the Volker provider'
+}
+
+# M2: pi-review.sh sets only PI_ROUTE and PI_REPORT -- it names NO thinking
+# level -- so a review whose controller.local.env names none runs at the
+# pi-impl.sh default `high`, the same as an implementer (rule of 2026-11-29,
+# P-plat-CTX item 2). The shared fixture pins PI_THINKING="max", which would
+# hide this, so this case swaps the file out and restores it afterwards.
+check_default_thinking_without_local_env() {
+  local env_file=$CONTROLLER_ROOT/controller.local.env saved=$ROOT/controller.local.env.saved rc=0
+  cp -- "$env_file" "$saved"
+  cat > "$env_file" <<'ENV'
+PI_ROUTE="deepseek-pi"
+PI_MODEL="deepseek-v4.1-flash-eco"
+PI_SESSION_DIR="$HOME/.pi/agent/sessions"
+ENV
+  launch rev-default-thinking none --implementer-run impl-volker || rc=$?
+  cp -- "$saved" "$env_file"
+  if (( rc != 0 )); then
+    cat "$ROOT/rev-default-thinking.launch.log" >&2
+    fail "a review without a local PI_THINKING exited $rc"
+  fi
+  argv_has '--thinking high' 'a review with no local PI_THINKING runs at the high default'
+  # argv_has() reports failure by calling fail, which exits the run, so it can
+  # never be negated with `!`: a matching argv must be checked directly here.
+  [[ $(last_argv) != *'--thinking max'* ]] \
+    || fail "a review with no local PI_THINKING does not run at max (argv: $(last_argv))"
 }
 
 # An automatic implementer route records the account only on its session
@@ -1167,6 +1193,7 @@ check_docs() {
 
 check_other_account_for_volker
 check_other_account_for_github2
+check_default_thinking_without_local_env
 check_other_account_from_thread
 check_other_account_for_codex_volker
 check_other_account_for_codex_github2

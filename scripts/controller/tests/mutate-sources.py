@@ -25,6 +25,7 @@ shutil.copy2(repo / "scripts/controller/resume-lib.sh", controller / "resume-lib
 for _sibling in (
     "continue-empty-completion.md",
     "implementer-prompt-rules.md",
+    "implementer-yield-block.md",
     "review-prompt-rules.md",
     "pi-review-argv",
 ):
@@ -39,7 +40,8 @@ def account_helper_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True)
     for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh", "finisher-generic.md",
-                     "continue-empty-completion.md", "implementer-prompt-rules.md"):
+                     "continue-empty-completion.md", "implementer-prompt-rules.md",
+                     "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
     target = variant / "opendesign-accounts.py"
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
@@ -166,7 +168,7 @@ def pi_review_mutant(name: str, before: str, after: str) -> Path:
     variant.mkdir(parents=True)
     for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "review-prompt-rules.md",
-                     "implementer-prompt-rules.md", "pi-review-argv"):
+                     "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
     # pi-impl.sh refuses to launch without its signal-guard shims beside it.
     shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
@@ -202,7 +204,8 @@ def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
     variant.mkdir(parents=True)
     for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
                      "continue-empty-completion.md", "pi-review.sh",
-                     "review-prompt-rules.md", "implementer-prompt-rules.md"):
+                     "review-prompt-rules.md", "implementer-prompt-rules.md",
+                     "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
     shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
     original = (repo / "scripts/controller/pi-review-argv").read_text(encoding="utf-8")
@@ -459,6 +462,7 @@ def codex_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
             shutil.copy2(source, variant / sibling)
     shutil.copy2(repo / "scripts/controller/continue-empty-completion.md", variant / "continue-empty-completion.md")
     shutil.copy2(repo / "scripts/controller/implementer-prompt-rules.md", variant / "implementer-prompt-rules.md")
+    shutil.copy2(repo / "scripts/controller/implementer-yield-block.md", variant / "implementer-yield-block.md")
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "codex-impl.sh"
 
@@ -849,7 +853,7 @@ mutant("scripts/controller/pi-impl.sh", "pi-run-collision-guard.sh",
 mutant("scripts/controller/pi-impl.sh", "pi-run-name-claim.sh",
        'controller_run_claim "$name" || exit 2', ': # name ownership not claimed')
 mutant("scripts/controller/pi-impl.sh", "pi-default-thinking.sh",
-       'thinking=${PI_THINKING:-max}', 'thinking=${PI_THINKING:-high}')
+       'thinking=${PI_THINKING:-high}', 'thinking=${PI_THINKING:-max}')
 # The lock lives in lib.sh, and pi-impl.sh sources lib.sh from its own
 # directory, so a lib mutant judged against test-pi-impl.sh needs its own wrapper
 # copy beside the mutated library (otherwise the wrapper would load the real
@@ -867,7 +871,8 @@ def pi_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True, exist_ok=True)
     for sibling in ("pi-impl.sh", "continue-empty-completion.md", "opendesign-accounts.py", "pi-live.py",
-                    "implementer-prompt-rules.md", "review-prompt-rules.md", "pi-review-argv"):
+                    "implementer-prompt-rules.md", "implementer-yield-block.md", "review-prompt-rules.md",
+                    "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "pi-impl.sh"
@@ -1070,6 +1075,48 @@ mutant("scripts/controller/pi-impl.sh", "pi-mode-rules-file-refusal-dropped.sh",
 mutant("scripts/controller/pi-impl.sh", "pi-mode-prompt-dropped.sh",
        "printf -v prompt_text '%s\\n%s' \"$prompt_text\" \"$rules_text\"",
        ': # the rule paragraph is not appended')
+# P-plat-CTX item 1: the E-021 voluntary yield block is appended to every
+# implementer prompt (both prompts of a launch), refused when unreadable or when
+# its thresholds are unusable, never carried by a review, and not duplicated
+# when the caller already rendered this run's block.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-append-dropped.sh",
+       "if (( yield_block_enabled == 1 )); then",
+       'if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-review-mode.sh",
+       'if [[ $run_mode == implementer ]]; then\n  yield_block_enabled=1',
+       'if true; then\n  yield_block_enabled=1')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-continuation-dropped.sh",
+       "  printf -v continue_prompt '%s\\n%s' \"$continue_prompt\" \"$yield_block_text\"",
+       ': # the continuation prompt does not carry the yield block')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-file-refusal-dropped.sh",
+       '  if [[ ! -r $yield_block_file ]]; then\n'
+       '    echo "pi implementer yield block is missing or unreadable: $yield_block_file" >&2\n'
+       "    echo '  every implementer prompt carries the voluntary yield rule; a prompt without it is not the contract this wrapper promises' >&2\n"
+       '    exit 2\n'
+       '  fi',
+       '  : # the yield block file is assumed present')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-threshold-guard-dropped.sh",
+       "    if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then",
+       '    if false; then')
+# M4: the two thresholds the prompt renders come from context-policy.json when
+# E021_SOFT/E021_HARD are unset, so a launch must not fall back to a literal.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-policy-ignored.sh",
+       '      if ! e021_value=$(policy_threshold "$e021_key"); then',
+       '      if ! e021_value=120000; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-soft-hard-order-dropped.sh",
+       '  if (( 10#$e021_soft > 10#$e021_hard )); then',
+       '  if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-own-run-dedupe-dropped.sh",
+       '  [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then',
+       '  false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-own-run-dedupe-wrong-run.sh",
+       '  [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then',
+       '  [[ $prompt_text == *"Your run name is"* ]]; then')
+# A resume narrowed to REVIEW after the claim must not carry the block: the
+# cached pre-claim decision is re-checked against the current run_mode.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-post-claim-mode-dropped.sh",
+       'if (( yield_block_enabled == 1 )) && [[ $run_mode != implementer ]]; then',
+       'if false; then')
 # A host's controller.local.env may default a launch, never flip a caller's mode.
 mutant("scripts/controller/pi-impl.sh", "pi-mode-local-env-flip.sh",
        'if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi',

@@ -279,6 +279,51 @@ even it leaves `read` unconfined. The namespace also leaves filesystem writes,
 network traffic, and other Unix sockets available; only the tmux socket
 directory, `/run/docker-api`, and the identified Docker socket paths are hidden.
 
+### Why the yield rule is appended by the wrapper, not pasted by the controller
+
+A long implementer used to be told when to stop by a block that the controller
+pasted into its brief by hand, from a controller file that was not tracked with
+the tool. That is the same shape as the rule paragraph above, one step worse: a
+controller that forgot the paste (or read an older copy) launched a run with NO
+yield contract, so the run kept working into the context window instead of
+handing the rest to a successor. The 2026-11-29 observation is the cost: 538
+turns with no block, auto-compaction at 302k of 328k, and a third of the reads
+spent re-reading a compacted context.
+
+The wrapper already owned the mechanism (a tracked file, appended to every
+prompt, refused when unreadable), so the yield block became a second tracked
+text on that mechanism: `implementer-yield-block.md`, appended after the rule
+paragraph, rendered with this run's name, priming-brief path and the two
+thresholds. Three decisions follow from it:
+
+- **Rendered, not pasted.** The block names paths the wrapper knows and the
+  controller does not have to guess, so its placeholders are filled by the
+  wrapper and an unrendered one would be visible in the launched prompt. The
+  replacements are quoted (`${var//pattern/"$value"}`) because bash 5.2 expands
+  an unquoted `&` in a replacement to the matched text.
+- **Refused, not best-effort.** A missing block file or an unusable threshold
+  pair (non-positive, non-numeric, or soft above hard) refuses the launch
+  before the run name is claimed, like the rule paragraph. A prompt that states
+  a nonsensical threshold is worse than a refused launch, because the agent
+  would act on it.
+- **One copy.** A controller that still renders this run's block by hand (the
+  experiment's own chain procedure) gets no second copy, and a prompt naming a
+  DIFFERENT run is left alone so the mismatch stays visible rather than being
+  masked. The experiment keeps its arm discipline either way: a successor is a
+  NEW name in new mode, never a resumed thread, because continuing the same
+  session is the comparison arm.
+
+Review mode never carries the block: a review gets no turn cap either, and its
+wall budget (`PI_REVIEW_MAX_SECONDS`, default 7200) is only a runaway guard, not
+a bound on the work.
+
+An implementer run also gets a start check: once at about 25 tool calls (do its
+first reads match the brief's start priming, and is there a first edit or a
+stated finding), then a digest about every 50 tool calls, both on counts read
+from `<run>.live` rather than by reading the session. A run that starts wrong is
+cheapest to catch early, and counts keep the controller's own cost low; the
+session is opened only on an anomaly, and only a real stall is stopped.
+
 ### Why a run name is owned by one live wrapper
 
 Everything a run owns is keyed by its NAME: `<run>.done`, `.jsonl`, `.err`,
@@ -372,8 +417,12 @@ A headless pi agent cannot see its context size. Reading a gauge file cost tool
 calls (about one in 25), some runs never read it, and a run briefed without the
 instruction heard nothing. An extension that appends notes to tool results
 costs no call, needs nothing in the brief and no controller watching. Its
-defaults (yield from 120k, forced at 250k, and 40k below a smaller window)
-leave room to finish a subtask and write the priming brief.
+defaults come from `context-policy.json` (`soft_tokens`, `hard_tokens` and the
+window reserve that keeps a small model's limits below its end) and leave room
+to finish a subtask and write the priming brief. That file is also where
+`pi-impl.sh` takes the two thresholds it renders into the yield block when
+`E021_SOFT`/`E021_HARD` are unset, so one policy file describes what the agent
+is told and what the harness enforces.
 
 After the forced yield and a short grace, only the brief and a few read-only git
 commands run. That is a guard against losing work, not a security boundary. A
