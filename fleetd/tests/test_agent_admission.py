@@ -1,15 +1,18 @@
 import json
 import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, InspectorAnswer
+import fleetd.admission as admission_module
+from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, Fact, InspectorAnswer
 from fleetd.agent_admission import AgentAdmission, BoundedCall
 from fleetd.executor import HostJobExecutor
 from fleetd.contracts import ContractError, validate_host_facts
+from fleetd.recovery import JobRecovery
 from fleetd import agent_admission
 from test_agent_capacity import _collect
 from test_admission import _capacity, _lease_request, _request
@@ -1145,3 +1148,359 @@ def test_cancel_accepts_a_job_admitted_by_a_real_book(tmp_path):
     assert calls == [("cancel", "ops-job-1", "operator request")]
     assert agent.book.status("ops-job-1", identity.group) == result.record
     result.handle.close()
+
+
+_ABSENT_MARKER = object()
+_QUEUE_LEVELS = ("merge-gate", "dev", "gate", "campaign")
+
+
+def _admitting_agent(tmp_path, *, identities=None):
+    """A real AgentAdmission whose host facts let one controller-group job be admitted."""
+
+    policy, _checkout = _policy(tmp_path, identities=identities)
+    identity = policy.resolve_peer(1000, 100)
+    agent = AgentAdmission(
+        tmp_path / "state", policy, lambda: {}, legacy_jobs_provider=lambda: (),
+    )
+    agent._capacity_call = lambda _callback: _queue_capacity(identity)
+    return agent, identity, policy
+
+
+def _queue_capacity(identity):
+    """Host capacity that lets one controller-group job be admitted without waiting."""
+
+    base = _capacity()
+    return replace(base, policy=replace(
+        base.policy, priority_classes_by_principal=Fact.known({identity.group: _QUEUE_LEVELS}),
+    ))
+
+
+def _admitted_agent_job(agent, identity, request):
+    """Admit the agent's own request model through the real book; the handle stays live."""
+
+    model = agent.request_model(request)
+    capacity = _queue_capacity(identity)
+    result = agent.book.submit(
+        model,
+        authenticated_group=identity.group,
+        capacity_provider=lambda: capacity,
+        legacy_jobs_provider=lambda: (),
+        wait_s=0,
+    )
+    assert result.handle is not None
+    assert result.record["schema"] == "fleet-admission/1"
+    return result
+
+
+def _crashed_admitting_agent(tmp_path):
+    """A real admitted job whose agent died before its executor start was requested."""
+
+    agent, identity, policy = _admitting_agent(tmp_path)
+    request = _submit()
+    result = _admitted_agent_job(agent, identity, request)
+    result.handle.close()
+    return agent, identity, policy, request, result.record
+
+
+def _admitted_record_json(agent, job_id):
+    return json.loads(agent.book._record_path(job_id).read_text(encoding="utf-8"))
+
+
+def _rewrite_admitted_record(agent, job_id, marker=_ABSENT_MARKER):
+    """Rewrite a durable admitted record as a crashed or tampered writer could."""
+
+    path = agent.book._record_path(job_id)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if marker is _ABSENT_MARKER:
+        record.pop("start_requested", None)
+    else:
+        record["start_requested"] = marker
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return record
+
+
+def test_executor_start_observes_the_durable_start_requested_marker(tmp_path):
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    seen = []
+
+    def start(_request, handle):
+        seen.append(_admitted_record_json(agent, job_id))
+        handle.close()
+        return {"job_id": job_id, "state": "running"}
+
+    assert agent.submit(request, identity, SimpleNamespace(start=start)) == {
+        "job_id": job_id, "state": "running",
+    }
+    assert len(seen) == 1
+    assert seen[0]["start_requested"] is True
+
+
+def test_a_failed_start_requested_write_prevents_the_start_and_cancel_releases_it(tmp_path, monkeypatch):
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    calls = []
+
+    def fail_marker_write(path, value):
+        if value.get("start_requested") is True:
+            raise AdmissionError(
+                ExitCode.QUEUED_WITHDRAWN, "cannot atomically write admission record: marker write failed",
+            )
+        return real_atomic_json(path, value)
+
+    real_atomic_json = admission_module._atomic_json
+    monkeypatch.setattr(admission_module, "_atomic_json", fail_marker_write)
+    executor = SimpleNamespace(
+        start=lambda _request, _handle: calls.append("start") or {"job_id": job_id, "state": "running"},
+        read_state=lambda _job_id: None,
+    )
+
+    with pytest.raises(AdmissionError, match="not requested") as start_error:
+        agent.submit(request, identity, executor)
+    assert start_error.value.exit_code == ExitCode.RUNNER_FAILURE
+    assert calls == [], "executor.start ran although its start marker was not written"
+    assert _admitted_record_json(agent, job_id)["start_requested"] is False
+    assert agent.book.is_live(job_id) is False, "the failed start kept its job flock"
+    assert job_id not in agent._uncertain_start_handles
+
+    with pytest.raises(AdmissionError, match="will not start") as released:
+        agent.cancel(job_id, "operator request", identity, executor)
+    assert released.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert not agent.book._record_path(job_id).exists()
+    assert agent.book._terminal_path(job_id).exists()
+
+
+def test_a_crashed_unstarted_job_answers_seventy_five_and_cancel_releases_it(tmp_path):
+    agent, identity, _policy_object, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    executor = SimpleNamespace(
+        read_state=lambda _job_id: pytest.fail("the marker check did not precede the executor read"),
+        start=lambda *_args: pytest.fail("the released job was started"),
+    )
+    retained_reason = (
+        f"job {job_id!r} admitted, executor start never requested; "
+        "cancel releases its admission charge"
+    )
+
+    with pytest.raises(AdmissionError) as status_error:
+        agent.status(job_id, identity, executor)
+    assert status_error.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert status_error.value.reason == retained_reason
+
+    with pytest.raises(AdmissionError) as submit_error:
+        agent.submit(request, identity, executor)
+    assert submit_error.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert submit_error.value.reason == retained_reason
+
+    with pytest.raises(AdmissionError) as cancel_error:
+        agent.cancel(job_id, "operator request", identity, executor)
+    assert cancel_error.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert cancel_error.value.reason == (
+        f"job {job_id!r} admitted, executor start never requested; "
+        "the admission charge is released and this job id will not start"
+    )
+    assert not agent.book._record_path(job_id).exists()
+    assert agent.book._terminal_path(job_id).exists()
+    completed = agent.status(job_id, identity, None)
+    assert completed["job_id"] == job_id
+    assert completed["state"] == "completed"
+    assert agent.submit(request, identity, executor)["state"] == "completed"
+
+
+def test_cancel_waits_for_the_submit_lock_before_releasing_the_charge(tmp_path):
+    agent, identity, _policy_object, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    lock_fd = agent._submit_lock(job_id)
+    attempted = threading.Event()
+    done = threading.Event()
+    outcomes = {}
+    real_submit_lock = agent._submit_lock
+
+    def observed_submit_lock(asked):
+        attempted.set()
+        return real_submit_lock(asked)
+
+    agent._submit_lock = observed_submit_lock
+
+    def run_cancel():
+        try:
+            outcomes["result"] = agent.cancel(job_id, "operator request", identity, SimpleNamespace(
+                request_stop=lambda *_args: pytest.fail("the retained charge took the stop path"),
+                read_state=lambda _job_id: None,
+            ))
+        except BaseException as exc:
+            outcomes["error"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=run_cancel, name="cancel-waiter", daemon=True)
+    thread.start()
+    try:
+        assert attempted.wait(3), "cancel did not reach the submit lock before the failure watchdog"
+        assert not done.is_set(), "cancel released the charge while another thread held the submit lock"
+        assert not agent.book._terminal_path(job_id).exists()
+    finally:
+        os.close(lock_fd)
+    assert done.wait(3), "cancel did not finish after the submit lock was released"
+    error = outcomes.get("error")
+    assert isinstance(error, AdmissionError)
+    assert error.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert agent.book._terminal_path(job_id).exists()
+    assert not agent.book._record_path(job_id).exists()
+    thread.join(timeout=3)
+    assert not thread.is_alive()
+
+
+def test_cancel_during_a_blocked_start_releases_nothing_and_stops_after_it_returns(tmp_path):
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    start_entered = threading.Event()
+    release_start = threading.Event()
+    start_returned = threading.Event()
+    handles = []
+    outcomes = {}
+
+    def start(_request, handle):
+        handles.append(handle)
+        start_entered.set()
+        assert release_start.wait(3), "the start was not released before the failure watchdog"
+        start_returned.set()
+        return {"job_id": job_id, "state": "running"}
+
+    def request_stop(_job_id, _reason):
+        assert start_returned.wait(3), "the stop path ran before the start returned"
+        return {"job_id": job_id, "state": "stopping"}
+
+    executor = SimpleNamespace(start=start, request_stop=request_stop, read_state=lambda _job_id: None)
+
+    def run_submit():
+        try:
+            outcomes["submit"] = agent.submit(dict(request), identity, executor)
+        except BaseException as exc:
+            outcomes["submit_error"] = exc
+
+    submit_thread = threading.Thread(target=run_submit, name="blocked-start", daemon=True)
+    submit_thread.start()
+    try:
+        assert start_entered.wait(3), "the start did not begin before the failure watchdog"
+        assert _admitted_record_json(agent, job_id)["start_requested"] is True
+        release_start.set()
+        cancelled = agent.cancel(job_id, "operator request", identity, executor)
+        assert cancelled == {"job_id": job_id, "state": "stopping"}
+        assert start_returned.is_set(), "the stop path did not wait for the blocked start"
+        assert not agent.book._terminal_path(job_id).exists()
+        assert agent.book._record_path(job_id).exists()
+        assert _admitted_record_json(agent, job_id)["start_requested"] is True
+        submit_thread.join(timeout=3)
+        assert not submit_thread.is_alive()
+        assert outcomes["submit"] == {"job_id": job_id, "state": "running"}
+    finally:
+        release_start.set()
+        submit_thread.join(timeout=3)
+        for handle in handles:
+            if handle.live:
+                handle.close()
+
+
+def test_a_marker_that_turns_true_between_cancel_and_the_lock_releases_nothing(tmp_path):
+    agent, identity, policy, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    real_cancel = agent.book.cancel
+
+    def cancel_then_mark(asked, group):
+        record = real_cancel(asked, group)
+        if record is not None and agent.book._record_path(asked).exists():
+            _rewrite_admitted_record(agent, asked, True)
+        return record
+
+    agent.book.cancel = cancel_then_mark
+    executor = _absent_executor(tmp_path, policy)
+
+    with pytest.raises(AdmissionError, match="executor has no state") as refused:
+        agent.cancel(job_id, "operator request", identity, executor)
+    assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert not agent.book._terminal_path(job_id).exists()
+    assert agent.book._record_path(job_id).exists()
+    assert _admitted_record_json(agent, job_id)["start_requested"] is True
+
+
+@pytest.mark.parametrize("marker", [_ABSENT_MARKER, 0, None, "false"])
+def test_cancel_releases_nothing_when_the_marker_is_absent_or_not_boolean(tmp_path, marker):
+    agent, identity, policy, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    _rewrite_admitted_record(agent, job_id, marker)
+    executor = _absent_executor(tmp_path, policy)
+
+    with pytest.raises(AdmissionError, match="executor has no state") as refused:
+        agent.cancel(job_id, "operator request", identity, executor)
+    assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert not agent.book._terminal_path(job_id).exists()
+    assert agent.book._record_path(job_id).exists()
+
+
+def test_cancel_releases_nothing_while_the_job_flock_is_still_held(tmp_path):
+    agent, identity, policy = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    result = _admitted_agent_job(agent, identity, request)
+    try:
+        assert _admitted_record_json(agent, job_id)["start_requested"] is False
+        executor = _absent_executor(tmp_path, policy)
+        with pytest.raises(AdmissionError, match="executor has no state") as refused:
+            agent.cancel(job_id, "operator request", identity, executor)
+        assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert not agent.book._terminal_path(job_id).exists()
+        assert agent.book._record_path(job_id).exists()
+    finally:
+        result.handle.close()
+
+
+def test_recovery_retains_a_never_requested_job_and_a_later_cancel_releases_it(tmp_path):
+    agent, identity, policy, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    outcomes = JobRecovery(agent.book, agent.state_dir, policy).recover_jobs()
+
+    assert outcomes[0]["job_id"] == job_id
+    assert outcomes[0]["status"] == "retained"
+    assert "not confirmed" in outcomes[0]["reason"]
+    assert agent.book._record_path(job_id).exists()
+    assert not agent.book._terminal_path(job_id).exists()
+    assert not (agent.state_dir / "jobs" / job_id / "state.json").exists()
+
+    with pytest.raises(AdmissionError, match="will not start") as released:
+        agent.cancel(job_id, "operator request", identity, _absent_executor(tmp_path, policy))
+    assert released.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert not agent.book._record_path(job_id).exists()
+    assert agent.book._terminal_path(job_id).exists()
+
+
+def test_cancel_releases_nothing_when_the_marker_is_true_and_the_start_failed(tmp_path):
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    executor = SimpleNamespace(
+        start=lambda *_args: (_ for _ in ()).throw(RuntimeError("executor unavailable")),
+        request_stop=lambda _job_id, _reason: {"job_id": job_id, "state": "stopping"},
+        read_state=lambda _job_id: {"job_id": job_id, "state": "stopping"},
+    )
+
+    with pytest.raises(AdmissionError, match="charge are retained") as start_error:
+        agent.submit(request, identity, executor)
+    assert start_error.value.exit_code == ExitCode.RUNNER_FAILURE
+    assert _admitted_record_json(agent, job_id)["start_requested"] is True
+    assert agent._uncertain_start_handles[job_id].live is True
+
+    try:
+        cancelled = agent.cancel(job_id, "operator request", identity, executor)
+        assert cancelled["job_id"] == job_id
+        assert cancelled["state"] in {"running", "stopping"}
+        assert not agent.book._terminal_path(job_id).exists()
+        assert agent.book._record_path(job_id).exists()
+        assert _admitted_record_json(agent, job_id)["start_requested"] is True
+    finally:
+        handle = agent._uncertain_start_handles.pop(job_id, None)
+        if handle is not None and handle.live:
+            handle.close()
