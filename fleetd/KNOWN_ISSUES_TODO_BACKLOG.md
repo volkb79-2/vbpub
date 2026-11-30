@@ -1916,7 +1916,8 @@ or a `collecting`/observation-bearing variant of `_EXECUTOR_STATE` through
 - No test asserts exit 70 with a disabled executor for a record whose schema is
 `fleet-admission/1`. The only disabled-executor exit-70 cases use the writer-less
 `fleet-admission-job/1` (`tests/test_agent_admission.py:764`, `:797`), and the
-`fleet-admission/1` cases pass an executor (`:1067`, `:1085`);
+`fleet-admission/1` cases pass an executor (`tests/test_agent_admission.py:1076`,
+`:1093`);
 `tests/test_agent_entry.py:236` covers only `submit`, whose refusal is exit 2
 before any record exists. Add one case: a real book record plus
 `executor=None`, status and cancel, exit 70.
