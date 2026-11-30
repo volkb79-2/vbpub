@@ -174,6 +174,10 @@ DR-155 — vm-lab serial captures should redact the first-boot password block
 DR-157 — Install markers print before the suite refusal
 DR-158 — The host-key parser can pin a damaged key
 DR-159 — The NoCloud serial log may carry host-key lines the parser refuses
+DR-162 — A mounted disk can read as not mounted when `lsblk` is still writing
+DR-163 — A directory at `--out` receives the file, and the build reports success
+DR-164 — A failed base listing hides why it failed
+DR-165 — `INDEX.md` is stale: it lists no entry newer than DR-132
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
