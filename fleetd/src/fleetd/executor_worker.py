@@ -3775,6 +3775,13 @@ class HostJobWorker:
                     except (AdmissionError, OSError):
                         pass
                     self.waiter(1)
+        else:
+            # An admission completed by an earlier step of this run: the fixed
+            # values from that completion are what gets published.
+            if self.terminal_record is None:
+                self.terminal_record = dict(terminal)
+                self.terminal_final_state = final_state
+                self.terminal_reason = reason
         recorded = self.terminal_record
         if recorded is None:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "completed admission kept no terminal result")
