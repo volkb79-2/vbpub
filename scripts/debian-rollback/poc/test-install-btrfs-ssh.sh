@@ -314,13 +314,16 @@ grep -Fq '+ chmod 644 /mnt/drtarget/etc/ssh/sshd_config.d/00-dr-no-password.conf
   || bad "a dry run with a key does not report the no-password drop-in"
 ok_case
 if grep -q 'no root SSH key was given' "$WORK/dry-key.err"; then bad "a dry run with a key says no key was given"; fi
+# The keyless line is the installer's own stdout (the stream a console marker travels on), so read both streams.
 "$INSTALL" --dry-run --yes --device /dev/dr-not-used >"$WORK/dry-nokey.out" 2>"$WORK/dry-nokey.err"
 assert_rc dry-run-without-key 0 $?
 ok_case
-grep -Fq 'no root SSH key was given: SSH login is impossible until a key is added' "$WORK/dry-nokey.err" \
+grep -Fq 'no root SSH key was given: SSH login is impossible until a key is added' "$WORK/dry-nokey.out" \
   || bad "a dry run without a key does not say SSH login is impossible"
 ok_case
-if grep -q '/root/.ssh' "$WORK/dry-nokey.err"; then bad "an install without a key creates /root/.ssh"; fi
+if grep -qF '/root/.ssh' "$WORK/dry-nokey.err" "$WORK/dry-nokey.out" 2>/dev/null; then
+  bad "an install without a key creates /root/.ssh"
+fi
 ok_case
 grep -Fq '+ chmod 644 /mnt/drtarget/etc/ssh/sshd_config.d/00-dr-no-password.conf' "$WORK/dry-nokey.err" \
   || bad "an install without a key writes no no-password drop-in"
