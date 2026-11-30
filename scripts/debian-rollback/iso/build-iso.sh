@@ -2,16 +2,12 @@
 # build-iso.sh: remaster the official Debian live ISO into the debian-rollback unattended installer ISO.
 #
 #   build-iso.sh --base BASE.iso --out OUT.iso --bootloader grub|systemd-boot
-#                [--config dr-install.conf] [--root-ssh-keys FILE]
-#                [--root-password first-boot|fixed] [--scratch PARENT_DIR] [--allow-unverified]
+#                [--config dr-install.conf] [--scratch PARENT_DIR] [--allow-unverified]
 #
 # No squashfs or initrd is rebuilt. The overlay is plain files added to the ISO9660 tree:
 #   /dr/*                          the installer payload (dr-autoinstall, dr-plan, dr-pick-disk, install-btrfs.sh)
 #   /dr/files/                     the complete target-image payload copied with modes
 #   /dr/target-bootloader         immutable target choice selected at ISO build time
-#   /dr/root-authorized-keys       the root SSH keys baked into this image (--root-ssh-keys; absent when none)
-#   /dr/root-password-mode         first-boot|fixed: where the root password of the installed system comes from
-#   /dr/root-password-hash         the baked crypt(3) hash (--root-password fixed); the plaintext is in the document
 #   /dr/dr-install.conf            optional ISO-embedded config (--config); a CIDATA stick takes precedence
 #   /live/config-hooks/10-dr-autoinstall   run by live-config when the command line has live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall
 #   /boot/grub/grub.cfg            two new first entries (unattended, and live with the payload), the rest unchanged
@@ -25,10 +21,6 @@
 set -euo pipefail
 
 BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0
-ROOT_SSH_KEYS="" ROOT_PASSWORD_MODE="" ROOT_PASSWORD_EXPLICIT=0 CRED_TMP=""
-# One OpenSSH public key line: the rule iso/dr-plan applies to ROOT_SSH_AUTHORIZED_KEY, applied here to the key file.
-root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
-ROOT_SSH_TYPES='ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa'
 ORIG_ARGS=("$@")   # the option loop shifts $@ away; the nice re-exec below needs the original list
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 die() { echo "build-iso: $*" >&2; exit 1; }
@@ -38,8 +30,6 @@ while [ $# -gt 0 ]; do
     --out) OUT=${2:?}; shift 2 ;;
     --bootloader) BOOTLOADER=${2:?}; shift 2 ;;
     --config) CONF=${2:?}; shift 2 ;;
-    --root-ssh-keys) ROOT_SSH_KEYS=${2:?}; shift 2 ;;   # authorised_keys style: blank and '#' lines skipped, every other line a key
-    --root-password) ROOT_PASSWORD_MODE=${2:?}; ROOT_PASSWORD_EXPLICIT=1; shift 2 ;;   # first-boot|fixed
     --scratch) SCRATCH_PARENT=${2:?}; shift 2 ;;   # a directory to work in; only a fresh subdirectory of it is created and removed
     --allow-unverified) ALLOW_UNVERIFIED=1; shift ;;
     *) die "unknown argument: $1" ;;
@@ -53,23 +43,6 @@ case "$OUT" in /dev/*) die "refusing to write to a device path: $OUT" ;; esac
 [ ! -e "$OUT" ] || [ -f "$OUT" ] || die "$OUT exists and is not a regular file"
 [ -z "$CONF" ] || [ -f "$CONF" ] || die "--config file not found"
 command -v xorriso >/dev/null || die "xorriso missing"
-case "${ROOT_PASSWORD_MODE:-first-boot}" in
-  first-boot|fixed) ;;
-  *) die "--root-password must be first-boot or fixed, got '$ROOT_PASSWORD_MODE'" ;;
-esac
-[ -z "$ROOT_SSH_KEYS" ] || { [ -f "$ROOT_SSH_KEYS" ] && [ -r "$ROOT_SSH_KEYS" ]; } \
-  || die "--root-ssh-keys $ROOT_SSH_KEYS is not a readable regular file"
-# A build that selects the password mode explicitly must not also embed a config that sets a password: the config
-# would silently win at install time and the credentials document would name the wrong source.
-CONF_PW_KEY=""
-if [ -n "$CONF" ]; then
-  CONF_PW_KEY=$(tr -d '\r' <"$CONF" | sed -n -E 's/^(ROOT_PASSWORD|ROOT_PASSWORD_HASH)=.*/\1/p' | head -n1)
-fi
-if [ "$ROOT_PASSWORD_EXPLICIT" = 1 ] && [ -n "$CONF_PW_KEY" ]; then
-  die "--root-password and a --config that sets $CONF_PW_KEY are exclusive: the config's password would win at install time; drop either one"
-fi
-[ -z "$ROOT_PASSWORD_MODE" ] || [ "$ROOT_PASSWORD_MODE" = first-boot ] || command -v openssl >/dev/null \
-  || die "openssl is required to hash the fixed root password (openssl passwd -6 -stdin)"
 
 if [ "${BUILD_ISO_NICED:-}" != 1 ]; then BUILD_ISO_NICED=1 exec nice -n 19 ionice -c3 bash "$(readlink -f "$0")" "${ORIG_ARGS[@]}"; fi
 
@@ -86,51 +59,10 @@ fi
 [ -n "$SCRATCH_PARENT" ] || SCRATCH_PARENT=$(dirname "$OUT")
 mkdir -p "$SCRATCH_PARENT"
 SCRATCH=$(mktemp -d "$SCRATCH_PARENT/dr-build.XXXXXX")
-trap 'rm -rf "$SCRATCH"; if [ -n "${CRED_TMP:-}" ]; then rm -f "$CRED_TMP"; fi' EXIT
+trap 'rm -rf "$SCRATCH"' EXIT
 STAGE=$SCRATCH/stage
 mkdir -p "$STAGE/dr/files" "$STAGE/hooks"
 printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
-
-# --- what the image ships for the root password and the root SSH keys --------------------------------------------
-# The mode marker is always staged (there is no "no password" image: every image has a console login). The plaintext
-# of a fixed password exists only in the credentials document written at the end; only its crypt(3) hash goes into the
-# ISO. Nothing here prints a password, and no argument list ever carries one.
-ROOT_PASSWORD_MODE=${ROOT_PASSWORD_MODE:-first-boot}
-printf '%s\n' "$ROOT_PASSWORD_MODE" >"$STAGE/dr/root-password-mode"
-FIXED_PASSWORD=""
-if [ "$ROOT_PASSWORD_MODE" = fixed ]; then
-  # 12 characters from A-Z0-9 out of /dev/urandom. head closes the pipe early, so the generator must tolerate SIGPIPE
-  # under `set -o pipefail`; a short result would also print a failing pipeline, so the length is verified.
-  FIXED_PASSWORD=$( (head -c 4096 /dev/urandom || true) | tr -dc 'A-Z0-9' | head -c 12) || true
-  [ "${#FIXED_PASSWORD}" = 12 ] || die "cannot generate a 12-character root password from /dev/urandom (got ${#FIXED_PASSWORD} characters)"
-  # openssl reads the plaintext on stdin: it never reaches an argument list or the screen.
-  FIXED_HASH=$(printf '%s' "$FIXED_PASSWORD" | openssl passwd -6 -stdin) || die "cannot hash the fixed root password (openssl passwd -6 -stdin)"
-  # a crypt(3) hash, the same shape iso/dr-plan enforces on a config's ROOT_PASSWORD_HASH
-  hash_re='^(\$[A-Za-z0-9./,=-]+){3,}$'
-  [[ "$FIXED_HASH" =~ $hash_re ]] || die "openssl produced something that is not a crypt(3) hash; refusing to stage it"
-  printf '%s\n' "$FIXED_HASH" >"$STAGE/dr/root-password-hash"
-fi
-BAKED_KEYS=""
-if [ -n "$ROOT_SSH_KEYS" ]; then
-  # authorised_keys style: blank lines and lines starting with '#' are skipped, one trailing CR is ignored, every other
-  # line must be one OpenSSH public key. A refusal names the line number and never echoes the line (a key is a
-  # credential-shaped string that must not land in a log).
-  lineno=0
-  key_file_stage="$STAGE/dr/root-authorized-keys"
-  : >"$key_file_stage"
-  while IFS= read -r line || [ -n "$line" ]; do
-    lineno=$((lineno + 1))
-    line=${line%$'\r'}
-    case "$line" in ''|'#'*) continue ;; esac
-    if [[ ! "$line" =~ $root_ssh_authorized_key_re ]]; then
-      die "--root-ssh-keys $ROOT_SSH_KEYS line $lineno is not exactly one OpenSSH public key ($ROOT_SSH_TYPES, one base64 field, optional comment; no options, no quotes, not a private key)"
-    fi
-    printf '%s\n' "$line" >>"$key_file_stage"
-    BAKED_KEYS+="$line"$'\n'
-  done <"$ROOT_SSH_KEYS"
-  nkeys=$(grep -c . "$key_file_stage" || true)
-  [ "$nkeys" -gt 0 ] || die "--root-ssh-keys $ROOT_SSH_KEYS holds no public key line (blank lines and '#' comments are skipped)"
-fi
 
 for f in dr-autoinstall dr-plan; do install -m 0755 "$HERE/$f" "$STAGE/dr/$f"; done
 install -m 0755 "$HERE/../poc/dr-pick-disk" "$STAGE/dr/dr-pick-disk"
@@ -183,57 +115,5 @@ xorriso -indev "$BASE" -outdev "$OUT.part" -boot_image any replay \
   -chown_r 0 /dr/files -- \
   -chgrp_r 0 /dr/files -- \
   -commit >"$SCRATCH/xorriso.log" 2>&1 || { tail -n 20 "$SCRATCH/xorriso.log" >&2; rm -f "$OUT.part"; die "xorriso failed"; }
-
-# --- credentials document (<OUT>.credentials.md) ------------------------------------
-# Written for every successful build, mode 0600 from the moment it exists and moved into place atomically. The ISO is
-# moved first: a document that would describe an ISO that is not there must never appear. The plaintext of a fixed
-# password appears on this file and nowhere else.
-CRED=$OUT.credentials.md
-CRED_TMP=$(mktemp "$CRED.tmp.XXXXXX") || { rm -f "$OUT.part"; die "cannot create the credentials document"; }
-chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 on the credentials document"; }
-{
-  echo "# debian-rollback installer credentials"
-  echo
-  echo "ISO file: $(basename "$OUT")"
-  echo "ISO sha256: $(sha256sum "$OUT.part" | cut -d' ' -f1)"
-  echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "Target bootloader: $BOOTLOADER"
-  echo
-  echo "## Root password of the installed system"
-  if [ -n "$CONF_PW_KEY" ]; then
-    echo "Source: the embedded install config sets $CONF_PW_KEY, which wins at install time and overrides the"
-    echo "ISO's own choice; the password is in the config you embedded, not in this file."
-  else
-    case "$ROOT_PASSWORD_MODE" in
-      first-boot)
-        echo "Source: first boot of the installed system. The installer locks root's password and the"
-        echo "first boot generates a 12-character password (A-Z0-9) and shows it above the console login"
-        echo "prompt; it is never written to a log. Until that first boot, and after a reboot before the"
-        echo "first login, only the root SSH key (if one is baked in) is a way in." ;;
-      fixed)
-        echo "Source: fixed at ISO build time; this line is the only place it is written."
-        echo "Root password: $FIXED_PASSWORD" ;;
-    esac
-  fi
-  echo
-  echo "## Root SSH keys baked into this image"
-  if [ -n "$BAKED_KEYS" ]; then
-    printf '%s' "$BAKED_KEYS" | sed 's/^/  /'
-  else
-    echo "  none"
-  fi
-  echo
-  echo "## SSH"
-  echo "Password login is refused for every user (PasswordAuthentication no, KbdInteractiveAuthentication no)."
-  echo "Root is reachable over SSH with the baked key(s) only; without a key, SSH login is impossible."
-  echo
-  echo "## The install config can still add to it"
-  echo "A dr-install.conf embedded at build time (--config) or attached as a CIDATA stick may add one"
-  echo "more root key (ROOT_SSH_AUTHORIZED_KEY) and may set the root password (ROOT_PASSWORD or"
-  echo "ROOT_PASSWORD_HASH). Its password wins over the baked one; its key is added after the baked keys."
-} >"$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot write the credentials document"; }
-mv "$OUT.part" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move $OUT.part into place"; }
-mv "$CRED_TMP" "$CRED" || { rm -f "$OUT"; die "cannot move the credentials document into place"; }
-CRED_TMP=""
+mv "$OUT.part" "$OUT"
 echo "$OUT $(stat -c %s "$OUT") bytes (target bootloader: $BOOTLOADER)"
-echo "credentials: $CRED"
