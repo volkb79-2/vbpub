@@ -791,7 +791,9 @@ while_launch "$run" success || rc=$?
 (( rc == 0 )) || { cat "$ROOT/$run.launch.log" >&2; fail "precedence: the print launch failed (exit $rc)"; }
 argv_elements
 argv_has -p 'precedence: the value of controller.local.env did not reach the launch'
-argv_absent --mode 'precedence: the print launch named --mode'
+# Print mode IS `-p --mode json`: the file's `print` must reach the launch as
+# exactly that pair.
+argv_has_pair --mode json 'precedence: the print launch did not name --mode json'
 sed -i '$d' "$CONTROLLER_ROOT/controller.local.env"
 
 # A forced reuse of a name retires the control directory and the journal too.
