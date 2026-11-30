@@ -2232,9 +2232,10 @@ How it is fixed:
 - Also tested against the real book: a terminal write that fails keeps the charge
   and the job lock with a visible reason, writes no terminal record and completes
   exactly once when the write succeeds; a cancel and a recovery pass release
-  nothing while the worker holds the job lock, for a job whose start was
-  requested but whose marker is `false`; and a second completion after the
-  terminal record refuses and changes nothing.
+  nothing while the worker holds the job lock, for a job whose durable start
+  marker is still `false` while the worker runs it; and a second completion after
+  the terminal record refuses (the inherited live lock is gone) and changes
+  nothing.
 
 Still open around this path: FD-109 (a cancel does not stop a running lane, so a
 running lane's cancellation still defers), FD-110 and FD-111; no live host run
@@ -2357,8 +2358,8 @@ Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
 `_publish_terminal` (`executor_worker.py:3749-3764`) retries every
 `AdmissionError`, a `REFUSAL` included, instead of failing visibly. Before the
-FD-105 fix a `TypeError` from the constructor was reached first, so this came
-after it; no test covers a permanent refusal yet.
+FD-105 fix the constructor's `TypeError` was reached first; no test covers a
+permanent refusal yet.
 
 Close when: a permanent refusal ends in a visible, bounded failure that keeps
 the charge, proven by a test.
