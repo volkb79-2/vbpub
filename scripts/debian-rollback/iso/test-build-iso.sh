@@ -688,7 +688,7 @@ no_part_left list-empty "$WORK"
 # match". That is one shape and two outcomes: a base carrying /dr would be ACCEPTED, and a stock base whose /boot is the
 # last line would be REFUSED. Both listings below are about 1 MB, far over any pipe buffer, so the timing is not a race
 # here: /dr first with /boot last must be refused for /dr, /boot first with the filler behind it must be built.
-listing_stub list-big-dr "echo /dr; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'; echo /boot"
+listing_stub list-big-dr "echo /dr; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'; echo /boot; exit 0"
 BUILD_RC=0
 PATH="$WORK/list-big-dr-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
   --out "$WORK/list-big-dr.iso" >"$WORK/list-big-dr.out" 2>"$WORK/list-big-dr.err" || BUILD_RC=$?
@@ -698,7 +698,7 @@ grep -qF 'already carries /dr' "$WORK/list-big-dr.err" \
 [ ! -e "$WORK/list-big-dr.iso" ] || bad "list-big-dr: a refused build left an ISO"
 [ ! -e "$WORK/list-big-dr.iso.credentials.md" ] || bad "list-big-dr: a refused build wrote a credentials document"
 no_part_left list-big-dr "$WORK"
-listing_stub list-big-good "echo /boot; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'"
+listing_stub list-big-good "echo /boot; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'; exit 0"
 BUILD_RC=0
 PATH="$WORK/list-big-good-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
   --out "$WORK/list-big-good.iso" >"$WORK/list-big-good.out" 2>"$WORK/list-big-good.err" || BUILD_RC=$?
