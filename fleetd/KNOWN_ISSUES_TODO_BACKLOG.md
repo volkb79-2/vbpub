@@ -93,10 +93,11 @@
 | FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
 | FD-091 | Unused admitted-job schema name still accepted | P3 | OPEN | 2026-11-29 |
 | FD-092 | Job state replaced the agent reply schema | P1 | FIXED | 2026-11-29 |
-| FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | OPEN | 2026-11-30 |
-| FD-094 | A missing executor job directory reads as a permission refusal (exit 2, not 75), and 75 does not distinguish "never started" from tampered state | P3 | OPEN | 2026-11-30 |
-| FD-095 | The success envelope refuses only `error`; a state key `length` would be read as a body length and the state's own `schema` is dropped | P3 | OPEN | 2026-11-30 |
-| FD-096 | Test gaps on the state-reply path: only running/stopping shapes, no disabled-executor exit 70 for `fleet-admission/1`, a fixed six-connection server | P3 | OPEN | 2026-11-30 |
+| FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | FIXED | 2026-11-30 |
+| FD-094 | A missing executor job directory reads as a permission refusal (exit 2, not 75), and 75 does not distinguish "never started" from tampered state | P3 | FIXED | 2026-11-30 |
+| FD-095 | A job reply has no discriminator for the state document version (its `schema` is not copied); the `length` part is closed | P3 | OPEN | 2026-11-30 |
+| FD-096 | Test gap on the state-reply path: the end-to-end test serves a fixed six connections | P3 | OPEN | 2026-11-30 |
+| FD-097 | No live agent, worker and Run-Gate retain and removal run on a host is known | P1 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1671,6 +1672,9 @@ Source: FD-067 slice 2 implementation (2026-11-29).
   membership only. An allowed `--` token makes Run-Gate read the retain flag and
   the event pair as lane arguments, so the lane runs without job events and the
   executor fails it afterwards.
+  Done 2026-11-30: submit refuses a `--` element with exit 2 before any request
+  record or admission charge, and the worker refuses it before the lane starts.
+  The other bullets stay open.
 - S2-L3: `_open_repo_root` runs twice per job. The second open is a new path
   lookup, not an identity check against the directory the probe used, and a
   failing close of the previous descriptor would leak the new one.
@@ -1716,6 +1720,8 @@ Source: FD-s4 review (2026-11-29).
   cancelled. Nothing starts and the charge is released.
 - A host allow-listed `extra_argv` containing `--` would turn the worker's appended `--event-file` and `--job-id` into lane
   arguments. Not a mode change; the allow-list is host-owned.
+  Done 2026-11-30: submit refuses a `--` element with exit 2 before any request record or admission charge, and the worker
+  refuses it before the lane starts. The late-cancel bullet stays open.
 
 Source: FD-068 review (2026-11-29).
 
@@ -1807,9 +1813,15 @@ retained charge and the executor stays disabled.
 
 ## FD-093 — A job state reply larger than the frame cap answers exit 3 with no job data
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-092,
+**State:** FIXED. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-092,
 FD-067; `docs/SPEC.md` "Host agent protocol" (64 KiB frame cap), the state-record
 ceiling table, and the `submit`/`status`/`cancel` paragraph.
+
+Fixed 2026-11-30: the three replies carry a closed, type-checked and
+byte-bounded projection of the job document (`job_reply_fields`,
+`agent_verbs.py`), so the reply stays under the frame cap whatever the state
+document holds. The durable record is unchanged. The text below describes the
+code before the fix.
 
 `write_frame` refuses a body above `MAX_FRAME_BYTES = 64 * 1024`
 (`agent_protocol.py:26`, `:214-216`) and `serve_connection` maps that `FrameError`
@@ -1843,8 +1855,18 @@ Source: FD-089/FD-092 review (2026-11-30, finding M-2).
 
 ## FD-094 — A missing executor job directory reads as a permission refusal
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
 FD-067.
+
+Fixed 2026-11-30: an absent job directory raises exit 75 "executor has no state
+for job ...: the executor never started this job"; a symlinked, non-directory,
+non-private or uninspectable one still exits 2; a missing `state.json` under
+`cancel` names the missing durable record. Submit writes `request.json` into the
+job directory before admission, so a submit that stopped before the executor's
+first state write normally leaves the directory and answers 75 without the
+never-started wording (`docs/SPEC.md`). The text below describes the code before
+the fix; its premise that such a job answers exit 2 holds only without that
+directory.
 
 `HostJobExecutor._job_dir(create=False)` (`executor.py:339-353`) checks
 `path.is_symlink()`, then `not path.is_dir()` in the same test as the mode bits,
@@ -1871,7 +1893,15 @@ questions" 3).
 
 ## FD-095 — The success envelope refuses only `error`
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-092.
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-092,
+FD-093.
+
+Updated 2026-11-30. Closed: a `submit`, `status` or `cancel` reply copies only
+listed job fields, so a state key `length`, `error` or `schema` never reaches
+the frame (it is omitted, not refused by name), and `fetch` and `progress` keep
+their body `length`. Open: a job reply has no discriminator for the state
+document version, so a `fleet-host-job-state/2` writer would be invisible to a
+client. The text below describes the code before this change.
 
 `AgentVerbService._envelope` (`agent_verbs.py:355-360`) refuses only the key
 `error` and then sets `schema` and `agent_version` last. Two other frame keys
@@ -1902,6 +1932,12 @@ questions" 1 and 8).
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
 FD-092, FD-093, FD-094.
+
+Updated 2026-11-30. Closed: the first two bullets. A `done` state document
+written by the real worker finalizer, with lane event observations, reaches
+`submit` and `status` replies, and a `fleet-admission/1` record with no executor
+is asserted at exit 70 for `status` and `cancel`. Open: the third bullet, the
+end-to-end server's fixed six connections.
 
 - Only two state shapes ever reach a reply in the suite: `running` (the hand
 copy `_EXECUTOR_STATE`, `tests/test_agent_verbs.py:3750-3762`) and `stopping`
@@ -1935,4 +1971,15 @@ connection count.
 
 Source: FD-089/FD-092 review (2026-11-30, finding M-3 and "Beyond the
 questions" 4).
+
+## FD-097 — No live retain and removal run on a host is known
+
+**State:** OPEN. **Priority:** P1. **Filed:** 2026-11-30. **Links:** FD-067.
+
+Enable checklist. No live agent -> worker -> `run-gate
+--retain-lane-container` -> container removal run on a host is known; the suite
+exercises these steps with test doubles.
+
+Close when: such a run on a host has passed. It is needed after the Run-Gate
+release that carries the retain flag, and before `executor_enabled = true`.
 
