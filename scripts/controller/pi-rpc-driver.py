@@ -182,7 +182,7 @@ class Journal:
         record.update(fields)
         try:
             with self.path.open("a", encoding="utf-8") as log:
-                log.write(json.dumps(record, sort_keys=True) + "\n")
+                log.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
         except OSError:
             # The stream and the result files are the contract; the journal is
             # the audit trail around them and must not kill a run.
@@ -545,7 +545,7 @@ class Driver:
     def write_result(self, identifier: str, result: dict) -> None:
         try:
             write_atomic(self.control.results / (identifier + ".json"),
-                         json.dumps(result, sort_keys=True) + "\n")
+                         json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")
         except OSError as error:
             say("cannot write the result for %s: %s" % (identifier, error))
 
@@ -992,7 +992,7 @@ def command_send(args: argparse.Namespace) -> int:
         body["text"] = text
     temporary = control.inbox / (TEMP_PREFIX + identifier + ".json")
     try:
-        write_atomic(temporary, json.dumps(body, sort_keys=True) + "\n")
+        write_atomic(temporary, json.dumps(body, sort_keys=True, separators=(",", ":")) + "\n")
     except OSError as error:
         say("cannot write the command: %s" % error)
         return EXIT_SEND_REFUSED
@@ -1015,7 +1015,7 @@ def command_send(args: argparse.Namespace) -> int:
             except (OSError, ValueError) as error:
                 say("the result file is unreadable: %s" % error)
                 return EXIT_SEND_BAD_RESULT
-            print(json.dumps(result, sort_keys=True))
+            print(json.dumps(result, sort_keys=True, separators=(",", ":")))
             return EXIT_SEND_OK if result.get("ok") else EXIT_SEND_BAD_RESULT
         if not is_regular(control.lock_path) or not control.open_path.exists():
             # The driver is gone and left no result: the command was never run.
