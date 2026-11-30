@@ -24,10 +24,14 @@ writes a document beside the image saying what it chose:
 
 - `build-iso.sh --root-ssh-keys FILE` bakes root SSH keys in (or none);
 - `build-iso.sh --root-password first-boot|fixed` chooses the root password. The
-default `first-boot` locks the password at install time and generates a
-12-character one at the installed system's first boot, showing it above the
-console login prompt and logging it nowhere; `fixed` generates it at build time
-and writes it **only** into the credentials document.
+default `first-boot` locks the password at install time and, until the first
+**interactive root login**, every boot generates a new 12-character one and
+shows it above the console login prompt (also on the serial console, so a serial
+capture of the first boot holds it). That login removes the shown password and
+stops the generation; run `passwd` afterwards. `first-boot` is refused for any
+suite other than trixie, because only trixie's agetty shows `/run/issue.d`. The
+mode is never logged; `fixed` generates the password at build time and writes it
+**only** into the credentials document.
 - `<OUT>.credentials.md` (mode 0600, atomic, path printed by the build) records
 the ISO's name and sha256, the target bootloader, where the root password comes
 from, the baked public keys or `none`, that SSH password login is refused, and

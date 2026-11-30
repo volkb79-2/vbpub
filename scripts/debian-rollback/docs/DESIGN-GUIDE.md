@@ -458,3 +458,49 @@ someone else cannot rely on "the operator is standing there". Neither is
 forced: `--root-password` with a `--config` that sets a password is refused
 rather than silently outvoted, since the document would then name the wrong
 source.
+
+**Why the flag outlives the generator, and who removes it (review M1/B1).**
+The first design had the generator remove the flag right after `chpasswd`, and a
+`profile.d` hook that removed the shown password at a root login. Both were
+wrong, in opposite directions. Removing the flag in the generator makes a
+reboot before the first root login leave `/run` empty, the flag gone and nothing
+that could regenerate: a headless image without a key then has no way in at all,
+and a rescue medium is the only recovery. So the generator now only makes and
+shows a password; the flag — which lives in the root state and therefore rolls
+back with it — is removed by the **first interactive root login**, together with
+the issue file. Until that login every boot makes and shows a new password,
+which also means the password above the prompt belongs to the boot that printed
+it.
+
+The hook itself is **sourced** by `/etc/profile` (`. $i` for every
+`/etc/profile.d/*.sh`), so its `exit` was not a "leave root alone" guard but the
+end of every user's login shell: any normal user's console logins were killed
+outright, and `su - user` exited at once. A `profile.d` file must therefore never
+call `exit` or `return` at top level; the hook is a plain `if` that acts in an
+interactive root shell and only when the issue file exists. That is checked by
+really sourcing the installer's own written bytes with a stubbed `id` for root
+and non-root, interactive and not, and requiring the sourcing shell to continue
+in every case.
+
+**Why the first-boot display is trixie-only (review M2).** agetty reads
+`/run/issue.d` only from util-linux 2.41; from 2.35 to 2.40 it reads that
+directory only when `/etc/issue` does not exist, and Debian ships `/etc/issue`
+(bookworm has 2.38). A first-boot install on another suite would set a password
+nothing ever displays — a silent lockout on a keyless image. So the mode is
+refused by name for any other suite at all three places that could start such an
+install (the installer itself, `dr-autoinstall` before the installer, and
+`build-iso.sh` for an embedded config), while a config password and a `fixed`
+image keep working with any suite. The alternative — teaching the installer to
+also write `/etc/issue.d` — was rejected: it must cover 2.38 *and* 2.41, and a
+dangling symlink or a stale `/etc/issue.d` file fails open in exactly the silent
+way this refusal exists to prevent.
+
+**Why the password is also on the serial console (review m7).** The installed
+kernel command line carries `console=tty0 console=ttyS0,115200`, so
+`serial-getty@ttyS0` prints the same `/run/issue.d` block: a serial capture, an
+IPMI/SoL log or a VM console recording of the first boot holds the password in
+clear text, on every prompt until the first root login. The product does not
+hide it — a headless host's serial console *is* its console — so the documents
+say it plainly and tell the operator to run `passwd` after the first login; a
+vm-lab capture that keeps the block is handled there (backlogged), not by
+pretending the block is invisible.

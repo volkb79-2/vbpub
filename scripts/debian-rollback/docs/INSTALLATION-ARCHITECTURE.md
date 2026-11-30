@@ -192,7 +192,12 @@ install config only supplies one optional input for it.
   `KbdInteractiveAuthentication no`, with a comment saying who wrote it. The name
   starts with `00-` because sshd keeps the **first** value it reads, so a
   drop-in that sorts later (cloud-init writes one) cannot turn password login back
-  on. `sshd_config` itself is not edited. `PermitRootLogin` stays at Debian's
+  on. That holds for global settings only: a `Match` block added later in any
+  file can turn password login back on for the addresses/users it matches (sshd
+  matches a later `Match` after skipping the earlier global lines), and so can a
+  drop-in whose name sorts before `00-` (for example `000-dr-...conf`). Both are
+  outside what a fresh Debian target ships, and both are visible in
+  `sshd -T`/`sshd -T -C user=root`. `sshd_config` itself is not edited. `PermitRootLogin` stays at Debian's
   default (`prohibit-password`), which admits key login and refuses password
   login for root; console and serial logins are unchanged.
 - **The installer refuses when the drop-in would not be read.** If the target's
@@ -302,9 +307,14 @@ nobody can log in to on the console is not recoverable.
 - **The config still wins.** A `dr-install.conf` (embedded with `--config` or
   attached as a `CIDATA` medium) may set `ROOT_PASSWORD` or
   `ROOT_PASSWORD_HASH`, and that password wins at install time over the image's
-  own choice; the document says so and does not pretend otherwise. Passing
-  `--root-password` explicitly together with a config that sets a password is
-  therefore refused by the build instead of silently losing.
+  own choice; the document says so and does not pretend otherwise. An **empty**
+  `ROOT_PASSWORD=`/`ROOT_PASSWORD_HASH=` is not a password: `dr-plan` drops the
+  empty value, the install falls back to the image's own source, and the build
+  and the document treat it the same way. A `CIDATA` medium's config **replaces**
+  the embedded one rather than being merged into it, so the embedded config's
+  keys and password do not apply to such an install. Passing `--root-password`
+  explicitly together with a config that sets a password is therefore refused by
+  the build instead of silently losing.
 - **Password precedence at install time** is exactly one of three sources, and
   `dr-autoinstall` names the one it used with the marker
   `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` (no secret): the
@@ -326,24 +336,52 @@ another mode, none of them: the flag `/etc/dr-firstboot-password.pending`
 (`0600`), the generator `/usr/local/sbin/dr-firstboot-password`, the oneshot
 `dr-firstboot-password.service` (`ConditionPathExists=` the flag,
 `Wants=`/`Before=getty-pre.target`, wanted by `multi-user.target`), and
-`/etc/profile.d/dr-firstboot-password.sh`. At the first boot the generator
-writes `/run/issue.d/50-dr-root-password.issue` (`0600`) with a line naming the
-root password and the password itself (agetty shows `/run/issue.d/*.issue` above
-the console login prompt), sets it through `chpasswd` on stdin, and removes the
-flag. The password never reaches stdout, stderr, the journal, an argument list
-or any other file, and the generator never runs under `set -x`. On failure it
-removes the issue file, keeps the flag and exits non-zero. The `profile.d` hook
-removes the issue file at a root login shell, so the password is shown until the
-first root login or the next reboot.
+`/etc/profile.d/dr-firstboot-password.sh`. **Every boot until the first
+interactive root login** runs the generator, which makes a fresh 12-character
+password from `A-Z0-9`, writes `/run/issue.d/50-dr-root-password.issue` (`0600`,
+the directory itself `0755`) with a line naming the root password and the
+password itself, and sets it through `chpasswd` on stdin. agetty prints
+`/run/issue.d/*.issue` above the login prompt. The password never reaches
+stdout, stderr, the journal, an argument list or any other file, and the
+generator never runs under `set -x`. **The generator does not remove the flag.**
+On failure it removes the issue file, keeps the flag and exits non-zero, so the
+next boot tries again.
 
-Two consequences an operator must plan for, because both live in the root state:
+The `profile.d` hook is **sourced** by `/etc/profile` for every login shell, so it
+never calls `exit` or `return` at top level (that would end the login shell of
+every user, root's included). It acts only in an **interactive root** shell and
+only when the issue file exists, and then removes the issue file *and* the flag;
+the next boot therefore keeps the password that login set. Non-interactive root
+shells (`ssh root@host command`, `su -c`), any non-root user and login shells
+without a shown password change nothing.
 
-- **A rollback to a state from before the first boot makes a new password.** The
-  flag and the shadow entry roll back with the OS state, so the next boot
-  generates and shows another password.
-- **A reboot before the first root login leaves only SSH keys as a way in.** The
-  issue file is gone and the password has not been generated yet; with no baked
-  key, the console is the only route and it needs one login first.
+The console display is only supported on **Debian trixie**: agetty reads
+`/run/issue.d` only from util-linux 2.41, and bookworm ships 2.38, which reads
+the directory only when `/etc/issue` does not exist (Debian ships it). So a
+first-boot install for any suite other than trixie is refused by name before
+anything touches a disk — by `install-btrfs.sh` itself, by `dr-autoinstall`
+before it starts the installer, and by `build-iso.sh` when an embedded config
+asks for another suite while the mode is first-boot and the config sets no
+password. A config password and a `fixed` image carry the password elsewhere and
+work with any suite.
+
+Three consequences an operator must plan for, two of which live in the root
+state:
+
+- **The password is also on the serial console, so a serial capture records it.**
+  The installed kernel command line carries `console=tty0 console=ttyS0,115200`,
+  so `serial-getty@ttyS0` prints the same issue block on every prompt until the
+  first root login. A serial log, an IPMI/SoL recording or a VM console capture
+  of the first boot holds the password in clear text. Keep such a capture like a
+  credential, and run `passwd` after the first login so the shown password stops
+  being the one that works.
+- **A rollback to a state from before the first root login makes a new
+  password.** The flag and the shadow entry roll back with the OS state, so the
+  next boot generates and shows another password.
+- **Until the first root login, every boot replaces the password.** The
+  password printed above the prompt belongs to the boot that printed it; a
+  reboot before that login makes and shows a new one, so a reboot or a power cut
+  cannot leave a machine that shows no password and has none.
 
 State names use the same schema with either bootloader. The sequence is first,
 so lexical order matches creation order even if the guest clock moves backward
