@@ -219,29 +219,31 @@ DRIVER
   CFG_PW='config-secret'
   # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
   ISO_HASH='$6$isosalt$isoHashValue'
+  # the two keys staged in the payload fixture, as the argv words they must produce
+  BAKED_ARGS='--root-ssh-authorized-key ssh-ed25519 AAAAbakedKeyOne root@a --root-ssh-authorized-key ssh-rsa AAAAbakedKeyTwo root@b'
   # 1. a config hash wins over the config password and over the ISO's baked hash, on a `fixed` image
   argv_is config-hash fixed "ROOT_PASSWORD_HASH=$CFG_HASH
 ROOT_PASSWORD=$CFG_PW" \
-    "--device /dev/vda --yes --bootloader grub --root-password-hash $CFG_HASH"
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-hash $CFG_HASH"
   # 2. a config password is passed through as the config's own value
   argv_is config-password first-boot "ROOT_PASSWORD=$CFG_PW
 SUITE=trixie" \
-    "--device /dev/vda --yes --bootloader grub --suite trixie --root-password $CFG_PW"
+    "--device /dev/vda --yes --bootloader grub --suite trixie $BAKED_ARGS --root-password $CFG_PW"
   # 3. no config password: the hash baked into a `fixed` image
   argv_is baked-hash fixed '' \
-    "--device /dev/vda --yes --bootloader grub --root-password-hash $ISO_HASH"
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-hash $ISO_HASH"
   # 4. no config password and no baked hash: the first boot
   argv_is first-boot first-boot '' \
-    '--device /dev/vda --yes --bootloader grub --root-password-first-boot'
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-first-boot"
   # 5. keys: every baked key first, then the config's key
   argv_is keys-then-config first-boot 'ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 AAAAconfigKey root@c' \
-    '--device /dev/vda --yes --bootloader grub --root-ssh-authorized-key ssh-ed25519 AAAAbakedKeyOne root@a --root-ssh-authorized-key ssh-rsa AAAAbakedKeyTwo root@b --root-ssh-authorized-key ssh-ed25519 AAAAconfigKey root@c --root-password-first-boot'
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-ssh-authorized-key ssh-ed25519 AAAAconfigKey root@c --root-password-first-boot"
   # 6. every other setting is carried as its own option, in the declared order
   argv_is settings first-boot "HOSTNAME=h1
 SUITE=trixie
 MIRROR=https://mirror.example/debian
 SECURITY_MIRROR=https://mirror.example/debian-security" \
-    '--device /dev/vda --yes --bootloader grub --hostname h1 --suite trixie --mirror https://mirror.example/debian --security-mirror https://mirror.example/debian-security --root-password-first-boot'
+    "--device /dev/vda --yes --bootloader grub --hostname h1 --suite trixie --mirror https://mirror.example/debian --security-mirror https://mirror.example/debian-security $BAKED_ARGS --root-password-first-boot"
   # 7. a first-boot install for another suite is REFUSED by name, before the installer (the only disk writer) runs
   run_argv first-boot 'SUITE=bookworm'
   if [ "$ARGV_RC" = 0 ] || ! grep -q '^REFUSED ' "$WORK/argv.out"; then
@@ -250,12 +252,16 @@ SECURITY_MIRROR=https://mirror.example/debian-security" \
   fi
   grep -q 'SUITE=bookworm' "$WORK/argv.out" \
     || { echo "FAIL installer-argv-first-boot-bookworm: the refusal does not name the suite: $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1; }
+  # and it refuses before the argv exists: no installer command line was assembled
+  if grep -q '^joined:--device ' "$WORK/argv.out"; then
+    echo "FAIL installer-argv-first-boot-bookworm: the argv was assembled although the install must be refused"; fail=1
+  fi
   # the other password sources keep working with any suite
   argv_is fixed-bookworm fixed 'SUITE=bookworm' \
-    "--device /dev/vda --yes --bootloader grub --suite bookworm --root-password-hash $ISO_HASH"
+    "--device /dev/vda --yes --bootloader grub --suite bookworm $BAKED_ARGS --root-password-hash $ISO_HASH"
   argv_is config-password-bookworm first-boot "SUITE=bookworm
 ROOT_PASSWORD=$CFG_PW" \
-    "--device /dev/vda --yes --bootloader grub --suite bookworm --root-password $CFG_PW"
+    "--device /dev/vda --yes --bootloader grub --suite bookworm $BAKED_ARGS --root-password $CFG_PW"
   # 8. an argv with no password option at all must refuse, whatever produced the empty list
   run_argv first-boot '' broken
   if [ "$ARGV_RC" = 0 ] || ! grep -q '^REFUSED ' "$WORK/argv.out"; then
