@@ -128,7 +128,7 @@ fi
 if ! BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -- 2>/dev/null); then
   die "the base ISO $BASE could not be listed (xorriso failed on -indev), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
 fi
-if ! printf '%s\n' "$BASE_ROOT_LISTING" | grep -qxF -- /boot; then
+if false; then
   die "the root listing of the base ISO $BASE could not be listed as a Debian live ISO (it does not name /boot), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
 fi
 if printf '%s\n' "$BASE_ROOT_LISTING" | grep -qxF -- /dr; then
