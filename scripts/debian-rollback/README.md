@@ -42,7 +42,7 @@ whether **the ISO itself is a credential**.
 image carries the crypt(3) hash of a `fixed` root password and/or the whole
 embedded install config (`--config` is embedded without being inspected and may
 set `ROOT_PASSWORD` in clear text). Every build writes the ISO into a fresh
-private (`0700`) directory beside `--out`, so the final move stays a rename; only
+Private (`0700`) directory beside `--out`, so the final move stays a rename; only
 such a secret-bearing build creates the image mode **0600** (the writer runs under
 `umask 077`, then the mode is set to `0600` and read back), and the build
 refuses to publish when the filesystem does not apply it; the
@@ -55,13 +55,25 @@ that embeds no secret (no `fixed` password, no `--config`) claims
 `ISO is a credential: no (no password hash and no install config embedded)` and
 keeps the caller's umask. Baked root SSH keys are public keys, not a secret.
 
-The 0600 guarantee needs a filesystem with POSIX modes for `--out` and `--scratch`.
+**A rebuild to the same `--out` replaces the earlier credentials document**, so
+save a `fixed` root password somewhere else before rebuilding: that document is
+the only record of the password of a machine already installed from the older
+ISO. A rebuild never keeps an earlier image's payload: a base ISO that already
+carries /dr is refused — that base is not a stock Debian live ISO, and the
+remaster would otherwise keep its earlier keys, config or hash while the new
+document describes only the payload this build staged. `iso/build-cidata.sh` creates the `CIDATA` config image
+owner-only (`0600`) the same way, in a fresh `.dr-cidata.*` directory beside
+`--out`: the config it carries may hold a clear-text password.
+
+The 0600 guarantee needs a filesystem with POSIX modes for `--out`.
 On vfat/exFAT (a stick) `chmod` does not apply: the secret bytes lie under the
 mount's protection while they are written, and the refusal comes only after they
-were written; a `--scratch` on another filesystem is not checked at all. A build
-that is killed leaves `.dr-iso.*` and `dr-build.*` directories behind, and a
-`*.iso.part` file from an older version of the script is no longer removed by a
-later build; such leftovers may hold the hash or the config, so check for them
+were written; only the finished part file's mode is read back, and `--scratch`
+is not checked at all, neither on the same filesystem nor on another one. A
+build that is killed leaves `.dr-iso.*` and `dr-build.*` directories behind, a
+`<out>.credentials.md.tmp.*` file (mode `0600`, which a killed `fixed` build can
+leave holding the clear password), and a `*.iso.part` file from an older version
+of the script; such leftovers may hold the hash or the config, so check for them
 and delete them.
 
 There is no "no password" image: every image ends up with a working console
