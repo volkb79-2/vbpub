@@ -6,7 +6,9 @@
 # The ISO build fixes the target bootloader and where the installed system's root password comes from
 # (/dr/target-bootloader, /dr/root-password-mode, and for `fixed` the crypt hash in /dr/root-password-hash). Install
 # configuration cannot override the bootloader, and it wins over the password choice only by setting one itself.
-# Order: network (DHCP) -> config (CIDATA stick, else ISO-embedded /dr/dr-install.conf, else dr.config=https://URL)
+# Order: network (DHCP) -> config (a medium labelled cidata in ANY letter case is used, and REFUSES the install when it
+#        cannot be mounted or has no top-level dr-install.conf; else ISO-embedded /dr/dr-install.conf, else
+#        dr.config=https://URL)
 #        -> disk decision (dr-plan: refuses when unsure) -> tools via apt -> install-btrfs.sh -> poweroff|reboot|none.
 # Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -ROOT-PASSWORD,
 # -DONE rc=N, and DR-AUTOINSTALL-HOSTKEY <type> <base64> per target host public key (printed by install-btrfs.sh
@@ -176,25 +178,33 @@ dhcpcd -4 -w -t 60 >/dev/null 2>&1 || say "dhcpcd returned non-zero (continuing;
 # --- config ----------------------------------------------------------------------------------------------------
 # BEGIN config medium
 CONFIG=""; CONFIG_SRC=none; CONFIG_DISK=""
-# several sticks labelled CIDATA: take the first by device name, and say so (the order must not depend on probe timing)
-# Fail closed: a stick that cannot be seen or placed on its disk would not be excluded and could be planned as the target.
+# A medium that announces itself as the config medium is USED or the install is REFUSED: the operator's settings (target
+# disk, root password, SSH key) must never be silently replaced by the ISO-embedded or URL config, which may name
+# another disk. The label counts in ANY letter case, so a cloud-init NoCloud seed (also labelled cidata) or an old disk
+# carrying that label refuses the install too and must be removed. With several such media the first by device name is
+# used. Fail closed: a stick that cannot be seen or placed on its disk would not be excluded and could be planned as the
+# target.
+udevadm settle --timeout=30 2>/dev/null \
+  || say "udevadm settle failed (continuing: a stick or disk may still be missing from the first listing)"
 devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null) || refuse "cannot list block devices (lsblk failed): the config stick could not be told apart from a target"
-stick=$(awk '$2=="CIDATA" {print $1}' <<<"$devlist" | sort | sed -n 1p)
-[ "$(awk '$2=="CIDATA"' <<<"$devlist" | wc -l)" -le 1 ] || say "WARNING: more than one CIDATA medium; using $stick"
+stick=$(awk 'tolower($2)=="cidata" {print $1}' <<<"$devlist" | sort | sed -n 1p)
+[ "$(awk 'tolower($2)=="cidata"' <<<"$devlist" | wc -l)" -le 1 ] || say "WARNING: more than one CIDATA medium; using $stick"
 if [ -n "$stick" ]; then
   mkdir -p "$RUN/cidata"
   if mount -o ro "$stick" "$RUN/cidata" 2>/dev/null; then
-    if [ -f "$RUN/cidata/dr-install.conf" ]; then
-      stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
-      case "$stype" in
-        part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
-        disk|rom) CONFIG_DISK=${stick#/dev/} ;;
-      esac
-      [ -n "$CONFIG_DISK" ] || refuse "cannot tell which disk the CIDATA medium $stick is on"
-      cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy the config from $stick"
-      CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
-    fi
+    [ -f "$RUN/cidata/dr-install.conf" ] \
+      || refuse "the CIDATA medium $stick has no dr-install.conf: put the install config in the medium's top level or remove the medium, then install again"
+    stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
+    case "$stype" in
+      part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
+      disk|rom) CONFIG_DISK=${stick#/dev/} ;;
+    esac
+    [ -n "$CONFIG_DISK" ] || refuse "cannot tell which disk the CIDATA medium $stick is on"
+    cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy the config from $stick"
+    CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
     umount "$RUN/cidata" 2>/dev/null || true
+  else
+    refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it (an old disk or a cloud-init NoCloud seed labelled cidata is refused as well), then install again"
   fi
 fi
 # END config medium
