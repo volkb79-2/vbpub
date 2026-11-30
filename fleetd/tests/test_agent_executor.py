@@ -15960,7 +15960,7 @@ def test_a_completion_whose_unlock_raises_finishes_on_its_durable_terminal_recor
         _close_chains(context)
 
 
-def test_completion_durable_requires_this_jobs_own_terminal_record(tmp_path):
+def test_completion_durable_requires_this_jobs_own_terminal_record(tmp_path, monkeypatch):
     """FD-105 L5: the readback accepts only this job's terminal record, and refuses on any doubt."""
 
     worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
@@ -15969,26 +15969,55 @@ def test_completion_durable_requires_this_jobs_own_terminal_record(tmp_path):
         worker.group = ""
         assert worker._completion_durable() is False, "an identity-less worker must not claim a completion"
         worker.group = "controller"
-        book = admission_module.AdmissionBook(worker.state_dir, clock=time.time, waiter=time.sleep)
         assert worker._completion_durable() is False, "an absent terminal record must not count"
-        real_status = book.status
+        real_status = admission_module.AdmissionBook.status
 
         def unreadable(*_args, **_kwargs):
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "admission queue is unreadable")
 
-        book.status = unreadable
-        assert worker._completion_durable() is False
-        book.status = real_status
-        book._terminal_path(worker.job_id).write_text(json.dumps({
+        monkeypatch.setattr(admission_module.AdmissionBook, "status", unreadable)
+        assert worker._completion_durable() is False, "an unreadable record must not count as a completion"
+        monkeypatch.setattr(admission_module.AdmissionBook, "status", real_status)
+        terminal_path = admission_module.AdmissionBook(
+            worker.state_dir, clock=time.time, waiter=time.sleep,
+        )._terminal_path(worker.job_id)
+        terminal_path.write_text(json.dumps({
             "schema": "fleet-admission-terminal/1", "job_id": worker.job_id,
             "group": "controller", "digest": "e" * 64, "state": "completed", "completed_at": 0,
         }), encoding="utf-8")
-        assert worker._completion_durable() is False, "another job's digest must not count as this completion"
-        book._terminal_path(worker.job_id).write_text(json.dumps({
+        assert worker._completion_durable() is False, "another digest must not count as this completion"
+        terminal_path.write_text(json.dumps({
             "schema": "fleet-admission-terminal/1", "job_id": worker.job_id,
             "group": "controller", "digest": worker.request_digest, "state": "completed", "completed_at": 0,
         }), encoding="utf-8")
         assert worker._completion_durable() is True
+    finally:
+        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
+def test_a_completion_whose_handle_closed_without_a_record_keeps_its_refusal(tmp_path, monkeypatch):
+    """FD-105 L5: a closed handle with no readable terminal record keeps today's refusal."""
+
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
+    lock_path = tmp_path / "stranded-lock"
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    worker.lock_fd = lock_fd
+    worker.request_digest = "d" * 64
+    worker.group = "controller"
+
+    def closing_complete(_book, handle, *, terminal_details=None):
+        handle.close()
+        raise OSError(errno.EIO, "simulated unlock failure after the close")
+
+    monkeypatch.setattr(admission_module.AdmissionBook, "complete", closing_complete)
+    try:
+        with pytest.raises(AdmissionError, match="no durable terminal record reads back") as refused:
+            worker._complete_admission({})
+        assert refused.value.exit_code == int(ExitCode.QUEUED_WITHDRAWN)
+        assert "simulated unlock failure" in refused.value.reason
+        assert worker.lock_fd == -1, "a closed descriptor number must never be reused"
     finally:
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
