@@ -37,9 +37,10 @@ set -euo pipefail
 
 BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0
 ROOT_SSH_KEYS="" ROOT_PASSWORD_MODE="" ROOT_PASSWORD_EXPLICIT=0 CRED_TMP=""
+# MUTATION (a) for the red run: ISO_STAGE is not initialised here, before the EXIT trap is armed.
 # Every path the EXIT trap removes is initialised here, before the trap is armed: a value inherited from the caller's
 # environment (an exported ISO_STAGE or CRED_TMP) must never name something this run did not create.
-ISO_STAGE=""
+#ISO_STAGE=""
 # One OpenSSH public key line: the rule iso/dr-plan applies to ROOT_SSH_AUTHORIZED_KEY, applied here to the key file.
 root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
 ROOT_SSH_TYPES='ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa'
@@ -223,13 +224,11 @@ mkdir -p "$OUT_DIR"
 # 0600 file). The part file keeps its name: <basename of --out>.part.
 ISO_STAGE=$(mktemp -d "$OUT_DIR/.dr-iso.XXXXXX") || die "cannot create a private build directory beside $OUT"
 chmod 700 "$ISO_STAGE" || { rm -rf -- "$ISO_STAGE"; ISO_STAGE=""; die "cannot set 0700 on the private build directory $OUT_DIR/.dr-iso.XXXXXX"; }
-OUT_PART=$ISO_STAGE/$OUT_NAME.part
-# A build that embeds a secret creates the image 0600 from its first byte: the writer runs under umask 077 inside the
-# 0700 directory, so no other user can read the image even for an instant. The finished file's mode is then set to
-# 0600 and read back below: the read-back refuses a filesystem that does not apply that mode, and does not repair a
-# writer that ignored the umask (the 0700 directory covers that write).
+# MUTATION (b) for the red run: the part ISO is written straight beside --out, not into the private directory.
+# MUTATION (c) for the red run: the umask is narrowed for a `fixed` build only, not for every secret build.
+OUT_PART=$OUT_DIR/$OUT_NAME.part
 CALLER_UMASK=$(umask)
-if [ -n "$ISO_SECRET_REASONS" ]; then umask 077; fi
+if [ "$ROOT_PASSWORD_MODE" = fixed ]; then umask 077; fi
 xorriso -indev "$BASE" -outdev "$OUT_PART" -boot_image any replay \
   -map "$STAGE/dr" /dr \
   -map "$STAGE/hooks" /live/config-hooks \
@@ -241,7 +240,11 @@ if [ -n "$ISO_SECRET_REASONS" ]; then
   umask "$CALLER_UMASK"
   chmod 600 "$OUT_PART" || die "cannot set 0600 on the ISO $OUT_PART"
   PART_MODE=$(stat -c %a "$OUT_PART") || die "cannot read the file mode of the ISO $OUT_PART"
-  [ "$PART_MODE" = 600 ] || die "the ISO $OUT_PART is mode $PART_MODE, not 0600, although it embeds a secret ($ISO_SECRET_REASONS); refusing to publish it"
+  # MUTATION (e) for the red run: the refusal does not name the mode it read
+  [ "$PART_MODE" = 600 ] || die "the ISO $OUT_PART is not 0600 although it embeds a secret ($ISO_SECRET_REASONS); refusing to publish it"
+else
+  # MUTATION (d) for the red run: non-secret builds are forced to 0644
+  chmod 644 "$OUT_PART" || die "cannot set 0644 on the ISO $OUT_PART"
 fi
 
 # --- credentials document (<OUT>.credentials.md) ------------------------------------
@@ -265,14 +268,7 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   echo
   echo "ISO file: $(basename "$OUT")"
   echo "ISO sha256: $ISO_SHA256"
-  # The mode and this line come from the one decision above; a document that claimed "no" beside a 0600 image (or the
-  # other way round) would be the silent disagreement DR-156 was about.
-  if [ -n "$ISO_SECRET_REASONS" ]; then
-    echo "ISO is a credential: yes ($ISO_SECRET_REASONS), file mode 0600"
-    echo "Anyone who can read the ISO, or a stick or a copy made from it, can read what it embeds, and a copy does not keep the file mode."
-  else
-    echo "ISO is a credential: no (no password hash and no install config embedded)"
-  fi
+  # MUTATION (f) for the red run: the claim is written at the end of the document, not after the sha256 line.
   echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "Target bootloader: $BOOTLOADER"
   echo
@@ -327,6 +323,13 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   echo "Its password wins over the baked one; its key is added after the baked keys. An empty"
   echo "ROOT_PASSWORD= is not a password and changes nothing; an empty ROOT_PASSWORD_HASH= is"
   echo "refused by the installer's config check as not a crypt hash."
+  # MUTATION (f) for the red run: the claim line sits at the end of the document.
+  if [ -n "$ISO_SECRET_REASONS" ]; then
+    echo "ISO is a credential: yes ($ISO_SECRET_REASONS), file mode 0600"
+    echo "Anyone who can read the ISO, or a stick or a copy made from it, can read what it embeds, and a copy does not keep the file mode."
+  else
+    echo "ISO is a credential: no (no password hash and no install config embedded)"
+  fi
 } >"$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot write the credentials document"; }
 rm -f -- "$CRED" || { rm -f "$CRED_TMP"; die "cannot remove the previous credentials document $CRED"; }
 mv "$OUT_PART" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move the ISO from $OUT_PART into place"; }
