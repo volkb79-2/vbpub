@@ -660,6 +660,46 @@ def test_a_command_that_writes_no_report_is_an_unreadable_artifact_not_a_pass(
     assert verify_document(verdict.to_dict()) == []
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("{}", id="empty-object"),
+        pytest.param('{"meta": {"format": 3}, "files": {}}', id="wrong-format"),
+    ],
+)
+def test_an_empty_or_wrong_format_ingested_report_is_a_format_mismatch(
+    git_repo: GitRepo, tmp_path: Path, raw: str
+):
+    """(B646) The report exists, and is not the declared format's shape.
+
+    Three shapes reach the SAME terminal, decided by
+    ``mutation_parsers.load_mutation_report``'s declared-versus-sniffed check
+    (A-007): an empty file, an empty JSON object, and a JSON document of
+    another shape. Each is ``ERROR``/``FORMAT_MISMATCH``, never a pass -- and
+    every one round-trips through ``verify_document``, because a runner
+    terminal its own verifier refuses is an artifact no consumer can trust.
+    The repo is seeded from the pristine fixture and the staged file holds
+    the RAW text, so nothing here depends on the neighbour's json staging.
+    """
+    document = _report_document()
+    document["projectRoot"] = PLACEHOLDER
+    _seed_repo(git_repo, document)
+    base = git_repo.git("rev-parse", "HEAD~1").strip()
+    staged = tmp_path / "report.json"
+    staged.write_text(raw, encoding="utf-8")
+
+    verdict = _run(git_repo, _lane(git_repo=git_repo, staged=staged, base=base))
+
+    claim = next(c for c in verdict.claims if c.rigor == "R2")
+    assert claim.status is Outcome.ERROR
+    assert claim.reason_code is ReasonCode.FORMAT_MISMATCH
+    assert verdict.outcome is Outcome.ERROR
+    from assay.verify import verify_document
+
+    assert verify_document(verdict.to_dict()) == []
+
+
 # --------------------------------------------------------------------------
 # B052 / DA-D5 — non-repudiation tier THREE: content
 #

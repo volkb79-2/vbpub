@@ -382,6 +382,10 @@ _POST_BASELINE_ONLY = (
     "BASE_IS_HEAD",
     "UNREADABLE_ARTIFACT",
     "EXEC_FAILED",
+    # (B646) The one-file ingested report the lane's own command wrote is read
+    # only inside the `result.outcome is Outcome.PASS` arm, so the terminal
+    # can only be produced after a passing baseline.
+    "FORMAT_MISMATCH",
 )
 _BASELINE_INDEPENDENT = ("GIT_FAILED", "DIRTY_TREE", "HEAD_CHANGED")
 
