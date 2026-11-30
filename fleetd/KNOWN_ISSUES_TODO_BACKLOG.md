@@ -114,6 +114,7 @@
 | FD-111 | A second completion silently drops different result details | P3 | OPEN | 2026-11-30 |
 | FD-112 | Nothing finishes result.json after a worker death between the terminal record and the rename | P2 | OPEN | 2026-11-30 |
 | FD-113 | Small simplifications in the never-requested release | P3 | OPEN | 2026-11-30 |
+| FD-114 | A cancel during pre-lane finalization keeps a `NOT_RUN` or `ERROR` result | P3 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2019,6 +2020,13 @@ Enable checklist. No live agent -> worker -> `run-gate
 --retain-lane-container` -> container removal run on a host is known; the suite
 exercises these steps with test doubles.
 
+The same run also covers bundle-upload collection after a worker-completed job:
+with no live container the suite serves the terminal-job and protected-bundle
+sets from tests instead (`agent_verbs.py` `_terminal_upload_jobs_locked:910`,
+`_referenced_upload_objects_locked:976` with its terminal-record check, and the
+submitted-bundle test `_bundle_is_submitted:1329-1333`). No live run has shown
+a bundle collected, retained or reclaimed against a real terminal record.
+
 Close when: such a run on a host has passed. It is needed after the Run-Gate
 release that carries the retain flag, and before `executor_enabled = true`.
 
@@ -2420,4 +2428,20 @@ returned by `_release_never_started` is unused (verify both with grep).
 Close when: simplified, or kept with a stated reason.
 
 Source: FD-100 series re-check (2026-11-30, unfiled minor findings B6).
+
+## FD-114 — A cancel during pre-lane finalization keeps a `NOT_RUN` or `ERROR` result
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-105.
+
+`request_stop` (`executor.py:502-518`) refuses only a job already in `done`,
+`failed` or `cancelled` (`:513`) and refuses once `lane_process_status` is set
+(`:515`), so a pre-lane job that is already finalizing still accepts the cancel:
+the state becomes `stopping` with `cancel_requested` and `cancel_reason`. The
+worker's `_finish_unstarted` computes the verdict at `executor_worker.py:4096-4100`
+and then enters the publication loop at `:4101`; nothing re-reads the cancel, so
+the durable terminal record and `result.json` keep `NOT_RUN` or `ERROR` while
+`state.json` carries the cancel. Older than this series.
+
+Close when: a test shows such a cancel yielding a `CANCELLED` result, or an
+explicit terminal result that states the cancel was too late.
 
