@@ -2,8 +2,9 @@
 
 Fill every section before dispatch. The caller selects the model route and
 reasoning effort and records route evidence; do not ask the agent to attest to
-its own route. The implementer does not review its own work or merge its task
-branch into the shared main checkout.
+its own route. The implementer runs and checks its own work (9h) but is not its
+reviewer (9i) and does not merge its task branch into the shared main checkout:
+reviewing and merging stay with the controller.
 
 ## 1. Goal and non-goals
 
@@ -44,7 +45,7 @@ any survivor.
 
 - Paste the six house rules from [`rules.md`](rules.md) ("House rules for
   every implementer brief", CTL-50) verbatim here. They win over any rule
-  below that disagrees.
+  below that disagrees, except the parts 9h replaces for a pi brief.
 - Read the repo `AGENTS.md`, the project guidance, and the controller
   [`rules.md`](rules.md).
 - Keep external working notes as scratch. Anything reusable, cited, or decided
@@ -90,7 +91,8 @@ any survivor.
 
 State required gate results and test counts, docs, commits, final head, clean
 tree, report path, and any unresolved item. Give a file-by-file disposition,
-hand-mutation results, and the exact commit-trailer audit.
+hand-mutation results, and the exact commit-trailer audit. DONE needs a
+registered-lane PASS bound to the final sha; anything else is PARTIAL (9h).
 
 ## 8. Stop conditions
 
@@ -129,8 +131,9 @@ is: the priming list makes it shorter, not optional.
 
 An implementer brief gets no turn or tool-call budget. The agent cannot count
 its turns, so a number it cannot check reads as an invitation to stop early or
-to keep going. The budget is the context gauge (9d) and the subtask boundaries.
-A **review** gets no turn cap either (9h).
+to keep going. The budget is the `[context]` notes that arrive on its tool
+results (9d) and the subtask boundaries. A **review** gets no turn cap either
+(9i).
 
 Write "Commit per item": one commit per subtask in the brief, so a yield or a
 rework always lands on a checkable state.
@@ -245,7 +248,76 @@ the same command repeated, a path outside the worktree, a command the brief
 forbids). Stop only a real stall (9f). A run ceiling counts a yield chain as one
 run.
 
-### 9h. Review briefs
+### 9h. Run and self-check: every new brief carries the block
+
+Every NEW pi implementer or fix brief carries
+[`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md),
+rendered in place of its two placeholders (the block file itself is tracked
+with them unrendered):
+
+```bash
+BR=<briefs-dir>; N=<run-name>
+sed -e "s|@PROJECT@|scripts/controller|g" -e "s|@LANES@|suite|g" \
+    scripts/controller/implementer-run-and-selfcheck-block.md > "$BR/$N.block.md"
+! grep -q '@PROJECT@\|@LANES@' "$BR/$N.block.md" || { echo 'unrendered placeholder'; return 1; }
+```
+
+What that block binds, in one line each:
+
+- registered lanes, through `remote-gate.sh` on v1001 (fallback r1002 when
+  v1001 refuses or is unreachable), never a test run in the devcontainer;
+- red first: a new or changed behaviour test is committed before its fix (or
+  with the fix reverted in that commit) and the lane fails for the reason the
+  test names;
+- green on the FINAL head: the lane PASSES on the exact final sha;
+- DONE only with a PASS bound to that sha; otherwise PARTIAL, naming the run id
+  and the sha a PASS is still owed on.
+
+This block REPLACES, for a pi brief, every older line that conflicts with it:
+"git/grep/cat/sed only", "no tests, no gates" (including the same statements
+in this file), and the parts of the six house rules of section 6 that say to
+compile and test through `dev` before each commit or that allow a local
+`gate-run.sh` lane. Every other safety line stays: no docker or ssh by hand, no
+kill/pkill/signal or trap commands, no `git remote`/`git config`, no writes
+outside the worktree, no `/tmp`, no python3 in the devcontainer.
+
+Two things have no pi-brief tool yet. A single ad-hoc command in a capped
+container (one diagnostic, not a lane) is not expressible today: the platform
+builds that command tool after the RPC driver, so a brief that needs one names
+it as a limitation instead of sending the agent to the devcontainer. A VM guest
+needs a lease from the main controller: a pi implementer does not start, stop
+or enter a VM on its own.
+
+### 9i. Review briefs: ONE final review per series
+
+No per-step reviews. A series is the named batch of related packages (a wave, a
+fix round, a hand-over unit), not each step in it. Each series gets ONE final
+review before its hand-over to the main controller:
+
+- a FRESH Sonnet agent (Claude Agent tool, model `sonnet`, never a fork or a
+  resumed reviewer), read-only, bound to a head: it reviews the delta since the
+  series' base at that exact sha;
+- the review brief carries the "Beyond the questions" block below, verbatim;
+- blocking findings: a fix run, then the lanes again, then the SAME reviewer
+  re-checks them (`SendMessage` to that session); other findings go to the tool
+  backlog or the next brief;
+- the main controller reads any delta after the reviewed head itself (a later
+  commit is not covered by that review);
+- the test requirements are unchanged: registered lanes PASS bound to the head,
+  including the B610-style runs and the VM runs installer behaviour needs.
+
+No case-by-case GO is needed for this review, but tell main in one line when it
+starts and what it covers (head sha, series name, package list). One review per
+topic, at most 2 main-wide; ask main first if two are already running. Opus
+still needs main's GO. A pi controller that cannot run Claude (hostobs) sends
+main the head and the review brief instead of starting the agent.
+
+The review WRAPPER is not a per-step review. `pi-review.sh` is no longer
+required for each step; it stays available for a pi review that the main or the
+topic controller orders, and for such a run the no-turn-cap and wall-budget
+bullets below apply.
+
+### 9i.1. What a review run still obeys
 
 - No turn cap in the brief: the model cannot count turns, and a run stopped from
   outside loses its report, which is only the final message.

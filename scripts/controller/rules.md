@@ -3,7 +3,13 @@
 ## House rules for every implementer brief (CTL-50)
 
 Paste this block verbatim into section 6 of every brief. Where an older rule
-below disagrees, this block wins.
+below disagrees, this block wins. For a `deepseek-pi` brief, `BRIEF-TEMPLATE.md`
+section 9h (`implementer-run-and-selfcheck-block.md`) replaces house rules 1
+and 2 where they say to compile and test through `dev` before every commit or
+to allow a local `gate-run.sh` lane: a pi implementer runs the registered lanes
+through `remote-gate.sh` and self-checks (red first, green on the final head,
+DONE only with a PASS bound to that sha). Its other safety lines stay, and
+section 9i gives the series review that replaces per-step reviews.
 
 1. **Compile and test remotely before every commit, serially.** Use
    `scripts/controller/dev -p <project> <verb> …` (the remote capped dev
@@ -25,7 +31,9 @@ below disagrees, this block wins.
 3. **Contract and size.** The brief states a contract (allowed files and
    behaviour) and a target size. Review runs at most 2 rounds against that
    contract; a finding outside it is closed by design and filed in the tool's
-   backlog, not fixed in the package.
+   backlog, not fixed in the package. A series gets one final review
+   (`BRIEF-TEMPLATE.md` 9i): its blocking findings are re-checked by the same
+   reviewer, not sent through the whole round again.
 4. **Explicit effort.** The caller launches with an explicit
    `CODEX_EFFORT=max` (pi: an explicit `PI_THINKING=<value>` stated in the
    brief) until routes.toml lands (CTL-39).
@@ -123,4 +131,7 @@ below disagrees, this block wins.
   shorter command or a background command there, and pick an explicit sandbox
   where the read-only one does not start.
 - Review a change on a separate route and against the exact final commit. The
-  review must critique the design as well as list defects.
+  review must critique the design as well as list defects. There is no per-step
+  review: one fresh Sonnet review per series, before the hand-over to main
+  (`BRIEF-TEMPLATE.md` 9i); `pi-review.sh` stays available for a review the
+  main or topic controller orders.
