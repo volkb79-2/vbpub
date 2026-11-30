@@ -323,10 +323,12 @@ exit 3. Policy loading rejects overlapping authenticated group prefixes so a
 group cannot claim another group's `job_id` namespace. The group, not the
 caller, is the boundary: any caller authenticated as the same group may read
 and cancel every admitted job of that group, and a job state reply carries that
-job's absolute host paths (the event file and each binding's checkout mount),
-its systemd scope unit name, its container ids, names and `run-gate.` labels,
-and the requested lane name. It carries no
-`agent.toml` `env_values`, no request `env` and no credentials.
+job's absolute host paths (the event file and each container binding's checkout
+mount), its systemd scope unit name, its container ids and names (container
+lanes only), its `run-gate.` labels (ephemeral lanes only), and the requested
+lane name. Fleetd copies no `agent.toml` `env_values` and no request `env` into
+it and writes no credential field, but a free-text `reason` or `start_error` can
+quote runner and Run-Gate output.
 
 Every connection begins with a four-byte big-endian length and one UTF-8 JSON
 object, capped at 64 KiB. Requests are read completely before dispatch; response
@@ -336,11 +338,11 @@ connection deadline applies while the first request is being read, not while a
 submit waits for admission or after a lease is granted. The same framing is
 used on the socket and forced-command stdin/stdout. A reply to `submit`,
 `status` or `cancel` carries the whole job state document, which is bounded at 1
-MiB (`MAX_STATE_RECORD_BYTES`, `len(payload)` in `_atomic_json`) rather than at
-the frame cap; a state document above 64 KiB is readable by the executor but
-cannot be answered, so the write raises `FrameError` and the connection answers
-the exit-3 error frame with no job data (FD-093). For `submit` that refusal can
-arrive after the job has already started, because the state document is composed
+MiB (`MAX_STATE_RECORD_BYTES`) rather than at the frame cap; a state document
+that pushes the reply frame above 64 KiB is readable by the executor but cannot
+be answered, so the write raises `FrameError` and the connection answers the
+exit-3 error frame with no job data (FD-093). For `submit` that refusal can
+arrive after the job has already started, because the reply is composed
 after `executor.start`. A server error response
 carries `error: {exit_code, reason}` inside the normal envelope; `error` has
 exactly those fields, with an integer exit code and string reason. Error
