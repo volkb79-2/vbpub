@@ -170,9 +170,10 @@ git status --short
   self-check their own work, there are no per-step reviews, and each series
   gets ONE final review before its hand-over to the main controller -- a fresh
   Sonnet agent, read-only, bound to a head, with blocking findings re-checked
-  by the same reviewer. `pi-review.sh` stays available for a pi review a
-  controller orders. Stated in `scripts/controller/BRIEF-TEMPLATE.md` 9h-9i;
-  `pi-review.sh` is no longer a required per-step review.
+  by the same reviewer. That reviewer changes nothing: the fixes in the next
+  bullet describe other reviews, not this series review. The pre-release Opus
+  review of the bullet above still applies to controller packages. Stated in
+  `scripts/controller/BRIEF-TEMPLATE.md` 9h-9i.
 - **A review is more than a defect list.** The reviewer may fix low-hanging
   fruit and obvious improvements directly (on the tool's branch, never on
   `main`), AND must critique the chosen design: say plainly when a simpler or
