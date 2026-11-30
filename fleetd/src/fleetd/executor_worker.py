@@ -976,6 +976,7 @@ class HostJobWorker:
         self.terminal_record: Mapping[str, object] | None = None
         self.terminal_final_state: str | None = None
         self.terminal_reason: str | None = None
+        self.deferral_reasons_logged: set[str] = set()
         self.interruption_settled = False
         self.memory_lock_fd = -1
         self._lane_log_overflow = threading.Event()
@@ -2077,6 +2078,9 @@ class HostJobWorker:
     def _save_post_start_retry(self, reason: str) -> None:
         """Keep a post-start failure visible without transferring ownership."""
 
+        if self.terminal_completed:
+            self._note_publication_deferred(reason)
+            return
         try:
             current = self._state()
             previous = current.get("reason")
@@ -3749,6 +3753,26 @@ class HostJobWorker:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "pending terminal result has an invalid closed shape")
         return value
 
+    def _note_publication_deferred(self, reason: str) -> None:
+        """Keep a pending publication visible without rewriting a completed admission.
+
+        A failure after `complete` returned must leave the recorded terminal and the
+        final state alone: the retry publishes them, and a retry note would
+        overwrite the job's real outcome (FD-105 M1). What keeps failing is written
+        to `job.log` once per distinct reason, so a publication that never succeeds
+        leaves a visible reason somewhere (FD-105 M-B).
+        """
+
+        detail = f"publication deferred: {reason}"
+        if detail in self.deferral_reasons_logged:
+            return
+        try:
+            self._log(detail)
+        except OSError:
+            # The reason stays unrecorded rather than the completed state rewritten.
+            return
+        self.deferral_reasons_logged.add(detail)
+
     def _note_deferred_finalization(self, reason: str) -> None:
         """Record a deferred finalization unless this admission is already completed.
 
@@ -3758,6 +3782,7 @@ class HostJobWorker:
         """
 
         if self.terminal_completed:
+            self._note_publication_deferred(reason)
             return
         try:
             self._save_state(
@@ -3825,7 +3850,6 @@ class HostJobWorker:
             result_sha256=recorded.get("result_sha256"), result_size=recorded.get("result_size"),
             lane=recorded.get("lane"), api=recorded.get("api"), collected_at=recorded.get("collected_at"),
             reason=self.terminal_reason, ended_utc=self.clock(), retry_required=False,
-            _published=final,
         )
 
     def _publish_completed_result(self) -> None:
