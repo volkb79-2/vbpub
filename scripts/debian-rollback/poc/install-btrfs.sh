@@ -69,16 +69,38 @@ part() { case "$DEVICE" in *[0-9]) echo "${DEVICE}p$1" ;; *) echo "${DEVICE}$1" 
 ESP=$(part 1) ; ROOT=$(part 2)
 T=/mnt/drtarget ; TOP=/mnt/drtop
 PAYLOAD_ARCHIVE=""
+# BEGIN unmount helpers
+mounts_left() { # mount points that are $TOP or lie beneath $T, one per line; nonzero when the table cannot be read
+  local table line
+  # "No match" is an empty answer to a successful question. A mount table that could not be read is a different
+  # fact, so the read is checked first and a failure returns nonzero: no caller may report a finished install as
+  # verified when nothing was actually looked at.
+  table=$(findmnt -rn -o TARGET) || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "$TOP"|"$TOP"/*|"$T"|"$T"/*) printf '%s\n' "$line" ;;
+    esac
+  done <<<"$table"
+}
+unmount_targets() { # unmount the target and the top level; the caller decides what a leftover means
+  umount -R "$T" 2>/dev/null || true
+  umount "$TOP" 2>/dev/null || true
+}
+# END unmount helpers
 cleanup() { # a failed run must not leave the target mounted (the next run's guard would refuse)
-  local rc=$?
+  local rc=$? left
   [ "$DRY" = 1 ] && return 0
   [ -z "$PAYLOAD_ARCHIVE" ] || rm -f -- "$PAYLOAD_ARCHIVE"
   if [ "$rc" != 0 ] && [ -s "$T/debootstrap/debootstrap.log" ]; then
     echo "install-btrfs: failed (rc $rc); tail of debootstrap.log:" >&2
     tail -n 60 "$T/debootstrap/debootstrap.log" >&2 || true
   fi
-  umount -R "$T" 2>/dev/null || true
-  umount "$TOP" 2>/dev/null || true
+  unmount_targets
+  if left=$(mounts_left); then
+    [ -z "$left" ] || printf 'install-btrfs: still mounted after cleanup: %s\n' "$left" >&2
+  else
+    printf 'install-btrfs: could not read the mount table; the unmount could not be verified\n' >&2
+  fi
 }
 trap cleanup EXIT
 DATA_SUBVOLS="@home:/home @root:/root @srv:/srv @www:/var/www @log:/var/log @docker:/var/lib/docker @containers:/var/lib/containers @postgresql:/var/lib/postgresql @mysql:/var/lib/mysql @usr-local:/usr/local"
@@ -122,8 +144,38 @@ if [ "$BOOTLOADER" = systemd-boot ]; then
 fi
 
 BOOT_PACKAGES=grub-efi-amd64
-[ "$BOOTLOADER" = systemd-boot ] && BOOT_PACKAGES=systemd-boot,systemd-boot-efi
-run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+# bootctl is Debian's `systemd-boot-tools` package, not `systemd`: the booted system needs it for `set-default`/
+# `boot-once`/`gen-menu`, and this install needs it for `install-systemd-boot`.
+[ "$BOOTLOADER" = systemd-boot ] && BOOT_PACKAGES=systemd-boot,systemd-boot-efi,systemd-boot-tools
+run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+# dbus, dbus-user-session and libpam-systemd are named explicitly: an installed system without them leaves
+# systemd-logind inactive ("skipped, no trigger condition checks were met"), so an ACPI power-button press does
+# nothing. debootstrap does not reliably choose among alternative dependencies, so the D-Bus side is spelled out.
+
+# BEGIN target tool helpers
+target_has() { # target_has PROGRAM -> 0 when the target installs it in one of PATH's directories
+  local program=$1 dir
+  for dir in usr/local/sbin usr/local/bin usr/sbin usr/bin sbin bin; do
+    [ -x "$T/$dir/$program" ] && return 0
+  done
+  return 1
+}
+target_tools_for() { # target_tools_for BOOTLOADER -> every program dr-state runs for that backend
+  case "$1" in
+    grub) echo "grub-mkimage grub-editenv" ;;
+    systemd-boot) echo "bootctl" ;;
+    *) return 1 ;;
+  esac
+}
+# END target tool helpers
+
+if [ "$DRY" != 1 ]; then
+  # Fail with the missing program named, before dr-state reports an exec failure from inside the chroot.
+  for tool in $(target_tools_for "$BOOTLOADER"); do
+    target_has "$tool" \
+      || die "the target has no $tool after debootstrap; the $BOOTLOADER bootloader cannot be installed or refreshed"
+  done
+fi
 
 if [ "$BOOTLOADER" = systemd-boot ] && [ "$DRY" != 1 ]; then
   bls_override="$T/etc/kernel/install.d/90-loaderentry.install"
@@ -305,7 +357,18 @@ fi
 install_files_payload "$FILES_PAYLOAD/etc" "$T/etc"
 
 run rm -f "$T/run/dr-state.lock"   # the lock file must not be carried into the state (and its snapshots)
-run umount -R "$T"
-run umount "$TOP"
+if [ "$DRY" = 1 ]; then
+  run umount -R "$T"
+  run umount "$TOP"
+else
+  # A finished install must leave nothing mounted: a leftover would trip the next run's guard, and the
+  # target disk is about to be booted alone.
+  unmount_targets
+  if left=$(mounts_left); then
+    [ -z "$left" ] || die "still mounted after unmounting the target: $left"
+  else
+    die "cannot read the mount table; refusing to report a finished install as successful"
+  fi
+fi
 trap - EXIT
 echo "install-btrfs: done. Shut the guest down and boot from $DEVICE alone."

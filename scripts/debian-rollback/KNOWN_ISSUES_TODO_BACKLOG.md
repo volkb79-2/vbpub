@@ -258,7 +258,7 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **State:** open · **Severity:** high · **Owner:** rollback · **Links:** P-rollback-24, DESIGN-CORE-SPLIT.md §3.3
 
-**Problem.** `bootctl set-default` and `set-oneshot` ignore `--sysroot` and can mutate the host firmware variables while a command is pointed at a mounted target.
+**Problem.** `bootctl set-default` and `set-oneshot` ignore `--sysroot` and can mutate the host firmware variables while a command is pointed at a mounted target. The sysroot-boundary classification added for DR-133 (`mounts.py` `boundary_for`) now makes a `--sysroot` context reach these calls with a boundary that mounts nothing, so the reachability is broader than it was when the item was filed.
 **Wanted.** Refuse firmware-variable mutations for a non-host sysroot or use an interface that demonstrably targets the requested firmware state; add a regression test.
 
 ## DR-129 — sdboot.py exceeds its design size target
@@ -288,3 +288,52 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** P-22 plans `usr/local/sbin/dr-state-apt-hook`, but the current archive allow-list and guest digest path list do not include it. The archive refuses it by name, while the whole-`files/` manifest includes it and the guest digest does not. As soon as the file exists, `verify_current_dr_state` and `_update_dr_state` report a digest mismatch even with the archive refusal still in place.
 **Wanted.** When adding the hook, extend the accepted archive paths and guest digest list together, then keep the offline equivalence test proving both sides hash the same file set.
+
+## DR-139 — A mount-table refusal reaches no reader: the menu silently goes stale
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** P-rollback-24, files/usr/local/lib/dr-state/dr_state/mounts.py, files/etc/kernel/postinst.d/zz-dr-state, docs/DESIGN-CORE-SPLIT.md §3.3
+
+**Problem.** `ensure_esp` refuses when the ESP path carries no mount of its own (`st_dev` identity), which is correct on the installed system's separate vfat partition. But the refusal is only loud in the unit's own output: the apt post-invoke hook ends with `|| true` and `zz-dr-state` swallows the message, so if `/boot/efi` ever stops being a separate mount (a subdirectory, a bind mount, or an automount that the check triggers later than expected) every `gen-menu` stops publishing and nothing an operator reads says so. The failure surfaces as a stale boot menu after a kernel upgrade, which is a boot failure on the next reboot, not as a refusal at the time.
+**Wanted.** Make the condition visible where an operator or a test can see it: an automount-aware check, a `check`-level violation that names the unmounted ESP, and a dry-run case in which the boot-menu publication is refused and reported rather than silently dropped.
+
+## DR-140 — `detect_storage` asks a mount-table question that is blind inside the chroot
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-24, files/usr/local/lib/dr-state/dr_state/core.py, DESIGN-CORE-SPLIT.md §3.3
+
+**Problem.** `mounts.py` argues that a mount-table question is unusable inside the installer's `chroot`, and then `make_context` calls `detect_storage`, which runs `findmnt --target /`. Inside the chroot that lists the live system's paths, so it may answer overlay, squashfs, tmpfs or the live root and raise `StorageError("unsupported storage backend")`, exit 1. The 2026-11-29 run answered `btrfs` because of the live rootfs's own mount, which is luck rather than a guarantee. The `--sysroot`/real-root split already names the right derivation. This is a pre-existing path, not a regression of DR-133.
+**Wanted.** Read the target backend from `/.top`'s own view (`os.statvfs(paths.top)` filesystem magic after `_ensure_top`, or the fstab line for `/.top`), and keep `findmnt` only for the assembled `--sysroot` case.
+
+## DR-141 — `target_has` invents the target `PATH` instead of reading it
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-21, poc/install-btrfs.sh
+
+**Problem.** `target_has` probes a hardcoded six-name directory list (`usr/local/sbin usr/local/bin usr/sbin usr/bin sbin bin`) for a target program. It is correct for trixie today and will silently stop covering the target the day Debian moves a bin directory further into the `usr` merge; it also accepts an executable in a user overlay such as `usr/local/bin/bootctl` as proof that the package installed `bootctl`.
+**Wanted.** Ask the package manager instead of a directory guess (`chroot "$T" dpkg-query -W -f='${db:Status-Abbrev}' "$package"` after `debootstrap`), or derive the directory list from the target's own `DEFAULT_PATH` once in the installer; never treat a user overlay as package evidence.
+
+## DR-142 — Review nits N2-N5: ESP predicate twins, message ownership, show field name
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-24, files/usr/local/lib/dr-state/dr_state/boot/grub.py, files/usr/local/lib/dr-state/dr_state/boot/sdboot.py, files/usr/local/lib/dr-state/dr_state/core.py, poc/install-btrfs.sh
+
+**Problem.** Four small asymmetries from the M1b review. N2: `install-grub` succeeds with `/.top` unmounted while the next `gen-menu` refuses, and nothing says so. N3: `boot/grub.py` and `boot/sdboot.py` still decide "ESP usable" by `is_dir()`, a second and weaker predicate of the fact that `Mounts.ensure_esp` now decides strictly, so a later caller that skips `_publish` gets the loose behaviour back. N4: a failed success-path verification prints two lines (`die` plus `cleanup`), which reads like a second unrelated failure. N5: `show`'s `running-kernel-at-snapshot:` field carries the state's kernel, not the running one (`core.py:1202`), so the field name contradicts its value.
+**Wanted.** N2: state the asymmetry or make the two verbs use the same preconditions. N3: have those publication paths call `Mounts.ensure_esp`. N4: decide which layer owns the message (the reviewed suggestion is `die` only, leaving `cleanup` silent for that status). N5: rename the field or add a `kernel:` line, so the log names what it holds.
+
+## DR-143 — The offline lane is one `set -e` chain, so the first red step hides the rest
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-30, run-gate.toml, scripts/debian-rollback/poc/test-dr-serial.py, scripts/debian-rollback/tests
+
+**Problem.** The `offline` lane's `argv` is a single `bash -c` chain under `set -euo pipefail`: shellcheck, the `bash -n` pass, `git diff --check`, the shell suites, the unittest discovery and the serial suite run in order and the first failure ends the lane. The Python suites therefore went unrun for two heads while the lane stood green on an earlier step, and every "READY TO GATE" claim rests on one step that a later step cannot report past.
+**Wanted.** Split the lane into separate reported steps (several lanes, or a driver that runs each step, records its status and exits non-zero at the end), so one red step does not hide the next.
+
+## DR-144 — `RESEARCH-2026-11.md` cites a `CHANGES.md` this project does not have
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** docs/RESEARCH-2026-11.md, docs/BACKLOG-FORMAT.md
+
+**Problem.** `docs/RESEARCH-2026-11.md:27` supports its statement about btrfs subvolumes and ZFS with `README.md`, `CHANGES.md:58`, `TODO.md:11`, but this project ships no `CHANGES.md`; the backlog format puts the change record in git history. The citation has been dangling since the research note was written and was inherited unchanged by later edits.
+**Wanted.** Replace the `CHANGES.md` citation with the document or commit that actually carries the statement, and check the sibling research notes for further citations of the same kind.
+
+## DR-145 — Acceptance mode refuses s2-s3 because it hot-patches an already matching guest
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-31c, poc/dr-serial.py, docs/DESIGN-CORE-SPLIT.md D27
+
+**Problem.** `install_current_dr_state` and `_update_dr_state` call `_hot_patch_refused`, so with `DR_ACCEPTANCE=1` every scenario that reaches them refuses — including s2-s3, which then cannot run at all in acceptance mode even when the guest's installed payload digest already equals the `files/` tree under test. The refusal is correct only when something would actually be replaced.
+**Wanted.** Compare the guest's installed payload digest with the local manifest first and skip the upload when they are equal; refuse only a real replacement, so an acceptance run of s2-s3 is possible on a guest whose runtime already matches (P-31c).

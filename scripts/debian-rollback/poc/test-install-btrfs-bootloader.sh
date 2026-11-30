@@ -67,9 +67,9 @@ assert_payload_order() { # assert_payload_order LABEL DRY_TRACE
 run_dry grub-default
 contains grub-default-package "$WORK/grub-default.err" \
   '--include=linux-image-amd64,grub-efi-amd64,btrfs-progs'
-contains python3-package "$WORK/grub-default.err" 'systemd-sysv,python3,openssh-server'
+contains python3-package "$WORK/grub-default.err" 'systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server'
 assert_include grub "$WORK/grub-default.err" \
-  linux-image-amd64,grub-efi-amd64,btrfs-progs,initramfs-tools,systemd-sysv,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
+  linux-image-amd64,grub-efi-amd64,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
 contains grub-default-install "$WORK/grub-default.err" \
   'chroot /mnt/drtarget /usr/local/sbin/dr-state install-grub'
 absent grub-default-no-state-helper "$WORK/grub-default.err" '_state-name'
@@ -82,9 +82,9 @@ contains grub-explicit-package "$WORK/grub-explicit.err" \
 
 run_dry sdboot --bootloader systemd-boot
 assert_include systemd-boot "$WORK/sdboot.err" \
-  linux-image-amd64,systemd-boot,systemd-boot-efi,btrfs-progs,initramfs-tools,systemd-sysv,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
+  linux-image-amd64,systemd-boot,systemd-boot-efi,systemd-boot-tools,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
 contains sdboot-packages "$WORK/sdboot.err" \
-  '--include=linux-image-amd64,systemd-boot,systemd-boot-efi,btrfs-progs'
+  '--include=linux-image-amd64,systemd-boot,systemd-boot-efi,systemd-boot-tools,btrfs-progs'
 contains sdboot-bootloader-install "$WORK/sdboot.err" \
   'chroot /mnt/drtarget /usr/local/sbin/dr-state install-systemd-boot'
 contains sdboot-divert-dir "$WORK/sdboot.err" \
@@ -281,6 +281,111 @@ if ( PATH="$WORK/fake-find:$PATH"; hash -r; \
      payload_members "$WORK/find-failure-source" "$WORK/find-failure-target" >/dev/null ); then
   bad "payload_members masked a find failure inside its child loop"
 fi
+
+# The unmount helpers must name exactly the installer's own mount points, so a failed run reports a leftover the
+# next run's guard would refuse, and never a look-alike path that belongs to something else.
+sed -n '/^# BEGIN unmount helpers$/,/^# END unmount helpers$/p' \
+  "$INSTALL" >"$WORK/unmount-helpers.sh"
+# The helpers' own mount points; the case below fails if the installer ever moves them.
+# shellcheck disable=SC2034  # read by the sourced helpers, not here
+T=/mnt/drtarget
+# shellcheck disable=SC2034  # read by the sourced helpers, not here
+TOP=/mnt/drtop
+# shellcheck disable=SC1091  # extracted from the installer under test
+source "$WORK/unmount-helpers.sh"
+# The real mount table must never be consulted: this file must not need a mount to run.
+# shellcheck disable=SC2329  # the sourced helper calls it by name
+findmnt() {  # shadows the program the sourced helper names
+  printf '%s\n' /mnt/drtop /mnt/drtarget /mnt/drtarget/boot/efi /mnt/drtarget/home \
+    /mnt/drtarget2 /mnt/drtopx /var/tmp/mnt/drtarget
+}
+# The status is captured in its own statement, never chained through `&& ... || ...`: the question here is what
+# `mounts_left` returned, and an empty answer is a different fact from a status.
+left=$(mounts_left); left_rc=$?
+cases=$((cases + 1))
+[ "$left_rc" = 0 ] || bad "mounts_left failed with status $left_rc on a readable mount table"
+cases=$((cases + 1))
+[ "$left" = "$(printf '/mnt/drtop\n/mnt/drtarget\n/mnt/drtarget/boot/efi\n/mnt/drtarget/home')" ] \
+  || bad "mounts_left selected '$left'"
+# No match is an empty answer to a question that was answered: still a success, so a caller can tell it apart
+# from a mount table that could not be read at all.
+# shellcheck disable=SC2329  # the sourced helper calls it by name
+findmnt() { printf '%s\n' /var/tmp/elsewhere /mnt/drtarget-lookalike ; }  # no such mount point
+left=$(mounts_left); left_rc=$?
+cases=$((cases + 1))
+[ "$left_rc" = 0 ] || bad "mounts_left failed with status $left_rc when nothing matched"
+cases=$((cases + 1))
+[ -z "$left" ] || bad "mounts_left reported a look-alike path as leftover: '$left'"
+# A mount table that cannot be read must never look like "nothing is mounted": that would report a finished install
+# as verified while nothing was checked.
+# shellcheck disable=SC2329  # the sourced helper calls it by name
+findmnt() { return 1; }  # the program fails, as it would with an unreadable table
+left=$(mounts_left); left_rc=$?
+cases=$((cases + 1))
+[ "$left_rc" != 0 ] || bad "mounts_left reported success when findmnt failed, so nothing was verified"
+cases=$((cases + 1))
+[ -z "$left" ] || bad "mounts_left printed '$left' from a mount table it could not read"
+cases=$((cases + 1))
+grep -Fq "T=$T ; TOP=$TOP" "$INSTALL" \
+  || bad "the installer no longer uses T=$T and TOP=$TOP, which this file's helpers assume"
+
+# Both paths must unmount through the helper itself: the finished install refuses a leftover, and the EXIT trap
+# reports one. Each call site is checked on its own body, so the case proves what its message says; searching the
+# whole file for the helper's name would keep matching the dry-run trace after a real call had been removed.
+sed -n '/^cleanup() {/,/^}$/p' "$INSTALL" >"$WORK/cleanup-body.sh"
+cases=$((cases + 1))
+grep -qx '  unmount_targets' "$WORK/cleanup-body.sh" \
+  || bad "the EXIT trap cleanup does not unmount through the shared helper"
+# The range is the top-level dry-run branch through the `trap - EXIT` line that disarms the trap: it carries the
+# dry-run trace, the real call and the refusal, and an empty extract cannot make a case below pass on nothing.
+# shellcheck disable=SC2016  # the single-quoted expression is the literal range sed is asked for, never an expansion
+sed -n '/^if \[ "\$DRY" = 1 \]; then$/,/^trap - EXIT$/p' "$INSTALL" >"$WORK/finish-body.sh"
+cases=$((cases + 1))
+grep -qx '  unmount_targets' "$WORK/finish-body.sh" \
+  || bad "a finished install does not unmount through the shared helper"
+# Neither path may go back to inlining `umount`: the helper is then the only place that unmounts, so both paths
+# always reach the verification that follows it. Exactly two such lines must live there.
+cases=$((cases + 1))
+[ "$(grep -c '^  umount ' "$WORK/unmount-helpers.sh")" = 2 ] \
+  || bad "the shared helper no longer unmounts the target and the top level"
+# The dry-run branch prints both unmounts because it runs neither of them; the real branch calls the helper.
+cases=$((cases + 1))
+[ "$(grep -c '^  run umount ' "$WORK/finish-body.sh")" = 2 ] \
+  || bad "the dry-run trace no longer prints both unmounts"
+cases=$((cases + 1))
+grep -Fq 'still mounted after unmounting the target' "$INSTALL" \
+  || bad "a finished install does not refuse a leftover mount"
+cases=$((cases + 1))
+grep -Fq 'still mounted after cleanup' "$INSTALL" \
+  || bad "a failed install does not report a leftover mount"
+cases=$((cases + 1))
+grep -Fq 'could not read the mount table; the unmount could not be verified' "$INSTALL" \
+  || bad "a failed install does not report that its unmount could not be verified"
+cases=$((cases + 1))
+grep -Fq 'cannot read the mount table; refusing to report a finished install as successful' "$INSTALL" \
+  || bad "a finished install reports success without having read the mount table"
+
+# A missing target program must be named before dr-state fails inside the chroot: the backend's programs are a
+# derived list, and the check looks at the target's own PATH directories.
+sed -n '/^# BEGIN target tool helpers$/,/^# END target tool helpers$/p' \
+  "$INSTALL" >"$WORK/target-helpers.sh"
+# shellcheck disable=SC1091  # extracted from the installer under test
+source "$WORK/target-helpers.sh"
+cases=$((cases + 1))
+[ "$(target_tools_for grub)" = "grub-mkimage grub-editenv" ] || bad "grub target tools are not derived"
+cases=$((cases + 1))
+[ "$(target_tools_for systemd-boot)" = "bootctl" ] || bad "systemd-boot target tools are not derived"
+T=$WORK/target-root
+mkdir -p "$T/usr/bin" "$T/usr/sbin"
+touch "$T/usr/bin/bootctl" "$T/usr/sbin/grub-mkimage"
+chmod +x "$T/usr/bin/bootctl" "$T/usr/sbin/grub-mkimage"
+cases=$((cases + 1))
+target_has bootctl || bad "target_has misses an installed program"
+cases=$((cases + 1))
+if target_has grub-editenv; then bad "target_has accepted a program the target does not install"; fi
+cases=$((cases + 1))
+grep -Fq 'the target has no ' "$INSTALL" \
+  || bad "the installer does not refuse a missing target program by name"
 
 for pair in \
   "etc/apt/apt.conf.d/80dr-state:644" \
