@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -505,14 +506,112 @@ def test_the_real_child_timeout_message_names_argv_and_readable_output(
     assert message.endswith("stderr:\n<none>")
 
 
+def _real_child_env(
+    base: Mapping[str, str], liveness_dir: Path, events_path: Path
+) -> dict[str, str]:
+    """(B630, B644) Build the real pytest child's environment from ``base``."""
+    child_env = {
+        name: value for name, value in base.items() if not name.startswith("PYTEST_")
+    }
+    # (B630) Only the plugins named with `-p` are loaded.
+    child_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    child_env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(events_path)
+    child_env.pop(liveness.ASSAY_LIVENESS_EXIT_ENV, None)
+    # (B644) The child needs only the plugin directory; no path is inherited.
+    child_env["PYTHONPATH"] = str(liveness_dir)
+    return child_env
+
+
+def test_the_real_child_environment_drops_pytest_names_and_the_inherited_path(
+    tmp_path: Path,
+) -> None:
+    base = {
+        "PATH": "/usr/bin",
+        "PYTEST_ADDOPTS": "-x",
+        "PYTEST_SOME_LATER_NAME": "1",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "",
+        "PYTHONPATH": "/inherited",
+        liveness.ASSAY_LIVENESS_EVENTS_ENV: "/inherited/events",
+        liveness.ASSAY_LIVENESS_EXIT_ENV: "/inherited/exit",
+    }
+    liveness_dir = tmp_path / "liveness"
+    events_path = tmp_path / "events.ndjson"
+
+    assert _real_child_env(base, liveness_dir, events_path) == {
+        "PATH": "/usr/bin",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        liveness.ASSAY_LIVENESS_EVENTS_ENV: str(events_path),
+        "PYTHONPATH": str(liveness_dir),
+    }
+
+
+def _run_real_child(argv: list[str], cwd: Path, env: dict[str, str]) -> Any:
+    """(B630, B644) Run the child with a bound; a timeout fails readably."""
+    import subprocess as _subprocess
+
+    try:
+        return _subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except _subprocess.TimeoutExpired as expired:
+        raise AssertionError(_timeout_message(argv, cwd, expired)) from expired
+
+
+def test_the_real_child_runs_in_the_given_directory_with_the_given_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as _subprocess
+
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    finished = object()
+
+    def record(argv: list[str], **kwargs: Any) -> Any:
+        calls.append((argv, kwargs))
+        return finished
+
+    monkeypatch.setattr(_subprocess, "run", record)
+    env = {"ONLY": "this"}
+
+    assert _run_real_child(["py", "-m", "pytest"], tmp_path, env) is finished
+
+    [(argv, kwargs)] = calls
+    assert argv == ["py", "-m", "pytest"]
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["env"] == {"ONLY": "this"}
+
+
+def test_a_real_child_timeout_fails_with_the_readable_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as _subprocess
+
+    def never_finishes(argv: list[str], **kwargs: Any) -> Any:
+        raise _subprocess.TimeoutExpired(argv, kwargs["timeout"], output=b"partial")
+
+    monkeypatch.setattr(_subprocess, "run", never_finishes)
+
+    with pytest.raises(AssertionError) as caught:
+        _run_real_child(["py", "-m", "pytest"], tmp_path, {})
+
+    message = str(caught.value)
+    assert "did not finish within 120s" in message
+    assert "argv=['py', '-m', 'pytest']" in message
+    assert f"cwd={tmp_path}" in message
+    assert "stdout:\npartial\n" in message
+
+
 def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
     tmp_path: Path,
 ) -> None:
     """B578 real behaviour: a real pytest process under the real materialized
     plugin, whose ONLY failure is a fixture raising in setup, exits 1 and its
     events file names that test."""
-    import subprocess as _subprocess
-
     project = tmp_path / "project"
     project.mkdir()
     (project / "test_sample.py").write_text(
@@ -534,36 +633,14 @@ def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
     plugin_path = liveness.materialize_liveness_plugin(liveness_dir)
     assert plugin_path.is_file()
     events_path = tmp_path / "events.ndjson"
-    child_env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("PYTEST_")
-    }
-    # (B630) Only the plugins named with `-p` below are loaded.
-    child_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    child_env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(events_path)
-    child_env.pop(liveness.ASSAY_LIVENESS_EXIT_ENV, None)
-    child_env["PYTHONPATH"] = os.pathsep.join(
-        [str(liveness_dir), child_env.get("PYTHONPATH", "")]
-    ).rstrip(os.pathsep)
+    child_env = _real_child_env(os.environ, liveness_dir, events_path)
     argv = [
         sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:pytest_cov",
         "-p", liveness.LIVENESS_PLUGIN_MODULE_NAME,
         "-c", str(project / "pytest.ini"), "--rootdir", str(project),
         str(project / "test_sample.py"),
     ]
-    try:
-        result = _subprocess.run(
-            argv,
-            cwd=project,
-            env=child_env,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-    except _subprocess.TimeoutExpired as expired:
-        raise AssertionError(_timeout_message(argv, project, expired)) from expired
+    result = _run_real_child(argv, project, child_env)
     assert result.returncode == 1, result.stdout + result.stderr
     assert liveness.first_failing_test(events_path) == "test_sample.py::test_needs_broken_fixture"
 

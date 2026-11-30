@@ -258,6 +258,7 @@ def test_mutation_store_import_contract_catches_every_import_form():
         "from .. import mutation",
         "import_module(\"mutation\")",
         "import_module(\".mutation\", \"other\")",
+        "import_module(\".mutation\", package=\"other\")",
         "__import__(\"mutation\")",
     )
     for source in not_assays:

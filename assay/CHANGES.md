@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Fixed
+- B644 (tests only; no `assay/src` change): the real pytest child's environment and its timeout handling are each built by a helper with its own assertions, the child's `PYTHONPATH` is the plugin directory only, and the mutation import walk is tested with a `package=` keyword that names another package.
 - B186: a mutation-state record whose diagnostic-only `resources` value is malformed is now a rejected record, not a fatal error: a resume counts it in `rejected_total` and re-executes the candidate. A record that contradicts the identity it is filed under still fails the lane.
 - B555: an ingested mutation lane whose command exits 0 but writes no report at all now reads as `ERROR`/`UNREADABLE_ARTIFACT` instead of a payload-free `NO_MEASUREMENT`/`EMPTY_COVERAGE` that `assay verify` rejects. This changes the outcome consumers see for a missing report; it is still never a pass.
 - B571: judge temporary directories carry a locked owner marker, and the start of a run or plan removes marked, unlocked directories directly under the temporary root that are older than their recorded lane budget. Directories without a marker, including earlier leftovers, are left in place.
