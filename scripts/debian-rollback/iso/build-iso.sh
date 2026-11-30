@@ -261,8 +261,7 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
   # other way round) would be the silent disagreement DR-156 was about.
   if [ -n "$ISO_SECRET_REASONS" ]; then
     echo "ISO is a credential: yes ($ISO_SECRET_REASONS), file mode 0600"
-    echo "Anyone who can read the ISO, or a stick or a copy made from it, can read what it embeds; a copy does not"
-    echo "keep the file mode, so treat that copy like this document."
+    echo "Anyone who can read the ISO, or a stick or a copy made from it, can read what it embeds, and a copy does not keep the file mode."
   else
     echo "ISO is a credential: no (no password hash and no install config embedded)"
   fi
