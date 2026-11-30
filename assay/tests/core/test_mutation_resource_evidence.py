@@ -531,15 +531,17 @@ def test_the_real_child_environment_drops_pytest_names_and_the_inherited_path(
         "PYTEST_SOME_LATER_NAME": "1",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "",
         "PYTHONPATH": "/inherited",
+        liveness.ASSAY_LIVENESS_EVENTS_ENV: "/inherited/events",
         liveness.ASSAY_LIVENESS_EXIT_ENV: "/inherited/exit",
     }
+    liveness_dir = tmp_path / "liveness"
     events_path = tmp_path / "events.ndjson"
 
-    assert _real_child_env(base, tmp_path, events_path) == {
+    assert _real_child_env(base, liveness_dir, events_path) == {
         "PATH": "/usr/bin",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
         liveness.ASSAY_LIVENESS_EVENTS_ENV: str(events_path),
-        "PYTHONPATH": str(tmp_path),
+        "PYTHONPATH": str(liveness_dir),
     }
 
 
@@ -559,6 +561,29 @@ def _run_real_child(argv: list[str], cwd: Path, env: dict[str, str]) -> Any:
         )
     except _subprocess.TimeoutExpired as expired:
         raise AssertionError(_timeout_message(argv, cwd, expired)) from expired
+
+
+def test_the_real_child_runs_in_the_given_directory_with_the_given_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as _subprocess
+
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    finished = object()
+
+    def record(argv: list[str], **kwargs: Any) -> Any:
+        calls.append((argv, kwargs))
+        return finished
+
+    monkeypatch.setattr(_subprocess, "run", record)
+    env = {"ONLY": "this"}
+
+    assert _run_real_child(["py", "-m", "pytest"], tmp_path, env) is finished
+
+    [(argv, kwargs)] = calls
+    assert argv == ["py", "-m", "pytest"]
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["env"] == {"ONLY": "this"}
 
 
 def test_a_real_child_timeout_fails_with_the_readable_message(
