@@ -1465,7 +1465,7 @@ def test_recovery_retains_a_never_requested_job_and_a_later_cancel_releases_it(t
 
     assert outcomes[0]["job_id"] == job_id
     assert outcomes[0]["status"] == "retained"
-    assert "not confirmed" in outcomes[0]["reason"]
+    assert "state.json" in outcomes[0]["reason"], outcomes[0]["reason"]
     assert agent.book._record_path(job_id).exists()
     assert not agent.book._terminal_path(job_id).exists()
     assert not (agent.state_dir / "jobs" / job_id / "state.json").exists()
