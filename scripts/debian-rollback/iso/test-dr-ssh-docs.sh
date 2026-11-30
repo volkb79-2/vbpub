@@ -221,11 +221,11 @@ done
 # --- the ISO is a credential when it embeds a secret (DR-156): the architecture page states the claim, the mode it
 # creates, and that a copy loses it; the README says the same thing where an adopter chooses the build options.
 for term in 'ISO is a credential' 'ISO is a credential: yes' 'ISO is a credential: no' 'a copy does not keep the file mode' \
-            'keeps the caller' "s umask"; do
+            "keeps the caller's umask"; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the ISO's credential status)"
 done
-for term in 'ISO is a credential' 'keeps the caller'; do
+for term in 'ISO is a credential' "keeps the caller's umask"; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" || bad "README.md lacks '$term' (the ISO's credential status)"
 done
