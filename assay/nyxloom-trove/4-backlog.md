@@ -15935,7 +15935,7 @@ that is the case a passing test would otherwise miss.
 
 ## B554 — a verdict carrying a real leaked-descendant `cmdline` is already invalid against the shipped v19 schema
 
-**Status: BLOCKED-ON-V20 (filed 2026-11-16, pi-assay-burn review round 1); severity: high (the shipped schema refuses the field the shipped writer emits, so a legal verdict from a real run is rejected by the schema `assay` itself packages).** `cmdline` was shipped by B233 (`pwmcp-leak2-20261105`) on the descendant wire record, in the R0 claim detail, in the `command_finished` progress event and in `docs/CONSUMERS.md`, but never in `src/assay/schemas/verdict.schema.json`: the `process_tree_evidence.descendants` items object is `additionalProperties: false` and declares only `pid`, `ppid`, `comm`. Every mutation-candidate verdict that records a leaked descendant with a readable argv is therefore schema-invalid, and no test built one to notice (B233's tests read the record and the rendered line, never the JSON Schema).
+**Status: BLOCKED-ON-V21 (schema v20 shipped without it, first in `assay-v12.3.0`; its bytes are frozen under operator decision D2) (filed 2026-11-16, pi-assay-burn review round 1); severity: high (the shipped schema refuses the field the shipped writer emits, so a legal verdict from a real run is rejected by the schema `assay` itself packages).** `cmdline` was shipped by B233 (`pwmcp-leak2-20261105`) on the descendant wire record, in the R0 claim detail, in the `command_finished` progress event and in `docs/CONSUMERS.md`, but never in `src/assay/schemas/verdict.schema.json`: the `process_tree_evidence.descendants` items object is `additionalProperties: false` and declares only `pid`, `ppid`, `comm`. Every mutation-candidate verdict that records a leaked descendant with a readable argv is therefore schema-invalid, and no test built one to notice (B233's tests read the record and the rendered line, never the JSON Schema).
 
 **Reproduction (measured on this branch after the revert, i.e. on v19 exactly as released; `origin/main` `1cbb627ae` carries the same schema bytes).** In `assay/`:
 
@@ -17219,7 +17219,8 @@ Source: remote-gate run `rgw-tester-unified-20261130T014409-r1002` (r1002).
 
 ## B649 — `assay verify` rejects a payload-free R2-only `BUDGET_EXCEEDED`/`LANE_TIMEOUT` claim beside a passing R0
 
-**Status: OPEN (filed 2026-11-30, found during B525); severity: medium (a
+**Status: FIXED 2026-11-30 in `aec95efd804ddba7b1d458bdb935b22da2af73ce`; registered
+gate evidence is recorded in the merge commit (filed 2026-11-30, found during B525); severity: medium (a
 truthful red verdict is refused by the consumer's verify step; never a false
 green).**
 
@@ -17235,6 +17236,12 @@ re-derived judgment (seen in remote-gate run
 **Close when.** A `run_lane` test whose lane deadline ends in an R2 step after a
 passing R0 yields a verdict `verify_document` accepts, and a claim that
 disagrees with a non-passing R0 is still refused.
+
+**Done.** `LANE_TIMEOUT` is in both terminal sets of `src/assay/verify.py`.
+`run_lane` tests in `tests/core/test_b525_selection_check.py` cover a deadline in
+the selection walk and one escaping the mutation run;
+`tests/core/test_verify_layer_independence.py` keeps a disagreeing claim beside a
+non-passing R0 refused. The cleanup case is B652.
 
 ## B650 — keep output and test events for a mutation kill that names no test
 
@@ -17287,3 +17294,20 @@ check).**
 
 **Close when.** Points 1-6 are each fixed with a test that fails without the fix,
 or documented in `docs/CONSUMERS.md` as a limit; the tests of point 7 exist.
+
+## B652 — a lane deadline in cleanup after a non-passing R0 renders an R2 claim `assay verify` rejects
+
+**Status: OPEN (filed 2026-11-30, series O, found by reading while fixing B649);
+severity: low (a truthful red verdict is refused; never a false green).**
+
+When only the outer cleanup fails and the cause is the lane deadline,
+`_replace_highest_higher_rigor_claim_with_git_failed` (`src/assay/runner.py`)
+replaces the highest higher-rigor claim with `BUDGET_EXCEEDED`/`LANE_TIMEOUT` and
+leaves R0 as it was. With a failed R0 and R2 as the highest level, `assay verify`
+refuses the result, as it did before B649. Not driven by a test. The shape cannot
+be told apart from a forged claim by its two pairs alone.
+
+**Close when.** A `run_lane` test with a failing R0 and a lane-timeout cleanup
+failure yields a verdict `verify_document` accepts without accepting other
+disagreeing R2 claims, or the producer renders a shape the verifier already
+accepts.

@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Fixed
+- B649: when the lane deadline ends in an R2 step after a passing R0 and before a mutation payload exists, the run renders `BUDGET_EXCEEDED`/`LANE_TIMEOUT` as before, and `assay verify` now accepts that verdict instead of rejecting the runner's own artifact. Beside a non-passing R0 only the identical pair is accepted; B652 records the cleanup case that stays refused. An older `assay verify` still refuses the shape.
 - B646: an ingested mutation lane whose report file exists but is empty, is `{}` or otherwise does not match the declared format's signature still renders `ERROR`/`FORMAT_MISMATCH` — the outcome and the reason code are unchanged — but `assay verify` now accepts that verdict instead of rejecting the runner's own artifact. Beside a non-passing R0 the verifier still rejects it, as it does for every post-baseline-only terminal.
 - B644 (tests only; no `assay/src` change): the real pytest child's environment and its timeout handling are each built by a helper with its own assertions, the child's `PYTHONPATH` is the plugin directory only, and the mutation import walk is tested with a `package=` keyword that names another package.
 - B186: a mutation-state record whose diagnostic-only `resources` value is malformed is now a rejected record, not a fatal error: a resume counts it in `rejected_total` and re-executes the candidate. A record that contradicts the identity it is filed under still fails the lane.
