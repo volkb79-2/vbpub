@@ -1075,8 +1075,11 @@ def count_mutation_inventory(
     ``MAX_CANDIDATE_CEILING`` sites and its descriptors are dropped before
     the next target, so memory stays bounded. ``exact`` is false, and
     ``count`` is then only a lower bound, when a target reaches that ceiling
-    or counting is refused (a discovery fault or the lane deadline). Never
-    raises :class:`AssayError`: counting must not change a run's outcome.
+    or counting is refused (a discovery fault of ANY kind, or the count's own
+    time slice / the lane deadline running out). A counting fault never
+    changes a run's outcome: this function never raises for one
+    (``KeyboardInterrupt`` and ``SystemExit`` still propagate). The
+    :class:`ValueError` for a bad operator request stays.
     """
     if not operators:
         raise ValueError(
@@ -1101,9 +1104,42 @@ def count_mutation_inventory(
             total += len(sites)
             if len(sites) >= MAX_CANDIDATE_CEILING:
                 exact = False
-    except AssayError:
+    except Exception:  # noqa: BLE001 -- a diagnostic never decides a run
         return total, False
     return total, exact
+
+
+#: (B526) The over-cap diagnostic count may use a tenth of the lane time that
+#: is left, and never more than this many seconds.
+_INVENTORY_COUNT_MAX_SECONDS = 60.0
+_INVENTORY_COUNT_FRACTION = 0.1
+
+
+def _inventory_deadline_check(
+    deadline: "LaneDeadline | None",
+) -> Callable[[], float] | None:
+    """(B526) The count's own time slice as a deadline check, or ``None``.
+
+    A diagnostic must not spend the lane time R3 still needs, so the count is
+    bounded to a tenth of what the lane has left and to at most
+    :data:`_INVENTORY_COUNT_MAX_SECONDS` -- ``inf`` for an unbounded lane
+    becomes that ceiling, never an infinity handed to a child's timeout.
+
+    A lane that is ALREADY out of time answers its own
+    :meth:`LaneDeadline.remaining`: ``tightened`` refuses a non-positive bound,
+    and that check raises inside the count, where a counting fault is only a
+    lower bound. ``None`` in, ``None`` out -- a caller with no deadline pays no
+    slice.
+    """
+    if deadline is None:
+        return None
+    try:
+        remaining = deadline.remaining()
+    except AssayError:
+        return deadline.remaining
+    return deadline.tightened(
+        min(_INVENTORY_COUNT_MAX_SECONDS, remaining * _INVENTORY_COUNT_FRACTION)
+    ).remaining
 
 
 #: The injectable executor boundary (A-082/A-119/A-122): the entry point
@@ -3245,16 +3281,20 @@ def run_mutation(
         # hand-rederivation of `project_root / lane.cwd` (A-367).
         from .runner import execute_plan, resolve_run_cwd
 
-        # (B526) ``targets`` and ``context_sources`` are now read TWICE -- the
-        # bounded collection below and the diagnostic count in the over-cap
-        # branch. A caller may hand in a one-shot iterator, so both are
-        # materialized here, BEFORE the first consumer, and every later use
-        # reads the same tuple. `None` stays `None`: "no context sources" and
+        # (B526) ``targets`` is read TWICE -- the bounded collection below and
+        # the diagnostic count in the over-cap branch -- and a caller may hand
+        # in a one-shot iterator, so it is materialized here, BEFORE the first
+        # consumer, and every later use reads the same tuple.
+        #
+        # (B526 review H1) ``context_sources`` is NOT materialized. Holding
+        # every source text for the whole candidate sweep is the memory
+        # failure B153 fixed, so each pass STREAMS the sources instead. A
+        # re-iterable object is read afresh per pass; a one-shot iterator has
+        # already been consumed by the collection pass and is not counted (see
+        # the over-cap branch). `None` stays `None`: "no context sources" and
         # "an empty source list" are the same fact to every consumer.
         if not isinstance(targets, tuple):
             targets = tuple(targets)
-        if context_sources is not None and not isinstance(context_sources, tuple):
-            context_sources = tuple(context_sources)
 
         collected = collect_mutation_sites(
             targets,
@@ -3352,15 +3392,23 @@ def run_mutation(
         candidate_count = len(job_list)
         if candidate_count > max_mutants:
             if write_progress is not None:
-                measured, exact = count_mutation_inventory(
-                    targets,
-                    adapter=adapter,
-                    operators=operators,
-                    context_sources=context_sources,
-                    deadline_check=(
-                        deadline.remaining if deadline is not None else None
-                    ),
-                )
+                # (B526 review J) A ONE-SHOT context stream was consumed by
+                # the collection pass above, so counting it would measure
+                # nothing. ``iter()`` on a re-iterable object answers a fresh,
+                # unstarted generator, which reads nothing either.
+                if (
+                    context_sources is not None
+                    and iter(context_sources) is context_sources
+                ):
+                    measured, exact = 0, False
+                else:
+                    measured, exact = count_mutation_inventory(
+                        targets,
+                        adapter=adapter,
+                        operators=operators,
+                        context_sources=context_sources,
+                        deadline_check=_inventory_deadline_check(deadline),
+                    )
                 _end(
                     _no_buckets,
                     reason="over_candidate_cap",
