@@ -66,7 +66,8 @@ OUT_PART=$CIDATA_STAGE/$OUT_NAME.part
 # directory is what covers the write).
 CALLER_UMASK=$(umask)
 umask 077
-xorriso -as mkisofs -quiet -V CIDATA -r -J -o "$OUT_PART" "$CIDATA_TREE/tree" >/dev/null 2>"$CIDATA_TREE/err" \
+# MUTATION: another volume label no longer names the medium CIDATA
+xorriso -as mkisofs -quiet -V CIDATACONFIG -r -J -o "$OUT_PART" "$CIDATA_TREE/tree" >/dev/null 2>"$CIDATA_TREE/err" \
   || { cat "$CIDATA_TREE/err" >&2; die "xorriso failed"; }
 umask "$CALLER_UMASK"
 chmod 600 "$OUT_PART" || die "cannot set 0600 on the image $OUT_PART"
