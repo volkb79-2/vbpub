@@ -15640,6 +15640,19 @@ def _close_chains(context):
                 pass
 
 
+def _diagnosis(context):
+    """Every durable record the test can read, for an assertion message."""
+
+    parts = [f"outcome={context.outcome!r}"]
+    for name in ("state.json", "result-pending.json", "result.json", "job.log", "lane.log"):
+        path = context.job_dir / name
+        try:
+            parts.append(f"{name}={path.read_text(encoding='utf-8')[-4000:]!r}")
+        except OSError as exc:
+            parts.append(f"{name}=<{exc}>")
+    return " | ".join(parts)
+
+
 def test_a_really_admitted_job_whose_lane_finishes_pass_completes_through_run(tmp_path):
     """FD-105: one really admitted lane job runs from the constructor to its terminal record."""
 
@@ -15653,7 +15666,7 @@ def test_a_really_admitted_job_whose_lane_finishes_pass_completes_through_run(tm
             + repr(context.stuck or context.outcome)
         )
         assert "error" not in context.outcome, context.outcome["error"]
-        assert context.outcome["status"] == 0
+        assert context.outcome["status"] == 0, _diagnosis(context)
         terminal = context.book.status(job_id, context.identity.group)
         assert terminal["schema"] == "fleet-admission-terminal/1"
         assert terminal["state"] == "completed"
