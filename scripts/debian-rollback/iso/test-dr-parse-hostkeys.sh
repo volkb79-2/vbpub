@@ -18,6 +18,9 @@ ED_KEY='AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdHostKey'
 RSA_KEY='AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleRsaHostKey'
 ECDSA_KEY='AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYexampleEcdsaHostKey'
 SHORT_KEY='AAAAC3NzaC1lZDI1NTE5AAAAIexampleShortHostKey'
+# The journal console prefix a real ISO install writes in front of every line: the unit runs with
+# StandardOutput=journal+console (iso/config-hook), so the serial log carries `[ <seconds>] dr-autoinstall[<pid>]: `.
+STAMP='[ 1097.958299]'
 
 parses() { # parses LABEL FILE WANT_LINES (one pin per line, no trailing separator: $(...) strips it)
   local label=$1 file=$2 want=$3 out rc
@@ -66,6 +69,35 @@ parses crlf "$WORK/crlf.out" "$(printf 'ssh-ed25519 %s\nssh-rsa %s' "$ED_KEY" "$
 printf '%s %s %s=\n' "$header" ssh-ed25519 "$ED_KEY" >"$WORK/padded.out"
 parses padded-key "$WORK/padded.out" "ssh-ed25519 $ED_KEY="
 
+# --- the line a real ISO install writes: one journal console prefix in front of the bare marker line. The serial log
+# around it is the install's own other output, and each line ends with CR (5 VM installs, 3 markers each, 2026-11-30).
+{
+  printf '%s\r\n' 'install-btrfs: + debootstrap --include=linux-image-amd64,grub-efi-amd64'
+  printf '%s\r\n' "[  25.101010] systemd[1]: Started dr-autoinstall.service - debian-rollback unattended install."
+  printf '%s dr-autoinstall[1408]: %s %s %s\r\n' '[ 1097.958299]' "$header" ssh-ed25519 "$ED_KEY"
+  printf '%s dr-autoinstall[1408]: %s %s %s\r\n' '[ 1098.120001]' "$header" ssh-rsa "$RSA_KEY"
+  printf '%s dr-autoinstall[1408]: %s %s %s\r\n' '[ 1098.240002]' "$header" ecdsa-sha2-nistp256 "$ECDSA_KEY"
+  printf '%s\r\n' '[ 1099.300003] dr-autoinstall[1408]: DR-AUTOINSTALL-DONE rc=0'
+} >"$WORK/serial-log.out"
+parses serial-log-shaped "$WORK/serial-log.out" \
+  "$(printf 'ssh-ed25519 %s\nssh-rsa %s\necdsa-sha2-nistp256 %s' "$ED_KEY" "$RSA_KEY" "$ECDSA_KEY")"
+
+# --- the stamp's width is the kernel's, not ours: padded and never-padded both count
+printf '%s dr-autoinstall[77]: %s %s %s\n' '[    7.123456]' "$header" ssh-ed25519 "$ED_KEY" >"$WORK/padded-stamp.out"
+parses padded-stamp "$WORK/padded-stamp.out" "ssh-ed25519 $ED_KEY"
+printf '%s dr-autoinstall[77]: %s %s %s\n' '[123456.000001]' "$header" ssh-rsa "$RSA_KEY" >"$WORK/unpadded-stamp.out"
+parses unpadded-stamp "$WORK/unpadded-stamp.out" "ssh-rsa $RSA_KEY"
+
+# --- bare and prefixed forms of the same line are the same pin, printed once
+printf '%s %s %s\n%s dr-autoinstall[1408]: %s %s %s\n' "$header" ssh-ed25519 "$ED_KEY" "$STAMP" "$header" ssh-ed25519 "$ED_KEY" \
+  >"$WORK/mixed-forms.out"
+parses mixed-bare-and-prefixed "$WORK/mixed-forms.out" "ssh-ed25519 $ED_KEY"
+
+# --- a prefixed line through stdin as well
+ok_case
+out=$({ printf 'noise before\n'; printf '%s dr-autoinstall[1408]: %s %s %s\n' "$STAMP" "$header" ssh-ed25519 "$ED_KEY"; } | "$PARSE" -); rc=$?
+[ "$rc" = 0 ] && [ "$out" = "ssh-ed25519 $ED_KEY" ] || bad "stdin-prefixed: rc=$rc output='$out'"
+
 # --- stdin, so a pipe works
 ok_case
 out=$({ printf 'noise before\n'; printf '%s %s %s\n' "$header" ssh-ed25519 "$ED_KEY"; } | "$PARSE" -); rc=$?
@@ -107,6 +139,55 @@ fails unknown-key-type "$WORK/wrong-type.out" 'does not match the line rule'
 : >"$WORK/empty.out"
 fails empty-input "$WORK/empty.out" 'no ssh-ed25519'
 
+# --- the journal console prefix is the ONLY text a marker line may carry, and it must be exactly the prefix the
+# installer's unit produces: any other identifier, a doubled prefix, a missing stamp or pid, or text in front of or
+# behind the line is refused. Each file below holds one good ed25519 line, so the offending line is the only trouble.
+good_ed() { printf '%s %s %s\n' "$header" ssh-ed25519 "$ED_KEY"; }
+{
+  good_ed
+  printf '[ %s] systemd[1]: %s %s %s\n' '1097.958299' "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/other-identifier.out"
+fails other-identifier "$WORK/other-identifier.out" 'does not match the line rule'
+{
+  good_ed
+  printf '%s dr-autoinstall-x[12]: %s %s %s\n' "$STAMP" "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/other-identifier-similar.out"
+fails other-identifier-lookalike "$WORK/other-identifier-similar.out" 'does not match the line rule'
+{
+  good_ed
+  printf '%s dr-autoinstall[1408]: %s %s %s [12345.678] br0: link up\n' "$STAMP" "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/prefixed-kernel-text.out"
+fails kernel-text-after-prefixed-line "$WORK/prefixed-kernel-text.out" 'does not match the line rule'
+{
+  good_ed
+  printf '%s dr-autoinstall[1408]: %s dr-autoinstall[1408]: %s %s %s\n' "$STAMP" "$STAMP" "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/double-prefix.out"
+fails prefix-twice "$WORK/double-prefix.out" 'does not match the line rule'
+{
+  good_ed
+  printf 'dr-autoinstall[1408]: %s %s %s\n' "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/identifier-without-stamp.out"
+fails identifier-without-stamp "$WORK/identifier-without-stamp.out" 'does not match the line rule'
+{
+  good_ed
+  printf '%s %s %s %s\n' "$STAMP" "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/stamp-without-identifier.out"
+fails stamp-without-identifier "$WORK/stamp-without-identifier.out" 'does not match the line rule'
+{
+  good_ed
+  printf 'kernel: %s dr-autoinstall[1408]: %s %s %s\n' "$STAMP" "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/text-before-prefix.out"
+fails text-before-prefix "$WORK/text-before-prefix.out" 'does not match the line rule'
+{
+  good_ed
+  printf 'dr-autoinstall: %s %s %s\n' "$header" ssh-ed25519 "$SHORT_KEY"
+} >"$WORK/identifier-without-pid.out"
+fails identifier-without-pid "$WORK/identifier-without-pid.out" 'does not match the line rule'
+# Two different ed25519 keys are two keys whichever form each arrived in.
+printf '%s dr-autoinstall[1408]: %s %s %s\n%s %s %s\n' "$STAMP" "$header" ssh-ed25519 "$ED_KEY" \
+  "$header" ssh-ed25519 "$SHORT_KEY" >"$WORK/two-ed25519-prefixed-and-bare.out"
+fails two-ed25519-keys-mixed-forms "$WORK/two-ed25519-prefixed-and-bare.out" 'ssh-ed25519 appears with two different keys'
+
 # --- usage errors, and a named refusal for an unreadable file
 "$PARSE" >/dev/null 2>"$WORK/usage.err"; rc=$?
 ok_case
@@ -130,6 +211,21 @@ grep -Fq "marker \"HOSTKEY \$type \$b64\"" "$INSTALL" \
 ok_case
 grep -Fq 'DR-AUTOINSTALL-$*' "$INSTALL" \
   || bad "the installer's marker prefix is no longer DR-AUTOINSTALL-"
+
+# --- the unit and the parser are one contract: the prefix the parser accepts is the prefix dr-autoinstall's unit writes.
+# journal+console sends every installer line to the serial log through journald, which prepends `[ <seconds>]
+# <SyslogIdentifier>[<pid>]: `; a different StandardOutput, or a SyslogIdentifier= line, changes that prefix and would
+# make the parser refuse the real log (or accept a shape nothing writes).
+HOOK=$HERE/config-hook
+ok_case
+grep -Fq 'ExecStart=/opt/dr/dr-autoinstall' "$HOOK" \
+  || bad "iso/config-hook no longer starts /opt/dr/dr-autoinstall, so the parser's prefix was written for another unit"
+ok_case
+grep -Fq 'StandardOutput=journal+console' "$HOOK" \
+  || bad "iso/config-hook no longer sets StandardOutput=journal+console, so the serial prefix the parser accepts is not what the unit writes"
+ok_case
+! grep -Fq 'SyslogIdentifier=' "$HOOK" \
+  || bad "iso/config-hook sets SyslogIdentifier=, which changes the console prefix the parser accepts"
 
 [ "$fail" = 0 ] && echo "test-dr-parse-hostkeys: OK ($cases cases)"
 exit "$fail"
