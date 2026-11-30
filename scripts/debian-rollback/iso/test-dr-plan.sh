@@ -171,7 +171,15 @@ if [ "$rc" != 0 ] || ! grep -qx 'CONFIG=ok' <<<"$out" || grep -q s3cret <<<"$out
 # most once. The refusals never echo the value: a public key is a credential-shaped string that must not land in a log.
 KEY_ED=AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdKeyBase64Pad=
 KEY_ECDSA=AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBexampleEcdsaKey
+KEY_ECDSA384=AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBexampleEcdsa384Key
 KEY_RSA=AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleRsaKey
+# Shape of a real ecdsa-sha2-nistp521 line: the base64 field is 232 characters (a 173-byte key blob, one '=' of
+# padding) and the comment carries '@', '.' and '-'. The rule judges the shape of the line, not a specific key.
+NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
+for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
+NIST521_B64+='AAA='
+[ "${#NIST521_B64}" = 232 ] || { echo "FAIL fixture: nistp521 base64 has ${#NIST521_B64} characters, want 232"; fail=1; }
+KEY_ECDSA521=$NIST521_B64
 keyconf() { echo "$WORK/keyconf"; printf '%s\n' "$@" > "$WORK/keyconf"; }
 # refuses_quiet LABEL LINE: expected exit 3, the refusal names the key, and the base64 never appears in any output.
 refuses_quiet() {
@@ -188,6 +196,10 @@ expect key-ed25519                            install /dev/vda "$ONE" "$(keyconf
 expect key-ed25519-with-comment                install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED root@example-host")"
 expect key-ecdsa                              install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp256 $KEY_ECDSA")"
 expect key-ecdsa-with-comment                 install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp256 $KEY_ECDSA me@box:22")"
+expect key-ecdsa-p384                          install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp384 $KEY_ECDSA384")"
+expect key-ecdsa-p384-with-comment             install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp384 $KEY_ECDSA384 me@box:22")"
+expect key-ecdsa-p521-real-shape              install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp521 $KEY_ECDSA521 operator@host.example.net-dot")"
+expect key-ecdsa-p521-no-comment              install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ecdsa-sha2-nistp521 $KEY_ECDSA521")"
 expect key-rsa                                install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-rsa $KEY_RSA")"
 expect key-rsa-with-comment                   install /dev/vda "$ONE" "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-rsa $KEY_RSA admin_1@host.example.org")"
 expect key-optional-absent                    install /dev/vda "$ONE" "$(keyconf 'HOSTNAME=h1')"

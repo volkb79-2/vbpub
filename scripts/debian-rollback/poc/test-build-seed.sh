@@ -195,6 +195,13 @@ printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'b3BlbnNzaC1rZXktdjEAAAAABG5
   '-----END OPENSSH PRIVATE KEY-----' >"$WORK/key-private"
 printf '%s\n' 'ssh-ed25519' >"$WORK/key-type-only"
 printf '%s\r\n' "ssh-ed25519 $KEY_ED root@builder" >"$WORK/key-crlf"
+# The operator's own key type and the other accepted types: the same rule, so every accepted type stages.
+NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
+for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
+NIST521_B64+='AAA='
+[ "${#NIST521_B64}" = 232 ] || bad "fixture nistp521 base64 has ${#NIST521_B64} characters, want 232"
+printf '%s\n' "ecdsa-sha2-nistp521 $NIST521_B64 operator@host.example.net-dot" >"$WORK/key-p521"
+printf '%s\n' 'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQexampleEcdsa384Key' >"$WORK/key-p384"
 
 # keyless staging leaves no key file on the medium; a validated key is staged as exactly one line
 keyless=$WORK/key-stage-keyless
@@ -202,7 +209,8 @@ stage_seed "$keyless" grub "$HERE/../files" "" >/dev/null 2>"$WORK/keyless.stage
 rc=$?
 [ "$rc" = 0 ] || bad "keyless staging failed with rc=$rc: $(tr '\n' ' ' <"$WORK/keyless.stage.err")"
 [ ! -e "$keyless/root-ssh-authorized-key" ] || bad "keyless staging put a key file on the medium"
-for spec in "ok:$WORK/key-ok" "crlf:$WORK/key-crlf" "no-comment:$WORK/key-no-comment"; do
+for spec in "ok:$WORK/key-ok" "crlf:$WORK/key-crlf" "no-comment:$WORK/key-no-comment" \
+  "p521:$WORK/key-p521" "p384:$WORK/key-p384"; do
   label=${spec%%:*}; key_file=${spec#*:}
   want=$(validate_root_ssh_authorized_key_file "$key_file" 2>"$WORK/key-$label.err")
   rc=$?
