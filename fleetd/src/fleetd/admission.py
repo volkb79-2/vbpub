@@ -37,6 +37,7 @@ TERMINAL_RESULT_FIELDS = (
 )
 _TERMINAL_VERDICTS = {"PASS", "FAIL", "ERROR", "NOT_RUN", "BUDGET_EXCEEDED", "CANCELLED"}
 _TERMINAL_EXIT_CODES = {0, 1, 2, 3, 4, 70, 71, 72, 75, 76, 77, 78, 79, 143}
+ADMITTED_JOB_SCHEMA = "fleet-admission/1"
 
 
 def is_ambiguous_container_name(value: object) -> bool:
@@ -1221,7 +1222,7 @@ class AdmissionBook:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN,
                                  "job flock is held without a readable admission record")
         record: dict[str, object] = {
-            "schema": "fleet-admission/1",
+            "schema": ADMITTED_JOB_SCHEMA,
             "job_id": job_id,
             "group": authenticated_group,
             "digest": digest,

@@ -355,7 +355,9 @@ class AgentVerbService:
     def _envelope(self, **fields: object) -> dict[str, object]:
         if "error" in fields:
             raise ValueError("success response cannot contain the reserved error field")
-        return {"schema": AGENT_SCHEMA, "agent_version": self.agent_version, **fields}
+        # The envelope keys win: a job state document carries its own "schema", and a
+        # success reply must still answer with the agent's schema and version.
+        return {**fields, "schema": AGENT_SCHEMA, "agent_version": self.agent_version}
 
     def _capabilities(self) -> dict[str, list[str]]:
         capabilities = {verb: list(fields) for verb, fields in _CAPABILITIES.items()}
