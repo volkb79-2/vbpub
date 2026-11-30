@@ -3863,11 +3863,44 @@ class HostJobWorker:
         # binding reasons stay in result.json and the job state where they are
         # already durable, and the book refuses any shape that is not complete
         # (FD-105).
-        book.complete(handle, terminal_details={
-            field: terminal_details[field]
-            for field in TERMINAL_RESULT_FIELDS if field in terminal_details
-        })
+        try:
+            book.complete(handle, terminal_details={
+                field: terminal_details[field]
+                for field in TERMINAL_RESULT_FIELDS if field in terminal_details
+            })
+        except BaseException as exc:
+            if handle.live:
+                raise
+            # The book closed the handle it had already accepted, so this
+            # descriptor number must never be used again. The job counts as
+            # completed only if the book's durable terminal record for this job,
+            # group and digest reads back; otherwise today's refusal stands with
+            # its visible reason (FD-105 L5).
+            self.lock_fd = -1
+            if not self._completion_durable():
+                raise AdmissionError(
+                    ExitCode.QUEUED_WITHDRAWN,
+                    "inherited admission lock is unavailable and no durable terminal record reads back: "
+                    f"{type(exc).__name__}: {exc}",
+                ) from exc
         self.lock_fd = -1
+
+    def _completion_durable(self) -> bool:
+        """Report whether this job's own durable terminal record is readable (FD-105 L5)."""
+
+        if not self.group or not self.request_digest:
+            return False
+        try:
+            record = AdmissionBook(
+                self.state_dir, clock=time.time, waiter=time.sleep,
+            ).status(self.job_id, self.group)
+        except AdmissionError:
+            return False
+        return bool(
+            isinstance(record, Mapping)
+            and record.get("schema") == "fleet-admission-terminal/1"
+            and record.get("digest") == self.request_digest
+        )
 
     def _validate_run_gate_after_run(self) -> None:
         project = self.request.get("project")
