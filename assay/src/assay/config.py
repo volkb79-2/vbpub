@@ -3964,6 +3964,26 @@ def _load_mutation(
                 f"--cov-branch are recognized. Drop the option or spell the "
                 f"coverage options that way"
             ) from exc
+    strict_test_selection = value.get("strict_test_selection", False)
+    if type(strict_test_selection) is not bool:
+        raise LaneConfigError(
+            f"{where}: 'judge.mutation.strict_test_selection' must be a boolean, "
+            f"got {_type_name(strict_test_selection)}"
+        )
+    if strict_test_selection and not (
+        language == "python" and argv_invokes_pytest(argv)
+    ):
+        # The check needs a native Python lane whose argv assay can recognise
+        # as pytest. Refusing HERE is what keeps the key from being a silent
+        # no-op on a lane the warning itself could never fire on.
+        raise LaneConfigError(
+            f"{where}: 'judge.mutation.strict_test_selection = true' requires "
+            f"judge.language = 'python' and a lane argv that literally invokes "
+            f"pytest (a token 'pytest', a path ending '/pytest', or the "
+            f"adjacent pair '-m pytest'): the check reads the explicit test "
+            f"files that argv names; this lane declares judge.language = "
+            f"{language!r} and argv {list(argv)!r}"
+        )
     return MutationConfig(
         jobs=None,
         jobs_max=jobs_max,
@@ -3983,6 +4003,7 @@ def _load_mutation(
         prediction_wall_seconds=prediction_wall_seconds,
         prediction_rss_bytes=prediction_rss_bytes,
         candidate_fail_fast=candidate_fail_fast,
+        strict_test_selection=strict_test_selection,
     )
 
 
@@ -4073,6 +4094,7 @@ def _load_ingested_mutation(
             "schedule_high_factor", "schedule_low_factor",
             "prediction_wall_seconds", "prediction_rss_bytes",
             "candidate_fail_fast",
+            "strict_test_selection",
         }
     )
     if orchestration_only:
