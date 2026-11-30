@@ -613,7 +613,15 @@ stdin_mark
 run=ctl-compact-fail
 start_bg "$run" compact-fail
 wait_open "$run"
-ctl_cmd "$ROOT/$run.compact.out" --from tester "$run" compact || fail 'compact-fail: pi-run-ctl.sh compact failed'
+# A FAILED compaction is still a answered command: the result says status done
+# with detail 'compaction failed: ...' and ok false (that is why this one exits
+# 3), and the run is resumed anyway -- losing the compaction is not a reason to
+# lose the work.
+rc=0
+ctl_cmd "$ROOT/$run.compact.out" --from tester "$run" compact || rc=$?
+[[ $rc == 3 ]] || fail "compact-fail: send exited $rc, expected 3 for a failed compaction"
+contains "$CTL_OUT" '"status":"done"' 'compact-fail: the result is not done'
+contains "$CTL_OUT" '"detail":"compaction failed: boom"' 'compact-fail: the result does not report the failure'
 wait_bg "$run" 0
 stdin_window > "$ROOT/$run.stdin"
 contains "$ROOT/$run.stdin" '"id":"drv-resume-1","type":"prompt"' 'compact-fail: no resume prompt was sent'
