@@ -124,8 +124,14 @@ grep -q 'flag' "$WORK/err" || bad "the refusal does not name the missing flag: $
 
 # --- the unit and the profile.d hook, as the installer writes them (dry-run trace, no disk)
 INSTALL=$HERE/install-btrfs.sh
-"$INSTALL" --dry-run --yes --device /dev/dr-not-used --root-password-first-boot >"$WORK/install.out" 2>"$WORK/install.err"
-assert_rc installer-dry-run 0 $?
+INSTALL_RC=0
+"$INSTALL" --dry-run --yes --device /dev/dr-not-used --root-password-first-boot \
+  >"$WORK/install.out" 2>"$WORK/install.err" || INSTALL_RC=$?
+assert_rc installer-dry-run 0 "$INSTALL_RC"
+ok_case
+# The trace is what the cases below read, so a refused or failed run must say why here instead of turning every case
+# below into a "lacks" report about an empty file.
+[ "$INSTALL_RC" = 0 ] || bad "the installer's first-boot dry run failed; its last stderr lines: $(tail -n 5 "$WORK/install.err")"
 UNIT=$WORK/install.out
 unit_has() { ok_case; grep -Fqx -- "$2" "$UNIT" || bad "the first-boot unit lacks '$2' ($1)"; }
 unit_has condition 'ConditionPathExists=/etc/dr-firstboot-password.pending'
