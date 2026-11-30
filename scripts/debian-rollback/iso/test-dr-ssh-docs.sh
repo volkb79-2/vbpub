@@ -171,6 +171,8 @@ DR-152 — Nothing says how many root keys were baked in
 DR-153 — A failing first-boot generator shows nothing on the console
 DR-154 — The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user
 DR-155 — vm-lab serial captures should redact the first-boot password block
+DR-156 — A built ISO is world-readable although it may carry a password hash
+DR-157 — Install markers print before the suite refusal
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
