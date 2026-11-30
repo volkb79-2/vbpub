@@ -49,7 +49,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from contextlib import contextmanager
 from importlib.resources import files as resource_files
 from pathlib import Path
@@ -57,6 +56,7 @@ from typing import Iterator, Mapping, Sequence
 
 from ..errors import AssayError, Outcome, ReasonCode
 from ..guards import is_strict_int
+from ..scratch_dirs import OwnedTemporaryDirectory
 from ..statement_attribution import StatementBlock
 from ..redaction import redact_passthrough_text as _redact_passthrough_text
 from .base import HelperInvocation, Remaining, StatementBlockReport
@@ -165,7 +165,7 @@ def _staged_helper(helper_dir: Path | None) -> Iterator[Path]:
                 _MISSING_HELPER.format(path=resource) + f" ({exc})"
             ) from exc
 
-    with tempfile.TemporaryDirectory(prefix="assay-stmtpos-") as raw:
+    with OwnedTemporaryDirectory("assay-stmtpos-") as raw:
         staged = Path(raw)
         for name, data in payload.items():
             (staged / name).write_bytes(data)

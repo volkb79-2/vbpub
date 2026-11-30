@@ -91,6 +91,7 @@ from . import (
     resource_limits,
     runner,
     safeio,
+    scratch_dirs,
 )
 from .adapters.base import LanguageAdapter
 from .adapters.go import GoAdapter
@@ -4316,6 +4317,7 @@ def _discover_plan_jobs(
         deadline = runner.LaneDeadline.start(
             budget_seconds=lane.budget_seconds, monotonic=time.monotonic
         )
+    scratch_dirs.judge_start(lane.budget_seconds)
     observed_commit = git.head_rev(
         lane_file.project_root, remaining=deadline.remaining
     )
@@ -4404,7 +4406,7 @@ def _discover_plan_jobs(
             deadline=deadline,
         )
 
-    with tempfile.TemporaryDirectory(prefix="assay-plan-seed-") as raw_seed:
+    with scratch_dirs.OwnedTemporaryDirectory("assay-plan-seed-") as raw_seed:
         seed_root = Path(raw_seed).resolve()
         spec = isolation.SnapshotSpec(
             repo_top=repo_top,

@@ -719,7 +719,10 @@ the first source that supplies it:
 3. `remote-gate.py`'s own defaults, unchanged from before.
 
 A value you set is never silently replaced when it is unusable: the wrapper
-refuses. A `controller.local.env` it cannot read is likewise a refusal, not a
+refuses. One exception: a `CONTROLLER_HOSTS_FILE` that resolves to
+`$CONTROLLER_HOME/hosts.local.json` (the controller's default, also when written
+relative) and does not exist means the controller configures no host table, even
+when you stated it. `remote-gate.py`'s default then applies. A `controller.local.env` it cannot read is likewise a refusal, not a
 fall-through, and the refusal quotes that file's own last error line. The
 controller configuration is read only while one of `REMOTE_GATE_HOSTS` and
 `REMOTE_GATE_OUT` is unset, so an explicit pair still runs on a machine whose
@@ -936,6 +939,25 @@ planned as ordinary assay lanes with large budgets, triggered remotely and
 invoked through the same project gate script; the bounded-long-judgment
 shape is the multi-target canary, which ships — see
 [Declare more than one canary probe](#declare-more-than-one-canary-probe-targets-and-aggregation-b007).
+
+## Leftover judge temporary directories (B571)
+
+A judge creates temporary directories under the system temporary root (`TMPDIR`,
+which run-gate usually points into the repository's `.run-gate/`) with these
+prefixes: `assay-ff-preflight-`, `assay-liveness-`, `assay-mutation-witness-`,
+`assay-p23-`, `assay-plan-seed-`, `assay-stmtpos-` and `assay-witness-`. Assay
+writes `.assay-owner.json` into each and keeps a lock on that file; if it cannot,
+or the judge is killed before the file is in place, the directory is never
+removed. A
+judge that ends normally removes its directories; a killed one leaves them
+behind. At the start of a later run or plan with the same temporary root, assay
+removes a directory directly under that root only when it has one of these
+prefixes and a readable marker, no process holds the lock, and it is older than
+the lane budget its owner recorded. Everything else stays: directories without a
+marker (including those left by earlier releases), directories of lanes without a
+budget, symbolic links, and directories of other users. A line on stderr reports
+any removals or failures. One sweep starts no new removal after 30 seconds; a
+later run continues. A failed removal does not change a verdict.
 
 ## Automatic Git maintenance in Assay's own Git commands (B147)
 
@@ -1957,6 +1979,42 @@ The retry uses the same classification rules and updates the candidate's saved
 state. Progress emits
 `candidate_retry` with the candidate ID and its first and final buckets.
 
+**Which retries are admitted (B583/B595, decided 2026-11-29; no behaviour
+change).** The retry phase spends only lane time that is still left, and the
+lane remainder is the only gate in two cases: `budget_per_candidate_seconds` is
+unset, or the liveness watch is ARMED (an armed attempt receives the whole lane
+remainder as its command deadline, so the per-candidate budget is advisory
+there). Only with a budget set and the watch NOT armed does the retry need
+`remaining >= budget`. There is no reserve constant: the lane deadline already
+bounds the attempt, and any reserve would be a guessed host-specific number.
+
+**What a retry cut off by the lane remainder reports.** It is never a kill and
+never a survivor. When the lane remainder stops the attempt, the sweep raises
+the lane-deadline error (`BUDGET_EXCEEDED`/`LANE_TIMEOUT`) and writes no record
+for that attempt, so the first attempt's record is what stays on disk. This
+holds with and without an armed watch. An attempt with no per-candidate budget,
+or with a budget at least as large as the remainder, is raised where its timeout
+is first seen. An armed attempt with a smaller budget also receives the whole
+remainder as its command deadline, so the lane is spent when that command times
+out and the next deadline check raises the same outcome and reason. Where the
+watch is not armed and the budget is smaller than the remainder, the command
+deadline is the budget, so that timeout is the candidate's own
+`budget_exceeded`, not a lane cut-off.
+
+**On resume**, a saved record is reused as it stands unless `--rejudge-outcome`
+selects its bucket or the resource settings changed (B529 re-executes
+`crashed`, `hung` and `budget_exceeded` when `resource_sha256` differs).
+A first attempt cut off by the lane has no record, so resume executes that
+candidate again. A cut-off retry that wrote no record leaves the first attempt's
+record in place, so resume reuses it and starts no new retry.
+The lane-cut-off error says this (B637): the attempt saves no record, a
+candidate with no saved record runs again, and a record saved by an earlier
+attempt is kept and treated by these rules. Decided 2026-11-29 (B638): no
+record is written for a cut-off attempt, not even a `budget_exceeded` one,
+armed watch or not, because resume reuses a saved record and the candidate
+never produced that result. The lane result still lists a cut-off first
+attempt under `budget_exceeded`.
+
 `--resume` reuses matching saved records, including records bucketed
 `crashed`; those records do not receive an automatic tail retry. To explicitly
 execute cached crashes again, pass `--resume --rejudge-outcome crashed`:
@@ -2053,7 +2111,13 @@ environment value or its fingerprint. When the aggregate digest changes, the
 diagnostic names “one or more of” its shared candidate variables; variables
 that appear or disappear are named exactly. Older stores without usable
 component metadata still use the same resume rules and report that component
-digests are unavailable.
+digests are unavailable. The sidecar also carries a checksum binding its
+components to the judge it is named for. A sidecar that is damaged, copied
+from another judge, written by an older assay (schema
+`assay-judge-components/2`) or lacking the checksum is read as absent, so its
+component digests are reported unavailable rather than trusted; the checksum
+is against damage and mix-up, not protection against a writer that recomputes
+it, and record acceptance never depends on it.
 
 **Resume migration.** On the first resume using the pre-injection identity,
 records whose old judge included run-local assay-injected `PYTHONPATH` entries
@@ -2538,6 +2602,12 @@ canonical `MUTATION_BUCKETS` values.
 carries `rejected_total` alongside `resumed_total` and is emitted whenever
 records were found *or refused* — so a store that is being rejected on every
 run is visible, rather than looking exactly like an empty one.
+
+A record whose diagnostic `resources` value is malformed is a cache miss too: on
+a resume it is counted in `rejected_total` and the candidate is re-executed. A
+carry-over import does not take such a record, and a shard-store or
+owner-manifest merge refuses it. A record that contradicts the identity it is
+filed under still fails the lane, also when its `resources` value is malformed.
 
 A judge mismatch is a **cache miss, not an error**: the candidate is
 re-executed silently and the lane is not failed. The same applies to a
@@ -4302,7 +4372,7 @@ with their own message. **Assay reads `mutation-testing-report-schema` major
 as unproven rather than as broken: assay has no report in that shape to have
 been measured against, and reading one as if the shape had held is the
 assumption the version field exists to prevent. And a command that writes no report at all is
-`NO_MEASUREMENT`, never a pass.
+`ERROR`/`UNREADABLE_ARTIFACT`, never a pass.
 
 **And, new in this release: the report's embedded `source` must be the text
 the judged commit actually carries.** For every measured file, assay reads the
@@ -4780,11 +4850,18 @@ forge progress (B585).
 
 For `jobs > 1`, candidates already in flight are allowed to finish and persist
 their results before the fatal error is raised; no additional candidates are
-submitted. Unstarted candidates remain for the normal scheduler on resume. In
-a serial run, when the stopped candidate is the first outstanding candidate,
-it is retried first on every resume, so the same stall can prevent later
-candidates from running. Backlog B597 tracks ending only the stopped candidate
-and continuing the sweep.
+submitted. Unstarted candidates remain for the normal scheduler on resume.
+
+The stop is remembered in `.wall-stops.v1` in the state directory. The next
+resume, serial or parallel, dispatches every remembered candidate after the
+other pending ones (fewer stops first), so one stalling candidate does not keep
+later candidates from running. The run that reaches it still ends there, and
+each further stall needs another resume. A remembered candidate that already has
+a saved record, as after a stop during a retry, is not made pending by the file:
+the usual resume rules decide whether it runs. The file only orders work: it is not a
+result, changes no total, is ignored by a run without resume, and is ignored
+with an advisory when it cannot be read. If it cannot be written, the next
+resume uses the normal order.
 
 **Known false-stop cases.** The CPU-without-progress threshold is derived
 from baseline wall seconds (`max(3 x baseline wall, baseline wall + 60s)`) but

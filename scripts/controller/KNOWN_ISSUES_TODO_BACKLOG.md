@@ -83,6 +83,7 @@ together.
 | CTL-82 | An IDE selection chip in an empty Claude Code prompt row is read as typed input | Medium | OPEN 2026-11-28 (main smoke evidence) |
 | CTL-85 | `controller.local.env` and launcher-specific route/environment precedence | Known limit | BY DESIGN 2026-11-28 (main decision) |
 | CTL-86 | `start_job` prints `job-check.sh` with the requested Codex route, not the effective configured route | Medium | OPEN |
+| CTL-88 | A headless pi implementer cannot see its context size, so it spends tool calls reading `.live` or never yields | High | FIXED 2026-11-29 (extension); remainders in CTL-90 |
 
 ---
 
@@ -2147,3 +2148,24 @@ the wrong route-specific completion expectation for the launched run.
 
 **Where:** `scripts/controller/pi-ctl/core.mjs` (`start_job` response) and
 `scripts/controller/codex-impl.sh` (`controller_init` route precedence).
+
+## CTL-90 — remainders of the pi context extension (CTL-88)
+
+**Status:** OPEN 2026-11-29 (closure review of CTL-88); severity: low unless noted.
+
+- Medium: an invalid `context-policy.json` or `E021_SOFT`/`E021_HARD` is found only
+  inside pi, after the run name is claimed. Validate it in the `pi-impl.sh`
+  preflight with the extension's own loader.
+- No successor start; review runs get no context notes.
+- No mutation targets for `pi-ctx-extension.js`, its `-e` argument or its preflight.
+- No test ties `docs/CONFIGURATION.md`, `docs/CONSUMERS.md` and the design heading
+  to the extension's fields and example values.
+- No load-time bound relating the grace and blocked counts to the window reserve.
+- The compaction cancel is tested against a fake pi only; no live run has been
+  driven to the hard limit.
+- The variables keep the experiment's `E021_` names beside `PI_CTX_*`.
+- `tests/fixtures/README.md` has no rows for the two `pi-ctx-blocked*` fixtures.
+- The backlog row about run records repeats the extension list that
+  `controller_run_record_extensions` defines.
+
+**Where:** `scripts/controller/pi-ctx-extension.js`, `pi-impl.sh`, `tests/`.

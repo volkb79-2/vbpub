@@ -122,6 +122,8 @@ new_unit_probe_identity() {
   unit_probe_owner="$suffix"
   unit_probe_id=""
 }
+# Exit status: 0 owned (prints the ID), 1 absent, 2 not ours, 3 ambiguous,
+# 4 the stderr capture file could not be removed (reported here, with its path).
 inspect_owned_unit_probe() {
   local target="$1" facts message absent
   local inspect_status inspected_id inspected_name inspected_owner
@@ -152,8 +154,14 @@ inspect_owned_unit_probe() {
     if IFS= read -r -d '' message <"$stderr_file"; then
       nul_found=1
     fi
-    rm -f -- "$stderr_file"
+    local removal_failed=0
+    rm -f -- "$stderr_file" || removal_failed=1
     message="${message%$'\n'}"
+    if ((removal_failed)); then
+      printf 'cgroup-parent: could not remove the probe capture file %s (the captured docker inspect exited %s with stderr "%s")\n' \
+        "$stderr_file" "$inspect_status" "${message//$'\n'/ }" >&2
+      return 4
+    fi
     absent="no such object: $target"
     [[ "$inspect_status" == 1 && "$nul_found" == 0 \
       && ( "${message,,}" == "${absent,,}" \
@@ -183,7 +191,7 @@ remove_owned_unit_probe() {
   unit_probe_owner=""
 }
 cleanup_unit_probe() {
-  local status=$? target owned_id
+  local status=$? target owned_id inspect_status
   trap - EXIT
   if [[ -n "$unit_probe_name" && -n "$unit_probe_owner" ]]; then
     target="$unit_probe_name"
@@ -195,7 +203,12 @@ cleanup_unit_probe() {
         >/dev/null 2>&1 \
         || printf 'cgroup-parent: could not remove verified probe container %s\n' "$owned_id" >&2
     else
-      printf 'cgroup-parent: could not verify probe ownership; no container was removed\n' >&2
+      inspect_status=$?
+      if ((inspect_status == 4)); then
+        printf 'cgroup-parent: probe ownership was not established because the capture file could not be removed; no container was removed\n' >&2
+      else
+        printf 'cgroup-parent: could not verify probe ownership; no container was removed\n' >&2
+      fi
     fi
   fi
   return "$status"

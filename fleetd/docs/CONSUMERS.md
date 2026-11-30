@@ -103,14 +103,35 @@ of three times `query_timeout_s`; a job that exceeds the budget stays charged.
 Recovery requires exact stopped-scope proof and, when a lane may have started,
 the strict final Run-Gate event proof and exact read-only container inspections.
 A proof refusal exposes its latest reason in state field
-`recovery_blocked_reason`, which changes only when the reason changes. Recovery
-leaves the checkout and containers on disk; any permitted running exec-mode
-container is listed in recovery state. Restart-safe finalization resumes before
+`recovery_blocked_reason`, which changes only when the reason changes. Only a
+`lane-started` event with `retain: true` names a container recovery may remove,
+and recovery removes nothing until every named container passes the same
+proof the live worker applies (exact id, this job's checkout mount, complete
+run-gate labels for the event lane, an `ephemeral` lane mode, the request
+commit, and a stopped container). The checkout stays on disk; containers no
+event line names are not touched. Restart-safe finalization resumes before
 terminal completion. Slice 2 retains ambiguous starts, jobs without confirmed
 start, dead lanes without a verdict, terminal records with unfinished result
-or state publication, remaining reboot cases, and cleanup of leftover
-containers and checkouts. Upload object collection is available but disabled
-by default.
+or state publication (FD-081), remaining reboot cases, and cleanup of checkouts
+and of containers no event line names. Upload object collection is available
+but disabled by default.
+
+When a retained container keeps a job charged, the state field
+`recovery_blocked_reason` carries the clearing hint with the full container id.
+The id comes from the job's event file and may not have passed any proof, so as
+the host operator first run `docker inspect <id>`. Stop it if it is running
+(`docker stop <id>`) and remove it (`docker rm <id>`) only when its
+`run-gate.job` label is this job's id and it mounts this job's checkout.
+Otherwise leave it alone and treat the event line as suspect; the job then stays
+charged. With the container gone, a later `serve` tick passes the proof and
+completes the job as ERROR. Recovery itself never stops a container and never
+removes one that fails the proof. The tick that completes the job reports the
+ids that tick removed in state `recovery.removed_container_ids`; a tick that
+removes a container and then keeps the job charged records no such field, only
+the job log line `recovery removed retained container <id>` (FD-087).
+A container that the job's label names but
+no `lane-started` event does stays on disk; a person finds it with
+`docker ps -a --filter label=run-gate.job=<job_id>`, which recovery never runs.
 
 The optional closed-schema `upload_collection_enabled` key accepts only a TOML
 boolean and defaults to false. Enable it only after reviewing host retention
@@ -190,12 +211,26 @@ The optional closed-schema key `executor_enabled` accepts only a TOML boolean.
 If absent it is false; a present non-boolean refuses policy loading. While
 false, `fleetd-agent` wires no executor, and submit, status and cancel preserve
 the C3a no-executor refusal before any durable request record or admission
-charge. Keep it false until FD-067 and FD-068 are closed and Run-Gate
-revision 78 is released and deployed. `mode = "host"` also requires FD-069 to close;
-`mode = "exec"` requires the live persistent-runner probe in FD-070.
-Host-mode started lanes stay charged until FD-069 closes: recovery does not
-release them. The
-executor uses the host worker's `CGROUP_PARENT_DEV_GATES` value for prerequisite
+charge. Keep it false until FD-067 is closed and run-gate 25.11.0 or later
+(revision 78) is released and deployed on the host, with a fleetd that includes
+the FD-s4 slice of FD-067 and the lane mode refusal described here. The worker
+runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
+that resolves to `exec` or `host` mode, a lane whose mode cannot be determined
+(a `sequence` lane included), and a lane whose `argv` or `assay_command` invokes
+run-gate itself, because its member modes cannot be determined; the job ends
+`failed` with verdict `ERROR` and its charge is released. It likewise refuses,
+as one whose mode cannot be determined, a request whose `extra_argv` holds
+`--worktree` or `--project` (or an abbreviation) or whose `env` names `PATH`,
+`HOME` or a `PYTHON*`, `LD_*` or `GIT_*` variable, a project below an
+intermediate `run-gate.root.toml`, a project `.` that does not declare the lane
+and its environment in its own `run-gate.toml` (an assay lane there without its own `assay_command` also needs an `[assay]` `command` in that file, because Run-Gate takes an inherited one for project `.` from a root config above the job checkout, which fleetd does not read), and an assay lane that inherits
+an `[assay]` command invoking run-gate. FD-068, FD-069 and
+FD-070 therefore block only `exec` and `host` modes. An ephemeral lane whose
+script calls run-gate indirectly cannot be detected before start. The worker
+refuses an older or unsupporting run-gate before checkout
+(PREREQUISITE_MISSING). Recovery does not release a started host-mode lane
+(FD-069). The executor uses the host worker's `CGROUP_PARENT_DEV_GATES` value
+for prerequisite
 containers and refuses unless it resolves to a loaded systemd slice. Deploy the
 disabled binary with the existing policy unchanged; add `runner_user` only in
 the later enablement change, together with `executor_enabled = true` and both
@@ -309,10 +344,11 @@ charged until disconnect and exact-name reconciliation confirms absence.
 A missing or refusing local socket returns 3 with no fallback transport.
 C3b-1 conditionally wires the executor when `executor_enabled = true`, while
 C3b-2a wires the legacy-job and Docker providers. Keep the key false until
-FD-067 and FD-068 are closed and Run-Gate revision 78 is released and deployed;
-host-mode submissions additionally wait for FD-069. Host-mode started lanes
-stay charged until FD-069 closes: recovery does not release them. Exec-mode
-submissions require the FD-070 live persistent-runner probe. With the key absent or false,
+FD-067 is closed and run-gate 25.11.0 or later is released and deployed. The
+worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
+determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
+whose script calls run-gate indirectly cannot be detected before start. With
+the key absent or false,
 submit, status and cancel retain the C3a no-executor refusal before request
 record or charge. C3b-1 does not install or enable host services; see the
 executor section below.
@@ -342,10 +378,11 @@ persistent exec checkout-mount requirement still needs a real runner probe
 Cancel records intent only. The worker deregisters/thaws through the merged
 thrashguard interface, sends TERM and waits for the lane process itself. When
 guard presence is true but no callable `deregister` is injected, it keeps the
-job in `stopping` with its charge and checkout. Exec-mode cancellation or an
-end without the Run-Gate verdict proof cannot establish that the in-runner
-process stopped, so it also remains charged and stopping (FD-068). A host-mode
-lane shares the runner uid that owns the event file and can modify it (FD-069).
+job in `stopping` with its charge and checkout. The production worker refuses exec and host lanes before start
+(FD-068). Were exec enabled, an exec-mode cancellation or an end without the
+Run-Gate verdict proof could not establish that the in-runner process stopped,
+so the job would remain charged and stopping (FD-068). A host-mode lane would
+share the runner uid that owns the event file and could modify it (FD-069).
 
 ### Agent skills
 

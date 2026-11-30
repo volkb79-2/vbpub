@@ -573,24 +573,26 @@ def test_locus_carry_stays_locus_across_a_judge_only_change(
     assert mutation.record_provenance(third_record) == third_record["provenance"]
 
 
-def _stamp_hint_provenance(record: dict, *, from_candidate_id: str) -> dict:
-    """Seed a VALID chained record whose stored provenance match is ``hint``."""
-    judge = record["judge_sha256"]
-    record["carry_over"] = {
-        "schema_version": mutation_store.CARRY_OVER_SCHEMA_VERSION_V2,
-        "into_judge_sha256": "f" * 64,
-        "source": "/prior/store",
-        "reason": mutation_store.CARRY_FORWARD_REASON,
-        "imported_at": "2026-11-28T00:00:00Z",
-        "importer_version": "test",
-    }
-    record["provenance"] = {
-        "kind": "carried",
-        "from_candidate_id": from_candidate_id,
-        "from_judge_sha256": judge,
-        "match": "hint",
-        "reason": mutation_store.CARRY_FORWARD_REASON,
-    }
+def _stamp_hint_provenance(
+    record: dict, *, from_candidate_id: str, source: Path
+) -> dict:
+    """Seed a VALID chained record whose stored provenance match is ``hint``.
+
+    The carry block and provenance come from the production writer (B628);
+    *source* is the earlier store the chain names, and ``"f" * 64`` stands for
+    the judge of the run that carried the record.
+    """
+    mutation_store._set_carry_over_provenance(
+        record,
+        kind="carried",
+        match="hint",
+        from_candidate_id=from_candidate_id,
+        from_judge_sha256=record["judge_sha256"],
+        into_judge_sha256="f" * 64,
+        source=source,
+        reason=mutation_store.CARRY_FORWARD_REASON,
+        imported_at="2026-11-28T00:00:00Z",
+    )
     return record
 
 
@@ -608,7 +610,9 @@ def test_provenance_match_order_covers_the_provenance_match_vocabulary() -> None
     assert len(order) == len(set(order)), f"{order!r} repeats a match value"
     # Weakest last: a chained carry keeps the weaker of the stored and the
     # current match, so `hint` has to rank below every current lookup kind.
-    assert order[-1] == "hint"
+    # (B629) The full strength order is pinned: swapping two lookup kinds would
+    # let the wrong stored match win.
+    assert order == ("exact-id", "locus", "window", "hint")
 
 
 def test_stored_hint_survivor_is_carried_with_the_weaker_match(
@@ -618,10 +622,13 @@ def test_stored_hint_survivor_is_carried_with_the_weaker_match(
     source_store = git_repo.path / ".assay" / "prior"
     _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
     assert _event(first, "candidate")["outcome_bucket"] == "survived"
+    earlier = tmp_path / "earlier-store"
+    earlier.mkdir()
     (prior_path,) = source_store.glob("*.json")
     prior = _stamp_hint_provenance(
         json.loads(prior_path.read_text(encoding="utf-8")),
         from_candidate_id="e" * 64,
+        source=earlier,
     )
     # A stored ``hint`` provenance is well formed, not a malformed record.
     assert mutation.record_provenance(prior) == prior["provenance"]
@@ -673,6 +680,7 @@ def test_stored_hint_kill_with_a_witness_produces_a_hint_match(
             },
         },
         from_candidate_id="e" * 64,
+        source=source,
     )
     assert mutation.record_provenance(payload) == payload["provenance"]
     match = mutation_store._CarryForwardMatch(
@@ -734,22 +742,23 @@ report `exact-id`, so `hint` can only come from `max()` over both.
     _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
     assert _event(first, "candidate")["outcome_bucket"] == "killed"
     (prior_path,) = source_store.glob("*.json")
+    earlier = tmp_path / "earlier-store"
+    earlier.mkdir()
     prior = json.loads(prior_path.read_text(encoding="utf-8"))
-    _stamp_hint_provenance(prior, from_candidate_id="e" * 64)
+    _stamp_hint_provenance(prior, from_candidate_id="e" * 64, source=earlier)
     assert mutation.record_provenance(prior) == prior["provenance"]
     # A shell judge records no witness; this prior record carries the failure
     # report a witness-based judge would have stored for the same kill.
-    prior["execution"] = {
-        "mode": "full",
-        "witness": {
-            "node_id": "pkg/tests/test_flags.py::test_flag",
-            "when": "call",
-            "outcome": "failed",
-            "session_exit_status": 1,
-            "process_exit_status": 1,
-        },
+    assert prior["execution"] == {"mode": "full"}
+    prior["execution"]["witness"] = {
+        "node_id": "pkg/tests/test_flags.py::test_flag",
+        "when": "call",
+        "outcome": "failed",
+        "session_exit_status": 1,
+        "process_exit_status": 1,
     }
-    prior_path.write_text(json.dumps(prior), encoding="utf-8")
+    mutation_store._write_mutation_state_record(source_store, prior)
+    assert list(source_store.glob("*.json")) == [prior_path]
 
     result = mutation_store._carry_forward_records(
         mutation.FlexOptions(carry_forward_sources=(source_store,)),
@@ -767,6 +776,8 @@ report `exact-id`, so `hint` can only come from `max()` over both.
     # verdict, and the hint carries the evidence to replay.
     assert result.records == ()
     assert result.kills_requeued == 1
+    # The current lookup of that record is exact-id; the stored match is weaker.
+    assert (result.exact_id, result.locus, result.window) == (1, 0, 0)
     (hint,) = result.hints
     assert hint.match == "hint"
     assert hint.from_candidate_id == "e" * 64
@@ -782,10 +793,13 @@ def test_stored_hint_kill_record_leaves_the_candidate_pending_in_a_full_run(
     source_store = git_repo.path / ".assay" / "prior"
     _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
     assert _event(first, "candidate")["outcome_bucket"] == "killed"
+    earlier = tmp_path / "earlier-store"
+    earlier.mkdir()
     (prior_path,) = source_store.glob("*.json")
     prior = _stamp_hint_provenance(
         json.loads(prior_path.read_text(encoding="utf-8")),
         from_candidate_id="e" * 64,
+        source=earlier,
     )
     assert mutation.record_provenance(prior) == prior["provenance"]
     prior_path.write_text(json.dumps(prior), encoding="utf-8")

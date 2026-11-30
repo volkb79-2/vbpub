@@ -133,9 +133,10 @@ _STATE_RESOURCE_STARTUP_KEYS = frozenset({"to_session_start", "to_first_test"})
 _READ_FROM_STORE: Final = object()
 
 #: (B088) Returned by :func:`_load_validated_state_record` when a record was
-#: FOUND, is well-formed, and is still not evidence about this run -- its
+#: FOUND and is not usable evidence about this run -- for example its
 #: `schema_version` or its `judge_sha256` says it was produced by something
-#: else. Distinct from ``None`` (no record at all) for one reason: an
+#: else, or (B186) its diagnostic `resources` value is malformed.
+#: Distinct from ``None`` (no record at all) for one reason: an
 #: operator has to be able to tell "the cache is cold" from "the cache is
 #: being rejected every single run", and before this existed both looked
 #: identical -- a silent, permanent cache miss with nothing in the progress
@@ -587,8 +588,7 @@ SHARD_MANIFEST_SCHEMA = "assay-shard-store/1"
 # them along, while record scans under the root and `judges/` never see them.
 JUDGE_COMPONENTS_DIR = ".diagnostics"
 JUDGE_COMPONENTS_SUBDIR = "judge-components"
-JUDGE_COMPONENTS_NAME = "judge-components.json"
-JUDGE_COMPONENTS_SCHEMA = "assay-judge-components/2"
+JUDGE_COMPONENTS_SCHEMA = "assay-judge-components/3"
 _JUDGE_COMPONENTS_LIMIT = 256 * 1024
 _JUDGE_COMPONENTS_MAX_PASSTHROUGH_NAMES = 128
 _JUDGE_COMPONENTS_MAX_ENV_NAME_LENGTH = 128
@@ -1124,6 +1124,27 @@ def _open_judge_components_dir(root_fd: int, *, create: bool) -> int | None:
             os.close(descriptor)
 
 
+def judge_components_binding(
+    judge: str, components: Mapping[str, Any]
+) -> str:
+    """(B603) The digest binding a sidecar's components to its judge.
+
+    A sidecar is read only after its stored ``binding_sha256`` equals this
+    digest recomputed from the requested judge identity and the stored
+    components. It is a checksum against damage and mix-up (a damaged file,
+    a file copied from another judge), NOT
+    protection against a writer that recomputes it, and never a recomputation
+    of the judge identity itself -- that needs the environment values the
+    sidecar deliberately does not store.
+    """
+    payload = json.dumps(
+        {"judge_sha256": judge, "components": dict(components)},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(b"assay-judge-components-binding/1\0" + payload).hexdigest()
+
+
 def write_judge_components(
     state_root: Path | str,
     *,
@@ -1146,6 +1167,7 @@ def write_judge_components(
         "schema": JUDGE_COMPONENTS_SCHEMA,
         "judge_sha256": judge,
         "components": dict(components),
+        "binding_sha256": judge_components_binding(judge, components),
     }
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"
@@ -1234,19 +1256,12 @@ def read_judge_components(
         else:
             descriptor = -1
         if descriptor < 0:
-            # Read stores written before B577's sidecar was moved out of the
-            # generation namespace. New writes never use this legacy path.
-            generation_fd = _open_generation_dir(root_fd, judge, create=False)
-            if generation_fd is None:
-                return None
-            try:
-                descriptor = os.open(
-                    JUDGE_COMPONENTS_NAME,
-                    os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
-                    dir_fd=generation_fd,
-                )
-            finally:
-                os.close(generation_fd)
+            # (B602) Only `.diagnostics/judge-components/<judge>.json` is read.
+            # The legacy `judges/<judge>/judge-components.json` path was
+            # written only by unreleased intermediate commits; the released
+            # 12.4.1 writer never produced it, so a sidecar there is
+            # unavailable.
+            return None
         try:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode) or info.st_size > _JUDGE_COMPONENTS_LIMIT:
@@ -1269,7 +1284,8 @@ def read_judge_components(
         return None
     if (
         not isinstance(document, dict)
-        or set(document) != {"schema", "judge_sha256", "components"}
+        or set(document)
+        != {"schema", "judge_sha256", "components", "binding_sha256"}
         or document.get("schema") != JUDGE_COMPONENTS_SCHEMA
         or document.get("judge_sha256") != judge
         or not isinstance(document.get("components"), dict)
@@ -1326,6 +1342,8 @@ def read_judge_components(
             for value in values.values()
         )
     ):
+        return None
+    if document["binding_sha256"] != judge_components_binding(judge, components):
         return None
     return components
 
@@ -2321,6 +2339,39 @@ def locus_index_for_records(
     return LocusIndex(entries)
 
 
+def _state_resources_are_well_formed(raw_resources: Any) -> bool:
+    """(B186) Whether a record's diagnostic ``resources`` value is well formed."""
+    if not isinstance(raw_resources, Mapping):
+        return False
+    if set(raw_resources) - (_STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS):
+        return False
+    if "cpu_seconds" in raw_resources and raw_resources["cpu_seconds"] is not None:
+        cpu_seconds = liveness._finite_number(raw_resources["cpu_seconds"])
+        if cpu_seconds is None or cpu_seconds < 0:
+            return False
+    for field in ("peak_rss_bytes", "write_bytes", "judge_rss_bytes"):
+        if field in raw_resources and raw_resources[field] is not None:
+            value = raw_resources[field]
+            if type(value) is not int or value < 0:
+                return False
+    for field, expected_keys, nullable_values in (
+        ("phase_seconds", _STATE_RESOURCE_PHASE_KEYS, False),
+        ("startup_seconds", _STATE_RESOURCE_STARTUP_KEYS, True),
+    ):
+        if field not in raw_resources or raw_resources[field] is None:
+            continue
+        nested = raw_resources[field]
+        if not isinstance(nested, Mapping) or set(nested) != expected_keys:
+            return False
+        for value in nested.values():
+            if value is None and nullable_values:
+                continue
+            finite_value = liveness._finite_number(value)
+            if finite_value is None or finite_value < 0:
+                return False
+    return True
+
+
 def _load_validated_state_record(
     state_root: Path,
     job: MutantJob,
@@ -2348,9 +2399,11 @@ def _load_validated_state_record(
     * a mapping -- the record is trustworthy and the candidate resumes;
     * ``None`` -- there is no record at all (a cold cache, the ordinary
       first-run case);
-    * :data:`_RECORD_REJECTED` -- a record EXISTS and was refused, because
-      its `schema_version` or its `judge_sha256` says it was produced by
-      something that is not this run. Re-executed exactly like an absent
+    * :data:`_RECORD_REJECTED` -- a record EXISTS and was refused: its
+      `schema_version` or its `judge_sha256` says it was produced by
+      something that is not this run, it lacks evidence a current record
+      carries, or its diagnostic `resources` value is malformed (B186,
+      reported only after every fatal check has passed). Re-executed like an absent
       record, but counted and reported separately, so "the cache is cold"
       and "the cache is rejected every single run" stop looking identical
       from the outside (round-1 review finding 2).
@@ -2434,65 +2487,6 @@ def _load_validated_state_record(
         # leak evidence cannot be upgraded into v17 descendant identity, and
         # the new judge label intentionally makes it a cache miss.
         return _RECORD_REJECTED
-    if "resources" in payload:
-        raw_resources = payload["resources"]
-        if not isinstance(raw_resources, Mapping):
-            raise MutationStateError(
-                f"mutation-state record {identity} resources must be an object"
-            )
-        unknown_resource_keys = set(raw_resources) - (
-            _STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS
-        )
-        if unknown_resource_keys:
-            raise MutationStateError(
-                f"mutation-state record {identity} resources has unknown fields "
-                f"{sorted(unknown_resource_keys)}"
-            )
-        if (
-            "cpu_seconds" in raw_resources
-            and raw_resources["cpu_seconds"] is not None
-        ):
-            cpu_seconds = liveness._finite_number(raw_resources["cpu_seconds"])
-            if cpu_seconds is None or cpu_seconds < 0:
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.cpu_seconds "
-                    "must be a non-negative number or null"
-                )
-        for field in ("peak_rss_bytes", "write_bytes", "judge_rss_bytes"):
-            if field in raw_resources and raw_resources[field] is not None:
-                value = raw_resources[field]
-                if type(value) is not int or value < 0:
-                    raise MutationStateError(
-                        f"mutation-state record {identity} resources.{field} "
-                        "must be a non-negative integer or null"
-                    )
-        for field, expected_keys, nullable_values in (
-            ("phase_seconds", _STATE_RESOURCE_PHASE_KEYS, False),
-            ("startup_seconds", _STATE_RESOURCE_STARTUP_KEYS, True),
-        ):
-            if field not in raw_resources or raw_resources[field] is None:
-                continue
-            nested = raw_resources[field]
-            if not isinstance(nested, Mapping):
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.{field} "
-                    "must be an object or null"
-                )
-            if set(nested) != expected_keys:
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.{field} "
-                    "has missing or unknown fields"
-                )
-            for name, value in nested.items():
-                if value is None and nullable_values:
-                    continue
-                finite_value = liveness._finite_number(value)
-                if finite_value is None or finite_value < 0:
-                    nullable_suffix = " or null" if nullable_values else ""
-                    raise MutationStateError(
-                        f"mutation-state record {identity} resources.{field}.{name} "
-                        f"must be a non-negative number{nullable_suffix}"
-                    )
     resource_limit_evidence: ResourceLimitEvidence | None = None
     if "resource_limit_evidence" in payload:
         raw_resource_evidence = payload["resource_limit_evidence"]
@@ -2787,6 +2781,13 @@ def _load_validated_state_record(
             f"mutation-state record {identity} first_failing_test must be a "
             "non-empty string on a killed record, or null"
         )
+    # (B186) LAST: `resources` is diagnostic only, so a malformed value makes
+    # the record unusable (counted, re-executed), never the lane fatal. It is
+    # checked after every fatal check so it cannot hide a contradiction.
+    if "resources" in payload and not _state_resources_are_well_formed(
+        payload["resources"]
+    ):
+        return _RECORD_REJECTED
     return payload
 
 
@@ -4077,7 +4078,8 @@ def _validate_shard_stores(
                 and record.get("campaign_deadline_sha256") != campaign_deadline_sha256
             ):
                 problems.append(
-                    f"{store}: record {identity} does not resume under this judge"
+                    f"{store}: record {identity} does not resume under this judge "
+                    "or is refused by the record loader"
                 )
         if lost:
             problems.append(
@@ -4447,7 +4449,7 @@ def validate_merge_manifest(
                     identity=identity,
                     detail=(
                         f"{owner.path}: record does not resume under this run "
-                        "and campaign"
+                        "and campaign, or is refused by the record loader"
                     ),
                 )
             )
