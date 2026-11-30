@@ -208,6 +208,96 @@ build stale-doc --out "$WORK/stale.iso"
 if grep -qx 'stale' "$WORK/stale.iso.credentials.md"; then bad "stale-doc: an earlier build's document survived beside the newer ISO"; fi
 grep -qF "ISO file: stale.iso" "$WORK/stale.iso.credentials.md" || bad "stale-doc: the document beside the ISO does not describe it"
 
+# --- the credentials document never outlives the ISO it describes (review M3/m6) ------------------------------------
+# The document's checksum is a fact about the ISO that is already in place, so it is computed before the document is
+# written and outside any `|| ...` group: a failing sha256sum must FAIL the build instead of producing a document with an
+# empty checksum. What must never happen is a document describing one image sitting beside another: so the old document
+# is removed immediately before the new ISO is moved into place.
+# (a) no previous output: a checksum failure leaves neither an ISO, a document, a temp document nor OUT.part.
+mkdir -p "$WORK/sum-bin"
+# The stub fails only for the ISO's own .part checksum (the credentials line); the base-ISO check runs earlier and must
+# still pass, so this case really reaches the credentials step before failing.
+cat >"$WORK/sum-bin/sha256sum" <<'STUB'
+#!/bin/sh
+case "$*" in *sum-new.iso.part*) exit 1 ;; esac
+exec /usr/bin/sha256sum "$@"
+STUB
+chmod +x "$WORK/sum-bin/sha256sum"
+PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$WORK/sum-new.iso" \
+  >"$WORK/sum-fails.out" 2>"$WORK/sum-fails.err"; BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "sum-fails: a failing sha256sum did not fail the build"
+grep -q 'sha256' "$WORK/sum-fails.err" || bad "sum-fails: the failure does not name the checksum: $(tr '\n' ' ' <"$WORK/sum-fails.err")"
+[ ! -e "$WORK/sum-new.iso" ] || bad "sum-fails: a refused build left an ISO"
+[ ! -e "$WORK/sum-new.iso.credentials.md" ] || bad "sum-fails: a document exists although the ISO checksum could not be computed"
+[ ! -e "$WORK/sum-new.iso.part" ] || bad "sum-fails: OUT.part survived a failed build"
+# (b) a previous ISO and its document exist. A checksum failure must leave that pair exactly as it was (both describe
+# the older image) and must not leave a temp document behind.
+OLD_ISO=$WORK/older.iso
+OLD_DOC=$OLD_ISO.credentials.md
+printf 'older iso bytes\n' >"$OLD_ISO"
+printf 'older document\n' >"$OLD_DOC"
+cat >"$WORK/sum-bin/sha256sum" <<'STUB'
+#!/bin/sh
+case "$*" in *older.iso.part*) exit 1 ;; esac
+exec /usr/bin/sha256sum "$@"
+STUB
+chmod +x "$WORK/sum-bin/sha256sum"
+PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
+  >"$WORK/sum-fails-old.out" 2>"$WORK/sum-fails-old.err"; BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "sum-fails-old: a failing sha256sum did not fail the build"
+[ "$(cat "$OLD_ISO")" = 'older iso bytes' ] || bad "sum-fails-old: the previous ISO was replaced by a failed build"
+[ "$(cat "$OLD_DOC")" = 'older document' ] || bad "sum-fails-old: the previous document was disturbed by a failed build"
+[ ! -e "$OLD_ISO.part" ] || bad "sum-fails-old: OUT.part survived a failed build"
+for stray in "$WORK"/*.credentials.md.tmp.*; do
+  [ ! -e "$stray" ] || bad "a temporary credentials document survived: $(basename "$stray")"
+done
+# (c) a successful build over the same --out replaces BOTH, so the pair stays consistent
+build replaces-old --out "$OLD_ISO"
+[ "$BUILD_RC" = 0 ] || bad "replaces-old: build failed ($(tr '\n' ' ' <"$WORK/replaces-old.err"))"
+if grep -qx 'older document' "$OLD_DOC"; then bad "replaces-old: the older document survived beside the newer ISO"; fi
+grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
+  || bad "replaces-old: the document beside the ISO does not carry that ISO's sha256"
+[ "$(stat -c %a "$OLD_DOC")" = 600 ] || bad "replaces-old: the new document mode is $(stat -c %a "$OLD_DOC"), want 600"
+[ ! -e "$OLD_ISO.part" ] || bad "replaces-old: OUT.part survived a successful build"
+# and with a working sha256sum the same pre-existing ISO and document are replaced by a consistent pair
+build replaces-old --out "$OLD_ISO"
+[ "$BUILD_RC" = 0 ] || bad "replaces-old: build failed ($(tr '\n' ' ' <"$WORK/replaces-old.err"))"
+if grep -qx 'older document' "$OLD_DOC"; then bad "replaces-old: the older document survived beside the newer ISO"; fi
+grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
+  || bad "replaces-old: the document beside the ISO does not carry that ISO's sha256"
+[ "$(stat -c %a "$OLD_DOC")" = 600 ] || bad "replaces-old: the new document mode is $(stat -c %a "$OLD_DOC"), want 600"
+[ ! -e "$OLD_ISO.part" ] || bad "replaces-old: OUT.part survived a successful build"
+
+# --- an EMPTY config password is not a config password (review m4) -------------------------------------------------
+printf 'HOSTNAME=fixture\nROOT_PASSWORD=\n' >"$WORK/dr-install-pw-empty.conf"
+build empty-config-pw --out "$WORK/empty-pw.iso" --config "$WORK/dr-install-pw-empty.conf"
+[ "$BUILD_RC" = 0 ] || bad "empty-config-pw: an empty ROOT_PASSWORD= was refused or broke the build ($(tr '\n' ' ' <"$WORK/empty-config-pw.err"))"
+grep -qF 'Source: first boot' "$WORK/empty-pw.iso.credentials.md" \
+  || bad "empty-config-pw: the document names the config's empty password as the source instead of the first boot"
+printf 'HOSTNAME=fixture\nROOT_PASSWORD_HASH=\n' >"$WORK/dr-install-hash-empty.conf"
+build empty-config-hash --out "$WORK/empty-hash.iso" --config "$WORK/dr-install-hash-empty.conf"
+[ "$BUILD_RC" = 0 ] || bad "empty-config-hash: an empty ROOT_PASSWORD_HASH= broke the build ($(tr '\n' ' ' <"$WORK/empty-config-hash.err"))"
+grep -qF 'Source: first boot' "$WORK/empty-hash.iso.credentials.md" \
+  || bad "empty-config-hash: the document names an empty hash as the password source"
+# the document also says a CIDATA config replaces the embedded one (dr-autoinstall:137-153)
+grep -qF 'REPLACES the config embedded at build time' "$WORK/empty-pw.iso.credentials.md" \
+  || bad "the credentials document does not say a CIDATA config replaces the embedded one"
+
+# --- the first-boot display is trixie-only (review M2) ---------------------------------------------------------------
+printf 'HOSTNAME=fixture\nSUITE=bookworm\n' >"$WORK/dr-install-bookworm.conf"
+build bookworm-firstboot --out "$WORK/bookworm-firstboot.iso" --config "$WORK/dr-install-bookworm.conf"
+[ "$BUILD_RC" != 0 ] || bad "bookworm-firstboot: a first-boot image for an embedded SUITE=bookworm was accepted"
+grep -q 'SUITE=bookworm' "$WORK/bookworm-firstboot.err" || bad "bookworm-firstboot: the refusal does not name the suite"
+grep -q 'first boot' "$WORK/bookworm-firstboot.err" || bad "bookworm-firstboot: the refusal does not name the first-boot mode"
+[ ! -e "$WORK/bookworm-firstboot.iso" ] || bad "bookworm-firstboot: a refused build left an ISO"
+# a FIXED image is fine with the same config
+build bookworm-fixed --out "$WORK/bookworm-fixed.iso" --config "$WORK/dr-install-bookworm.conf" --root-password fixed
+[ "$BUILD_RC" != 0 ] && bad "bookworm-fixed: a fixed image with an embedded SUITE=bookworm was refused ($(tr '\n' ' ' <"$WORK/bookworm-fixed.err"))"
+# and so is a config that sets a password (it wins at install time), with any suite
+printf 'HOSTNAME=fixture\nSUITE=bookworm\nROOT_PASSWORD=s3cret\n' >"$WORK/dr-install-bookworm-pw.conf"
+build bookworm-configpw --out "$WORK/bookworm-configpw.iso" --config "$WORK/dr-install-bookworm-pw.conf"
+[ "$BUILD_RC" != 0 ] && bad "bookworm-configpw: a config password with SUITE=bookworm was refused ($(tr '\n' ' ' <"$WORK/bookworm-configpw.err"))"
+
 # an unknown password mode and a non-file key path are refused by name
 build bad-mode --out "$WORK/bad-mode.iso" --root-password sometimes
 [ "$BUILD_RC" != 0 ] || bad "bad-mode: an invalid --root-password value was accepted"
