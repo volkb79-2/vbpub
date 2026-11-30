@@ -1694,3 +1694,135 @@ def test_cancel_refuses_a_job_that_finishes_between_the_read_and_the_lock(tmp_pa
     assert finished.value.exit_code == ExitCode.REFUSAL
     assert agent.book._terminal_path(job_id).exists()
     assert not agent.book._record_path(job_id).exists()
+
+
+def test_a_repeated_submit_of_a_marker_false_job_whose_lock_is_held_takes_the_real_book_path(tmp_path):
+    """L6: the live-holder branch of a repeated submit must be driven by a real flock."""
+
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    result = _admitted_agent_job(agent, identity, request)
+    starts = []
+    try:
+        assert _admitted_record_json(agent, job_id)["start_requested"] is False
+        assert agent.book.is_live(job_id) is True, "the held job flock is not live"
+        called = []
+        real_is_live = agent.book.is_live
+
+        def observed_is_live(asked):
+            called.append(asked)
+            return real_is_live(asked)
+
+        agent.book.is_live = observed_is_live
+        recording = SimpleNamespace(
+            start=lambda *args: starts.append(args) or pytest.fail("a repeated submit started the job"),
+            read_state=lambda _job_id: None,
+        )
+        with pytest.raises(AdmissionError, match="executor has no state") as refused:
+            agent.submit(request, identity, recording)
+        assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert called == [job_id], "a repeated submit did not consult the real job flock"
+        assert starts == []
+        assert not agent.book._terminal_path(job_id).exists()
+        assert agent.book._record_path(job_id).exists()
+    finally:
+        result.handle.close()
+
+
+def test_a_marker_that_turns_true_before_the_lock_closes_the_retained_handle(tmp_path):
+    agent, identity, policy, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    real_cancel = agent.book.cancel
+
+    def cancel_then_mark(asked, group):
+        record = real_cancel(asked, group)
+        if record is not None and agent.book._record_path(asked).exists():
+            _rewrite_admitted_record(agent, asked, True)
+        return record
+
+    agent.book.cancel = cancel_then_mark
+    executor = _absent_executor(tmp_path, policy)
+    with pytest.raises(AdmissionError, match="executor has no state") as refused:
+        agent.cancel(job_id, "operator request", identity, executor)
+    assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert agent.book._record_path(job_id).exists()
+    assert not agent.book._terminal_path(job_id).exists()
+    assert agent.book.is_live(job_id) is False, "the retained outcome kept its resumed handle live"
+
+
+_TERMINAL_DETAILS = {
+    "verdict": "PASS",
+    "exit_code": 0,
+    "lane": "r0-r1",
+    "api": "fleet-host-agent/1",
+    "collected_at": "2026-11-30T00:00:00Z",
+    "result_sha256": "a" * 64,
+    "result_size": 10,
+}
+
+
+def test_a_status_whose_first_read_shows_marker_false_answers_the_completed_record(tmp_path):
+    """L5: a record completed between the first read and the free-flock check is not never-requested."""
+
+    agent, identity, _policy_object, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    assert _admitted_record_json(agent, job_id)["start_requested"] is False
+    real_status = agent.book.status
+    finished = []
+
+    def status_then_finish(asked, group):
+        record = real_status(asked, group)
+        if not finished:
+            finished.append(True)
+            resumed = agent.book.resume_job(asked, group)
+            assert resumed.handle is not None
+            resumed.handle.complete(terminal_details=_TERMINAL_DETAILS)
+        return record
+
+    agent.book.status = status_then_finish
+    reading = SimpleNamespace(
+        read_state=lambda _job_id: pytest.fail("the never-requested answer won a race it must not win"),
+    )
+    answer = agent.status(job_id, identity, reading)
+    assert answer["state"] == "completed"
+    assert answer["verdict"] == "PASS"
+    assert not agent.book._record_path(job_id).exists()
+
+
+def test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_the_charge(tmp_path, monkeypatch):
+    """L6: a rename that landed and a failed directory fsync still starts nothing."""
+
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    calls = []
+    real_fsync_dir = admission_module._fsync_dir
+
+    def fail_after_the_rename(path):
+        if path.name == "admitted":
+            raise OSError("simulated directory fsync failure")
+        return real_fsync_dir(path)
+
+    monkeypatch.setattr(admission_module, "_fsync_dir", fail_after_the_rename)
+    executor = SimpleNamespace(
+        start=lambda *_args: calls.append("start"),
+        read_state=lambda _job_id: None,
+    )
+    with pytest.raises(AdmissionError, match="charge is retained") as start_error:
+        agent.submit(request, identity, executor)
+    assert start_error.value.exit_code == ExitCode.RUNNER_FAILURE
+    assert calls == [], "executor.start ran although its marker write was not durable"
+    assert _admitted_record_json(agent, job_id)["start_requested"] is True
+    assert agent.book.is_live(job_id) is False, "the failed marker write kept its job flock"
+    assert job_id not in agent._uncertain_start_handles
+    assert agent.book._record_path(job_id).exists()
+    assert not agent.book._terminal_path(job_id).exists()
+    executor.read_state = lambda _job_id: pytest.fail("nothing started, so no state record can exist")
+    with pytest.raises(AdmissionError, match="start never requested") as never:
+        agent.status(job_id, identity, executor)
+    assert never.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    with pytest.raises(AdmissionError, match="cannot be cancelled") as finished:
+        agent.cancel(job_id, "operator request", identity, executor)
+    assert finished.value.exit_code == ExitCode.REFUSAL
+    assert agent.book._terminal_path(job_id).exists()

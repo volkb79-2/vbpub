@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import contextlib
 import errno
@@ -11,12 +12,14 @@ import threading
 import tarfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import fleetd.admission as admission_module
 import fleetd.executor_worker as executor_worker_module
 import fleetd.executor as executor_module
 
-from fleetd.admission import AdmissionError, AdmissionResult, ExitCode
+from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, Fact
 from fleetd.agent_providers import DockerInspectionError
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_protocol import validate_request
@@ -46,6 +49,7 @@ from fleetd.executor_worker import (
     _write_stdin_file,
     main as worker_main,
 )
+from test_admission import _capacity
 from test_agent_protocol import SHA, _policy as _protocol_policy, _submit
 
 
@@ -9465,8 +9469,10 @@ def test_worker_complete_admission_checks_and_transfers_the_inherited_lock(tmp_p
     captured = {}
 
     class _Book:
-        def __init__(self, state_dir):
+        def __init__(self, state_dir, *, clock, waiter):
             captured["state_dir"] = state_dir
+            captured["clock"] = clock
+            captured["waiter"] = waiter
 
         def complete(self, handle, *, terminal_details):
             captured["handle"] = handle
@@ -9482,6 +9488,8 @@ def test_worker_complete_admission_checks_and_transfers_the_inherited_lock(tmp_p
         worker.request_digest = "digest-value"
         worker._complete_admission({"verdict": "PASS"})
         assert captured["state_dir"] == worker.state_dir
+        assert captured["clock"] is time.time
+        assert captured["waiter"] is time.sleep
         assert captured["handle"][1] == {
             "job_id": worker.job_id, "group": "controller", "digest": "digest-value",
         }
@@ -15417,3 +15425,223 @@ def test_run_gate_selection_reports_prerequisite_missing_through_the_real_subpro
         assert "/usr/bin/run-gate" in raised.value.reason and _RG_FALLBACK in raised.value.reason
     finally:
         os.close(worker.repo_root_fd)
+
+
+_OPS_IDENTITIES = '''[[identities]]
+transport = "peer"
+principal = "ops"
+group = "ops"
+uid = 1000
+gid = 100
+'''
+
+_QUEUE_LEVELS = ("merge-gate", "dev", "gate", "campaign")
+
+
+def _ops_capacity(identity):
+    base = _capacity()
+    return dataclasses.replace(base, policy=dataclasses.replace(
+        base.policy, priority_classes_by_principal=Fact.known({identity.group: _QUEUE_LEVELS}),
+    ))
+
+
+def _ops_request(job_id="ops-run-1"):
+    request = dict(_submit())
+    request["job_id"] = job_id
+    return request
+
+
+def _real_book_worker(tmp_path, *, transitions=None):
+    """A worker holding a real admitted job's real job lock (FD-105)."""
+
+    policy, _checkout = _policy(tmp_path, identities=_OPS_IDENTITIES)
+    identity = policy.resolve_peer(1000, 100)
+    request = _ops_request()
+    state_dir = tmp_path / "worker-state"
+    agent = AgentAdmission(state_dir, policy, lambda: {})
+    admitted = agent.book.submit(
+        agent.request_model(request), authenticated_group=identity.group,
+        capacity_provider=lambda: _ops_capacity(identity), legacy_jobs_provider=lambda: (), wait_s=0,
+    )
+    assert admitted.handle is not None and admitted.handle.live
+    agent.book.mark_start_requested(admitted.handle)
+    job_dir = state_dir / "jobs" / request["job_id"]
+    job_dir.mkdir(parents=True)
+    (job_dir / "start.lock").touch(mode=0o600)
+    (job_dir / "state.json").write_text(json.dumps({
+        "schema": "fleet-host-job-state/1", "job_id": request["job_id"],
+        "state": "running", "start_confirmed": True, "cancel_requested": False,
+        "scope": f"fleetd-job-{request['job_id']}.scope",
+        "guard": {"present": False, "reason": "thrashguard-absent"},
+    }), encoding="utf-8")
+    worker = HostJobWorker(
+        state_dir, policy, request["job_id"], admitted.handle.fileno(),
+        user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
+        runner_factory=lambda _identity: _VersionRunner({}), docker=object(),
+        waiter=_refuse_retry(),
+        run_gate_finder=lambda _name: "/usr/bin/run-gate",
+        gate_cgroup_parent="test-gates.slice", gate_unit_loaded=lambda _unit: True,
+        allowed_lane_modes=frozenset({"host", "exec", "ephemeral"}),
+    )
+    worker.request = request
+    worker.group = identity.group
+    worker.runner_identity = RunnerIdentity("runner", 1001, 1001, (1001,), str(tmp_path))
+    worker.runner = _VersionRunner({})
+    worker.repo_root = policy.repo_roots[request["repo"]]
+    worker.repo_root.mkdir(parents=True, exist_ok=True)
+    worker.repo_root_fd = os.open(worker.repo_root, os.O_RDONLY | os.O_DIRECTORY)
+    worker.checkout_rel = f".fleetd-worktrees/{request['job_id']}"
+    checkout = worker.repo_root / worker.checkout_rel
+    checkout.mkdir(parents=True)
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.project_fd = os.dup(worker.checkout_fd)
+    context = SimpleNamespace(
+        worker=worker, agent=agent, identity=identity, policy=policy, request=request,
+        job_dir=job_dir, state_dir=state_dir, handle=admitted.handle, book=agent.book,
+    )
+    if transitions is not None:
+        transitions(agent.book)
+    return context
+
+
+def _refuse_retry():
+    """A waiter that fails instead of letting a completion retry loop run forever."""
+
+    def waiter(_seconds):
+        raise AssertionError("the worker retried a completion that cannot succeed")
+
+    return waiter
+
+
+def _close_real_book_chains(context):
+    worker = context.worker
+    if context.handle.live:
+        context.handle.close()
+    for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+        if fd >= 0:
+            os.close(fd)
+
+
+def test_worker_completes_a_real_admission_whose_job_lock_it_holds(tmp_path):
+    context = _real_book_worker(tmp_path)
+    worker = context.worker
+    terminal = worker._simple_result("PASS", 0, "verified")
+    worker._persist_pending_terminal(terminal)
+    try:
+        worker._complete_admission(terminal)
+        completed = context.book.status(context.request["job_id"], context.identity.group)
+        assert completed is not None
+        assert completed["schema"] == "fleet-admission-terminal/1"
+        assert completed["state"] == "completed"
+        for key in ("verdict", "exit_code", "lane", "api", "collected_at", "result_sha256", "result_size"):
+            assert completed[key] == terminal[key]
+        assert not context.book._record_path(context.request["job_id"]).exists()
+        assert context.book.is_live(context.request["job_id"]) is False
+        assert context.agent.status(
+            context.request["job_id"], context.identity, None,
+        )["state"] == "completed"
+        assert worker.lock_fd == -1
+    finally:
+        _close_real_book_chains(context)
+
+
+def _fail_terminal_write(book):
+    """Make the book's own terminal record write fail at the rename (first fault)."""
+
+    for directory in (book.completed_dir, book.admitted_dir):
+        directory.chmod(0o500)
+
+
+def _heal_terminal_write(book):
+    for directory in (book.completed_dir, book.admitted_dir):
+        directory.chmod(0o700)
+
+
+def test_a_completion_that_raises_keeps_the_charge_and_says_why(tmp_path):
+    context = _real_book_worker(tmp_path, transitions=_fail_terminal_write)
+    worker = context.worker
+    job_id = context.request["job_id"]
+    terminal = worker._simple_result("PASS", 0, "verified")
+    worker._persist_pending_terminal(terminal)
+    worker.waiter = _refuse_retry()
+    try:
+        with pytest.raises(AdmissionError, match="terminal record persistence"):
+            worker._publish_terminal(terminal, final_state="done", reason=None)
+    finally:
+        _heal_terminal_write(context.book)
+    try:
+        state = worker._state()
+        assert state["state"] == "stopping"
+        assert state["reason"].startswith("terminal record persistence deferred: ")
+        assert state["retry_required"] is True
+        assert context.book._record_path(job_id).exists()
+        assert context.book.status(job_id, context.identity.group)["schema"] == "fleet-admission/1"
+        assert not context.book._terminal_path(job_id).exists()
+        assert worker.terminal_completed is False
+
+        worker._publish_terminal(terminal, final_state="done", reason=None)
+        assert worker.terminal_completed is True
+        assert not context.book._record_path(job_id).exists()
+        assert context.book._terminal_path(job_id).exists()
+        assert (worker.job_dir / "result.json").is_file()
+        assert not (worker.job_dir / "terminal-pending.json").exists()
+        state = worker._state()
+        assert state["state"] == "done" and state["verdict"] == "PASS"
+    finally:
+        _close_real_book_chains(context)
+
+
+def test_a_cancel_while_the_worker_holds_the_lock_releases_nothing(tmp_path):
+    """A cancel of a marker-true job under a live worker keeps the charge and stops through the executor."""
+
+    context = _real_book_worker(tmp_path)
+    job_id = context.request["job_id"]
+    stops = []
+    try:
+        executor = SimpleNamespace(
+            request_stop=lambda asked, reason: stops.append((asked, reason)) or {
+                "job_id": asked, "state": "stopping", "reason": reason,
+            },
+            read_state=lambda asked: {"job_id": asked, "state": "stopping"},
+        )
+        assert context.agent.cancel(job_id, "operator request", context.identity, executor) == {
+            "job_id": job_id, "state": "stopping", "reason": "operator request",
+        }
+        assert stops == [(job_id, "operator request")]
+        assert context.book._record_path(job_id).exists()
+        assert not context.book._terminal_path(job_id).exists()
+        assert context.book.is_live(job_id) is True, "a cancel released a charge a live worker holds"
+    finally:
+        _close_real_book_chains(context)
+
+
+def test_a_second_completion_refuses_and_a_completed_job_cannot_be_released(tmp_path):
+    context = _real_book_worker(tmp_path)
+    worker = context.worker
+    job_id = context.request["job_id"]
+    terminal = worker._simple_result("PASS", 0, "verified")
+    worker._persist_pending_terminal(terminal)
+    try:
+        worker._complete_admission(terminal)
+        durable = (context.book._terminal_path(job_id)).read_bytes()
+        with pytest.raises(AdmissionError, match="live job handle") as second:
+            worker._complete_admission(terminal)
+        assert second.value.exit_code == ExitCode.REFUSAL
+        assert context.book._terminal_path(job_id).read_bytes() == durable
+        assert context.agent.status(
+            job_id, context.identity, None,
+        )["state"] == "completed"
+        with pytest.raises(AdmissionError, match="finished job") as cancelled:
+            context.agent.cancel(job_id, "operator request", context.identity, None)
+        assert cancelled.value.exit_code == ExitCode.REFUSAL
+        assert context.agent.status(job_id, context.identity, None)["state"] == "completed"
+
+        restarted = AgentAdmission(context.state_dir, context.policy, lambda: {})
+        assert restarted.status(job_id, context.identity, None)["state"] == "completed"
+        assert restarted.submit(
+            context.request, context.identity, SimpleNamespace(
+                start=lambda *_args: pytest.fail("a completed job id started again"),
+            ),
+        )["state"] == "completed"
+    finally:
+        _close_real_book_chains(context)
