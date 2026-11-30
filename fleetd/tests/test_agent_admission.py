@@ -1504,3 +1504,102 @@ def test_cancel_releases_nothing_when_the_marker_is_true_and_the_start_failed(tm
         handle = agent._uncertain_start_handles.pop(job_id, None)
         if handle is not None and handle.live:
             handle.close()
+
+
+def test_mark_start_requested_requires_this_book_s_live_unchanged_record(tmp_path):
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    result = _admitted_agent_job(agent, identity, request)
+    try:
+        foreign_book = admission_module.AdmissionBook(
+            tmp_path / "foreign-state", clock=lambda: 1.0, waiter=lambda _seconds: None,
+        )
+        foreign = foreign_book.submit(
+            agent.request_model(_submit()),
+            authenticated_group=identity.group,
+            capacity_provider=lambda: _queue_capacity(identity),
+            legacy_jobs_provider=lambda: (),
+            wait_s=0,
+        )
+        try:
+            with pytest.raises(AdmissionError, match="this book's live job handle") as foreign_handle:
+                agent.book.mark_start_requested(foreign.handle)
+            assert foreign_handle.value.exit_code == ExitCode.REFUSAL
+
+            record = json.loads(agent.book._record_path(job_id).read_text(encoding="utf-8"))
+            record["digest"] = "b" * 64
+            agent.book._record_path(job_id).write_text(json.dumps(record), encoding="utf-8")
+            with pytest.raises(AdmissionError, match="changed before the start request marker") as changed:
+                agent.book.mark_start_requested(result.handle)
+            assert changed.value.exit_code == ExitCode.REFUSAL
+            assert result.handle.live is True
+        finally:
+            foreign.handle.close()
+
+        result.handle.close()
+        with pytest.raises(AdmissionError, match="this book's live job handle") as closed_handle:
+            agent.book.mark_start_requested(result.handle)
+        assert closed_handle.value.exit_code == ExitCode.REFUSAL
+    finally:
+        if result.handle.live:
+            result.handle.close()
+
+
+def test_an_interrupted_start_requested_write_is_re_raised_and_starts_nothing(tmp_path, monkeypatch):
+    agent, identity, _policy_object = _admitting_agent(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    starts = []
+
+    class _Interrupted(BaseException):
+        pass
+
+    def fail_marker_write(path, value):
+        if value.get("start_requested") is True:
+            raise _Interrupted("marker write interrupted")
+        return real_atomic_json(path, value)
+
+    real_atomic_json = admission_module._atomic_json
+    monkeypatch.setattr(admission_module, "_atomic_json", fail_marker_write)
+    executor = SimpleNamespace(
+        start=lambda *_args: starts.append("start") or pytest.fail("the start ran after an interrupted marker write"),
+    )
+
+    with pytest.raises(_Interrupted, match="marker write interrupted"):
+        agent.submit(request, identity, executor)
+    assert starts == []
+    assert job_id not in agent._uncertain_start_handles
+    assert agent.book.is_live(job_id) is False
+    assert _admitted_record_json(agent, job_id)["start_requested"] is False
+
+
+def test_cancel_refuses_a_job_that_finishes_between_the_read_and_the_lock(tmp_path):
+    agent, identity, _policy_object, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    real_cancel = agent.book.cancel
+
+    def cancel_then_finish(asked, group):
+        record = real_cancel(asked, group)
+        if record is not None:
+            terminal = {
+                "schema": "fleet-admission-terminal/1",
+                "job_id": asked,
+                "group": record["group"],
+                "digest": record["digest"],
+                "state": "completed",
+                "completed_at": 10.0,
+            }
+            agent.book._terminal_path(asked).write_text(json.dumps(terminal), encoding="utf-8")
+            agent.book._record_path(asked).unlink()
+        return record
+
+    agent.book.cancel = cancel_then_finish
+    with pytest.raises(AdmissionError, match="finished job") as finished:
+        agent.cancel(job_id, "operator request", identity, SimpleNamespace(
+            request_stop=lambda *_args: pytest.fail("a finished job took the stop path"),
+            read_state=lambda _job_id: None,
+        ))
+    assert finished.value.exit_code == ExitCode.REFUSAL
+    assert agent.book._terminal_path(job_id).exists()
+    assert not agent.book._record_path(job_id).exists()

@@ -540,7 +540,7 @@ class AgentAdmission:
             # Only a False marker can be released, and only under the lock that
             # every start path holds. book.cancel above stays outside that lock:
             # a queued submit holds it while it waits.
-            outcome, current = self._release_never_started(job_id, identity)
+            outcome, _record = self._release_never_started(job_id, identity)
             if outcome == "released":
                 raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _RELEASED_NEVER_STARTED.format(job_id=job_id))
             if outcome == "terminal":
