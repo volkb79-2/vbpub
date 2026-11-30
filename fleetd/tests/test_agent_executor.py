@@ -15960,6 +15960,41 @@ def test_a_completion_whose_unlock_raises_finishes_on_its_durable_terminal_recor
         _close_chains(context)
 
 
+def test_completion_durable_requires_this_jobs_own_terminal_record(tmp_path):
+    """FD-105 L5: the readback accepts only this job's terminal record, and refuses on any doubt."""
+
+    worker, _runner, _job_dir, _checkout = _ready_worker(tmp_path)
+    try:
+        worker.request_digest = "d" * 64
+        worker.group = ""
+        assert worker._completion_durable() is False, "an identity-less worker must not claim a completion"
+        worker.group = "controller"
+        book = admission_module.AdmissionBook(worker.state_dir, clock=time.time, waiter=time.sleep)
+        assert worker._completion_durable() is False, "an absent terminal record must not count"
+        real_status = book.status
+
+        def unreadable(*_args, **_kwargs):
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "admission queue is unreadable")
+
+        book.status = unreadable
+        assert worker._completion_durable() is False
+        book.status = real_status
+        book._terminal_path(worker.job_id).write_text(json.dumps({
+            "schema": "fleet-admission-terminal/1", "job_id": worker.job_id,
+            "group": "controller", "digest": "e" * 64, "state": "completed", "completed_at": 0,
+        }), encoding="utf-8")
+        assert worker._completion_durable() is False, "another job's digest must not count as this completion"
+        book._terminal_path(worker.job_id).write_text(json.dumps({
+            "schema": "fleet-admission-terminal/1", "job_id": worker.job_id,
+            "group": "controller", "digest": worker.request_digest, "state": "completed", "completed_at": 0,
+        }), encoding="utf-8")
+        assert worker._completion_durable() is True
+    finally:
+        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
 def _after_the_result_rename(path):
     """True for the job directory once the pending result has become result.json (FD-105)."""
 
