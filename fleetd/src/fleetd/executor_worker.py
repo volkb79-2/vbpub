@@ -3763,7 +3763,9 @@ class HostJobWorker:
         exit_code = recorded.get("exit_code")
         return int(exit_code) if type(exit_code) is int else int(ExitCode.QUEUED_WITHDRAWN)
 
-    def _publish_terminal(self, terminal: Mapping[str, object], *, final_state: str, reason: str | None) -> None:
+    def _publish_terminal(
+        self, terminal: Mapping[str, object], *, final_state: str, reason: str | None,
+    ) -> None:
         """Publish the terminal result, then the final state, after the charge is released.
 
         Once `complete` has returned, the terminal result, the final state and the
@@ -3789,13 +3791,13 @@ class HostJobWorker:
                     except (AdmissionError, OSError):
                         pass
                     self.waiter(1)
-        else:
-            # An admission completed by an earlier step of this run: the fixed
-            # values from that completion are what gets published.
-            if self.terminal_record is None:
-                self.terminal_record = dict(terminal)
-                self.terminal_final_state = final_state
-                self.terminal_reason = reason
+        elif self.terminal_record is None:
+            # The book completed this admission at an earlier step of this run (a
+            # book-side completion whose record this worker never held): the
+            # caller's values are the only ones for this one publication.
+            self.terminal_record = dict(terminal)
+            self.terminal_final_state = final_state
+            self.terminal_reason = reason
         recorded = self.terminal_record
         if recorded is None:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "completed admission kept no terminal result")
