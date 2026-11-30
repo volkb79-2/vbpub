@@ -15765,6 +15765,7 @@ def test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled(
     try:
         _assert_completed(
             context, verdict="CANCELLED", exit_code=int(ExitCode.CANCELLED), final_state="cancelled",
+            reasons=["cancelled before lane start"],
         )
     finally:
         _close_chains(context)
