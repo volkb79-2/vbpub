@@ -1301,20 +1301,26 @@ def test_state_record_descriptor_errors_are_wrapped_and_the_descriptor_is_closed
     real_fstat = os.fstat
     real_read = os.read
     opened = []
+    # The descriptor of the state record currently open; it is emptied when the
+    # kernel call is denied, because the number is reused by the next open.
+    subject = []
 
     def record_state_open(path, *args, **kwargs):
         fd = real_open(path, *args, **kwargs)
         if Path(path) == state_path:
             opened.append(fd)
+            subject[:] = [fd]
         return fd
 
     def deny_fstat(fd):
-        if denied == "fstat" and opened and fd == opened[-1]:
+        if denied == "fstat" and subject and fd == subject[0]:
+            subject.clear()
             raise OSError(errno.EIO, "state record fstat failed")
         return real_fstat(fd)
 
     def deny_read(fd, size):
-        if denied == "read" and opened and fd == opened[-1]:
+        if denied == "read" and subject and fd == subject[0]:
+            subject.clear()
             raise OSError(errno.EIO, "state record read failed")
         return real_read(fd, size)
 
@@ -1327,17 +1333,20 @@ def test_state_record_descriptor_errors_are_wrapped_and_the_descriptor_is_closed
     assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
     assert "executor state record" in refused.value.reason
 
+    assert opened, "the state record descriptor was never opened"
+    with pytest.raises(OSError) as closed:
+        real_fstat(opened[-1])
+    assert closed.value.errno == errno.EBADF, "the refused state read left its descriptor open"
+
     with pytest.raises(AdmissionError, match="cannot read executor state record") as stopped:
         executor.request_stop(request["job_id"], "stop")
     assert stopped.value.exit_code == ExitCode.QUEUED_WITHDRAWN
     assert stopped.value.reason == refused.value.reason
     assert "cannot lock executor state" not in stopped.value.reason
 
-    assert opened, "the state record descriptor was never opened"
-    for fd in opened:
-        with pytest.raises(OSError) as closed:
-            real_fstat(fd)
-        assert closed.value.errno == errno.EBADF
+    with pytest.raises(OSError) as closed_stop:
+        real_fstat(opened[-1])
+    assert closed_stop.value.errno == errno.EBADF, "the refused stop read left its descriptor open"
 
 
 def test_systemd_scope_launcher_uses_argv_and_inherits_only_the_job_lock():
