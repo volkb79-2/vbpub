@@ -445,6 +445,143 @@ DRIVER
   fi
 fi
 
+# --- the config medium: a medium that announces itself as the config medium is USED or the install is REFUSED --------
+# The block is extracted between its BEGIN/END comments and run in a generated driver: the runner's `refuse` records and
+# exits 3, `say`/`marker` record, RUN is a work directory, and lsblk, mount, umount and udevadm are stubs on PATH. A stick
+# whose mount fails, or whose label is written `cidata`, used to be skipped silently and the ISO-embedded (or URL, or no)
+# config was installed instead: the operator's settings were lost and another disk could be chosen.
+# shellcheck disable=SC2016  # the single-quoted sed range is literal source lines, never expansions
+sed -n '/^# BEGIN config medium/,/^# END config medium/p' "$HERE/dr-autoinstall" >"$WORK/config-medium.sh"
+if [ ! -s "$WORK/config-medium.sh" ] || ! grep -Fq 'dr-install.conf' "$WORK/config-medium.sh"; then
+  echo "FAIL config-medium: the BEGIN/END config medium block is gone from dr-autoinstall"; fail=1
+else
+  mkdir -p "$WORK/cm-bin"
+  cat >"$WORK/cm-bin/lsblk" <<'EOF'
+#!/bin/sh
+printf 'lsblk %s\n' "$*" >>"$STUB_ARGS"
+case "$*" in
+  '-nrp -o NAME,LABEL') cat "$STUB_DEVICES" 2>/dev/null; exit "${STUB_DEVLIST_RC:-0}" ;;
+  '-dno TYPE'*) exit 0 ;;
+  '-no PKNAME'*) printf 'sdb\n'; exit 0 ;;
+  *) exit 0 ;;
+esac
+EOF
+  cat >"$WORK/cm-bin/mount" <<'EOF'
+#!/bin/sh
+printf 'mount %s\n' "$*" >>"$STUB_ARGS"
+[ "${STUB_MOUNT_RC:-0}" = 0 ] || exit "$STUB_MOUNT_RC"
+dest=""; for a in "$@"; do dest=$a; done
+cp -r "$STUB_MEDIUM" "$dest"
+EOF
+  cat >"$WORK/cm-bin/umount" <<'EOF'
+#!/bin/sh
+printf 'umount %s\n' "$*" >>"$STUB_ARGS"
+exit 0
+EOF
+  cat >"$WORK/cm-bin/udevadm" <<'EOF'
+#!/bin/sh
+printf 'udevadm %s\n' "$*" >>"$STUB_ARGS"
+exit 0
+EOF
+  chmod +x "$WORK/cm-bin/lsblk" "$WORK/cm-bin/mount" "$WORK/cm-bin/umount" "$WORK/cm-bin/udevadm"
+  cat >"$WORK/config-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+RUN=$1
+say() { printf 'SAY %s\n' "$*" >>$STUB_ARGS; }
+marker() { printf 'MARKER %s\n' "$*" >>$STUB_ARGS; }
+refuse() { printf 'REFUSED %s\n' "$*" >>$STUB_ARGS; printf 'REFUSED %s\n' "$*"; exit 3; }
+# shellcheck disable=SC1091  # the block is extracted from the script under test
+. "$2"
+printf 'CONFIG=%s\nCONFIG_SRC=%s\nCONFIG_DISK=%s\n' "$CONFIG" "$CONFIG_SRC" "$CONFIG_DISK"
+DRIVER
+  # a medium holding dr-install.conf, and one holding only user-data
+  MEDIUM_DEFAULT=$WORK/medium-conf; mkdir -p "$MEDIUM_DEFAULT"
+  printf 'TARGET_DISK=/dev/sda\nHOSTNAME=from-the-stick\n' >"$MEDIUM_DEFAULT/dr-install.conf"
+  MEDIUM_NOCONF=$WORK/medium-noconf; mkdir -p "$MEDIUM_NOCONF"
+  printf 'instance-id: iid\n' >"$MEDIUM_NOCONF/user-data"
+  # run_config LABEL DEVLIST_RC MOUNT_RC MEDIUM : sets CM_RC, CM_OUT, CM_LOG
+  run_config() {
+    : >"$WORK/cm.log"
+    rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
+    STUB_ARGS=$WORK/cm.log STUB_DEVICES=$WORK/cm.devices STUB_DEVLIST_RC=$2 STUB_MOUNT_RC=$3 STUB_MEDIUM=$4 \
+      PATH="$WORK/cm-bin:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" >"$WORK/cm.out" 2>&1
+    CM_RC=$?
+    CM_OUT=$(cat "$WORK/cm.out")
+    CM_LOG=$(cat "$WORK/cm.log")
+  }
+  # cm_case LABEL WANT_RC WANT_TEXT [FORBIDDEN_TEXT]   (the device list and mount state are set by the caller)
+  cm_case() {
+    [ "$CM_RC" = "$2" ] || { echo "FAIL config-medium-$1: want rc $2, got $CM_RC ($CM_OUT)"; fail=1; }
+    printf '%s\n' "$CM_OUT" | grep -Fq -- "$3" \
+      || { echo "FAIL config-medium-$1: the outcome does not say '$3': $CM_OUT"; fail=1; }
+    if [ -n "${4:-}" ] && printf '%s\n' "$CM_OUT" | grep -Fq -- "$4"; then
+      echo "FAIL config-medium-$1: the outcome also says '$4': $CM_OUT"; fail=1
+    fi
+  }
+  # 1. label CIDATA, the medium mounts and holds dr-install.conf: the config is the stick's own bytes
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 0 "$MEDIUM_DEFAULT"
+  cm_case labelled-medium-is-used 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  [ -f "$WORK/cm-run/config" ] || { echo "FAIL config-medium-labelled-medium-is-used: no $WORK/cm-run/config was written"; fail=1; }
+  if ! cmp -s "$MEDIUM_DEFAULT/dr-install.conf" "$WORK/cm-run/config"; then
+    echo "FAIL config-medium-labelled-medium-is-used: the copied config is not the medium's own bytes"; fail=1
+  fi
+  printf '%s\n' "$CM_OUT" | grep -qx "CONFIG=$WORK/cm-run/config" \
+    || { echo "FAIL config-medium-labelled-medium-is-used: CONFIG is not $WORK/cm-run/config: $CM_OUT"; fail=1; }
+  printf '%s\n' "$CM_OUT" | grep -qx 'CONFIG_DISK=sdb' \
+    || { echo "FAIL config-medium-labelled-medium-is-used: CONFIG_DISK is not sdb: $CM_OUT"; fail=1; }
+  # 2. the label counts in ANY letter case: `cidata` and `CiData` are the same config medium
+  for variant in cidata CiData; do
+    printf '/dev/sdb\n/dev/sdb1 %s\n' "$variant" >"$WORK/cm.devices"
+    run_config "$variant" 0 0 "$MEDIUM_DEFAULT"
+    cm_case "labelled-medium-$variant-is-used" 0 'CONFIG_SRC=cidata:/dev/sdb1'
+    [ -f "$WORK/cm-run/config" ] \
+      || { echo "FAIL config-medium-labelled-medium-$variant-is-used: no config was copied from the $variant medium"; fail=1; }
+  done
+  # 3. a medium labelled like the config medium that cannot be mounted REFUSES (no fallback, no silent skip)
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 32 "$MEDIUM_DEFAULT"
+  cm_case mounted-medium-cannot-mount-REFUSES 3 'cannot mount the CIDATA medium /dev/sdb1' 'CONFIG_SRC=iso-embedded'
+  printf '%s\n' "$CM_LOG" | grep -Fq 'mount -o ro /dev/sdb1' \
+    || { echo "FAIL config-medium-mounted-medium-cannot-mount-REFUSES: the medium was never mounted: $CM_LOG"; fail=1; }
+  # 4. a mounted medium without a top-level dr-install.conf REFUSES; a directory of that name is not the file either
+  run_config x 0 0 "$MEDIUM_NOCONF"
+  cm_case mounted-medium-without-config-REFUSES 3 'has no dr-install.conf' 'CONFIG_SRC=iso-embedded'
+  MEDIUM_DIRCONF=$WORK/medium-dirconf; mkdir -p "$MEDIUM_DIRCONF/dr-install.conf"
+  run_config x 0 0 "$MEDIUM_DIRCONF"
+  cm_case mounted-medium-config-is-a-directory-REFUSES 3 'has no dr-install.conf'
+  # 5. no medium announces itself: no refusal, no config, and mount is never called for a disk that is not one
+  for devices in '/dev/sda\n/dev/sdb\n' '/dev/sda\n/dev/sdb1 CIDATA2\n' '/dev/sda\n/dev/sdb1 xcidata\n'; do
+    printf '%s' "$devices" >"$WORK/cm.devices"
+    run_config x 0 0 "$MEDIUM_DEFAULT"
+    cm_case no-medium-is-not-refused 0 'CONFIG='
+    printf '%s\n' "$CM_OUT" | grep -qx 'CONFIG_SRC=none' \
+      || { echo "FAIL config-medium-no-medium-is-not-refused: CONFIG_SRC is not none: $CM_OUT"; fail=1; }
+    if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
+      echo "FAIL config-medium-no-medium-is-not-refused: mount was called although no medium is labelled cidata: $CM_LOG"; fail=1
+    fi
+  done
+  # 6. the listing itself fails: the medium cannot be told apart from a target, so nothing is installed
+  printf '/dev/sda\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 1 0 "$MEDIUM_DEFAULT"
+  cm_case device-listing-fails-REFUSES 3 'cannot list block devices'
+  # 7. two config media: the first by device name is used, and a WARNING names it
+  printf '/dev/sdb1 CIDATA\n/dev/sdc1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 0 "$MEDIUM_DEFAULT"
+  cm_case two-media-first-by-name 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  printf '%s\n' "$CM_OUT" | grep -Fq 'WARNING: more than one' \
+    || { echo "FAIL config-medium-two-media-first-by-name: no WARNING about several media: $CM_OUT"; fail=1; }
+  # 8. a stick that appears late must not be missed: `udevadm settle` runs BEFORE the label listing
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 0 "$MEDIUM_DEFAULT"
+  settle=$(grep -n 'udevadm settle' "$WORK/cm.log" | head -n1 | cut -d: -f1)
+  listing=$(grep -n 'lsblk -nrp -o NAME,LABEL' "$WORK/cm.log" | head -n1 | cut -d: -f1)
+  if [ -z "$settle" ] || [ -z "$listing" ] || [ "$settle" -ge "$listing" ]; then
+    echo "FAIL config-medium-udevadm-settle-before-listing: settle at line '$settle', listing at '$listing': $CM_LOG"; fail=1
+  fi
+fi
+
 # The generated-password plaintext and its marker must not come back (DR-146).
 if grep -q 'ROOT-PASSWORD-GENERATED' "$HERE/dr-autoinstall"; then
   echo "FAIL dr-146: dr-autoinstall still prints the generated root password"; fail=1
