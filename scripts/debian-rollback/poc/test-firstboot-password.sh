@@ -132,16 +132,22 @@ ok_case
 ok_case
 [ "$(cat "$STUB_ARGS")" = "" ] || bad "chpasswd received arguments ('$(cat "$STUB_ARGS")\'); the password must travel on stdin only"
 ok_case
-[ ! -e "$ROOT/etc/dr-firstboot-password.pending" ] || bad "the flag survived a successful first boot"
+# The flag STAYS: until the first interactive root login, every boot must make and show a new password. Only the
+# profile.d hook (tested below) removes the flag, together with the issue file.
+[ -f "$ROOT/etc/dr-firstboot-password.pending" ] \
+  || bad "a successful first boot removed the flag: a reboot before the first root login would then show no password and make none"
 ok_case
 if grep -qF -- "$PASSWORD" "$WORK/out" "$WORK/err"; then bad "the password reached stdout or stderr"; fi
 ok_case
 [ ! -s "$WORK/out" ] || bad "the first boot wrote to stdout: $(cat "$WORK/out")"
 ok_case
-# After a successful first boot the issue file is the only file left under the temporary root: had the password gone
-# into any other file, this count would be higher.
-[ "$(find "$ROOT" -type f | wc -l)" = 1 ] \
-  || bad "the first boot left $(find "$ROOT" -type f | tr '\n' ' ') under the root; the issue file is the only file it may write"
+[ "$(stat -c %a "$ROOT/run/issue.d")" = 755 ] \
+  || bad "the issue directory mode is $(stat -c %a "$ROOT/run/issue.d"), want 755 (a 0700 directory does not show the password)"
+ok_case
+# After a successful first boot the issue file and the first-boot flag are the only files under the temporary root: had
+# the password gone into any other file, this count would be higher.
+[ "$(find "$ROOT" -type f | wc -l)" = 2 ] \
+  || bad "the first boot left $(find "$ROOT" -type f | tr '\n' ' ') under the root; the issue file and the flag are the only files it may write"
 
 # --- a chpasswd failure: the flag stays (the next boot tries again), nothing is shown on the console
 ROOT=$(fresh_root chpasswd-fails)
@@ -173,8 +179,38 @@ ok_case
 ok_case
 grep -q 'flag' "$WORK/err" || bad "the refusal does not name the missing flag: $(cat "$WORK/err")"
 
-# --- the unit and the profile.d hook, as the installer writes them (dry-run trace, no disk)
+# --- the suite rule and the unit/profile.d hook of the installer's real first-boot output --------------------------
+# A first-boot install for another suite is refused by name, in a dry run too, before anything touches a disk (review
+# M2: only trixie's agetty shows /run/issue.d). A config password or a hash keeps any suite working.
 INSTALL=$HERE/install-btrfs.sh
+for suite in bookworm forky; do
+  rc=0
+  "$INSTALL" --dry-run --yes --device /dev/dr-not-used --root-password-first-boot --suite "$suite" \
+    >"$WORK/suite-$suite.out" 2>"$WORK/suite-$suite.err" || rc=$?
+  ok_case
+  [ "$rc" != 0 ] || bad "first-boot-suite-$suite: a first-boot dry run for --suite $suite was accepted"
+  ok_case
+  grep -q -- "--suite $suite" "$WORK/suite-$suite.err" \
+    || bad "first-boot-suite-$suite: the refusal does not name the suite: $(tr '\n' ' ' <"$WORK/suite-$suite.err")"
+  ok_case
+  grep -q 'trixie' "$WORK/suite-$suite.err" || bad "first-boot-suite-$suite: the refusal does not name trixie as the supported suite"
+  ok_case
+  [ "$(grep -c 'install-btrfs: ' "$WORK/suite-$suite.out" 2>/dev/null || true)" = 0 ] \
+    || bad "first-boot-suite-$suite: the refusal still printed install steps, so the check ran too late"
+done
+for hash in 'r00t' ''; do
+  # a plaintext password and a crypt hash each keep any suite working (the password mode is not the first boot)
+  if [ -n "$hash" ]; then
+    rc=0; "$INSTALL" --dry-run --yes --device /dev/dr-not-used --root-password "$hash" --suite bookworm \
+      >"$WORK/explicit.out" 2>"$WORK/explicit.err" || rc=$?
+  else
+    # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+    HASH_CRYPT='$6$salt$hash'; rc=0; "$INSTALL" --dry-run --yes --device /dev/dr-not-used --root-password-hash "$HASH_CRYPT" --suite bookworm \
+      >"$WORK/explicit.out" 2>"$WORK/explicit.err" || rc=$?
+  fi
+  ok_case
+  [ "$rc" = 0 ] || bad "explicit-password-any-suite ($hash): refused ($(tr '\n' ' ' <"$WORK/explicit.err"))"
+done
 INSTALL_RC=0
 "$INSTALL" --dry-run --yes --device /dev/dr-not-used --root-password-first-boot \
   >"$WORK/install.out" 2>"$WORK/install.err" || INSTALL_RC=$?
@@ -194,14 +230,63 @@ unit_has wanted_by 'WantedBy=multi-user.target'
 ok_case
 grep -Fq 'This is the root password' "$SCRIPT" \
   || bad "the issue file's sentence (which the unit's prompt must state) is gone from the script"
+
+# --- the profile.d hook: the REAL file the installer writes, sourced as /etc/profile sources every profile.d/*.sh
+# /etc/profile runs `. $i` for each /etc/profile.d/*.sh, so the hook is SOURCED by every login shell. A top-level `exit`
+# or `return` in it would end the login shell of every user, not only root's. So the file is taken out of the installer's
+# own dry-run output (the written bytes), syntax-checked, linted, and then really sourced with `id` stubbed for uid 0 and
+# uid 1000, interactive and not: the sourcing shell must always continue, and only one case may remove anything.
+PROFILE=$WORK/profile.d-dr-firstboot-password.sh
+sed -n '/^#!\/bin\/sh$/,$p' "$UNIT" >"$PROFILE"
 ok_case
-grep -Fq 'rm -f /run/issue.d/50-dr-root-password.issue' "$UNIT" \
-  || bad "the profile.d hook does not remove the issue file at a root login"
+grep -Fq 'run/issue.d/50-dr-root-password.issue' "$PROFILE" \
+  || bad "the profile.d hook the installer writes does not name the issue file"
 ok_case
-# shellcheck disable=SC2016  # the searched text is the profile.d file's literal source line
-grep -Fq '[ "$(id -u)" = 0 ] || exit 0' "$UNIT" \
-  || bad "the profile.d hook runs for every user, not only root"
-ok_case
-grep -Fqx '#!/bin/sh' "$UNIT" || bad "the profile.d hook is not a POSIX sh script"
+sh -n "$PROFILE" || bad "the written profile.d hook does not parse as a POSIX sh script"
+if command -v shellcheck >/dev/null 2>&1; then
+  ok_case
+  shellcheck -s sh "$PROFILE" || bad "the written profile.d hook fails shellcheck (the lane lints the installer, not this text)"
+fi
+# `id` is the only external command the decision depends on: it is stubbed, so no case depends on who runs the test.
+mkdir -p "$WORK/hook-bin"
+cat >"$WORK/hook-bin/id" <<'EOF'
+#!/bin/sh
+printf '%s\n' "${STUB_UID:?}"
+EOF
+chmod +x "$WORK/hook-bin/id"
+# hook_case NAME UID yes|no EXPECT_ISSUE EXPECT_FLAG [NO_ISSUE_FILE]
+hook_case() {
+  local label=$1 uid=$2 interactive=$3 want_issue=$4 want_flag=$5 absent=${6:-} root out flag issue
+  root=$WORK/hook-$label
+  flag=$root/etc/dr-firstboot-password.pending
+  issue=$root/run/issue.d/50-dr-root-password.issue
+  rm -rf "$root"; mkdir -p "$root/etc" "$root/run/issue.d"
+  printf 'flag\n' >"$flag"
+  [ -n "$absent" ] || printf 'password\n' >"$issue"
+  if [ "$interactive" = yes ]; then
+    out=$(PATH="$WORK/hook-bin:$PATH" STUB_UID=$uid DR_FIRSTBOOT_ROOT=$root \
+      sh -i -c '. "$1"; echo STILL_HERE' sh "$PROFILE" 2>/dev/null)
+  else
+    out=$(PATH="$WORK/hook-bin:$PATH" STUB_UID=$uid DR_FIRSTBOOT_ROOT=$root \
+      sh -c '. "$1"; echo STILL_HERE' sh "$PROFILE" 2>/dev/null)
+  fi
+  ok_case
+  [ "$out" = STILL_HERE ] \
+    || bad "profile-hook-$label: the sourcing shell did not continue (output '$out'); a sourced file must not exit or return"
+  ok_case
+  [ "$([ -e "$issue" ] && echo present || echo gone)" = "$want_issue" ] \
+    || bad "profile-hook-$label: the issue file is $( [ -e "$issue" ] && echo present || echo gone), want $want_issue"
+  ok_case
+  [ "$([ -e "$flag" ] && echo present || echo gone)" = "$want_flag" ] \
+    || bad "profile-hook-$label: the first-boot flag is $( [ -e "$flag" ] && echo present || echo gone), want $want_flag"
+}
+# the interactive root login that saw the password: issue file AND flag are removed, so the next boot keeps the password
+hook_case root-interactive 0 yes gone gone
+# every other shell leaves everything in place and continues
+hook_case root-noninteractive 0 no present present
+hook_case user-interactive 1000 yes present present
+hook_case user-noninteractive 1000 no present present
+# no issue file: nothing to remove, and the flag stays (a boot without a shown password is not a first root login)
+hook_case root-no-issue 0 yes present present absent
 if [ "$fail" = 0 ]; then echo "test-firstboot-password: OK ($cases cases)"; fi
 exit "$fail"

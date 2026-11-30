@@ -100,6 +100,10 @@ ok_case
 ok_case
 grep -Fqx "$TARGET/root/.ssh/authorized_keys" "$OWN_LOG" \
   || bad "the authorised key file is not asserted root:root"
+# the directory itself is owned too: sshd refuses a .ssh its user does not own
+ok_case
+grep -Fqx "$TARGET/root/.ssh" "$OWN_LOG" \
+  || bad "the /root/.ssh directory itself is not asserted root:root"
 
 # --- the sshd drop-in: content and mode
 write_sshd_no_password "$TARGET"
