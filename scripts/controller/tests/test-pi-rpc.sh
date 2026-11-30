@@ -336,10 +336,13 @@ wait_for_path() { # $1 path, $2 description
   local path=$1 what=$2 tries=0
   while [[ ! -e $path ]]; do
     tries=$((tries + 1))
-    if (( tries >= 1200 )); then
+    if (( tries >= 200 )); then
       # A driver that failed before the marker appeared leaves its reason in the
-      # launch log and the run's stderr; print them instead of only the timeout,
-      # so a failing lane names the cause rather than the wait.
+      # launch log, the run's stderr, its stream and its argv; print them instead
+      # of only the timeout, so a failing lane names the cause, not the wait.
+      printf 'DIAG runs dir %s\n' "$RUNS" >&2
+      ls -la -- "$RUNS" >&2 || :
+      ls -laR -- "$(dirname -- "$path")" >&2 || :
       for log in "$ROOT"/*.launch.log; do
         [[ -s $log ]] || continue
         printf -- '--- %s ---\n' "${log#"$ROOT"/}" >&2
@@ -349,6 +352,20 @@ wait_for_path() { # $1 path, $2 description
         [[ -s $err ]] || continue
         printf -- '--- %s ---\n' "${err#"$RUNS"/}" >&2
         tail -n 40 -- "$err" >&2
+      done
+      for stream in "$RUNS"/*.jsonl; do
+        [[ -s $stream ]] || continue
+        printf -- '--- %s ---\n' "${stream#"$RUNS"/}" >&2
+        head -c 800 -- "$stream" >&2
+        printf '\n' >&2
+      done
+      printf 'DIAG pi invocations: %s\n' "$(grep -c -F -- INVOCATION "$ARGV0_LOG" 2>/dev/null || :)" >&2
+      printf 'DIAG stdin lines: %s\n' "$(wc -l < "$STDIN_LOG" 2>/dev/null || :)" >&2
+      tail -n 6 -- "$STDIN_LOG" >&2 || :
+      for done_file in "$RUNS"/*.done; do
+        [[ -s $done_file ]] || continue
+        printf -- '--- %s ---\n' "${done_file#"$RUNS"/}" >&2
+        cat -- "$done_file" >&2
       done
       fail "timed out waiting for $what ($path)"
     fi
