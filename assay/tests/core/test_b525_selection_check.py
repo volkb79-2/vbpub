@@ -783,9 +783,33 @@ def test_k_a_lane_deadline_during_the_walk_is_a_budget_refusal_not_an_omission(
     assert r2.status is Outcome.BUDGET_EXCEEDED
     assert r2.reason_code is ReasonCode.LANE_TIMEOUT
     assert "unreadable test file" not in diagnostics.getvalue()
-    # No `verify_document` here: the verifier does not yet accept an R2-only
-    # LANE_TIMEOUT beside a passing R0, for this or any other R2 step that
-    # runs out of time before it has a mutation payload.
+    assert verdict.claims[0].status is Outcome.PASS
+    assert r2.mutation is None
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+def test_k_a_lane_deadline_escaping_the_mutation_run_verifies(
+    git_repo: GitRepo, monkeypatch
+):
+    head, lane = _whole_target_lane(git_repo, _files())
+
+    def expires(*args, **kwargs):
+        raise AssayError(
+            "the lane-wide deadline expired",
+            outcome=Outcome.BUDGET_EXCEEDED,
+            reason_code=ReasonCode.LANE_TIMEOUT,
+        )
+
+    monkeypatch.setattr(runner.mutation, "run_mutation", expires)
+
+    verdict = _run(git_repo, head, lane, _survivors)
+
+    r0, r2 = verdict.claims
+    assert r0.status is Outcome.PASS
+    assert r2.status is Outcome.BUDGET_EXCEEDED
+    assert r2.reason_code is ReasonCode.LANE_TIMEOUT
+    assert r2.mutation is None
+    assert verify.verify_document(verdict.to_dict()) == []
 
 
 def test_k_a_tracked_symlink_named_like_a_test_is_reported_unreadable(

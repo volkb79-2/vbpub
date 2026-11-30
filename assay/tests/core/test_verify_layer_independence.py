@@ -289,6 +289,7 @@ INDEPENDENT_TERMINALS: dict[str, str] = {
     # one BAD_LANE_CONFIG producer whose R2 claim is not a whole-lane refusal
     # rendered identically on every level.
     "BAD_LANE_CONFIG": "B525 strict_test_selection refusal beside a PASSing baseline",
+    "LANE_TIMEOUT": "B649 the lane deadline ending in an R2 step beside a PASSing baseline",
 }
 
 
@@ -396,6 +397,10 @@ _POST_BASELINE_ONLY = (
     # equal-pair escape below keeps a whole-lane refusal (which renders the
     # identical pair on R0 too) accepted.
     "BAD_LANE_CONFIG",
+    # (B649) An R2-only timeout claim is accepted after a PASSING baseline
+    # only. Beside a failed baseline only the identical pair is accepted; the
+    # cleanup replacement shape stays refused (B652).
+    "LANE_TIMEOUT",
 )
 _BASELINE_INDEPENDENT = ("GIT_FAILED", "DIRTY_TREE", "HEAD_CHANGED")
 
@@ -418,6 +423,15 @@ def test_the_same_terminal_beside_a_passing_baseline_stays_accepted(reason):
     # reason code outright.
     owner = next(o for o, codes in REASON_CODES.items() if ReasonCode(reason) in codes)
     document = _payload_free_r2(owner.value, reason, r0_status="PASS")
+    assert verify.verify_document(document) == []
+
+
+def test_a_whole_lane_timeout_on_every_level_stays_accepted():
+    # (B649) Verbatim propagation: the same pair on R0 and R2.
+    document = _payload_free_r2(
+        "BUDGET_EXCEEDED", "LANE_TIMEOUT", r0_status="BUDGET_EXCEEDED"
+    )
+    document["claims"][0]["reason_code"] = "LANE_TIMEOUT"
     assert verify.verify_document(document) == []
 
 
