@@ -41,17 +41,28 @@ whether **the ISO itself is a credential**.
 **An ISO that embeds a secret is a credential, and it is created as one.** The
 image carries the crypt(3) hash of a `fixed` root password and/or the whole
 embedded install config (`--config` is embedded without being inspected and may
-set `ROOT_PASSWORD` in clear text), so such a build writes the ISO into a private
-(fresh `0700`) directory beside `--out` and creates it mode **0600** from its
-first byte, which the build reads back and refuses to publish otherwise; the
-credentials document then says `ISO is a credential: yes (...), file mode 0600`.
-Anyone who can read that ISO, **or a stick or copy made from it** (Ventoy, an
-upload, another user's job directory), can read what it embeds, and
+set `ROOT_PASSWORD` in clear text). Every build writes the ISO into a fresh
+private (`0700`) directory beside `--out`, so the final move stays a rename; only
+such a secret-bearing build creates the image mode **0600** (the writer runs under
+`umask 077`, then the mode is set to `0600` and read back), and the build
+refuses to publish when the filesystem does not apply it; the
+credentials document then says `ISO is a credential: yes (<reasons>), file mode
+0600`. Anyone who can read that ISO, **or a stick or copy made from it** (Ventoy,
+an upload, another user's job directory), can read what it embeds, and
 a copy does not keep the file mode: treat every copy like the credentials
 document. A build
 that embeds no secret (no `fixed` password, no `--config`) claims
 `ISO is a credential: no (no password hash and no install config embedded)` and
 keeps the caller's umask. Baked root SSH keys are public keys, not a secret.
+
+The 0600 guarantee needs a filesystem with POSIX modes for `--out` and `--scratch`.
+On vfat/exFAT (a stick) `chmod` does not apply: the secret bytes lie under the
+mount's protection while they are written, and the refusal comes only after they
+were written; a `--scratch` on another filesystem is not checked at all. A build
+that is killed leaves `.dr-iso.*` and `dr-build.*` directories behind, and a
+`*.iso.part` file from an older version of the script is no longer removed by a
+later build; such leftovers may hold the hash or the config, so check for them
+and delete them.
 
 There is no "no password" image: every image ends up with a working console
 login — in `first-boot` mode the first boot makes and shows the password, and

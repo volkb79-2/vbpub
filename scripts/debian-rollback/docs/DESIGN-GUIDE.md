@@ -63,7 +63,7 @@ not transfer (section 6).
 | D36 | The install authorises **one** OpenSSH public key for root, from the install config (`ROOT_SSH_AUTHORIZED_KEY`) or `install-btrfs.sh --root-ssh-authorized-key` (NoCloud seed: `build-seed.sh --root-ssh-authorized-key-file`), written to the data subvolume mounted at `/root`. Without one, nothing is created and the install says SSH login is impossible. |
 | D37 | The installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` console markers, and `iso/dr-parse-hostkeys` turns them into pins. A serial log of an unattended ISO install prefixes every installer line with the journal console prefix `[ <seconds>] dr-autoinstall[<pid>]: `, which the parser accepts (exactly one, in front of the bare line); any other text in front of or behind the line is refused. Only the parsed pins are stored with a base; the raw install/serial log is not a base's record, and no root password or hash is written to it any more (D38, DR-146). |
 | D38 | Operator 2026-11-30 (refined after the series review): the ISO build chooses what the image ships for root access, and the build writes a document saying what it chose. `build-iso.sh --root-ssh-keys FILE` bakes `authorized_keys`-style root keys in (or none), staged as `/dr/root-authorized-keys`; `--root-password first-boot|fixed` (default `first-boot`) stages `/dr/root-password-mode`, and a `fixed` build generates a 12-character `A-Z0-9` password, hashes it with `openssl passwd -6 -stdin`, and stages only the hash as `/dr/root-password-hash` while the plaintext goes to `<OUT>.credentials.md` (`0600`, atomic, path printed) and nowhere else. `install-btrfs.sh --root-ssh-authorized-key` is repeatable and gains `--root-password-first-boot`; `dr-autoinstall` reports `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` instead of logging a generated password. There is no "no password" image. The accepted key types gain `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`. **A `first-boot` image makes and shows a new password on every boot until the first interactive root login**, which removes the shown password and the first-boot flag, so a rollback to a state from before that login makes a new password. The password is printed on **both** consoles (`console=tty0 console=ttyS0,115200`): a serial capture of the first boot holds it, and the operator runs `passwd` after the first login. The display is only supported on **trixie** (util-linux 2.41 reads `/run/issue.d`), so a first-boot install for any other suite is refused by name. |
-| D39 | The ISO is a credential when it embeds a secret. One decision in `iso/build-iso.sh` counts the payloads: `--root-password fixed` (it stages `/dr/root-password-hash`) and any `--config` (embedded as `/dr/dr-install.conf` without being inspected, so it may set `ROOT_PASSWORD` in clear text); baked root SSH keys are public keys and do not count. Such a build writes the ISO into a fresh `0700` directory in `--out`'s own directory, runs the writer under `umask 077`, creates it `0600` from its first byte, reads the mode back and refuses to publish anything wider; the credentials document then says `ISO is a credential: yes (<reasons>), file mode 0600`, followed by the sentence that a copy does not keep the file mode, or `ISO is a credential: no (no password hash and no install config embedded)`. A build without a secret keeps the caller's umask. A later secret payload (DR-148's API key option) must set that same decision (DR-156). |
+| D39 | The ISO is a credential when it embeds a secret. One decision in `iso/build-iso.sh` counts the payloads: `--root-password fixed` (it stages `/dr/root-password-hash`) and any `--config` (embedded as `/dr/dr-install.conf` without being inspected, so it may set `ROOT_PASSWORD` in clear text); baked root SSH keys are public keys and do not count. Every build writes the ISO into a fresh `0700` directory in `--out`'s own directory (so the final move is a rename); only a build that embeds a secret runs the writer under `umask 077` and creates the image `0600`, and it reads the mode back and refuses a filesystem that did not apply it (the read-back does not repair a writer that ignored the umask; the `0700` directory covers the write); the credentials document then says `ISO is a credential: yes (<reasons>), file mode 0600`, followed by the sentence that a copy does not keep the file mode, or `ISO is a credential: no (no password hash and no install config embedded)`. A build without a secret keeps the caller's umask. A later secret payload (DR-148's API key option) must set that same decision (DR-156). |
 
 ## 3. What "the operating system" means here
 
@@ -488,7 +488,7 @@ root password, and `--config` is embedded as the whole config file, which may
 carry `ROOT_PASSWORD` in clear text — a clear password is not a lesser leak than
 the document's own copy. The build therefore cannot treat the document as the
 only protection: the ISO had to stop being world-readable while it carried such
-a payload. Three choices follow from making them one decision.
+a payload. Four choices follow from making them one decision.
 
 - **Any `--config` counts, and its content is not inspected.** A build that
   grepped the config for `ROOT_PASSWORD` would be a check whose narrow
@@ -498,16 +498,20 @@ a payload. Three choices follow from making them one decision.
   build's reach entirely. Refusing to embed a secret-bearing config was rejected
   too: it removes a deliberate feature for a property the mode can express.
 - **A mode set after the write is not enough.** The requirement is that nobody
-  but the owner can read the image *from the first byte*, which is why the ISO is
-  written into a fresh `0700` directory beside `--out` (so the final move is
-  still a rename on the same filesystem) and why the writer runs under
-  `umask 077` with the finished mode read back. A `chmod 600` after a 0644 write
-  leaves a window an unrelated process on the build host can read, and a writer
-  that ignores the umask (`xorriso` or any later tool) would publish a readable
-  image while the build believed otherwise; the read-back turns that into a
-  refusal instead of a silent wide file. Writing into the scratch on another
-  filesystem was rejected because the final move would become a copy that itself
-  has a readable window.
+  but the owner can read the image *from the first byte*, which is why every
+  build writes the ISO into a fresh `0700` directory beside `--out` (so the
+  final move is still a rename on the same filesystem) and why, for a secret
+  build, the writer runs under `umask 077`. The finished part file is then set
+  to `0600` and read back: the read-back refuses a filesystem that does not
+  apply that mode (a mode-less one, the mount's protection instead), and it
+  does **not** turn a writer that ignores the umask into a refused build — the
+  `chmod` happens before the read and repairs such a file, while the `0700`
+  directory keeps it unreadable during the write. A `chmod 600` after a plain
+  0644 write in a world-readable directory would leave a window an unrelated
+  process on the build host can read. Writing into the scratch on another
+  filesystem was rejected because the final move across filesystems is a copy
+  and not atomic: an interruption in the middle of it can leave a truncated
+  image where a rename would have replaced it whole.
 - **The claim and the mode come from one decision.** The document states
   whether the ISO is a credential and, after a `yes` line, that a copy (a Ventoy
   stick, an upload, another user's job directory) does not keep the file mode.
@@ -515,7 +519,7 @@ a payload. Three choices follow from making them one decision.
   exactly the silent disagreement DR-156 reported; a later secret payload (the
   API-key option of DR-148) must set the same decision, not add its own mode.
 - **A build without a secret keeps the caller's umask.** Changing the mode of
-  every ISO would hide which images actually are credentials, and the image a
+  every ISO would hide which images actually are credentials, and the image an
   operator hands to someone else is not made safer by a permission its copy
   loses anyway.
 
