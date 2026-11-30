@@ -15591,9 +15591,12 @@ def _admitted_lane_job(tmp_path, *, runner=None, docker=None, cancel=False, verd
 
     lock_fd = os.dup(admitted.handle.fileno())
     admitted.handle.handoff()
+    # The event file is written by the runner-user child in production, so this
+    # process's own identity is the identity the fake runner's writes carry.
+    runner_identity = RunnerIdentity("tester", os.getuid(), os.getgid(), (os.getgid(),), str(tmp_path))
     worker = HostJobWorker(
         state_dir, policy, request["job_id"], lock_fd,
-        user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
+        user_resolver=lambda _name: runner_identity,
         runner_factory=lambda _identity: runner or _Runner(), docker=docker or _Docker(),
         pressure_reader=lambda _path: (
             "some avg10=0.00 avg60=0.00 total=0\nfull avg10=0.00 avg60=0.00 total=0\n"
