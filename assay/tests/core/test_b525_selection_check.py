@@ -917,23 +917,31 @@ def test_a_a_selected_directory_does_not_select_a_file_an_option_keeps_out(
     assert "tests/integration/test_mod.py -> src/mod.py" in diagnostics.getvalue()
 
 
-def test_a_controls_that_really_select_the_file_never_warn(git_repo: GitRepo):
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ("--deselect", "tests/integration/test_mod.py::test_x"),
+        ("tests/integration/test_mod.py", "--ignore=tests/integration"),
+    ],
+    ids=["whole-file-needs-no-node", "named-file-stays-selected"],
+)
+def test_a_controls_that_really_select_the_file_never_warn(
+    git_repo: GitRepo, tokens
+):
     # A whole-file `::node` deselect says nothing about the rest of the file,
     # and a file the argv names itself stays selected whatever keeps it out
     # of a directory selector.
-    for argv in (
-        (*_EXCLUSION_ARGV, "--deselect", "tests/integration/test_mod.py::test_x"),
-        (*_EXCLUSION_ARGV, "tests/integration/test_mod.py", "--ignore=tests/integration"),
-    ):
-        head, lane = _whole_target_lane(
-            git_repo, _exclusion_repo(git_repo), argv=argv
-        )
-        diagnostics = _diagnostics()
-        _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
-        assert "test file(s)" not in diagnostics.getvalue()
-        assert "tests/integration/test_mod.py -> src/mod.py" not in (
-            diagnostics.getvalue()
-        )
+    head, lane = _whole_target_lane(
+        git_repo, _exclusion_repo(git_repo), argv=(*_EXCLUSION_ARGV, *tokens)
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+    assert "tests/integration/test_mod.py -> src/mod.py" not in (
+        diagnostics.getvalue()
+    )
 
 
 # --- (o) the import name the import system itself gives the target --------
