@@ -15470,7 +15470,8 @@ def _seed_commit(tmp_path, *, lane="r0-r1", lane_body=None):
 
 def _admitted_lane_job(
     tmp_path, *, verdict="PASS", events=True, kind="lane", lane_body=None, base=None, cancel=False,
-    start_requested=True, waiter_hook=None,
+    start_requested=True, waiter_hook=None, lane_started=None, docker=None,
+    gate_cgroup_parent=None, gate_unit_loaded=None,
 ):
     """A really admitted lane job whose real job lock the worker holds (FD-105)."""
 
@@ -15541,8 +15542,16 @@ def _admitted_lane_job(
             return _helper(argv, cwd_fd)
 
         def start(self, argv, *, cwd_fd, env, output_fd):
+            self.start_env = dict(env)
             event_path = Path(argv[argv.index("--event-file") + 1])
             code = 0 if verdict == "PASS" else 2
+            if lane_started is not None:
+                event_path.write_text(json.dumps({
+                    "api": "fleet-host-agent/1", "job_id": request["job_id"],
+                    "event": "lane-started", "lane": request["lane"],
+                    "container_id": lane_started, "image_id": None,
+                    "adopted": False, "retain": True,
+                }) + "\n", encoding="utf-8")
             if events:
                 event_path.write_text(json.dumps({
                     "api": "fleet-host-agent/1", "job_id": request["job_id"],
@@ -15603,13 +15612,16 @@ def _admitted_lane_job(
 
     lock_fd = os.dup(admitted.handle.fileno())
     admitted.handle.handoff()
+    runner = _Runner()
     # The event file is written by the runner-user child in production, so this
     # process's own identity is the identity the fake runner's writes carry.
     runner_identity = RunnerIdentity("tester", os.getuid(), os.getgid(), (os.getgid(),), str(tmp_path))
     worker = HostJobWorker(
         state_dir, policy, request["job_id"], lock_fd,
         user_resolver=lambda _name: runner_identity,
-        runner_factory=lambda _identity: _Runner(), docker=_Docker(),
+        runner_factory=lambda _identity: runner,
+        docker=docker if docker is not None else _Docker(),
+        gate_cgroup_parent=gate_cgroup_parent, gate_unit_loaded=gate_unit_loaded,
         pressure_reader=lambda _path: (
             "some avg10=0.00 avg60=0.00 total=0\nfull avg10=0.00 avg60=0.00 total=0\n"
         ),
@@ -15631,7 +15643,7 @@ def _admitted_lane_job(
 
     return SimpleNamespace(
         worker=worker, agent=agent, identity=identity, policy=policy, request=request,
-        job_dir=job_dir, state_dir=state_dir, book=agent.book,
+        job_dir=job_dir, state_dir=state_dir, book=agent.book, runner=runner, docker=docker,
         thread=threading.Thread(target=drive, daemon=True),
         settled=settled, stuck=stuck, waits=waits, outcome=outcome,
     )
@@ -16075,5 +16087,118 @@ def test_a_finished_lane_job_completes_when_the_terminal_pending_unlink_fails_on
         assert faults, "the terminal-pending unlink never ran: " + _diagnosis(context)
         assert not (context.job_dir / "terminal-pending.json").exists(), _diagnosis(context)
         assert context.worker.lock_fd == -1
+    finally:
+        _close_chains(context)
+
+
+_EPHEMERAL_LANE_BODY = (
+    "environment = 'tester'\n[environments.tester]\nmode = 'ephemeral'\nimage = 'tester:local'\n"
+)
+
+
+def test_an_ephemeral_lane_job_tears_its_container_down_before_the_release(tmp_path):
+    """FD-105 L2: the enabled lane mode (ephemeral) completes through run(), after real teardown.
+
+    Only the Docker, runner, scope and cgroup facts are faked: the retained
+    container's teardown is the worker's own `_teardown_containers`, and it must
+    really run before the admission charge is released.
+    """
+
+    order = []
+    holder = {}
+
+    class _EphemeralDocker:
+        def __init__(self):
+            self.present = True
+
+        def image(self, image):
+            order.append(("image", image))
+            assert image == "tester:local", image
+            return {"Config": {"User": "root"}}
+
+        def check_passwd(self, *_args, **_kwargs):
+            pytest.fail("an image whose lane user is root needs no passwd lookup")
+
+        def job_containers(self, job_id):
+            order.append(("ps", job_id))
+            assert job_id == holder["job_id"], job_id
+            return (_FDS3_CID,) if self.present else ()
+
+        def inspect(self, target):
+            order.append(("inspect", target))
+            if not self.present or target != _FDS3_CID:
+                return None
+            worker = holder["worker"]
+            return {
+                "Id": _FDS3_CID,
+                "Name": "/retained-lane",
+                "State": {"Running": False},
+                "Mounts": [{
+                    "Type": "bind", "Source": str(worker.repo_root / worker.checkout_rel),
+                    "Destination": "/workspace",
+                }],
+                "Config": {"Labels": {
+                    "run-gate.repo": "vbpub",
+                    "run-gate.project": ".",
+                    "run-gate.lane": "r0-r1",
+                    "run-gate.commit": holder["sha"],
+                    "run-gate.name-schema": "2",
+                    "run-gate.started": "2026-11-30T00:00:00Z",
+                    "run-gate.job": holder["job_id"],
+                }},
+            }
+
+        def remove_stopped(self, container_id):
+            order.append(("remove", container_id))
+            assert container_id == _FDS3_CID, container_id
+            # The order that matters: the retained container is gone before the
+            # book holds a terminal record for this job.
+            assert not holder["book"]._terminal_path(holder["job_id"]).exists(), (
+                "the admission was released before the retained container was removed"
+            )
+            self.present = False
+
+    docker = _EphemeralDocker()
+    context = _admitted_lane_job(
+        tmp_path, lane_body=_EPHEMERAL_LANE_BODY, lane_started=_FDS3_CID, docker=docker,
+        gate_cgroup_parent="dev-gates.slice", gate_unit_loaded=lambda _unit: True,
+    )
+    holder.update(
+        worker=context.worker, book=context.book, job_id=context.request["job_id"],
+        sha=context.request["sha"],
+    )
+    try:
+        _terminal, published, state = _assert_completed(
+            context, verdict="PASS", exit_code=0, final_state="done",
+        )
+        assert ("remove", _FDS3_CID) in order, order
+        bindings = state.get("container_bindings") or []
+        assert bindings and all(item.get("status") == "verified" for item in bindings), bindings
+        assert bindings[0]["id"] == _FDS3_CID and bindings[0]["mode"] == "ephemeral", bindings[0]
+        assert bindings[0]["labels"]["run-gate.commit"] == context.request["sha"], bindings[0]
+        assert bindings[0]["labels"]["run-gate.job"] == context.request["job_id"], bindings[0]
+        assert published["containers"][0]["status"] == "verified", published["containers"]
+        assert state.get("live_containers") == [], state.get("live_containers")
+        assert context.runner.start_env["CGROUP_PARENT_DEV_GATES"] == "dev-gates.slice"
+        assert context.runner.start_env["RUN_GATE_TESTER_UNIFIED_IMAGE"] == "tester:local"
+    finally:
+        _close_chains(context)
+
+
+def test_a_really_admitted_job_cancelled_before_its_lane_keeps_the_operator_cancel_reason(tmp_path):
+    """FD-105: a seeded cancel reason survives the pre-lane CANCELLED completion."""
+
+    context = _admitted_lane_job(tmp_path, cancel=True)
+    state_path = context.job_dir / "state.json"
+    seeded = json.loads(state_path.read_text(encoding="utf-8"))
+    seeded["cancel_reason"] = "operator cancelled the job"
+    state_path.write_text(json.dumps(seeded), encoding="utf-8")
+    try:
+        _terminal, published, state = _assert_completed(
+            context, verdict="CANCELLED", exit_code=int(ExitCode.CANCELLED), final_state="cancelled",
+            reasons=["operator cancelled the job"],
+        )
+        assert published["binding"]["reasons"] == ["operator cancelled the job"], published["binding"]
+        assert state.get("reason") == "operator cancelled the job", state.get("reason")
     finally:
         _close_chains(context)
