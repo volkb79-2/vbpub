@@ -35,7 +35,22 @@ mode is never logged; `fixed` generates the password at build time and writes it
 - `<OUT>.credentials.md` (mode 0600, atomic, path printed by the build) records
 the ISO's name and sha256, the target bootloader, where the root password comes
 from, the baked public keys or `none`, that SSH password login is refused, and
-that an install config can still add a key or set the password.
+that an install config can still add a key or set the password. It also states
+whether **the ISO itself is a credential**.
+
+**An ISO that embeds a secret is a credential, and it is created as one.** The
+image carries the crypt(3) hash of a `fixed` root password and/or the whole
+embedded install config (`--config` is embedded without being inspected and may
+set `ROOT_PASSWORD` in clear text), so such a build writes the ISO into a private
+(fresh `0700`) directory beside `--out` and creates it mode **0600** from its
+first byte, which the build reads back and refuses to publish otherwise; the
+credentials document then says `ISO is a credential: yes (...), file mode 0600`.
+Anyone who can read that ISO, **or a stick or copy made from it** (Ventoy, an
+upload, another user's job directory), can read what it embeds, and a copy does
+not keep the file mode: treat every copy like the credentials document. A build
+that embeds no secret (no `fixed` password, no `--config`) claims
+`ISO is a credential: no (no password hash and no install config embedded)` and
+keeps the caller's umask. Baked root SSH keys are public keys, not a secret.
 
 There is no "no password" image: every image ends up with a working console
 login — in `first-boot` mode the first boot makes and shows the password, and
