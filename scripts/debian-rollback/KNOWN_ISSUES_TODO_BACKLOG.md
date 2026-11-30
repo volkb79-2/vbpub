@@ -408,3 +408,17 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** The installed kernel command line carries `console=ttyS0,115200`, so the first-boot issue block (`/run/issue.d/50-dr-root-password.issue`) is printed by `serial-getty@ttyS0` on every prompt until the first root login, and a VM's `serial.log` keeps it. vm-lab captures are copied around as evidence, so a capture of a `first-boot` install currently holds a working root password in clear text; the product documents this (review m7 in P-rollback-cred-fix1) but nothing enforces it.
 **Wanted.** In vm-lab, redact the two-line password block from every stored serial log (a marker in its place, with the raw log kept only where the host already treats it as a credential), and state in the project's own docs that a serial capture of a first-boot install is credential-shaped.
+
+## DR-156 — A built ISO is world-readable although it may carry a password hash
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-146, DR-155, iso/build-iso.sh, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** In the VM run of 2026-11-30 the built ISO was mode 0644 while the credentials document written beside it was 0600. With `--root-password fixed` (the default of a built image) the ISO's payload carries `root-password-hash`, so a hash of the root password is readable by every user of the build host and by anyone the image is copied to, while the document that says so is not. The mode is set by whatever created the image, so nothing ties it to what the image actually carries.
+**Wanted.** Create the ISO with a mode no wider than the credentials document whenever it carries a hash or another secret, or state in the docs and in the credentials document itself that the built ISO is a credential. Either way the permission and the claim must not be able to disagree silently.
+
+## DR-157 — Install markers print before the suite refusal
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** DR-146, iso/dr-autoinstall, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** In the same VM run a config naming an unsupported suite printed `DR-AUTOINSTALL-INSTALL` and `DR-AUTOINSTALL-TARGET-CONFIRMED` and only then `DR-AUTOINSTALL-REFUSED`; the disk is untouched. The suite rule lives in `installer_args`, which runs after those two markers (`iso/dr-autoinstall` ~:288 and ~:305 before the call), so a driver that waits for `INSTALL` has already been told an install started for a config that cannot install anything.
+**Wanted.** Every refusal that depends only on the configuration (the suite rule, and the resolved-password rule beside it) happens before the `DR-AUTOINSTALL-INSTALL` and `DR-AUTOINSTALL-TARGET-CONFIRMED` markers, and a test pins the order of the markers of a refused config.
