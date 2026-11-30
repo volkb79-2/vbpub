@@ -492,6 +492,9 @@ _MUTATION_OPTIONAL_FIELDS: tuple[str, ...] = (
     # (WP1) Explicit native-R2 opt-in: candidate commands (never the baseline)
     # stop at the first failing test and skip coverage collection.
     "candidate_fail_fast",
+    # (B525) Explicit native-R2 opt-in: an explicit test-FILE selection that
+    # omits tests of the mutated code is refused instead of warned about.
+    "strict_test_selection",
 )
 
 #: (B046) The fields an INGESTED R2 lane declares: which report FORMAT the
@@ -673,6 +676,14 @@ class MutationConfig:
     #: and pays no coverage cost. The baseline (R0/R1) is untouched. Part of
     #: the judge identity, so flipping it invalidates resume records.
     candidate_fail_fast: bool = False
+    #: (B525) Opt-in, native pytest lanes only. The default (`False`) WARNS
+    #: before any mutant runs when the lane's explicit test-file selection
+    #: omits a test file of the judged commit that imports a mutated target;
+    #: `True` refuses `ERROR`/`BAD_LANE_CONFIG` with the same text instead.
+    #: A directory selection has nothing to omit, so the loader accepts the
+    #: key there and it has nothing to check; it refuses it where the check
+    #: cannot run at all, so the key is never silently ineffective.
+    strict_test_selection: bool = False
     #: (B207) Runtime admission budget in bytes, selected by the run path
     #: (``--memory-budget-bytes``), never declared in a lane file.
     memory_budget_bytes: int | None = None
@@ -723,6 +734,8 @@ class MutationConfig:
             del payload["jobs_max"]
         if self.candidate_fail_fast:
             payload["candidate_fail_fast"] = True
+        if self.strict_test_selection:
+            payload["strict_test_selection"] = True
         # (P34/W4) Declared value or omitted, never null (A-051) -- present
         # only for the SQL lane that actually named it.
         if self.kill_signal_artifact is not None:
