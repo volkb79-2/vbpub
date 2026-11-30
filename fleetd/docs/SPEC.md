@@ -320,7 +320,15 @@ the configured supplementary socket group only grants connect permission. The
 forced-command group is supplied by its trusted command line. Request fields
 never set identity or group. Unknown peer/group and transport failures use
 exit 3. Policy loading rejects overlapping authenticated group prefixes so a
-group cannot claim another group's `job_id` namespace.
+group cannot claim another group's `job_id` namespace. The group, not the
+caller, is the boundary: any caller authenticated as the same group may read
+and cancel every admitted job of that group, and a job state reply carries that
+job's absolute host paths (the event file and each container binding's checkout
+mount), its systemd scope unit name, its container ids and names (container
+lanes only), its `run-gate.` labels (ephemeral lanes only), and the requested
+lane name. Fleetd copies no `agent.toml` `env_values` and no request `env` into
+it and writes no credential field, but a free-text `reason` or `start_error` can
+quote runner and Run-Gate output.
 
 Every connection begins with a four-byte big-endian length and one UTF-8 JSON
 object, capped at 64 KiB. Requests are read completely before dispatch; response
@@ -328,7 +336,15 @@ frames use the same cap. `put` streams its declared body after the request and
 `fetch`/`progress` may stream a body after the response frame. The idle
 connection deadline applies while the first request is being read, not while a
 submit waits for admission or after a lease is granted. The same framing is
-used on the socket and forced-command stdin/stdout. A server error response
+used on the socket and forced-command stdin/stdout. A reply to `submit`,
+`status` or `cancel` carries the whole job state document, which is bounded at 1
+MiB (`MAX_STATE_RECORD_BYTES`) rather than at the frame cap; a state document
+that pushes the reply frame above 64 KiB is readable by the executor but cannot
+be answered, so the write raises `FrameError` and the connection answers the
+exit-3 error frame with no job data (FD-093). For `submit` that refusal can
+arrive after the job has already started: a fresh submit composes its reply
+after `executor.start`, and a repeated submit of a running job returns the state
+already on disk. A server error response
 carries `error: {exit_code, reason}` inside the normal envelope; `error` has
 exactly those fields, with an integer exit code and string reason. Error
 responses omit top-level `exit_code` and `reason`. Success responses omit
@@ -345,7 +361,13 @@ lifetime; §2.2 does not require ordinary submits to keep it open while waiting
 for admission.
 
 Every answer also carries the `fleet-host-agent/1` schema and the agent's
-SemVer `agent_version`. The `facts` answer places the validated
+SemVer `agent_version`. Those two envelope keys are always the agent's own: a
+success reply's `schema` is `fleet-host-agent/1` and its `agent_version` is the
+answering agent's version, whatever the reply's other fields hold. A job state
+document answered by `submit`, `status` or `cancel` therefore appears without
+its own `schema` value; at the top level of that reply `schema` is the agent's
+envelope schema, not `fleet-host-job-state/1`, and the client's reply check
+accepts it. The `facts` answer places the validated
 `host-facts/2` document under its `facts` field, preserving that document's
 own schema and facts metadata.
 
@@ -459,8 +481,9 @@ not use that deadline.
 legacy-job and Docker inspection providers only when the optional boolean
 `executor_enabled` key in `agent.toml` is exactly `true`. If the key is absent,
 the value is `false`; a present non-boolean refuses policy loading. When false,
-no executor is wired and submit, status and cancel retain the C3a refusal before
-writing a request or charging admission. Keep it false until FD-067 is closed
+no executor is wired and submit refuses with exit 2 before writing a request or
+charging admission, while status and cancel of an admitted job answer exit 70
+(`RUNNER_FAILURE`, executor unavailable). Keep it false until FD-067 is closed
 and run-gate 25.11.0 or later (revision 78) is released and deployed on the
 host, with a fleetd that includes the FD-s4 slice of FD-067 and the lane mode
 refusal described here. The worker runs `ephemeral` lanes only. Before any lane
@@ -639,6 +662,15 @@ Status of a durable `fleet-admission-terminal/1` record returns its recorded
 `job_id`, state and completion time, plus C3b-1's seven executor result fields
 when present. C2 terminal records remain readable without those fields, which
 are unknown. Cancel of a finished job refuses with exit 2.
+
+Status and cancel also accept the charged job record the admission book writes
+(schema `fleet-admission/1`); a lease record is refused with exit 2. They also
+accept `fleet-admission-job/1`, a name no production code writes and whose only
+producers are the agent and recovery tests (FD-091); that acceptance is a
+legacy of those tests, not an input a caller should use. Without a
+configured executor both exit 70 for an admitted job. Cancel records stop intent
+through the executor (`request_stop` writes the `stopping` state) and releases no
+charge itself; the worker releases the charge only at terminal completion.
 
 ## Contracts
 

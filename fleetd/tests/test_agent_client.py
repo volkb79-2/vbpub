@@ -18,7 +18,13 @@ from fleetd.agent_client import (
 )
 from fleetd.agent_protocol import MAX_FETCH_BYTES, FrameError, read_frame, write_frame
 from fleetd.agent_server import AgentServer
-from test_agent_verbs import _service
+from fleetd.agent_verbs import AgentVerbService
+from fleetd.contracts import validate_host_facts
+from fleetd.executor import HostJobExecutor, RunnerIdentity
+from fleetd.facts import collect_host_facts
+from test_agent_executor import _Scope, _policy as _executor_policy
+from test_agent_protocol import _submit
+from test_agent_verbs import FACTS_ROOT, _service
 
 
 def _probe(version, capabilities=None):
@@ -441,3 +447,106 @@ def test_lease_session_bind_maps_disconnect_to_transport_exit_three():
         session.bind("a" * 64)
     assert disconnected.value.exit_code == ExitCode.IDENTITY_OR_TRANSPORT
     session.close()
+
+
+def _executor_facts():
+    """The fixture host facts, with the admission policy the default identity needs.
+
+    The fixture policy table names only the ``worker`` principal, so the peer principal
+    the socket hands to the service would refuse admission at ``_clamp_priority``.  Only
+    the facts input changes here; nothing about the product path is stubbed.
+    """
+
+    raw = collect_host_facts(
+        FACTS_ROOT,
+        disk_statvfs_reader=lambda _path: SimpleNamespace(
+            f_frsize=4096, f_bsize=4096, f_blocks=1_000_000, f_bavail=750_000,
+        ),
+    )
+    raw["policy"]["priority_classes_by_principal"] = {
+        "v": {
+            "controller-devcontainer": ["gate"],
+            "worker": ["dev", "gate", "campaign"],
+        },
+    }
+    return validate_host_facts(raw)
+
+
+def test_real_host_executor_replies_keep_the_agent_envelope_for_all_three_verbs(tmp_path):
+    """Submit, status and cancel through the real client, server, service and executor."""
+
+    uid, gid = os.geteuid(), os.getegid()
+    identities = f'''[[identities]]
+transport = "peer"
+principal = "controller-devcontainer"
+group = "controller"
+uid = {uid}
+gid = {gid}
+
+[[identities]]
+transport = "forced-command"
+principal = "worker"
+group = "worker"
+'''
+    policy, _checkout = _executor_policy(tmp_path, identities=identities)
+    facts = _executor_facts()
+    state_dir = tmp_path / "state"
+    executor = HostJobExecutor(
+        state_dir, policy, policy_path=tmp_path / "agent.toml",
+        scope_launcher=_Scope(),
+        user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001, 44)),
+        clock=lambda: "2026-11-27T00:00:00Z",
+    )
+    service = AgentVerbService(
+        state_dir, policy, lambda: facts, agent_version="1.0.0",
+        executor=executor, legacy_jobs_provider=lambda: (),
+    )
+    identity = policy.resolve_peer(uid, gid)
+    job_id = _submit()["job_id"]
+    socket_path = tmp_path / "agent.sock"
+    server = AgentServer.on_path(socket_path, service, policy)
+    client = AgentClient(socket_path, "1.0.0")
+    failures = []
+    finished = threading.Event()
+
+    def serve_six_connections():
+        # Every client.request spans two connections: the version probe, then the verb.
+        try:
+            for _index in range(6):
+                server.serve_once()
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            finished.set()
+
+    worker = threading.Thread(target=serve_six_connections)
+    worker.start()
+    try:
+        submitted = client.request(_submit())
+        assert submitted.document["schema"] == "fleet-host-agent/1"
+        assert submitted.document["agent_version"] == "1.0.0"
+        assert submitted.document["job_id"] == job_id
+        assert submitted.document["state"] == "running"
+
+        status = client.request({"verb": "status", "job_id": job_id})
+        assert status.document["schema"] == "fleet-host-agent/1"
+        assert status.document["job_id"] == job_id
+        assert status.document["state"] == "running"
+
+        cancelled = client.request({
+            "verb": "cancel", "job_id": job_id, "reason": "operator request",
+        })
+        assert cancelled.document["schema"] == "fleet-host-agent/1"
+        assert cancelled.document["job_id"] == job_id
+        assert cancelled.document["state"] == "stopping"
+        # The charge is retained: cancel leaves the durable admission record in place.
+        record = service.admission.book.status(job_id, identity.group)
+        assert record is not None
+        assert record["schema"] == "fleet-admission/1"
+    finally:
+        server.close()
+        finished.wait(5)
+        worker.join(timeout=5)
+
+    assert not worker.is_alive(), "end-to-end server worker remained alive after completion"
+    assert failures == []

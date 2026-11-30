@@ -89,8 +89,14 @@
 | FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
 | FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
 | FD-088 | A cancel that lands during a prerequisite refusal reads ERROR; an allow-listed "--" in extra_argv would swallow the event flags | P3 | OPEN | 2026-11-29 |
-| FD-089 | Agent status and cancel refuse every admitted job | P1 | OPEN | 2026-11-29 |
+| FD-089 | Agent status and cancel refuse every admitted job | P1 | FIXED | 2026-11-29 |
 | FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
+| FD-091 | Unused admitted-job schema name still accepted | P3 | OPEN | 2026-11-29 |
+| FD-092 | Job state replaced the agent reply schema | P1 | FIXED | 2026-11-29 |
+| FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | OPEN | 2026-11-30 |
+| FD-094 | A missing executor job directory reads as a permission refusal (exit 2, not 75), and 75 does not distinguish "never started" from tampered state | P3 | OPEN | 2026-11-30 |
+| FD-095 | The success envelope refuses only `error`; a state key `length` would be read as a body length and the state's own `schema` is dropped | P3 | OPEN | 2026-11-30 |
+| FD-096 | Test gaps on the state-reply path: only running/stopping shapes, no disabled-executor exit 70 for `fleet-admission/1`, a fixed six-connection server | P3 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1715,18 +1721,27 @@ Source: FD-068 review (2026-11-29).
 
 ## FD-089 — Agent status and cancel refuse every admitted job
 
-**State:** OPEN. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-067.
+**State:** FIXED. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-067.
 
 `AdmissionBook._admit_locked` writes schema `fleet-admission/1`
 (`admission.py:1224`), but `AgentAdmission.status` and `.cancel` accept only
 `fleet-admission-job/1` (`agent_admission.py:436` and `agent_admission.py:467`)
 and answer "is not an admitted job" for every record the book actually writes.
 The tests build fake records under the second name (`tests/test_agent_admission.py`,
-`tests/test_recovery.py:74`), so none of them sees the mismatch. Source read,
-not reproduced. Fix before `executor_enabled` is ever set.
+`tests/test_recovery.py:74`), so none of them sees the mismatch. Reproduced on a
+gate host by the tests of commit a7387a7ef. Fix before `executor_enabled` is ever
+set.
 
 Close when: a test admits a job through `AdmissionBook` and `status` and `cancel`
 accept it.
+
+**Done (2026-11-29):** `admission.py` writes the module constant
+`ADMITTED_JOB_SCHEMA` (`"fleet-admission/1"`) and `_admit_locked` uses it; `agent_admission.py`
+imports it and refuses a record only when its schema is in
+`_ADMITTED_JOB_SCHEMAS` (`ADMITTED_JOB_SCHEMA` plus `fleet-admission-job/1`, kept
+for existing tests, FD-091), so the two new tests of a7387a7ef pass and status
+and cancel still refuse a lease record with exit 2 and answer exit 70 without a
+configured executor. No charge is released by either verb.
 
 Source: FD-055 fix review (2026-11-29).
 
@@ -1744,4 +1759,180 @@ Source: FD-055 fix review (2026-11-29).
   (`executor_worker.py:1782`).
 
 Source: FD-084 review (2026-11-29).
+
+## FD-091 — Unused admitted-job schema name still accepted
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-089.
+
+Production writes only `fleet-admission/1` (`admission.py`'s
+`ADMITTED_JOB_SCHEMA`). `fleet-admission-job/1` is accepted only because
+`tests/test_agent_admission.py` and `tests/test_recovery.py` build fake records
+with it, so `AgentAdmission.status`/`.cancel` keep a second name
+(`agent_admission.py:36`) that no writer produces.
+
+Close when: those tests build records with `fleet-admission/1` (needs the main
+controller's approval to edit existing tests) and the name is removed from
+`_ADMITTED_JOB_SCHEMAS`. The only producers of the second name are
+`tests/test_agent_admission.py:595`, `:683`, `:714`, `:764`, `:797` and
+`tests/test_recovery.py:74`.
+
+Source: FD-089 fix (2026-11-29).
+
+## FD-092 — Job state replaced the agent reply schema
+
+**State:** FIXED. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-089.
+
+`AgentVerbService._envelope` (`agent_verbs.py:355-358`) built the reply as
+`{"schema": AGENT_SCHEMA, "agent_version": ..., **fields}`, so a field named
+`schema` in `fields` won. For `submit`, `status` and `cancel`, `fields` is the
+executor state document, which carries `"schema": "fleet-host-job-state/1"`
+(`executor.py:409`): the reply's top-level schema became the job state's own and
+`AgentClient._validate_agent_response` (`agent_client.py:81`) refused it with
+"host response schema mismatch", before any job data was read. No caller could
+use these three verbs against a real executor. The tests of commits
+4ed9186c8..8b2a2bb27 reproduce it on a gate host, the last one end to end
+through the real client, server, service and executor.
+
+Close when: submit, status and cancel replies keep `fleet-host-agent/1` and the
+agent's `agent_version` while still carrying the job fields.
+
+**Done (2026-11-29):** `_envelope` spreads `fields` first and sets `schema` and
+`agent_version` last, so the envelope keys always win; the reserved `error`
+refusal is unchanged, no caller passes `schema` or `agent_version` as a reply
+field on purpose, and no other reply path (lease frames, the server's error
+documents, `facts`'s nested `host-facts/2`) carries a top-level `schema` that
+could overwrite the envelope. The three verbs now answer `fleet-host-agent/1`
+with the job state fields, so `AgentClient` accepts them; nothing releases a
+retained charge and the executor stays disabled.
+
+## FD-093 — A job state reply larger than the frame cap answers exit 3 with no job data
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-092,
+FD-067; `docs/SPEC.md` "Host agent protocol" (64 KiB frame cap), the state-record
+ceiling table, and the `submit`/`status`/`cancel` paragraph.
+
+`write_frame` refuses a body above `MAX_FRAME_BYTES = 64 * 1024`
+(`agent_protocol.py:26`, `:214-216`) and `serve_connection` maps that `FrameError`
+to the exit-3 error frame (`agent_server.py:334-336`). The job state document
+that `submit`, `status` and `cancel` answer with is bounded at 1 MiB instead
+(`_EXECUTOR_JSON_MAX`, `executor.py:34`, `:243-244`;
+`MAX_STATE_RECORD_BYTES = _EXECUTOR_JSON_MAX`, `executor_worker.py:87`), with a
+separate 256 KiB allowance for persisted `lane-started` observations
+(`MAX_EVENT_OBSERVATIONS_BYTES`, `executor_worker.py:91`) and up to 128 events
+(`MAX_EVENT_COUNT`, `:90`). A job whose `lane_event_observations`
+(`executor_worker.py:2666`), `container_bindings` (`:3886`) or
+`collection.store` (`:2940`) grow past 64 KiB is readable by `read_state`
+(`executor.py:502-527`) but cannot be answered at all: every state reply carries
+the whole document, so the caller gets exit 3 and no job data. For `submit` that
+refusal can arrive after the job has started, because the reply is composed
+(`agent_verbs.py:1469`) after `executor.start`.
+
+Not introduced by FD-092's commits — the base built the same reply document —
+but made reachable by them: before FD-092's fix `AgentClient` refused every
+state reply, so no caller reached the frame cap, and every test of this path
+stubs a small hand-written state (FD-096).
+
+Close when: a reply may carry a state document above 64 KiB, either by raising
+the reply cap and stating the value in `docs/SPEC.md` or by bounding what a
+reply carries (for example omitting `lane_event_observations` from the reply
+while the durable record keeps them). Settle before `executor_enabled` is ever
+set; a live magnitude (a real completed job's serialized `state.json`) has not
+been measured.
+
+Source: FD-089/FD-092 review (2026-11-30, finding M-2).
+
+## FD-094 — A missing executor job directory reads as a permission refusal
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
+FD-067.
+
+`HostJobExecutor._job_dir(create=False)` (`executor.py:339-353`) checks
+`path.is_symlink()`, then `not path.is_dir()` in the same test as the mode bits,
+and raises `REFUSAL` (2) "executor job directory {id!r} is not private" for a
+directory that does not exist at all. So a job the admission book admitted but
+the executor never started (an agent restart between `book.submit` and
+`executor.start`) answers `status` with exit 2 and that message, where
+`AgentAdmission.status` intends exit 75 "executor has no state"
+(`agent_admission.py:446-448`); `cancel` is stopped the same way before
+`request_stop`'s own exit-2 refusal at `executor.py:492` is reached.
+
+Separately, exit 75 does not distinguish the two conditions it is used for:
+"admitted but never started" and a tampered or unreadable record
+(`agent_admission.py:446-448`, `:479-483`) both answer `QUEUED_WITHDRAWN` with
+one generic reason, so a caller whose own submit crashed before `executor.start`
+is told the same thing as one whose state file was edited.
+
+Close when: an absent job directory raises exit 75 "executor has no state for
+job", `REFUSAL` stays for the non-private and non-directory cases, and the
+never-started reason differs from the tampered-record reason.
+
+Source: FD-089/FD-092 review (2026-11-30, finding L-3 and "Beyond the
+questions" 3).
+
+## FD-095 — The success envelope refuses only `error`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-092.
+
+`AgentVerbService._envelope` (`agent_verbs.py:355-360`) refuses only the key
+`error` and then sets `schema` and `agent_version` last. Two other frame keys
+are unguarded:
+
+- A top-level `length` in a job state document would be read by the client as
+a streamed body length (`agent_client.py:193`, `_read_body` at `:96-110`), so
+the reply would fail with exit 3 "agent response body was truncated". No writer
+produces it today (grep: `length` absent from `executor.py` and
+`executor_worker.py`).
+- The reply's top-level `schema` is always the agent's, so the state's own
+`fleet-host-job-state/1` is dropped and a future `fleet-host-job-state/2` would
+be invisible to a client reading the reply; the version change would show up
+only as unknown `state` values (review "Beyond the questions" 8).
+
+A guard must apply to state replies only: `fetch` and `progress` pass `length`
+to `_envelope` on purpose, for the body they stream (`agent_verbs.py:1822-1825`,
+`:1984-1997`).
+
+Close when: a state reply carrying a reserved frame key is refused by name at
+the envelope, a version-2 state document has its own discriminator in a reply,
+and `fetch`/`progress` keep their body `length`.
+
+Source: FD-089/FD-092 review (2026-11-30, finding L-1 and "Beyond the
+questions" 1 and 8).
+
+## FD-096 — Test gaps on the admitted-job state reply path
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
+FD-092, FD-093, FD-094.
+
+- Only two state shapes ever reach a reply in the suite: `running` (the hand
+copy `_EXECUTOR_STATE`, `tests/test_agent_verbs.py:3750-3762`) and `stopping`
+(the end-to-end cancel). No reply test uses `starting`; it appears only in
+executor and recovery tests that read `state.json` directly. No test drives a
+`lane-starting`, `collecting`, `done` or observation-bearing document through `status` or
+`submit` (review M-3), so a writer that adds a colliding top-level key
+(`error`, `length`) or a size over the frame cap (FD-093) later in the
+lifecycle would not be caught. Smallest addition: one case reading a document
+produced by the real worker fixture (`tests/test_agent_executor.py::_ready_worker`)
+or a `collecting`/observation-bearing variant of `_EXECUTOR_STATE` through
+`service.handle("status")`.
+- No test asserts exit 70 with a disabled executor for a record whose schema is
+`fleet-admission/1`. The only disabled-executor exit-70 cases use the writer-less
+`fleet-admission-job/1` (`tests/test_agent_admission.py:764`, `:797`), and the
+`fleet-admission/1` cases pass an executor (`tests/test_agent_admission.py:1076`,
+`:1093`);
+`tests/test_agent_entry.py:236` covers only `submit`, whose refusal is exit 2
+before any record exists. Add one case: a real book record plus
+`executor=None`, status and cancel, exit 70.
+- The end-to-end test serves a fixed six connections
+(`tests/test_agent_client.py:512-521`), a count coupled to the client's probe
+plus verb pairing; if the client ever reuses a connection, the worker blocks in
+`select` and the failure surfaces as the liveness assertion instead of the true
+cause (review "Beyond the questions" 4).
+
+Close when: a non-`running` real-worker state document reaches a reply, a
+disabled-executor `fleet-admission/1` record is asserted at exit 70 for status
+and cancel, and the end-to-end server stops on an event rather than on a
+connection count.
+
+Source: FD-089/FD-092 review (2026-11-30, finding M-3 and "Beyond the
+questions" 4).
 
