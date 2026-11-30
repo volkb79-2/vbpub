@@ -2225,7 +2225,10 @@ How it is fixed:
   digest, from `run()` to the durable terminal record: a finished lane (PASS, and
   a binding failure as ERROR with its reasons), a refusal before the lane starts,
   a setup failure before the lane starts (NOT_RUN), and a cancellation with
-  guard presence `false`. Each asserts the terminal record with exactly the
+  guard presence `false`. The run-level lane cases start a `host`-mode lane,
+  which the production worker refuses, and since `58d108fef` an `ephemeral` lane,
+  the only mode production runs (`_DEFAULT_LANE_MODES`,
+  `executor_worker.py:73`). Each asserts the terminal record with exactly the
   seven result fields, the admitted record and charge gone, `result.json`
   published, the job state `done`/`failed`/`cancelled`, the book's status
   answering the verdict, and the binding reasons still readable.
@@ -2233,7 +2236,8 @@ How it is fixed:
   and the job lock with a visible reason, writes no terminal record and completes
   exactly once when the write succeeds; a cancel and a recovery pass release
   nothing while the worker holds the job lock, for a job whose durable start
-  marker is still `false` while the worker runs it; and a second completion after
+  marker is still `false`, held by the constructed worker object only (that test
+  starts neither `run()` nor the job thread); and a second completion after
   the terminal record refuses (the inherited live lock is gone) and changes
   nothing.
 
@@ -2315,23 +2319,23 @@ Source: FD-100 series review (2026-11-30, findings B4 and B5, and L4).
 FD-105, FD-067.
 
 `_worker_main` builds its worker with `HostJobWorker(args.state_dir, policy,
-args.job_id, args.lock_fd)` (`executor_worker.py:4565`) and passes no
+args.job_id, args.lock_fd)` (`executor_worker.py:4662`) and passes no
 `thrashguard_client`, so the worker's `thrashguard_client` stays `None`
 (`:923`, `:950`). In `_finalize_lane` a cancelled lane reads the recorded
 guard presence and, when it is `true` and no `deregister` callable is
 available, saves `stopping` with "thrashguard-deregister-unavailable" and
-defers one second at a time (`:3855-3868`); when the presence is neither `true`
+defers one second at a time (`:3966-3982`); when the presence is neither `true`
 nor `false` it does the same with "thrashguard-presence-unknown"
-(`:3874-3878`).
+(`:3983-3987`).
 
-While the lane is running, `_request_worker_stop` (`:2573-2625`) with presence
+While the lane is running, `_request_worker_stop` (`:2576-2625`) with presence
 `true` and no `deregister` callable, or with presence neither `true` nor
 `false`, records `cancel_refused` and returns without sending TERM. The cancel
 therefore does not stop the lane: it runs to its own end, and only then does
 finalization defer. By then the lane has exited, and the charge is held and
 nothing releases it. The same guard also stops the log-ceiling and checkout-ceiling
 stop requests, which call the same method (`_check_lane_log_limit`,
-`:1190-1210`, `_check_checkout_limit`, `:1046-1059`).
+`:1193-1213`, `_check_checkout_limit`, `:1049-1061`).
 
 Unverified: which presence value production records. `HostJobExecutor.start`
 records whatever `agent_entry.guard_presence()` returns from host facts, and
@@ -2356,7 +2360,7 @@ Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
 **State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
 
-`_publish_terminal` (`executor_worker.py:3749-3764`) retries every
+`_publish_terminal` (`executor_worker.py:3784-3811`) retries every
 `AdmissionError`, a `REFUSAL` included, instead of failing visibly. Before the
 FD-105 fix the constructor's `TypeError` was reached first; no test covers a
 permanent refusal yet.
@@ -2383,7 +2387,7 @@ Source: FD-100 series re-check (2026-11-30, finding L1).
 **State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
 
 Nothing finishes `result.json` if the worker dies between the durable terminal
-record and the rename (`executor_worker.py:3765-3769`): the book reads
+record and the rename (`executor_worker.py:3834-3838`): the book reads
 `completed`, recovery skips the job and `result-pending.json` is never
 published.
 
