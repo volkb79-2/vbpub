@@ -301,7 +301,9 @@ guard_reinstall   # again: the first check is minutes old
   || say "WARNING: $target has no serial or WWN here (virtual disk?): the identity check between the two plans is only size and model"
 [ -b "$target" ] || refuse "$target is not a block device"
 [ "$(lsblk -dno TYPE "$target" 2>/dev/null)" = disk ] || refuse "$target is not a whole disk"
+# BEGIN target mount check
 ! lsblk -nr -o MOUNTPOINTS "$target" | grep -q . || refuse "$target has mounted partitions"
+# END target mount check
 marker "TARGET-CONFIRMED $target"
 
 # The argv is assembled and validated (suite, and one password option) before the installer runs.
