@@ -461,7 +461,7 @@ else
 printf 'lsblk %s\n' "$*" >>"$STUB_ARGS"
 case "$*" in
   '-nrp -o NAME,LABEL') cat "$STUB_DEVICES" 2>/dev/null; exit "${STUB_DEVLIST_RC:-0}" ;;
-  '-dno TYPE'*) exit 0 ;;
+  '-dno TYPE'*) printf 'part\n'; exit 0 ;;
   '-no PKNAME'*) printf 'sdb\n'; exit 0 ;;
   *) exit 0 ;;
 esac
