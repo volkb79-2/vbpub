@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import contextlib
 import errno
@@ -11,12 +12,13 @@ import threading
 import tarfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import fleetd.executor_worker as executor_worker_module
 import fleetd.executor as executor_module
 
-from fleetd.admission import AdmissionError, AdmissionResult, ExitCode
+from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, Fact
 from fleetd.agent_providers import DockerInspectionError
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_protocol import validate_request
@@ -46,6 +48,7 @@ from fleetd.executor_worker import (
     _write_stdin_file,
     main as worker_main,
 )
+from test_admission import _capacity
 from test_agent_protocol import SHA, _policy as _protocol_policy, _submit
 
 
@@ -15417,3 +15420,253 @@ def test_run_gate_selection_reports_prerequisite_missing_through_the_real_subpro
         assert "/usr/bin/run-gate" in raised.value.reason and _RG_FALLBACK in raised.value.reason
     finally:
         os.close(worker.repo_root_fd)
+
+
+_OPS_IDENTITIES = '''[[identities]]
+transport = "peer"
+principal = "ops"
+group = "ops"
+uid = 1000
+gid = 100
+'''
+
+_QUEUE_LEVELS = ("merge-gate", "dev", "gate", "campaign")
+_RG2 = "/usr/bin/run-gate"
+
+
+def _ops_capacity(identity):
+    base = _capacity()
+    return dataclasses.replace(base, policy=dataclasses.replace(
+        base.policy, priority_classes_by_principal=Fact.known({identity.group: _QUEUE_LEVELS}),
+    ))
+
+
+def _seed_commit(tmp_path, *, lane="r0-r1"):
+    """A seed repository whose only content is the host-mode Run-Gate lane (FD-105)."""
+
+    source = tmp_path / "seed-source"
+    source.mkdir()
+    subprocess.run(["git", "init", "--quiet", "--initial-branch=main", str(source)], check=True)
+    (source / "run-gate.toml").write_text(
+        f"[lanes.{lane}]\nenvironment = 'host'\n\n[environments.host]\nmode = 'host'\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(source), "add", "run-gate.toml"], check=True)
+    subprocess.run([
+        "git", "-C", str(source), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "-m", "seed",
+    ], check=True)
+    return subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _admitted_lane_job(tmp_path, *, runner=None, docker=None, cancel=False, verdict="PASS"):
+    """A really admitted lane job whose real job lock the worker holds (FD-105)."""
+
+    policy, _checkout = _policy(tmp_path, identities=_OPS_IDENTITIES)
+    identity = policy.resolve_peer(1000, 100)
+    sha = _seed_commit(tmp_path)
+    request = dict(_submit())
+    request["job_id"] = f"{identity.group}-fd105-run-1"
+    request["sha"] = sha
+    state_dir = tmp_path / "worker-state"
+    agent = AgentAdmission(state_dir, policy, lambda: {})
+    admitted = agent.book.submit(
+        agent.request_model(request), authenticated_group=identity.group,
+        capacity_provider=lambda: _ops_capacity(identity), legacy_jobs_provider=lambda: (), wait_s=0,
+    )
+    assert admitted.handle is not None and admitted.handle.live
+    agent.book.mark_start_requested(admitted.handle)
+    job_dir = state_dir / "jobs" / request["job_id"]
+    job_dir.mkdir(parents=True, mode=0o700)
+    job_dir.parent.chmod(0o700)
+    job_dir.chmod(0o700)
+    (job_dir / "start.lock").touch(mode=0o600)
+    (job_dir / "request.json").write_text(json.dumps({
+        "schema": "fleet-host-job-request/1", "group": identity.group,
+        "digest": agent.request_model(request).digest(), "request": request,
+    }), encoding="utf-8")
+    (job_dir / "state.json").write_text(json.dumps({
+        "schema": "fleet-host-job-state/1", "job_id": request["job_id"],
+        "state": "running", "start_confirmed": True, "cancel_requested": cancel,
+        "scope": f"fleetd-job-{request['job_id']}.scope",
+        "guard": {"present": False, "reason": "thrashguard-absent"},
+    }), encoding="utf-8")
+    host_seed = policy.repo_roots["vbpub"] / sha
+    shutil.copytree(tmp_path / "seed-source", host_seed)
+    waits = []
+    stuck = []
+    settled = threading.Event()
+    calls = []
+
+    class _Runner:
+        def __init__(self):
+            self.artifact_attempts = 0
+
+        def run(self, argv, *, cwd_fd, env, timeout=None):
+            if argv[0] == _RG2:
+                if argv[1:] == ["--retain-lane-container"]:
+                    return _RETAIN_PROBE
+                return CommandResult(0, b"run-gate 25.11.0\n", b"")
+            if argv[0] == "git":
+                answer = subprocess.run(argv, capture_output=True, check=False)
+                return CommandResult(answer.returncode, answer.stdout, answer.stderr)
+            if len(argv) > 6 and argv[1:4] == ["-I", "-P", "-c"]:
+                return _helper(argv, cwd_fd)
+            return CommandResult(127, b"", b"unhandled fake runner command")
+
+        def run_with_input(self, argv, *, cwd_fd, env, source_fd, timeout=None):
+            return CommandResult(127, b"", b"unexpected input stream")
+
+        def run_to_fd(self, argv, *, cwd_fd, env, output_fd):
+            mode = next(value for value in argv if value in {"archive-artifacts", "archive-store"})
+            if mode == "archive-artifacts":
+                self.artifact_attempts += 1
+                if self.artifact_attempts == 1:
+                    return CommandResult(1, b"", b"transient archive helper failure")
+            return _helper(argv, cwd_fd)
+
+        def start(self, argv, *, cwd_fd, env, output_fd):
+            event_path = Path(argv[argv.index("--event-file") + 1])
+            code = 0 if verdict == "PASS" else 2
+            event_path.write_text(json.dumps({
+                "api": "fleet-host-agent/1", "job_id": request["job_id"],
+                "event": "lane-verdict", "lane": request["lane"],
+                "verdict": verdict, "exit_code": code, "lane_exit_code": code,
+            }) + "\n", encoding="utf-8")
+            os.write(output_fd, f"run-gate: lane '{request['lane']}' verdict {verdict}; exit_code {code}; log lane.log\n".encode())
+            return _Process(code)
+
+    def _helper(argv, cwd_fd):
+        helper_args = argv[6:]
+        saved = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        try:
+            os.fchdir(cwd_fd)
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                status = worker_main(helper_args)
+        finally:
+            os.fchdir(saved)
+            os.close(saved)
+        return CommandResult(status, stdout.getvalue().encode(), stderr.getvalue().encode())
+
+    class _Process:
+        pid = 734
+
+        def __init__(self, status):
+            self.status = status
+
+        def poll(self):
+            return self.status
+
+        def wait(self):
+            return self.status
+
+    class _Docker:
+        def job_containers(self, _job_id):
+            return ()
+
+        def inspect(self, _target):
+            return None
+
+        def remove_stopped(self, _container_id):
+            return None
+
+    class _Signals:
+        def terminate_group(self, pid):
+            pytest.fail("a job whose lane never starts must not signal a process group")
+
+    def waiter(duration):
+        waits.append(duration)
+        calls.append(duration)
+        if len(calls) == 200:
+            stuck.append(_reason(state_dir / "jobs" / request["job_id"]))
+            settled.set()
+            threading.Event().wait()
+
+    lock_fd = os.dup(admitted.handle.fileno())
+    admitted.handle.handoff()
+    worker = HostJobWorker(
+        state_dir, policy, request["job_id"], lock_fd,
+        user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
+        runner_factory=lambda _identity: runner or _Runner(), docker=docker or _Docker(),
+        pressure_reader=lambda _path: (
+            "some avg10=0.00 avg60=0.00 total=0\nfull avg10=0.00 avg60=0.00 total=0\n"
+        ),
+        waiter=waiter,
+        run_gate_finder=lambda _name: _RG2,
+        scope_process_reader=lambda _unit: (os.getpid(),),
+        process_signals=_Signals(),
+        allowed_lane_modes=frozenset({"host", "exec", "ephemeral"}),
+    )
+    outcome = {}
+
+    def drive():
+        try:
+            outcome["status"] = worker.run()
+        except BaseException as exc:  # noqa: BLE001 - the drive helper reports it
+            outcome["error"] = exc
+        finally:
+            settled.set()
+
+    return SimpleNamespace(
+        worker=worker, agent=agent, identity=identity, policy=policy, request=request,
+        job_dir=job_dir, state_dir=state_dir, book=agent.book,
+        thread=threading.Thread(target=drive, daemon=True),
+        settled=settled, stuck=stuck, waits=waits, outcome=outcome,
+    )
+
+
+def _reason(job_dir):
+    try:
+        state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return state.get("reason")
+
+
+def _close_chains(context):
+    worker = context.worker
+    for fd in (worker.lock_fd, worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def test_a_really_admitted_job_whose_lane_finishes_pass_completes_through_run(tmp_path):
+    """FD-105: one really admitted lane job runs from the constructor to its terminal record."""
+
+    context = _admitted_lane_job(tmp_path)
+    job_id = context.request["job_id"]
+    try:
+        context.thread.start()
+        assert context.settled.wait(600), "worker.run() never returned or never reached its wait loop"
+        assert context.stuck == [], (
+            "run() looped instead of completing; the job state reason is: "
+            + repr(context.stuck or context.outcome)
+        )
+        assert "error" not in context.outcome, context.outcome["error"]
+        assert context.outcome["status"] == 0
+        terminal = context.book.status(job_id, context.identity.group)
+        assert terminal["schema"] == "fleet-admission-terminal/1"
+        assert terminal["state"] == "completed"
+        extra = set(terminal) - {
+            "schema", "job_id", "group", "digest", "state", "completed_at",
+        }
+        assert extra == {
+            "verdict", "exit_code", "lane", "api", "collected_at", "result_sha256", "result_size",
+        }, sorted(extra)
+        assert terminal["verdict"] == "PASS"
+        assert not context.book._record_path(job_id).exists(), "the admitted record (the charge) survived completion"
+        status = context.agent.status(job_id, context.identity, None)
+        assert status["state"] == "completed" and status["verdict"] == "PASS"
+        published = json.loads((context.job_dir / "result.json").read_text(encoding="utf-8"))
+        assert published["verdict"] == "PASS"
+        assert published["binding"]["reasons"] == [], published["binding"]
+        state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
+        assert state["state"] == "done" and state["verdict"] == "PASS"
+    finally:
+        _close_chains(context)
