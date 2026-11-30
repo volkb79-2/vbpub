@@ -92,6 +92,7 @@
 | FD-089 | Agent status and cancel refuse every admitted job | P1 | FIXED | 2026-11-29 |
 | FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
 | FD-091 | Unused admitted-job schema name still accepted | P3 | OPEN | 2026-11-29 |
+| FD-092 | Job state replaced the agent reply schema | P1 | FIXED | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1770,4 +1771,31 @@ controller's approval to edit existing tests) and the name is removed from
 `_ADMITTED_JOB_SCHEMAS`.
 
 Source: FD-089 fix (2026-11-29).
+
+## FD-092 — Job state replaced the agent reply schema
+
+**State:** FIXED. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-089.
+
+`AgentVerbService._envelope` (`agent_verbs.py:355-358`) built the reply as
+`{"schema": AGENT_SCHEMA, "agent_version": ..., **fields}`, so a field named
+`schema` in `fields` won. For `submit`, `status` and `cancel`, `fields` is the
+executor state document, which carries `"schema": "fleet-host-job-state/1"`
+(`executor.py:409`): the reply's top-level schema became the job state's own and
+`AgentClient._validate_agent_response` (`agent_client.py:81`) refused it with
+"host response schema mismatch", before any job data was read. No caller could
+use these three verbs against a real executor. The tests of commits
+4ed9186c8..8b2a2bb27 reproduce it on a gate host, the last one end to end
+through the real client, server, service and executor.
+
+Close when: submit, status and cancel replies keep `fleet-host-agent/1` and the
+agent's `agent_version` while still carrying the job fields.
+
+**Done (2026-11-29):** `_envelope` spreads `fields` first and sets `schema` and
+`agent_version` last, so the envelope keys always win; the reserved `error`
+refusal is unchanged, no caller passes `schema` or `agent_version` as a reply
+field on purpose, and no other reply path (lease frames, the server's error
+documents, `facts`'s nested `host-facts/2`) carries a top-level `schema` that
+could overwrite the envelope. The three verbs now answer `fleet-host-agent/1`
+with the job state fields, so `AgentClient` accepts them; nothing releases a
+retained charge and the executor stays disabled.
 
