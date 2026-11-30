@@ -209,9 +209,10 @@ are invalid and keep the bundle.
 
 The optional closed-schema key `executor_enabled` accepts only a TOML boolean.
 If absent it is false; a present non-boolean refuses policy loading. While
-false, `fleetd-agent` wires no executor, and submit, status and cancel preserve
-the C3a no-executor refusal before any durable request record or admission
-charge. Keep it false until FD-067 is closed and run-gate 25.11.0 or later
+false, `fleetd-agent` wires no executor: submit refuses with exit 2 before any
+durable request record or admission charge, while status and cancel of an
+admitted job answer exit 70 (`RUNNER_FAILURE`, executor unavailable) and touch
+neither record nor charge. Keep it false until FD-067 is closed and run-gate 25.11.0 or later
 (revision 78) is released and deployed on the host, with a fleetd that includes
 the FD-s4 slice of FD-067 and the lane mode refusal described here. The worker
 runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
@@ -348,9 +349,9 @@ FD-067 is closed and run-gate 25.11.0 or later is released and deployed. The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With
-the key absent or false,
-submit, status and cancel retain the C3a no-executor refusal before request
-record or charge. C3b-1 does not install or enable host services; see the
+the key absent or false, submit refuses with exit 2 before request record or
+charge, while status and cancel of an admitted job answer exit 70 (executor
+unavailable). C3b-1 does not install or enable host services; see the
 executor section below.
 
 Lane declarations and progress files are opened from trusted directory
