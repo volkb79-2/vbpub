@@ -13,13 +13,15 @@ TODO=$ROOT/TODO.md
 ARCH=$ROOT/docs/INSTALLATION-ARCHITECTURE.md
 GUIDE=$ROOT/docs/DESIGN-GUIDE.md
 BACKLOG=$ROOT/KNOWN_ISSUES_TODO_BACKLOG.md
+ARCHIVE=$ROOT/archive/2026-Q4.md
 DOCS=("$README" "$TODO" "$ARCH" "$GUIDE" "$BACKLOG")
 fail=0
 cases=0
 bad() { echo "FAIL $*"; fail=1; }
 
 # --- every closed public vocabulary a consumer must type appears in the docs
-# The value is the exact string; the list is only what P-rollback-31b introduced.
+# The value is the exact string; the list is what P-rollback-31b introduced (keys, pins, the no-password drop-in)
+# plus what P-rollback-cred added (build-time credentials, the document, the first-boot password).
 for term in \
   ROOT_SSH_AUTHORIZED_KEY \
   --root-ssh-authorized-key \
@@ -30,7 +32,20 @@ for term in \
   PasswordAuthentication \
   KbdInteractiveAuthentication \
   PermitRootLogin \
-  00-dr-no-password.conf; do
+  00-dr-no-password.conf \
+  --root-ssh-keys \
+  --root-password \
+  --root-password-first-boot \
+  root-password-mode \
+  root-password-hash \
+  root-authorized-keys \
+  .credentials.md \
+  DR-AUTOINSTALL-ROOT-PASSWORD \
+  dr-firstboot-password \
+  dr-firstboot-password.service \
+  /run/issue.d \
+  /etc/dr-firstboot-password.pending \
+  /etc/profile.d/dr-firstboot-password.sh; do
   cases=$((cases + 1))
   found=0
   for doc in "${DOCS[@]}"; do
@@ -41,8 +56,8 @@ for term in \
   [ "$found" = 1 ] || bad "no document states '$term'"
 done
 
-# --- the three public key types the rule accepts are named as accepted types
-for type in ssh-ed25519 ecdsa-sha2-nistp256 ssh-rsa; do
+# --- every public key type the rule accepts is named as accepted, including the two P-rollback-cred added
+for type in ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 ssh-rsa; do
   cases=$((cases + 1))
   grep -Fq -- "$type" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md does not name the accepted type $type"
 done
@@ -101,8 +116,25 @@ cases=$((cases + 1))
 grep -qx '## DR-147 — DR-80'"'"'s cloud image regenerates the recorded host-key pins' "$BACKLOG" \
   || bad "backlog item DR-147 is missing"
 cases=$((cases + 1))
+grep -qx '## DR-148 — The API-key build option has no consumer yet' "$BACKLOG" \
+  || bad "backlog item DR-148 is missing"
+cases=$((cases + 1))
 dupes=$(grep -o '^## DR-[0-9]*' "$BACKLOG" | sort | uniq -d)
 [ -z "$dupes" ] || bad "duplicate backlog ids: $dupes"
+
+# --- DR-146 is closed by what this package shipped, and the archive carries its one line
+cases=$((cases + 1))
+grep -A2 -x '## DR-146 — The generated root password marker lands in every serial log' "$BACKLOG" \
+  | grep -Fq '**State:** closed' \
+  || bad "DR-146 is not marked closed (its heading line must stay as it is)"
+cases=$((cases + 1))
+grep -q '^DR-146 | ' "$ARCHIVE" || bad "archive/2026-Q4.md has no one-line record for DR-146"
+
+# --- the credentials document describes an ISO build, so the build options and their staged payload are documented
+for term in 'first-boot' 'fixed' '0600'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the password modes and the document's mode)"
+done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
 exit "$fail"
