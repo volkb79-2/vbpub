@@ -723,9 +723,13 @@ one exception is the never-requested release below.
 With a configured executor, status, cancel and a repeated submit of an admitted
 job answer by what the executor finds under its state directory (FD-094).
 Status and cancel answer the rows below; a repeated submit answers them too,
-except where it answers the queued and terminal schemas first (its own queued
+except that it answers the queued and terminal schemas first (its own queued
 action, or the terminal state for a completed id) and except that its reasons do
-not carry cancel's extra wording:
+not carry cancel's extra wording, and except the missing-directory row, which a
+repeated submit never answers: it takes `jobs/<job_id>/submit.lock`, and that
+path recreates the job directory first (`_job_dir`), so it goes on to answer the
+missing-`state.json` row below. Cancel of a never-requested job recreates the
+directory the same way.
 
 | Executor state | Status and cancel exit |
 |---|---|
@@ -744,15 +748,29 @@ cancel do, instead of the 70 a missing state record used to answer there
 
 The never-requested case is decided before every row above, with a configured
 executor, so it also wins over a missing job directory (which otherwise exits
-2). A record whose
+75, since FD-094). The release and the repeated-submit answer also need a
+private `jobs/<job_id>` directory and a private `jobs/<job_id>/submit.lock`:
+they take that lock, so a symlinked, non-directory or other-user-accessible
+directory or a lock that is not a private regular file makes `cancel` and a
+repeated submit exit 2 with the lock's refusal while `status`, which takes no
+lock there, still answers the never-requested 75. A record whose
 `start_requested` is exactly `false` and that has no live holder of its job lock
 is "never requested": status and a repeated submit answer 75 with the reason
 "job '<id>' admitted, executor start never requested; cancel releases its
-admission charge", without reading executor state. Cancel releases the charge
+admission charge", without reading executor state. Status takes the admission
+book's queue lock twice, so a job that is marked, started and finished between
+those two reads would answer from a stale record: once the job lock shows
+nothing is running, status re-reads the record and gives the never-requested
+answer only while it is still an admitted record whose `start_requested` is
+exactly `false`; a record that finished in that window answers its completed
+state instead, and any other record takes the ordinary path. That re-read
+releases nothing. Cancel releases the charge
 and answers 75 with "...; the admission charge is released and this job id will
 not start"; the durable terminal record it leaves makes status and a repeated
 submit answer the completed state, without a verdict, and that job id never
-starts. This is the only release an agent verb makes. Cancel reads the record
+starts. This is the only release of a job's charge an agent verb makes; the
+`lease` verb separately releases an unbound lease through revoke and reconcile.
+Cancel reads the record
 before taking `jobs/<job_id>/submit.lock`; if a concurrent submit then starts the
 job, the marker is no longer `false`, or the job lock is held, it behaves as
 before. A marker of `true`, an absent marker or a non-boolean one is retained and

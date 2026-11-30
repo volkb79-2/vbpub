@@ -383,13 +383,22 @@ admitted, executor start never requested; cancel releases its admission
 charge", answered by status and by a repeated submit before any executor state
 is read, and by cancel after it released the charge ("...; the admission
 charge is released and this job id will not start"). This case needs a durable
-`start_requested` of exactly `false` and no live holder of the job lock, so it
-is the job of a crashed or interrupted submit. A caller may conclude only that
-the job id never started and will not start; cancel is the only agent verb that
-releases the charge, and it is the only way out of this state. After it, the
-job id reads `completed` (from the durable terminal record, without a verdict)
-to status and to a repeated submit, and running the work again needs a new job
-id.
+`start_requested` of exactly `false` and no live holder of the job lock. It is
+the job of a crashed or interrupted submit; a running agent whose durable marker
+write failed answers it too, because that marker write happens before the start
+is requested. Status re-reads the record once the job lock shows nothing is
+running and answers it only while the record still says exactly that, so a job
+that finished in that window answers its completed state instead. A caller may
+conclude only that the job id never started and will not start; cancel is the
+only agent verb that releases the charge, and it is the only way out of this
+state. That release and the repeated-submit answer both take
+`jobs/<job_id>/submit.lock`, so they need a private job directory and a private
+lock file: when either is a symlink, not a directory, accessible by other
+users or not a private regular file, cancel and a repeated submit exit 2 with
+the lock's refusal and release nothing, while status still answers the
+never-requested 75. After the release the job id reads `completed` (from the
+durable terminal record, without a verdict) to status and to a repeated submit,
+and running the work again needs a new job id.
 
 All the other 75 answers above show something else: agent submit creates the
 directory itself, so a missing directory of a job it admitted was removed and

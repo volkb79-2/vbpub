@@ -1337,7 +1337,8 @@ equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item is closed and Run-Gate revision 78 is released and
 deployed, and until the live retain and removal run on a host of FD-097 has
-passed. FD-068 blocks only exec mode since the lane mode refusal (main
+passed and the requested-but-unconfirmed case of FD-104 has been checked. FD-068
+blocks only exec mode since the lane mode refusal (main
 controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
@@ -1346,7 +1347,7 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slice FD-s4.
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run and the FD-104 requested-but-unconfirmed check.
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
@@ -2072,7 +2073,7 @@ token, so `agent.toml.extra_argv` may list an entry holding `--`, and every
 request carrying it is refused with exit 2 before any request record or
 admission charge, so the entry can never be used. The documents say so
 (`docs/SPEC.md`, `docs/CONSUMERS.md`). No loader refusal was added because
-existing tests load `--` in a policy (`tests/test_agent_verbs.py:4028`,
+existing tests load `--` in a policy (`tests/test_agent_verbs.py:4037`,
 `tests/test_agent_protocol.py:635`).
 
 ## FD-102 — A failed read of an opened `state.json` is not wrapped
@@ -2121,13 +2122,30 @@ agent verb releases it. The release in FD-100 needs `start_requested` to be
 exactly `false` (`agent_admission.py`), so it does not reach this case; here the
 marker is `true`, absent or a non-boolean, and all three are retained.
 
-Two ways a start is requested and never confirmed:
+Ways a start is requested and never confirmed:
 
 - A start that failed in the running agent: `_submit_locked` files the handle in
   `_uncertain_start_handles` (`agent_admission.py`) and never removes it, and
   `cancel` records stop intent through `executor.request_stop` and releases no
   charge.
 - An agent that died during launch, before `executor.start` confirmed the start.
+- A marker write that landed and whose directory fsync then failed: `_atomic_json`
+  renames the record first and fsyncs its directory after, so a failure after the
+  rename leaves `start_requested` as `true`, requests no start, closes the handle
+  and keeps the charge unreleasable
+  (`tests/test_agent_admission.py`:
+  `test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_the_charge`).
+- A refusal inside `executor.start` after the marker
+  (`executor.py:392-413`: an unknown `runner_user` from `_resolve_runner`, a
+  missing or unusable `request.json`): the marker reads `true`, no lane was
+  launched, and nothing releases the charge (B2 of the series review).
+
+An agent that died between the marker and the worker's first `state.json` write
+is retained for a different reason: `_recover_one` reads the state before it
+looks at `start_confirmed`, that read raises "cannot open state.json: ...", and
+the caller wraps it as "recovery proof or finalization failed: cannot open
+state.json: ..." (`recovery.py:139-146,178-179`,
+`executor_worker.py:491-495,1212-1213`, FD-108).
 
 Recovery retains such a job unless `start_confirmed` is true: `_recover_one`
 (`recovery.py`) reasons "worker start was not confirmed" and leaves the charge
