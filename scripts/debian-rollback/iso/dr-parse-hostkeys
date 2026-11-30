@@ -9,10 +9,14 @@
 # beside it. The pins are what gets recorded, never the raw install log: the log also carries the console's own copy of
 # the install's other lines, and a recorded serial log of a first boot holds the generated root password.
 #
-# Prints `<type> <base64>` per marker line, unique, in order of first appearance. One trailing CR per line is ignored
-# (a serial log may carry CRLF). Exit 0 on success and 2 on a usage error, otherwise 1 with nothing on stdout when:
-#   * a line containing DR-AUTOINSTALL-HOSTKEY does not match the line rule from its first to its last character
-#     (a cut-short line, or kernel text appended to it),
+# Prints `<type> <base64>` per marker line, unique, in order of first appearance. A marker line is one that, after one
+# trailing CR is stripped, is from its first to its last character either the bare `DR-AUTOINSTALL-HOSTKEY <type> <base64>`
+# line or exactly one journal console prefix followed by that bare line. The prefix is `[ <seconds>] dr-autoinstall[<pid>]: `,
+# which is what an unattended ISO install writes: its unit runs with StandardOutput=journal+console (iso/config-hook), so
+# journald puts that in front of every installer line on the console and in the recorded serial log. Exit 0 on success and
+# 2 on a usage error, otherwise 1 with nothing on stdout when:
+#   * a line containing DR-AUTOINSTALL-HOSTKEY is something other than the bare line or exactly one console prefix in front
+#     of it (a cut-short line, kernel text appended to it, another identifier, a doubled prefix, text in front of it),
 #   * one type appears with two different keys,
 #   * no ssh-ed25519 line exists.
 set -uo pipefail
@@ -31,6 +35,12 @@ fi
 
 # One marker line, from the first to the last character: `<type> <base64>` (base64 padding allowed), no comment.
 line_re='DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ([A-Za-z0-9+/]+=*)'
+# The one text that may stand in front of that line: the journal console prefix dr-autoinstall's unit produces. The unit
+# runs with StandardOutput=journal+console (iso/config-hook), so journald writes `<stamp> <identifier>[<pid>]: ` in front
+# of every installer line on the console and in the serial log. StandardOutput= and SyslogIdentifier= are the two unit
+# settings that change this shape; iso/test-dr-parse-hostkeys.sh pins both. Anything else in front, a doubled prefix, or
+# text behind the line is refused.
+prefix_re='(\[ *[0-9]+\.[0-9]+\] dr-autoinstall\[[0-9]+\]: )?'
 declare -A SEEN=()   # type -> key it was first printed with
 declare -a ORDER=()  # types, in order of first appearance
 OUTPUT=""
@@ -39,12 +49,12 @@ ed25519=0
 while IFS= read -r line || [ -n "$line" ]; do
   line=${line%$'\r'}
   case "$line" in *DR-AUTOINSTALL-HOSTKEY*) ;; *) continue ;; esac
-  if [[ ! "$line" =~ ^$line_re$ ]]; then
+  if [[ ! "$line" =~ ^$prefix_re$line_re$ ]]; then
     echo "dr-parse-hostkeys: a DR-AUTOINSTALL-HOSTKEY line does not match the line rule (cut short, or other text on it)" >&2
     exit 1
   fi
-  type=${BASH_REMATCH[1]}
-  key=${BASH_REMATCH[2]}
+  type=${BASH_REMATCH[2]}
+  key=${BASH_REMATCH[3]}
   if [ -n "${SEEN[$type]+x}" ]; then
     [ "${SEEN[$type]}" = "$key" ] || { echo "dr-parse-hostkeys: $type appears with two different keys" >&2; exit 1; }
     continue
