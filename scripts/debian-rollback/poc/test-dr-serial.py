@@ -2089,9 +2089,10 @@ def main() -> int:
         failures.append(f"large serial payload raised: {exc!r}")
     # generous, so a slow host is not a failure: the peer only has to finish reading what was already written
     peer.join(300)
+    finished = not peer.is_alive()
     a.close()
     b.close()
-    if peer.is_alive():
+    if not finished:
         failures.append("large serial payload peer never finished reading")
     elif receive_error:
         failures.append(f"large serial payload peer failed: {receive_error[0]}")
