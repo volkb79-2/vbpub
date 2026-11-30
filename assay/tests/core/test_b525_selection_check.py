@@ -91,14 +91,21 @@ def _changed_lines_lane(repo: GitRepo, *, argv=_ARGV, strict=False, subject=SOUR
 
 
 def _run(
-    repo: GitRepo, head: str, lane, process_runner, *, diagnostics=None, argv_append=()
+    repo: GitRepo,
+    head: str,
+    lane,
+    process_runner,
+    *,
+    diagnostics=None,
+    argv_append=(),
+    project_root=None,
 ):
     return runner.run_lane(
         lane,
         argv_append=argv_append,
         commit=head,
         repo=repo.path,
-        project_root=repo.path,
+        project_root=repo.path if project_root is None else project_root,
         adapter=PythonAdapter(),
         assay_version="0.1.0",
         process_runner=process_runner,
@@ -533,7 +540,6 @@ def test_k_a_test_file_that_is_not_valid_utf8_is_reported_by_name(
     _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
 
     assert "tests/test_bytes.py -> unreadable test file" in diagnostics.getvalue()
-    assert "UTF-8" in diagnostics.getvalue()
 
 
 # --- (l) a file the lane's own command created does not count ---------------
@@ -856,6 +862,245 @@ def test_e_ignore_spellings_that_name_no_file_are_dropped():
     )
     assert selection_check.is_test_file("test_a.txt") is False
     assert selection_check.is_test_file("a_test.py") is True
+
+
+# --- (n) an argv option that keeps a file out of a selected directory ------
+
+def _exclusion_repo(git_repo: GitRepo) -> dict[str, str]:
+    return {
+        "src/mod.py": SOURCE,
+        # Selected by the argv below and imports nothing.
+        "extra/test_a.py": "def test_a():\n    assert True\n",
+        "tests/integration/test_mod.py": _IMPORTS_TARGET,
+    }
+
+
+_EXCLUSION_ARGV = (
+    "python",
+    "-m",
+    "pytest",
+    "-q",
+    "tests",
+    "extra/test_a.py",
+)
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ("--ignore=tests/integration",),
+        ("--ignore", "tests/integration"),
+        ("--ignore-glob=tests/integration/*",),
+        ("--ignore-glob", "*/integration"),
+        ("--deselect=tests/integration",),
+        ("--deselect", "tests/integration/test_mod.py"),
+    ],
+    ids=[
+        "ignore-inline",
+        "ignore-two-tokens",
+        "ignore-glob-inline",
+        "ignore-glob-two-tokens",
+        "deselect-directory",
+        "deselect-file",
+    ],
+)
+def test_a_a_selected_directory_does_not_select_a_file_an_option_keeps_out(
+    git_repo: GitRepo, tokens
+):
+    head, lane = _whole_target_lane(
+        git_repo, _exclusion_repo(git_repo), argv=(*_EXCLUSION_ARGV, *tokens)
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "tests/integration/test_mod.py -> src/mod.py" in diagnostics.getvalue()
+
+
+def test_a_controls_that_really_select_the_file_never_warn(git_repo: GitRepo):
+    # A whole-file `::node` deselect says nothing about the rest of the file,
+    # and a file the argv names itself stays selected whatever keeps it out
+    # of a directory selector.
+    for argv in (
+        (*_EXCLUSION_ARGV, "--deselect", "tests/integration/test_mod.py::test_x"),
+        (*_EXCLUSION_ARGV, "tests/integration/test_mod.py", "--ignore=tests/integration"),
+    ):
+        head, lane = _whole_target_lane(
+            git_repo, _exclusion_repo(git_repo), argv=argv
+        )
+        diagnostics = _diagnostics()
+        _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+        assert "test file(s)" not in diagnostics.getvalue()
+        assert "tests/integration/test_mod.py -> src/mod.py" not in (
+            diagnostics.getvalue()
+        )
+
+
+# --- (o) the import name the import system itself gives the target --------
+
+def test_c_module_names_include_the_outermost_package_name():
+    from pathlib import PurePosixPath
+
+    assert selection_check.module_names(
+        "src/pkg/sub/mod.py",
+        project_prefix=PurePosixPath("."),
+        source_roots=(PurePosixPath("src/pkg/sub"),),
+        package_dirs=frozenset(
+            {PurePosixPath("src/pkg"), PurePosixPath("src/pkg/sub")}
+        ),
+    ) == ("src.pkg.sub.mod", "sub.mod", "pkg.sub.mod")
+    assert selection_check.module_names(
+        "src/pkg/mod.py",
+        project_prefix=PurePosixPath("."),
+        source_roots=(PurePosixPath("."),),
+        package_dirs=frozenset({PurePosixPath("src/pkg")}),
+    ) == ("src.pkg.mod", "pkg.mod")
+
+
+# --- (p) test files are parsed the way Python reads a file -----------------
+def test_d_a_utf8_bom_is_not_a_reason_to_skip_a_test_file(git_repo: GitRepo):
+    head, lane = _whole_target_lane(
+        git_repo, {"src/mod.py": SOURCE, "tests/test_selected.py": "\n"}
+    )
+    (git_repo.path / "tests" / "test_bom.py").write_bytes(
+        b"\xef\xbb\xbfimport os\n"
+    )
+    head = git_repo.commit_all("add a BOM-prefixed test file")
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+    assert "tests/test_bom.py" not in diagnostics.getvalue()
+
+
+def test_d_a_utf8_bom_does_not_refuse_a_strict_lane(git_repo: GitRepo):
+    head, lane = _whole_target_lane(
+        git_repo,
+        {"src/mod.py": SOURCE, "tests/test_selected.py": "\n"},
+        strict=True,
+    )
+    (git_repo.path / "tests" / "test_bom.py").write_bytes(
+        b"\xef\xbb\xbfimport os\n"
+    )
+    head = git_repo.commit_all("add a BOM-prefixed test file")
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert verdict.claims[1].reason_code is ReasonCode.MUTANTS_SURVIVED
+    assert "tests/test_bom.py" not in diagnostics.getvalue()
+
+
+def test_d_a_utf8_bom_file_that_imports_the_target_is_still_reported(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(
+        git_repo, {"src/mod.py": SOURCE, "tests/test_selected.py": "\n"}
+    )
+    (git_repo.path / "tests" / "test_bom.py").write_bytes(
+        b"\xef\xbb\xbfimport src.mod\n"
+    )
+    head = git_repo.commit_all("add a BOM-prefixed test file")
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "tests/test_bom.py -> src/mod.py" in diagnostics.getvalue()
+
+
+def test_d_a_latin_1_coding_cookie_decodes_the_file(git_repo: GitRepo):
+    head, lane = _whole_target_lane(
+        git_repo, {"src/mod.py": SOURCE, "tests/test_selected.py": "\n"}
+    )
+    (git_repo.path / "tests" / "test_latin1.py").write_bytes(
+        b"# -*- coding: latin-1 -*-\nimport os  # \xe9\n"
+    )
+    head = git_repo.commit_all("add a latin-1 test file")
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+    assert "tests/test_latin1.py" not in diagnostics.getvalue()
+
+
+# --- (q) a parse failure never ends the run ---------------------------------
+@pytest.mark.parametrize(
+    "raising",
+    [ValueError, RecursionError, MemoryError],
+    ids=["value-error", "recursion-error", "memory-error"],
+)
+def test_e_a_parse_failure_is_reported_and_the_run_still_produces_a_verdict(
+    git_repo: GitRepo, monkeypatch, raising
+):
+    head, lane = _whole_target_lane(git_repo, _files())
+    diagnostics = _diagnostics()
+
+    def cannot_parse(source):
+        raise raising("the file could not be parsed")
+
+    monkeypatch.setattr(selection_check, "imported_modules", cannot_parse)
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    text = diagnostics.getvalue()
+    assert (
+        "tests/test_omitted.py -> unreadable test file (Python could not parse it)"
+        in text
+    )
+    assert verdict.claims[1].reason_code is ReasonCode.MUTANTS_SURVIVED
+
+
+# --- (r) the lane's project directory is below the repository top ----------
+def _project_lane(
+    repo: GitRepo, project: str, *, files: dict[str, str], strict=False
+):
+    for name, text in files.items():
+        repo.write(f"{project}/{name}", text)
+    head = repo.commit_all("seed the B525 subdirectory project fixture")
+    judge = make_r2_judge(
+        source_root_paths=(repo.path / project / "src",),
+        base=head,
+        mutation=_mutation(strict_test_selection=strict),
+    )
+    judge = replace(judge, mode="whole_target", targets=("src/mod.py",), base=None)
+    return head, make_lane(rigor=("R0", "R2"), judge=judge, argv=_ARGV), (
+        repo.path / project
+    )
+
+
+@pytest.mark.parametrize("project", ["proj", ".hidden/proj"])
+def test_f_a_project_in_a_subdirectory_is_still_walked(
+    git_repo: GitRepo, project
+):
+    head, lane, project_root = _project_lane(
+        git_repo,
+        project,
+        files={
+            "src/mod.py": SOURCE,
+            "tests/test_selected.py": "\n",
+            # Imports the target by the name its source root gives it.
+            "tests/test_omitted.py": "import mod\n",
+            # A dot-directory below the project directory is still skipped.
+            ".venv/test_venv.py": "import mod\n",
+        },
+    )
+    diagnostics = _diagnostics()
+
+    verdict = _run(
+        git_repo,
+        head,
+        lane,
+        _survivors,
+        diagnostics=diagnostics,
+        project_root=project_root,
+    )
+
+    text = diagnostics.getvalue()
+    assert f"{project}/tests/test_omitted.py -> {project}/src/mod.py" in text
+    assert ".venv/test_venv.py" not in text
+    assert verdict.claims[1].reason_code is ReasonCode.MUTANTS_SURVIVED
 
 
 def test_m_a_recognised_pytest_argv_without_file_selectors_is_accepted(
