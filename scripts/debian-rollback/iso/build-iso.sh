@@ -64,7 +64,7 @@ STAGE=$SCRATCH/stage
 mkdir -p "$STAGE/dr/files" "$STAGE/hooks"
 printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
 
-for f in dr-autoinstall dr-plan; do install -m 0755 "$HERE/$f" "$STAGE/dr/$f"; done
+for f in dr-autoinstall dr-plan dr-parse-hostkeys; do install -m 0755 "$HERE/$f" "$STAGE/dr/$f"; done
 install -m 0755 "$HERE/../poc/dr-pick-disk" "$STAGE/dr/dr-pick-disk"
 install -m 0755 "$HERE/../poc/install-btrfs.sh" "$STAGE/dr/install-btrfs.sh"
 cp -a "$HERE/../files/." "$STAGE/dr/files/"

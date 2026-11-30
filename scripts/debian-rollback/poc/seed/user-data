@@ -27,7 +27,11 @@ write_files:
         grub|systemd-boot) ;;
         *) echo "DR-BUILD-FAIL unknown-bootloader:$BL"; exit 1 ;;
       esac
-      bash /mnt/seed/poc/install-btrfs.sh --device "$DEV" --yes --bootloader "$BL"
+      # One root SSH key, only when build-seed.sh staged one: without the option the medium has no such file and the
+      # installer is called exactly as before (it then prints that SSH login is impossible until a key is added).
+      KEYARG=()
+      [ ! -f /mnt/seed/root-ssh-authorized-key ] || KEYARG=(--root-ssh-authorized-key "$(cat /mnt/seed/root-ssh-authorized-key)")
+      bash /mnt/seed/poc/install-btrfs.sh --device "$DEV" --yes --bootloader "$BL" "${KEYARG[@]}"
       rc=$?
       echo "DR-BUILD-DONE rc=$rc"
       sync
