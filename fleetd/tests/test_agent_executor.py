@@ -15120,6 +15120,57 @@ def test_require_enabled_lane_mode_skips_the_scan_when_every_mode_is_enabled():
     worker._require_enabled_lane_mode("r0-r1", {"argv": ["run-gate", "r1"]}, "host")
 
 
+@pytest.mark.parametrize(
+    ("modes", "mode"),
+    [
+        (frozenset({"ephemeral"}), "ephemeral"),
+        (frozenset({"host", "exec", "ephemeral"}), "host"),
+    ],
+    ids=["default-modes", "all-modes-enabled"],
+)
+def test_worker_refuses_a_double_dash_in_extra_argv_before_the_lane_starts(tmp_path, modes, mode):
+    docker = _LaneModeDocker()
+    worker, _runner, job_dir, checkout = _default_modes_worker(tmp_path, docker=docker)
+    (checkout / "run-gate.toml").write_text(
+        f"[lanes.gate]\nenvironment = 'env'\n\n[environments.env]\nmode = '{mode}'\nimage = 'x:local'\n",
+        encoding="utf-8",
+    )
+    worker.allowed_lane_modes = modes
+    worker.request.update(lane="gate", project=".", base=None, extra_argv=["--"])
+    worker.scope_process_reader = lambda _unit: (os.getpid(),)
+    worker._await_scope_confirmation = lambda: True
+    worker._read_request = lambda: None
+    worker._check_run_gate = lambda: None
+    worker.run_gate_selection = ("run-gate", "25.11.0")
+    worker._create_checkout = lambda: None
+    worker._collect = lambda: None
+    worker._remove_checkout = lambda: None
+    # A worker that accepts the request goes on to these and reports status 0.
+    started = []
+    worker._wait_for_psi = lambda: None
+    worker._seed_stores = lambda: None
+    worker._memory_admission = lambda: None
+    worker._run_lane = lambda *args: started.append(args) or 0
+    worker._finalize_lane_with_retry = lambda status: status
+    completions = []
+    worker._complete_admission = lambda details: completions.append(dict(details))
+    try:
+        status = worker.run()
+        state = worker._state()
+    finally:
+        worker.project_fd = worker.checkout_fd = worker.repo_root_fd = -1
+
+    assert status == int(ExitCode.REFUSAL)
+    assert started == []
+    assert len(completions) == 1
+    result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+    assert result["verdict"] == "ERROR"
+    assert state["state"] == "failed"
+    assert state.get("lane_pid") is None and state.get("lane_may_be_live") is not True
+    assert "extra_argv may not contain '--'" in state["reason"]
+    assert [call for call in docker.calls if call[0] == "inspect"] == []
+
+
 def _runner_query_failure(cause):
     """An AdmissionError raised `from` a runner failure, as SubprocessRunnerCommands.run does."""
 
