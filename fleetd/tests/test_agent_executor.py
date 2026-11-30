@@ -15725,6 +15725,9 @@ def _assert_completed(context, *, verdict, exit_code, final_state, reasons=None)
             assert any(reason in item for item in binding), (reason, binding)
     state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
     assert state["state"] == final_state and state["verdict"] == verdict
+    # The durable state record carries the job state schema only: a publication
+    # argument such as `_published` must never leak into it (FD-105 M-A).
+    assert "_published" not in state, sorted(state)
     if reasons is not None:
         assert any(reason in str(state.get("reason") or "") for reason in reasons), state.get("reason")
     return terminal, published, state
