@@ -190,7 +190,7 @@ for suite in bookworm forky; do
   ok_case
   [ "$rc" != 0 ] || bad "first-boot-suite-$suite: a first-boot dry run for --suite $suite was accepted"
   ok_case
-  grep -q -- "--suite $suite" "$WORK/suite-$suite.err" \
+  grep -q -- "SUITE=$suite" "$WORK/suite-$suite.err" \
     || bad "first-boot-suite-$suite: the refusal does not name the suite: $(tr '\n' ' ' <"$WORK/suite-$suite.err")"
   ok_case
   grep -q 'trixie' "$WORK/suite-$suite.err" || bad "first-boot-suite-$suite: the refusal does not name trixie as the supported suite"
@@ -286,7 +286,8 @@ hook_case root-interactive 0 yes gone gone
 hook_case root-noninteractive 0 no present present
 hook_case user-interactive 1000 yes present present
 hook_case user-noninteractive 1000 no present present
-# no issue file: nothing to remove, and the flag stays (a boot without a shown password is not a first root login)
-hook_case root-no-issue 0 yes present present absent
+# no issue file: nothing was shown, so nothing is removed and the flag stays (a boot without a shown password is not
+# a first root login)
+hook_case root-no-issue 0 yes gone present absent
 if [ "$fail" = 0 ]; then echo "test-firstboot-password: OK ($cases cases)"; fi
 exit "$fail"
