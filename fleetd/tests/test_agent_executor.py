@@ -7113,8 +7113,8 @@ def test_executor_remaining_directory_identity_and_state_open_refusals(tmp_path,
         executor.read_state(request["job_id"])
 
 
-def test_executor_absent_job_directory_answers_seventy_five_as_never_started(tmp_path):
-    executor, _policy_value, _state_dir = _executor(tmp_path)
+def test_executor_absent_job_directory_answers_seventy_five_as_never_started(tmp_path, monkeypatch):
+    executor, _policy_value, state_dir = _executor(tmp_path)
     request = _submit()
     job_id = request["job_id"]
 
@@ -7131,6 +7131,27 @@ def test_executor_absent_job_directory_answers_seventy_five_as_never_started(tmp
         executor.request_stop(job_id, "stop")
     assert stopped.value.exit_code == ExitCode.QUEUED_WITHDRAWN
     assert "is not private" not in stopped.value.reason
+
+    jobs_dir = executor.jobs_dir
+    regular = jobs_dir / "file-job"
+    regular.write_text("{}", encoding="utf-8")
+    with pytest.raises(AdmissionError, match="is not private") as not_a_directory:
+        executor._job_dir("file-job", create=False)
+    assert not_a_directory.value.exit_code == ExitCode.REFUSAL
+
+    real_stat = Path.stat
+    unreadable = jobs_dir / "unreadable-job"
+
+    def deny_job_stat(path, *args, **kwargs):
+        if path == unreadable:
+            raise PermissionError("job directory stat denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny_job_stat)
+    with pytest.raises(AdmissionError, match="cannot inspect executor job directory") as unreadable_dir:
+        executor._job_dir("unreadable-job", create=False)
+    assert unreadable_dir.value.exit_code == ExitCode.REFUSAL
+    assert state_dir.is_dir()
 
 
 def test_executor_absent_state_record_answers_seventy_five_with_its_own_reason(tmp_path):
