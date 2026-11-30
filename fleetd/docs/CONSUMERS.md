@@ -214,7 +214,13 @@ durable request record or admission charge, while status and cancel of an
 admitted job answer exit 70 (`RUNNER_FAILURE`, executor unavailable) and touch
 neither record nor charge. Keep it false until FD-067 is closed and run-gate 25.11.0 or later
 (revision 78) is released and deployed on the host, with a fleetd that includes
-the FD-s4 slice of FD-067 and the lane mode refusal described here. The worker
+the FD-s4 slice of FD-067 and the lane mode refusal described here, and until a
+live agent, worker and Run-Gate run on a host has shown a retained lane
+container being removed (FD-097; needed after the Run-Gate release). A submit
+whose `extra_argv` holds the element `--` is refused with exit 2 before any
+durable request record or admission charge, even when the host allow-lists it;
+the worker also refuses a stored request holding it before the lane starts, and
+the job ends `failed` with verdict `ERROR` and its charge released. The worker
 runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
 that resolves to `exec` or `host` mode, a lane whose mode cannot be determined
 (a `sequence` lane included), and a lane whose `argv` or `assay_command` invokes
@@ -332,6 +338,41 @@ A failure uses the nested `error: {exit_code, reason}` object and has no
 top-level `exit_code` or `reason`; success omits `error`. The client looks only
 for `error`, so a status `exit_code` is returned as job data. A malformed
 `error` maps to exit 70. See the [response schema](agent-response.schema.json).
+
+A successful `submit`, `status` or `cancel` reply holds `schema`,
+`agent_version` and at most these job fields; read nothing else from it:
+
+- strings of at most 512 bytes each: `job_id`, `state`, `started_utc`,
+  `ended_utc`, `collected_at`, `stop_signal`, `verdict`, `result_sha256`,
+  `lane`, `api`;
+- strings of at most 1024 bytes each: `reason`, `cancel_reason`;
+- integers of magnitude at most 2^53: `exit_code`, `result_size`;
+- booleans: `cancel_requested`, `cancel_refused`;
+- `completed_at`: a finite integer or float of magnitude at most 2^53.
+
+A string bound counts the bytes of its UTF-8 JSON encoding, quotes and escapes
+included; a longer string is cut and ends in `…[truncated]`. Every job field is
+optional: one that the job's record lacks or holds as null, as another type,
+outside its bound or as text UTF-8 cannot encode is omitted. The reply stays
+under the 64 KiB frame cap. It has no field for the state document's checkout,
+event file, scope unit, containers or `start_error`; `reason` can still quote
+error messages, host paths included.
+
+With a configured executor, status and cancel of an admitted job exit 75 when
+the job directory does not exist (the reason says so and that whether the job
+started is unknown), when `state.json` is missing (also the normal result when a
+submit stopped before the executor's first state write, since agent submit had
+already created the directory), or when `state.json` is a symlink, unreadable,
+not a regular file, over 1 MiB, not valid JSON, or has another schema or job id.
+None of these shows that the job never started: agent submit creates the
+directory itself, so a missing directory of a job it admitted was removed and
+the job may still be running. Do not treat this 75 as permission to run the work
+again.
+Cancel also exits 75 when the state lock cannot be taken or is not a private
+regular file. Both exit 2 when the executor's `jobs` directory is missing, not a
+real directory or accessible by other users, and when the job directory is a
+symlink, not a directory, accessible by other users, or cannot be inspected.
+
 A probe includes `lease` only when exact-object inspection, the legacy-job
 list, and container-identity inspection are configured. C3b-2a wires these
 providers from `legacy_jobs_dir` and `query_timeout_s`; the shipped C3a CLI has
@@ -345,7 +386,8 @@ charged until disconnect and exact-name reconciliation confirms absence.
 A missing or refusing local socket returns 3 with no fallback transport.
 C3b-1 conditionally wires the executor when `executor_enabled = true`, while
 C3b-2a wires the legacy-job and Docker providers. Keep the key false until
-FD-067 is closed and run-gate 25.11.0 or later is released and deployed. The
+FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
+retain and removal run on a host has passed (FD-097). The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With

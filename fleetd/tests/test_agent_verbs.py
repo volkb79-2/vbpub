@@ -17,7 +17,7 @@ from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, Fact
 from fleetd.admission import InspectorAnswer
 from fleetd.agent_verbs import AgentVerbService, MAX_ASSAY_PROGRESS_COUNT_BYTES
 from fleetd import agent_verbs
-from fleetd.agent_protocol import MAX_FETCH_BYTES, FrameError, read_frame, write_frame
+from fleetd.agent_protocol import MAX_FETCH_BYTES, MAX_FRAME_BYTES, FrameError, read_frame, write_frame
 from fleetd.agent_server import serve_connection
 from fleetd.contracts import HostFacts, validate_host_facts
 from fleetd.facts import collect_host_facts
@@ -3823,3 +3823,224 @@ def test_executor_state_reply_keeps_the_agent_envelope_schema(tmp_path, verb):
     assert reply.document["agent_version"] == "1.0.0"
     assert reply.document["job_id"] == job_id
     assert reply.document["state"] == "running"
+
+
+# The job fields a submit, status or cancel reply may carry (FD-093/FD-095), and the
+# encoded-byte budget docs/SPEC.md states for each string value.
+_JOB_REPLY_STRING_BUDGETS = {
+    "job_id": 512, "state": 512, "started_utc": 512, "ended_utc": 512,
+    "collected_at": 512, "stop_signal": 512, "verdict": 512,
+    "result_sha256": 512, "lane": 512, "api": 512,
+    "reason": 1024, "cancel_reason": 1024,
+}
+_JOB_REPLY_SCALAR_FIELDS = {"exit_code", "result_size", "completed_at", "cancel_requested", "cancel_refused"}
+_JOB_REPLY_TRUNCATION = "\u2026[truncated]"
+
+
+@pytest.mark.parametrize(("name", "budget"), [("lane", 512), ("reason", 1024)])
+def test_job_reply_truncation_keeps_the_longest_prefix_that_fits_the_budget(name, budget):
+    value = agent_verbs.job_reply_fields({name: "a" * 5000})[name]
+
+    # ASCII costs one byte per character, so the cut can fill the budget exactly.
+    kept = budget - len('""') - len(_JOB_REPLY_TRUNCATION.encode("utf-8"))
+    assert value == "a" * kept + _JOB_REPLY_TRUNCATION
+    assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) == budget
+
+
+@pytest.mark.parametrize(
+    "completed_at", [float("nan"), 1e300, -1e300], ids=["nan", "large-float", "large-negative-float"],
+)
+def test_job_reply_omits_a_float_that_is_not_finite_or_exceeds_the_limit(completed_at):
+    assert agent_verbs.job_reply_fields({"completed_at": completed_at}) == {}
+
+
+@pytest.mark.parametrize("limit", [2 ** 53, -(2 ** 53)], ids=["positive", "negative"])
+def test_job_reply_keeps_a_number_exactly_at_the_limit(limit):
+    at_limit = {"exit_code": limit, "result_size": limit, "completed_at": limit}
+    assert agent_verbs.job_reply_fields(at_limit) == at_limit
+
+    as_float = agent_verbs.job_reply_fields({"completed_at": float(limit)})
+    assert as_float == {"completed_at": float(limit)}
+    assert type(as_float["completed_at"]) is float
+
+
+def _worst_case_job_state(job_id):
+    """Every allow-listed field at its largest, with the characters that expand most in a frame."""
+
+    # json.dumps(ensure_ascii=False) writes a C0 control character as a six-byte \uXXXX
+    # escape and a quote or backslash as two bytes; non-ASCII stays one character.
+    expanding = "\x00\x01\t\n\"\\\u00e9\u4e2d" * 12000
+    bulk = [{"event": "lane-started", "payload": expanding} for _index in range(40)]
+    state = {name: name + expanding for name in _JOB_REPLY_STRING_BUDGETS}
+    state["job_id"] = job_id + expanding
+    state["exit_code"] = 2 ** 31
+    state["result_size"] = 2 ** 31
+    state["completed_at"] = float(2 ** 31)
+    state["cancel_requested"] = True
+    state["cancel_refused"] = True
+    # Unlisted state-document fields, at the size the durable record allows.
+    state.update({
+        "schema": "fleet-host-job-state/1",
+        "start_confirmed": True,
+        "scope": expanding,
+        "start_error": expanding,
+        "event_file": expanding,
+        "checkout": {"path": expanding},
+        "container": {"id": expanding, "name": expanding, "image": expanding},
+        "guard": {"present": True, "reason": expanding},
+        "collection": {"collected_at": expanding, "store": expanding},
+        "live_containers": [expanding],
+        "lane_event_observations": bulk,
+        "container_bindings": bulk,
+        "length": 4096,
+        "error": {"exit_code": 2, "reason": expanding},
+    })
+    return state
+
+
+def _fresh_service(tmp_path, name):
+    """A second service, because one job id is admitted once per admission book."""
+
+    directory = tmp_path / name
+    directory.mkdir()
+    service, identity, _checkout = _service(directory)
+    return service, identity
+
+
+def _job_reply(service, identity, verb, state):
+    """Handle one submit, status or cancel request whose result is ``state``."""
+
+    job_id = _submit()["job_id"]
+    service.executor = SimpleNamespace(
+        read_state=lambda asked: dict(state) if asked == job_id else None,
+        request_stop=lambda _job_id, _reason: dict(state),
+    )
+    held = None
+    if verb == "submit":
+        service.admission.book.submit = lambda *_args, **_kwargs: AdmissionResult(
+            {"schema": "fleet-admission/1", "job_id": job_id}, None, True,
+        )
+        request = _submit()
+    else:
+        held = _admit_real_controller_job(service, identity)
+        request = {"verb": verb, "job_id": job_id}
+        if verb == "cancel":
+            request["reason"] = "operator request"
+    try:
+        return service.handle(request, identity), job_id
+    finally:
+        if held is not None:
+            held.handle.close()
+
+
+@pytest.mark.parametrize("verb", ["submit", "status", "cancel"])
+def test_job_state_reply_stays_under_the_frame_cap_by_construction(tmp_path, verb):
+    service, identity, _checkout = _service(tmp_path)
+    reply, job_id = _job_reply(service, identity, verb, _worst_case_job_state(_submit()["job_id"]))
+    document = reply.document
+
+    expected = {"schema", "agent_version"} | set(_JOB_REPLY_STRING_BUDGETS) | _JOB_REPLY_SCALAR_FIELDS
+    assert set(document) == expected
+    assert document["schema"] == "fleet-host-agent/1"
+    assert document["agent_version"] == "1.0.0"
+    assert "error" not in document and "length" not in document
+
+    for name, budget in _JOB_REPLY_STRING_BUDGETS.items():
+        value = document[name]
+        assert isinstance(value, str)
+        assert value.endswith(_JOB_REPLY_TRUNCATION), name
+        assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) <= budget, name
+    assert document["exit_code"] == 2 ** 31
+    assert document["result_size"] == 2 ** 31
+    assert document["completed_at"] == float(2 ** 31)
+    assert document["cancel_requested"] is True
+    assert document["cancel_refused"] is True
+
+    encoded = json.dumps(
+        document, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    assert len(encoded) < MAX_FRAME_BYTES
+    client, server = socket.socketpair()
+    try:
+        write_frame(server, document)
+        framed = read_frame(client, 5)
+    finally:
+        client.close()
+        server.close()
+    assert framed == document
+
+
+@pytest.mark.parametrize("verb", ["status", "cancel"])
+def test_job_state_reply_omits_a_value_of_another_type_or_an_oversized_number(tmp_path, verb):
+    service, identity, _checkout = _service(tmp_path)
+    wrong_types = {
+        "job_id": 7, "state": ["done"], "reason": {"text": "quoted"},
+        "started_utc": 1.5, "ended_utc": False, "collected_at": b"bytes",
+        "cancel_requested": "true", "cancel_refused": 1, "stop_signal": None,
+        "verdict": None, "result_sha256": 12, "exit_code": "0", "result_size": True,
+        "completed_at": "2026-11-27T00:00:00Z",
+        "lane": "r0-r1", "api": "fleet-host-agent/1",
+        "schema": "fleet-host-job-state/2",
+    }
+    reply, _job_id = _job_reply(service, identity, verb, wrong_types)
+    assert set(reply.document) == {"schema", "agent_version", "lane", "api"}
+    assert reply.document["lane"] == "r0-r1"
+
+    # Each further case needs its own service: one job id is admitted once per book.
+    oversized = {
+        "job_id": "controller-run-1", "lane": "r0-r1", "api": "fleet-host-agent/1",
+        "exit_code": 2 ** 53 + 1, "result_size": -(2 ** 53) - 1,
+        "completed_at": float("inf"),
+    }
+    reply, _job_id = _job_reply(*_fresh_service(tmp_path, "oversized"), verb, oversized)
+    assert set(reply.document) == {"schema", "agent_version", "job_id", "lane", "api"}
+
+    reply, _job_id = _job_reply(*_fresh_service(tmp_path, "int-oversized"), verb, {
+        "job_id": "controller-run-1", "completed_at": 2 ** 60,
+    })
+    assert set(reply.document) == {"schema", "agent_version", "job_id"}
+
+    # A lone surrogate cannot be encoded in a UTF-8 frame at all, so its field is omitted.
+    reply, _job_id = _job_reply(*_fresh_service(tmp_path, "surrogate"), verb, {
+        "job_id": "controller-run-1", "lane": "r0-r1", "api": "fleet-host-agent/1",
+        "reason": "\ud800", "cancel_reason": "\ud800",
+    })
+    assert set(reply.document) == {"schema", "agent_version", "job_id", "lane", "api"}
+
+
+@pytest.mark.parametrize("verb", ["status", "cancel"])
+def test_disabled_executor_answers_seventy_for_an_admitted_job_record(tmp_path, verb):
+    service, identity, _checkout = _service(tmp_path)
+    held = _admit_real_controller_job(service, identity)
+    request = {"verb": verb, "job_id": _submit()["job_id"]}
+    if verb == "cancel":
+        request["reason"] = "operator request"
+    try:
+        assert service.executor is None
+        with pytest.raises(AdmissionError, match="executor unavailable") as refused:
+            service.handle(request, identity)
+    finally:
+        held.handle.close()
+    assert refused.value.exit_code == 70
+
+
+def test_submit_with_a_double_dash_is_refused_before_a_request_record_or_admission_charge(tmp_path):
+    service, identity, _checkout = _service(tmp_path, extra_argv='[["--"]]')
+    job_id = _submit()["job_id"]
+    charged = []
+    # An accepted request would reach this stand-in and answer from the executor state.
+    service.admission.book.submit = lambda *args, **_kwargs: charged.append(args) or AdmissionResult(
+        {"schema": "fleet-admission/1", "job_id": job_id}, None, True,
+    )
+    service.executor = SimpleNamespace(read_state=lambda _job_id: {"job_id": job_id, "state": "running"})
+    request = _submit()
+    request["extra_argv"] = ["--"]
+
+    with pytest.raises(AdmissionError, match="extra_argv may not contain '--'") as raised:
+        service.handle(request, identity)
+
+    assert raised.value.exit_code == ExitCode.REFUSAL
+    assert charged == []
+    assert list(service.paths.jobs_dir.iterdir()) == []
+    assert list(service.admission.book.admitted_dir.iterdir()) == []
+    assert list(service.admission.book.waiting_dir.iterdir()) == []

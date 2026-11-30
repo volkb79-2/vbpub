@@ -349,7 +349,23 @@ class HostJobExecutor:
                 path.mkdir(mode=0o700, exist_ok=True)
             except OSError as exc:
                 raise AdmissionError(ExitCode.RUNNER_FAILURE, f"cannot create executor job directory: {exc}") from exc
-        if not path.is_dir() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            # Only a non-creating call reaches this. Agent submit creates the directory
+            # itself, so its absence does not show whether the job started (FD-094).
+            # Exit 75, not the permission refusal an absent path used to answer; the
+            # reason differs from a tampered or unreadable record.
+            raise AdmissionError(
+                ExitCode.QUEUED_WITHDRAWN,
+                f"executor has no state for job {job_id!r}: the executor job directory does not exist, "
+                "so whether the job started is unknown",
+            ) from None
+        except OSError as exc:
+            raise AdmissionError(
+                ExitCode.REFUSAL, f"cannot inspect executor job directory {job_id!r}: {exc}",
+            ) from exc
+        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
             raise AdmissionError(ExitCode.REFUSAL, f"executor job directory {job_id!r} is not private")
         return path
 
@@ -489,7 +505,10 @@ class HostJobExecutor:
         with _job_state_lock(job_dir):
             current = self.read_state(job_id)
             if current is None:
-                raise AdmissionError(ExitCode.REFUSAL, f"executor has no state for job {job_id!r}")
+                raise AdmissionError(
+                    ExitCode.QUEUED_WITHDRAWN,
+                    f"executor has no state for job {job_id!r}: the durable state record is missing",
+                )
             if current.get("state") in {"done", "failed", "cancelled"}:
                 raise AdmissionError(ExitCode.REFUSAL, f"finished job {job_id!r} cannot be stopped")
             if current.get("lane_process_status") is not None:

@@ -16,7 +16,7 @@ import pytest
 import fleetd.executor_worker as executor_worker_module
 import fleetd.executor as executor_module
 
-from fleetd.admission import AdmissionError, ExitCode
+from fleetd.admission import AdmissionError, AdmissionResult, ExitCode
 from fleetd.agent_providers import DockerInspectionError
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_protocol import validate_request
@@ -7111,6 +7111,78 @@ def test_executor_remaining_directory_identity_and_state_open_refusals(tmp_path,
     monkeypatch.setattr(executor_module.os, "open", deny_state_open)
     with pytest.raises(AdmissionError, match="cannot open executor state"):
         executor.read_state(request["job_id"])
+
+
+def test_executor_absent_job_directory_answers_seventy_five_with_start_unknown(tmp_path, monkeypatch):
+    executor, _policy_value, state_dir = _executor(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+    reason = (
+        f"executor has no state for job {job_id!r}: the executor job directory does not exist, "
+        "so whether the job started is unknown"
+    )
+
+    with pytest.raises(AdmissionError, match="does not exist") as refused:
+        executor._job_dir(job_id, create=False)
+    assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert refused.value.reason == reason
+
+    with pytest.raises(AdmissionError, match="does not exist") as read:
+        executor.read_state(job_id)
+    assert read.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert read.value.reason == reason
+
+    with pytest.raises(AdmissionError, match="does not exist") as stopped:
+        executor.request_stop(job_id, "stop")
+    assert stopped.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert stopped.value.reason == reason
+
+    jobs_dir = executor.jobs_dir
+    regular = jobs_dir / "file-job"
+    regular.write_text("{}", encoding="utf-8")
+    # Private permission bits, so only the file type can refuse this entry.
+    regular.chmod(0o600)
+    with pytest.raises(AdmissionError, match="is not private") as not_a_directory:
+        executor._job_dir("file-job", create=False)
+    assert not_a_directory.value.exit_code == ExitCode.REFUSAL
+
+    real_stat = Path.stat
+    unreadable = jobs_dir / "unreadable-job"
+
+    def deny_job_stat(path, *args, **kwargs):
+        if path == unreadable:
+            raise PermissionError("job directory stat denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny_job_stat)
+    with pytest.raises(AdmissionError, match="cannot inspect executor job directory") as unreadable_dir:
+        executor._job_dir("unreadable-job", create=False)
+    assert unreadable_dir.value.exit_code == ExitCode.REFUSAL
+    assert state_dir.is_dir()
+
+
+def test_executor_absent_state_record_answers_seventy_five_with_its_own_reason(tmp_path):
+    executor, _policy_value, state_dir = _executor(tmp_path)
+    request = _submit()
+    job_dir = _durable_job(state_dir, request)
+    assert executor.read_state(request["job_id"]) is None
+
+    with pytest.raises(AdmissionError, match="has no state") as missing:
+        executor.request_stop(request["job_id"], "stop")
+    assert missing.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert "does not exist" not in missing.value.reason
+
+    with pytest.raises(AdmissionError, match="does not exist") as absent:
+        executor.read_state(request["job_id"].replace("controller-run-1", "another-run"))
+    assert absent.value.reason != missing.value.reason
+
+    (job_dir / "state.json").write_text(
+        '{"schema":"wrong","job_id":"controller-run-1"}', encoding="utf-8",
+    )
+    with pytest.raises(AdmissionError, match="invalid identity") as tampered:
+        executor.read_state(request["job_id"])
+    assert tampered.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert tampered.value.reason not in {missing.value.reason, absent.value.reason}
 
 
 def test_executor_uses_default_user_resolution_and_handles_guard_probe_failure(tmp_path, monkeypatch):
@@ -14422,6 +14494,54 @@ def _close_worker_fds(worker):
             os.close(fd)
 
 
+@pytest.mark.parametrize("verb", ["submit", "status"])
+def test_job_reply_projects_the_state_document_a_real_worker_finished(tmp_path, verb):
+    from test_agent_verbs import _admit_real_controller_job, _fresh_service
+
+    worker_root = tmp_path / "worker"
+    worker_root.mkdir()
+    worker, job_dir, _checkout, _docker, _log = _finalize_scenario(worker_root, retain=True)
+    try:
+        assert worker._finalize_lane(0) == 0
+    finally:
+        _close_worker_fds(worker)
+    written = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    assert written["state"] == "done"
+    assert written["lane_event_observations"] and written["container_bindings"] and written["collection"]
+
+    (worker.state_dir / "jobs").chmod(0o700)
+    job_dir.chmod(0o700)
+    service, identity = _fresh_service(tmp_path, "service")
+    service.executor = HostJobExecutor(worker.state_dir, service.policy, policy_path=tmp_path / "agent.toml")
+    held = None
+    if verb == "submit":
+        # The idempotent path, so the reply comes from the real executor state reader.
+        service.admission.book.submit = lambda *_args, **_kwargs: AdmissionResult(
+            {"schema": "fleet-admission/1", "job_id": worker.job_id}, None, True,
+        )
+        request = _submit()
+    else:
+        held = _admit_real_controller_job(service, identity)
+        request = {"verb": verb, "job_id": worker.job_id}
+    try:
+        reply = service.handle(request, identity)
+    finally:
+        if held is not None:
+            held.handle.close()
+
+    copied = (
+        "job_id", "state", "cancel_requested", "exit_code", "verdict", "result_sha256", "result_size",
+        "lane", "api", "collected_at", "ended_utc",
+    )
+    assert reply.document == {
+        "schema": "fleet-host-agent/1", "agent_version": "1.0.0",
+        **{name: written[name] for name in copied},
+    }
+    assert {"scope", "guard", "checkout", "lane_event_observations", "container_bindings", "collection"} <= (
+        set(written) - set(reply.document)
+    )
+
+
 def test_live_worker_removes_a_retained_container_before_releasing_admission(tmp_path):
     worker, job_dir, _checkout, _docker, log = _finalize_scenario(tmp_path, retain=True)
     try:
@@ -15053,6 +15173,57 @@ def test_require_enabled_lane_mode_skips_the_scan_when_every_mode_is_enabled():
     worker = executor_worker_module.HostJobWorker.__new__(executor_worker_module.HostJobWorker)
     worker.allowed_lane_modes = frozenset({"host", "exec", "ephemeral"})
     worker._require_enabled_lane_mode("r0-r1", {"argv": ["run-gate", "r1"]}, "host")
+
+
+@pytest.mark.parametrize(
+    ("modes", "mode"),
+    [
+        (frozenset({"ephemeral"}), "ephemeral"),
+        (frozenset({"host", "exec", "ephemeral"}), "host"),
+    ],
+    ids=["default-modes", "all-modes-enabled"],
+)
+def test_worker_refuses_a_double_dash_in_extra_argv_before_the_lane_starts(tmp_path, modes, mode):
+    docker = _LaneModeDocker()
+    worker, _runner, job_dir, checkout = _default_modes_worker(tmp_path, docker=docker)
+    (checkout / "run-gate.toml").write_text(
+        f"[lanes.gate]\nenvironment = 'env'\n\n[environments.env]\nmode = '{mode}'\nimage = 'x:local'\n",
+        encoding="utf-8",
+    )
+    worker.allowed_lane_modes = modes
+    worker.request.update(lane="gate", project=".", base=None, extra_argv=["--"])
+    worker.scope_process_reader = lambda _unit: (os.getpid(),)
+    worker._await_scope_confirmation = lambda: True
+    worker._read_request = lambda: None
+    worker._check_run_gate = lambda: None
+    worker.run_gate_selection = ("run-gate", "25.11.0")
+    worker._create_checkout = lambda: None
+    worker._collect = lambda: None
+    worker._remove_checkout = lambda: None
+    # A worker that accepts the request goes on to these and reports status 0.
+    started = []
+    worker._wait_for_psi = lambda: None
+    worker._seed_stores = lambda: None
+    worker._memory_admission = lambda: None
+    worker._run_lane = lambda *args: started.append(args) or 0
+    worker._finalize_lane_with_retry = lambda status: status
+    completions = []
+    worker._complete_admission = lambda details: completions.append(dict(details))
+    try:
+        status = worker.run()
+        state = worker._state()
+    finally:
+        worker.project_fd = worker.checkout_fd = worker.repo_root_fd = -1
+
+    assert status == int(ExitCode.REFUSAL)
+    assert started == []
+    assert len(completions) == 1
+    result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+    assert result["verdict"] == "ERROR"
+    assert state["state"] == "failed"
+    assert state.get("lane_pid") is None and state.get("lane_may_be_live") is not True
+    assert "extra_argv may not contain '--'" in state["reason"]
+    assert [call for call in docker.calls if call[0] == "inspect"] == []
 
 
 def _runner_query_failure(cause):

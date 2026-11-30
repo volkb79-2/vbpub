@@ -93,10 +93,17 @@
 | FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
 | FD-091 | Unused admitted-job schema name still accepted | P3 | OPEN | 2026-11-29 |
 | FD-092 | Job state replaced the agent reply schema | P1 | FIXED | 2026-11-29 |
-| FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | OPEN | 2026-11-30 |
-| FD-094 | A missing executor job directory reads as a permission refusal (exit 2, not 75), and 75 does not distinguish "never started" from tampered state | P3 | OPEN | 2026-11-30 |
-| FD-095 | The success envelope refuses only `error`; a state key `length` would be read as a body length and the state's own `schema` is dropped | P3 | OPEN | 2026-11-30 |
-| FD-096 | Test gaps on the state-reply path: only running/stopping shapes, no disabled-executor exit 70 for `fleet-admission/1`, a fixed six-connection server | P3 | OPEN | 2026-11-30 |
+| FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | FIXED | 2026-11-30 |
+| FD-094 | An admitted job that really never started gets no distinct exit-75 reason (the absent-directory refusal is closed) | P3 | OPEN | 2026-11-30 |
+| FD-095 | A job reply has no discriminator for the state document version (its `schema` is not copied); the `length` part is closed | P3 | OPEN | 2026-11-30 |
+| FD-096 | Test gap on the state-reply path: the end-to-end test serves a fixed six connections | P3 | OPEN | 2026-11-30 |
+| FD-097 | No live agent, worker and Run-Gate retain and removal run on a host is known | P1 | OPEN | 2026-11-30 |
+| FD-098 | An error frame above 64 KiB is dropped silently, so the request gets no reply | P3 | OPEN | 2026-11-30 |
+| FD-099 | A repeated submit of an admitted job with no state record answers 70 while status and cancel answer 75 | P3 | OPEN | 2026-11-30 |
+| FD-100 | No agent verb releases the charge of an admitted job that never started; check before executor enable | P2 | OPEN | 2026-11-30 |
+| FD-101 | Policy load accepts `--` in the `extra_argv` allow-list | P3 | OPEN | 2026-11-30 |
+| FD-102 | A failed read of an opened `state.json` answers 70 through status, not 75 | P3 | OPEN | 2026-11-30 |
+| FD-103 | The job reply has no field for deferred finalization (`retry_required` is not copied) | P3 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1328,7 +1335,8 @@ is an ERROR and the job cannot PASS. Close this race in Run-Gate or establish an
 equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item is closed and Run-Gate revision 78 is released and
-deployed. FD-068 blocks only exec mode since the lane mode refusal (main
+deployed, and until the live retain and removal run on a host of FD-097 has
+passed. FD-068 blocks only exec mode since the lane mode refusal (main
 controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
@@ -1671,6 +1679,9 @@ Source: FD-067 slice 2 implementation (2026-11-29).
   membership only. An allowed `--` token makes Run-Gate read the retain flag and
   the event pair as lane arguments, so the lane runs without job events and the
   executor fails it afterwards.
+  Done 2026-11-30: submit refuses a `--` element with exit 2 before any request
+  record or admission charge, and the worker refuses it before the lane starts.
+  The other bullets stay open.
 - S2-L3: `_open_repo_root` runs twice per job. The second open is a new path
   lookup, not an identity check against the directory the probe used, and a
   failing close of the previous descriptor would leak the new one.
@@ -1716,6 +1727,8 @@ Source: FD-s4 review (2026-11-29).
   cancelled. Nothing starts and the charge is released.
 - A host allow-listed `extra_argv` containing `--` would turn the worker's appended `--event-file` and `--job-id` into lane
   arguments. Not a mode change; the allow-list is host-owned.
+  Done 2026-11-30: submit refuses a `--` element with exit 2 before any request record or admission charge, and the worker
+  refuses it before the lane starts. The late-cancel bullet stays open.
 
 Source: FD-068 review (2026-11-29).
 
@@ -1807,9 +1820,15 @@ retained charge and the executor stays disabled.
 
 ## FD-093 — A job state reply larger than the frame cap answers exit 3 with no job data
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-092,
+**State:** FIXED. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-092,
 FD-067; `docs/SPEC.md` "Host agent protocol" (64 KiB frame cap), the state-record
 ceiling table, and the `submit`/`status`/`cancel` paragraph.
+
+Fixed 2026-11-30: the three replies carry a closed, type-checked and
+byte-bounded projection of the job document (`job_reply_fields`,
+`agent_verbs.py`), so the reply stays under the frame cap whatever the state
+document holds. The durable record is unchanged. The text below describes the
+code before the fix.
 
 `write_frame` refuses a body above `MAX_FRAME_BYTES = 64 * 1024`
 (`agent_protocol.py:26`, `:214-216`) and `serve_connection` maps that `FrameError`
@@ -1846,6 +1865,19 @@ Source: FD-089/FD-092 review (2026-11-30, finding M-2).
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
 FD-067.
 
+Updated 2026-11-30. Closed: an absent job directory raises exit 75 "executor has
+no state for job ...: the executor job directory does not exist, so whether the
+job started is unknown"; a symlinked, non-directory, non-private or
+uninspectable one still exits 2; `cancel` of a job directory without
+`state.json` now exits 75 (it exited 2) and names the missing durable record.
+Open: an admitted job that really never started gets no distinct reason. Agent
+submit creates the job directory and writes `request.json` into it before
+admission, so a submit that stopped before the executor's first state write
+normally leaves the directory: `status` answers "executor has no state for job"
+and `cancel` "the durable state record is missing". The text below describes the
+code before this change; its premise that such a job answers exit 2 for
+`status` holds only without that directory.
+
 `HostJobExecutor._job_dir(create=False)` (`executor.py:339-353`) checks
 `path.is_symlink()`, then `not path.is_dir()` in the same test as the mode bits,
 and raises `REFUSAL` (2) "executor job directory {id!r} is not private" for a
@@ -1871,7 +1903,15 @@ questions" 3).
 
 ## FD-095 — The success envelope refuses only `error`
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-092.
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-092,
+FD-093.
+
+Updated 2026-11-30. Closed: a `submit`, `status` or `cancel` reply copies only
+listed job fields, so a state key `length`, `error` or `schema` never reaches
+the frame (it is omitted, not refused by name), and `fetch` and `progress` keep
+their body `length`. Open: a job reply has no discriminator for the state
+document version, so a `fleet-host-job-state/2` writer would be invisible to a
+client. The text below describes the code before this change.
 
 `AgentVerbService._envelope` (`agent_verbs.py:355-360`) refuses only the key
 `error` and then sets `schema` and `agent_version` last. Two other frame keys
@@ -1891,9 +1931,10 @@ A guard must apply to state replies only: `fetch` and `progress` pass `length`
 to `_envelope` on purpose, for the body they stream (`agent_verbs.py:1822-1825`,
 `:1984-1997`).
 
-Close when: a state reply carrying a reserved frame key is refused by name at
-the envelope, a version-2 state document has its own discriminator in a reply,
-and `fetch`/`progress` keep their body `length`.
+Close when: a version-2 state document has its own discriminator in a reply.
+Reserved frame keys of a state document are omitted by the job reply's closed
+field list, not refused by name at the envelope (ruled design, 2026-11-30), and
+`fetch`/`progress` keep their body `length`.
 
 Source: FD-089/FD-092 review (2026-11-30, finding L-1 and "Beyond the
 questions" 1 and 8).
@@ -1902,6 +1943,12 @@ questions" 1 and 8).
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
 FD-092, FD-093, FD-094.
+
+Updated 2026-11-30. Closed: the first two bullets. A `done` state document
+written by the real worker finalizer, with lane event observations, reaches
+`submit` and `status` replies, and a `fleet-admission/1` record with no executor
+is asserted at exit 70 for `status` and `cancel`. Open: the third bullet, the
+end-to-end server's fixed six connections.
 
 - Only two state shapes ever reach a reply in the suite: `running` (the hand
 copy `_EXECUTOR_STATE`, `tests/test_agent_verbs.py:3750-3762`) and `stopping`
@@ -1935,4 +1982,98 @@ connection count.
 
 Source: FD-089/FD-092 review (2026-11-30, finding M-3 and "Beyond the
 questions" 4).
+
+## FD-097 — No live retain and removal run on a host is known
+
+**State:** OPEN. **Priority:** P1. **Filed:** 2026-11-30. **Links:** FD-067.
+
+Enable checklist. No live agent -> worker -> `run-gate
+--retain-lane-container` -> container removal run on a host is known; the suite
+exercises these steps with test doubles.
+
+Close when: such a run on a host has passed. It is needed after the Run-Gate
+release that carries the retain flag, and before `executor_enabled = true`.
+
+## FD-098 — An oversized error frame is dropped, so the request gets no reply
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-093.
+
+`_write_error` (`agent_server.py:298-307`) puts the whole reason into the frame
+and returns silently when `write_frame` raises `FrameError`, which it does for a
+body above 64 KiB (`agent_protocol.py:214-215`). Reasons are not bounded: the
+unknown-field refusal joins the request's own key names
+(`agent_protocol.py:259`), so a request just under the frame cap can produce an
+error frame above it, and the caller gets no reply.
+
+Close when: every error reason is bounded so that the error frame is written.
+
+## FD-099 — A repeated submit answers 70 where status and cancel answer 75
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-094.
+
+A repeated submit of an admitted job with no `state.json` answers exit 70
+"executor has no state for the admitted idempotent job"
+(`agent_admission.py:411-413`). `status` and `cancel` of the same job answer
+exit 75.
+
+Close when: the three verbs answer one documented exit code for this condition.
+
+## FD-100 — No agent verb releases the charge of a job that never started
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-067,
+FD-094, FD-099.
+
+An admission charge is completed by the worker (`executor_worker.py`,
+`_complete_admission`) or by dead-worker recovery after its proofs
+(`recovery.py`, `_recover_one`). For an admitted job that never started, no
+agent verb releases it: `cancel` keeps admitted charges
+(`AdmissionBook.cancel`) and then finds no executor state, and a repeated submit
+does not start the job. By the source, recovery retains such a job too: it needs
+a readable `state.json` with `start_confirmed` true. A start that failed in the
+running agent also keeps its handle (`_uncertain_start_handles`, never removed).
+
+Must be checked before `executor_enabled = true`.
+
+Close when: the recovery behaviour for this case is confirmed by a test, and
+there is a stated way to release such a charge.
+
+## FD-101 — Policy load accepts `--` in the `extra_argv` allow-list
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-088.
+
+`_argv_set` (`agent_policy.py:156-167`) accepts any non-empty string token, so
+`agent.toml.extra_argv` may list an entry holding `--`. Request validation
+refuses every such request, so the entry can never be used and the host gets no
+notice.
+
+Close when: policy loading refuses a `--` token in `extra_argv`, or the entry is
+documented as unusable.
+
+## FD-102 — A failed read of an opened `state.json` is not wrapped
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-094.
+
+`HostJobExecutor.read_state` wraps a failed open, but an `OSError` from the
+following `os.fstat` or `os.read` (`executor.py:535`) escapes it. Through
+`status` or a repeated submit the server answers exit 70 "unexpected agent
+failure" instead of the documented 75. Through `cancel` the surrounding
+`_job_state_lock` turns it into 75 with the reason "cannot lock executor state",
+which names the wrong operation.
+
+Close when: such a failure answers 75 naming the state record on every path.
+
+## FD-103 — The job reply has no field for deferred finalization
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-093.
+
+The worker records deferred finalization with `retry_required: true` and state
+`stopping` (`executor_worker.py`). Some writers add a reason and `exit_code` 75
+(`_save_post_start_retry` among them), some a reason only, and the
+running-container writers neither, only `live_containers`. The bounded reply
+copies neither `retry_required` nor `live_containers`, so a client sees a
+deferral only where `reason` or `exit_code` shows it; `state` `stopping` alone
+does not say it.
+
+Close when: the reply carries a typed field for it, or the documents say that no
+client may depend on telling a deferred finalization apart.
 
