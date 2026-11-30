@@ -267,6 +267,25 @@ rc=$?
 rc=$?
 [ "$rc" = 2 ] || bad "a key file without an output path: rc=$rc, want 2 (usage)"
 
+# user-data passes the key only when the staged file exists, and then as one argument.
+mkdir -p "$WORK/seed-with-key/poc" "$WORK/seed-with-comment/poc"
+printf 'grub\n' >"$WORK/seed-with-key/bootloader"
+printf 'ssh-ed25519 %s\n' "$KEY_ED" >"$WORK/seed-with-key/root-ssh-authorized-key"
+printf 'grub\n' >"$WORK/seed-with-comment/bootloader"
+printf 'ssh-ed25519 %s root@builder\n' "$KEY_ED" >"$WORK/seed-with-comment/root-ssh-authorized-key"
+run_marker_block with-key "$WORK/seed-with-key"
+[ "$MARKER_RC" = 0 ] && [ "$MARKER_OUT" = "BL:grub" ] \
+  || bad "marker-block with a staged key: rc=$MARKER_RC output='$MARKER_OUT'"
+[ "$(sed -n 4p "$WORK/with-key.argv")" = "--root-ssh-authorized-key" ] \
+  || bad "user-data did not pass --root-ssh-authorized-key for a staged key: $(tr '\n' ' ' <"$WORK/with-key.argv")"
+[ "$(sed -n 5p "$WORK/with-key.argv")" = "ssh-ed25519 $KEY_ED" ] \
+  || bad "the staged key did not reach the installer as one argument: $(tr '\n' ' ' <"$WORK/with-key.argv")"
+[ "$(wc -l <"$WORK/with-key.argv")" = 5 ] \
+  || bad "the installer argv for a staged key has $(wc -l <"$WORK/with-key.argv") lines, want 5"
+run_marker_block with-key-comment "$WORK/seed-with-comment"
+[ "$(sed -n 5p "$WORK/with-key-comment.argv")" = "ssh-ed25519 $KEY_ED root@builder" ] \
+  || bad "the comment was lost on the way to the installer: $(tr '\n' ' ' <"$WORK/with-key-comment.argv")"
+
 # Unknown values are refused before staging or packing.
 "$HERE/build-seed.sh" --bootloader grub2 "$WORK/unknown.iso" >"$WORK/unknown.out" 2>"$WORK/unknown.err"
 rc=$?
