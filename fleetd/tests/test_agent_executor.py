@@ -15930,6 +15930,36 @@ def test_an_unexpected_exception_before_the_lane_keeps_its_pre_lane_final_state(
         _close_chains(context)
 
 
+def test_a_completion_whose_unlock_raises_finishes_on_its_durable_terminal_record(tmp_path, monkeypatch):
+    """FD-105 L5: a closed admission descriptor is never reused after `complete` raises."""
+
+    real_close = admission_module.AdmissionHandle.close
+    faults = []
+    holder = {}
+
+    def failing_close(handle):
+        real_close(handle)
+        if not faults and handle.record.get("job_id") == holder.get("job_id"):
+            faults.append(handle.record.get("job_id"))
+            raise OSError(errno.EIO, "simulated unlock failure after the admission lock closed")
+
+    monkeypatch.setattr(admission_module.AdmissionHandle, "close", failing_close)
+    context = _admitted_lane_job(tmp_path)
+    holder["job_id"] = context.request["job_id"]
+    job_id = context.request["job_id"]
+    try:
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        assert faults == [job_id], faults
+        # The stranded descriptor number must never be used again: a later use would
+        # unlock and close whatever the process opened after the completion.
+        assert context.worker.lock_fd == -1
+        terminal = context.book.status(job_id, context.identity.group)
+        assert terminal["digest"] == context.agent.request_model(context.request).digest()
+        assert not context.book._record_path(job_id).exists()
+    finally:
+        _close_chains(context)
+
+
 def _after_the_result_rename(path):
     """True for the job directory once the pending result has become result.json (FD-105)."""
 
