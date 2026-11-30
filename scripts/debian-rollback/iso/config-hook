@@ -27,12 +27,9 @@ After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/dr/dr-autoinstall-wrapper
-#StandardOutput=journal+console
-StandardError=journal+console
-StandardOutput=journal
+ExecStart=/opt/dr/dr-autoinstall
 StandardOutput=journal+console
-SyslogIdentifier=dr-autoinstall
+StandardError=journal+console
 TimeoutStartSec=infinity
 EOF
 systemctl daemon-reload
