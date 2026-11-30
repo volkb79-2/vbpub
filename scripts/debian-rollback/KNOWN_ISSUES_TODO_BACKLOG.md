@@ -430,16 +430,30 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 **Problem (unverified).** `poc/seed/user-data` runs the builder under `exec > >(tee /dev/ttyS0 /var/log/dr-build.log) 2>&1` (~:15): `tee` writes one bare copy to the serial port and also passes everything on to cloud-init's own stdout. If cloud-final forwards that to the console, the same serial log holds `[ <seconds>] cloud-init[<pid>]: DR-AUTOINSTALL-HOSTKEY <type> <base64>` lines as well as the bare ones, and `iso/dr-parse-hostkeys` refuses the whole file for the identifier it does not accept (`cloud-init`, not `dr-autoinstall`). The docs say this NoCloud path prints identical lines for the parser, so the builder and the parser can disagree about the shape of a real log.
 **Wanted.** Count the lines matching `cloud-init\[.*DR-AUTOINSTALL-HOSTKEY` in the serial log of the next builder run, then make the builder and the parser agree: either the builder stops forwarding its output to the console, or the accepted prefix covers the shape cloud-init actually writes (and the docs say which).
 
-## DR-160 — The CIDATA image holds the install config under the caller's umask
+## DR-162 — A mounted disk can read as not mounted when `lsblk` is still writing
 
-**State:** open · **Severity:** high · **Owner:** rollback · **Links:** DR-156, P-rollback-cred, iso/build-cidata.sh, iso/build-iso.sh, docs/INSTALLATION-ARCHITECTURE.md
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** iso/dr-autoinstall, iso/dr-plan, P-rollback-cidata-fix1
 
-**Problem.** `iso/build-cidata.sh` images the same `dr-install.conf` that `build-iso.sh` embeds: a config that may set `ROOT_PASSWORD` in clear text. It writes it with `install -m 0644` into a `mktemp -d` tree (:28-31) and then writes `$OUT.part` under the caller's umask (:33), so on a `umask 022` host the medium is `0644` from its first byte — the defect DR-156 fixed for the installer ISO, still open on the physical-host path. The part file's name is predictable (`$OUT.part` beside `--out`, and the script removes it up front at :32), so a stale one from an interrupted run stays readable; the EXIT trap (:29) removes only the temporary tree, never `$OUT.part` — only the explicit `rm -f` before the writer (:32) and the `xorriso` failure branch (:33) remove that file.
-**Wanted.** The mechanism `build-iso.sh` now uses: a fresh `0700` directory next to `--out`, `umask 077`, the finished file set to `0600` and read back, one claim on the document, and tests for each of them. Until then the operator builds it under `umask 077`.
+**Problem (read from code, not reproduced).** Three guards test the output of a pipeline into `grep -q` under `set -uo pipefail`, and `grep -q` exits at its first match: when the producer is still writing, it gets SIGPIPE, the pipeline reports that non-zero status although grep matched, and the guard reads it as "nothing there". `iso/dr-autoinstall:246` (`lsblk -nr -o MOUNTPOINTS "/dev/$n" 2>/dev/null | grep -q .` while the busy list is built) and `:304` (`! lsblk -nr -o MOUNTPOINTS "$target" | grep -q . || refuse "$target has mounted partitions"`) both protect the disk wipe: a mounted disk could be counted as free or be accepted as the wipe target. `iso/dr-plan:187` (`printf '%s\n' "$candidates" | grep -qx "/dev/$name"`) has the same shape and there it refuses a valid `TARGET_DISK` name instead. The listings are small, so the window is the shell's write timing (more likely on a loaded host), not a size; the shape is deterministic only for output larger than the pipe buffer.
+**Wanted.** Read the listing into a variable and match it without a pipeline (`grep -qx ... <<<"$out"`), as `iso/build-iso.sh` now does for the base root listing; every `| grep -q` under `pipefail` in these scripts is audited the same way, and a test pins the "mounted means busy" reading.
 
-## DR-161 — A base ISO that already carries /dr keeps old secrets
+## DR-163 — A directory at `--out` receives the file, and the build reports success
 
-**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-156, iso/build-iso.sh, docs/INSTALLATION-ARCHITECTURE.md
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** iso/build-iso.sh, iso/build-cidata.sh
 
-**Problem.** The remaster adds the payload with `-map "$STAGE/dr" /dr` (`iso/build-iso.sh:234`): xorriso merges a mapped tree into the base's tree, so a base that already has `/dr` keeps every member the new tree does not overwrite. That includes `/dr/root-password-hash` and `/dr/dr-install.conf` from an earlier build. `--base` is only checked for existence and, when a `.sha256` sits beside it, for that checksum; `--allow-unverified` accepts any other file, an earlier output of this same script included, and an earlier output of this script already carries `/dr`. The new document then says `ISO is a credential: no`, the image is `0644` under the caller's umask, and the install still reads the old hash and the old config.
-**Wanted.** Refuse a base that already carries `/dr` (the base is meant to be a stock Debian live ISO), with a test that a base whose `/dr` holds a hash fails the build by name.
+**Problem (read from code).** Both scripts check `--out` early (`[ ! -e "$OUT" ] || [ -f "$OUT" ]` and the same shape in `build-cidata.sh`) and then move the finished file with a plain `mv "$part" "$OUT"` without `-T`. A directory that appears at `--out` after that check (another user, another job, a retry) receives the file INSIDE it, the `mv` succeeds, and the build reports success while nothing exists at the path the operator asked for; the credentials document of `build-iso.sh` then describes an ISO at a path that holds a directory.
+**Wanted.** Move with `mv -T` (and `--` in front of the paths), so a non-regular entry at `--out` fails the build instead of swallowing the image; a test per script that places a directory at `--out` after the early check.
+
+## DR-164 — A failed base listing hides why it failed
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** iso/build-iso.sh, DR-161
+
+**Problem (read from code).** `iso/build-iso.sh` discards the listing's stderr (`2>/dev/null`) and refuses with "could not be listed (xorriso failed on -indev)". An operator whose base ISO is damaged, is not an ISO9660 image at all, or is locked by another process gets one sentence that names neither the reason nor the disk-level message xorriso printed; the remaster path by contrast captures its log and prints its tail.
+**Wanted.** Capture the listing's stderr into the scratch or a variable and print its tail with the refusal, so the operator can tell a bad download from a bad file from a busy device; keep the refusal fail-closed.
+
+## DR-165 — `INDEX.md` is stale: it lists no entry newer than DR-132
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** INDEX.md, docs/BACKLOG-FORMAT.md, agctl
+
+**Problem.** `INDEX.md` is a generated view (`agctl backlog index`, "do not edit") and its newest row is DR-132, while the open backlog carries DR-139 to DR-159 (DR-146, DR-156, DR-160 and DR-161 are closed by this series and archived). It is therefore stale for at least the 20 entries this programme filed, and the file cannot be repaired by hand without breaking its "generated" contract.
+**Wanted.** Regenerate it with `agctl backlog index` (`agctl backlog check` reports a stale index as a failure, and it is not yet part of this project's lane), then add the check to the lane so a stale index cannot be committed again.

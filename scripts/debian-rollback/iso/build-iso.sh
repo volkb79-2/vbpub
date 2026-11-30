@@ -33,6 +33,22 @@
 # Controller conditions: one process under nice -n 19 / ionice -c3, scratch only inside the given directory (default
 # next to the output), no docker, no write to any device (output is a file), scratch removed on exit. The base ISO is
 # read-only and its sha256 is checked against BASE.iso.sha256 when that file exists.
+#
+# The 0600 guarantee needs a filesystem with POSIX modes for --out's directory and for --scratch. On vfat/exFAT, or on a
+# mount whose modes are decided by the mount, chmod does not apply: the build is refused unless the mount itself shows the
+# finished part file as 0600, and that refusal comes only after the bytes were written.
+#
+# The base must be a stock Debian live ISO: its root is listed read-only before anything is created, and a base whose
+# root already carries /dr is refused. xorriso merges the mapped payload tree into the base's tree, so a base that is an
+# earlier output of this script would keep every /dr member the new tree does not overwrite (`root-authorized-keys`,
+# `dr-install.conf`, ...) while the new document describes only what this build staged. A build that cannot list the
+# base's root refuses instead of assuming there is no /dr. DR-161.
+#
+# A build to the same --out REPLACES the earlier credentials document, without asking: for a `fixed` image it is the only
+# record of the root password of a machine already installed from the older ISO. The old document is removed just before
+# the new ISO is moved into place (the credentials document last), so a build that fails in those two moves can lose it
+# too - and when the document move fails, no ISO is left at --out. Save that password before any rebuild (or build to a
+# different --out). Operator decision 2026-11-30, D40.
 set -euo pipefail
 
 BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0
@@ -108,6 +124,28 @@ elif [ "$ALLOW_UNVERIFIED" = 1 ]; then
   echo "build-iso: WARNING no $BASE.sha256, base ISO NOT verified (--allow-unverified)" >&2
 else
   die "no $BASE.sha256 next to the base ISO; verify the download and add it, or pass --allow-unverified"
+fi
+
+# --- the base must not already carry /dr (DR-161) ------------------------------------------------------------------
+# List the ROOT of the base (read-only) and decide from a SUCCESSFUL listing: a base that carries /dr keeps every member
+# the mapped staging tree does not overwrite. Files of an earlier build (root-authorized-keys, dr-install.conf, a root
+# password hash) would stay in the new image, and a leftover key file and a leftover config would be USED - dr-autoinstall
+# passes those keys to the installer and reads that config as the ISO-embedded one - although this build's credentials
+# document does not mention them. (The hash is not used: dr-autoinstall reads it for `fixed` only, and a `fixed` build
+# overwrites it.)
+# Fail closed both ways: a listing that fails, and a listing that does not name /boot (every usable base has
+# /boot/grub/grub.cfg, so a parse that matched nothing cannot pass), are both refusals - never "the base has no /dr".
+# The listing is a variable, not a pipe: `grep -q` exits at its first match, and under `pipefail` a printf still writing
+# a large listing then fails the PIPELINE although grep matched, which reads as "no match" (one line accepted a base
+# carrying /dr, the next refused a stock one).
+if ! BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -- 2>/dev/null); then
+  die "the base ISO $BASE could not be listed (xorriso failed on -indev), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
+fi
+if ! grep -qxF -- /boot <<<"$BASE_ROOT_LISTING"; then
+  die "the base ISO $BASE could not be listed as a Debian live ISO (its root listing does not name /boot), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
+fi
+if grep -qxF -- /dr <<<"$BASE_ROOT_LISTING"; then
+  die "the base ISO $BASE already carries /dr: files of an earlier build (root-authorized-keys, dr-install.conf, a root password hash) would stay in the new image, and a leftover key file and a leftover config would be used although this build's document does not mention them; the base must be a stock Debian live ISO, not an earlier output of this script"
 fi
 
 # the scratch is always a fresh directory created here; only that directory is removed on exit, never --scratch itself
@@ -218,16 +256,17 @@ sed -i 's|^source /boot/grub/config.cfg$|source /boot/grub/config.cfg\nset defau
 OUT_DIR=$(dirname "$OUT")
 OUT_NAME=$(basename "$OUT")
 mkdir -p "$OUT_DIR"
-# The ISO is written inside a fresh private directory in --out's OWN directory, so the final move into place stays a
+# The image is written inside a fresh private directory in --out's OWN directory, so the final move into place stays a
 # rename on one filesystem and the image is unreadable to everybody else while it is being written (0700 directory,
 # 0600 file). The part file keeps its name: <basename of --out>.part.
 ISO_STAGE=$(mktemp -d "$OUT_DIR/.dr-iso.XXXXXX") || die "cannot create a private build directory beside $OUT"
 chmod 700 "$ISO_STAGE" || { rm -rf -- "$ISO_STAGE"; ISO_STAGE=""; die "cannot set 0700 on the private build directory $OUT_DIR/.dr-iso.XXXXXX"; }
 OUT_PART=$ISO_STAGE/$OUT_NAME.part
 # A build that embeds a secret creates the image 0600 from its first byte: the writer runs under umask 077 inside the
-# 0700 directory, so no other user can read the image even for an instant. The finished file's mode is then set to
-# 0600 and read back below: the read-back refuses a filesystem that does not apply that mode, and does not repair a
-# writer that ignored the umask (the 0700 directory covers that write).
+# 0700 directory, so no other user can read the image even for an instant. The finished file's mode is then set to 0600
+# and read back below. The read-back refuses a filesystem that does not apply that mode; it does NOT turn a writer that
+# ignored the umask into a failed build, because the chmod repairs the finished file and the 0700 directory is what keeps
+# the write unreadable.
 CALLER_UMASK=$(umask)
 if [ -n "$ISO_SECRET_REASONS" ]; then umask 077; fi
 xorriso -indev "$BASE" -outdev "$OUT_PART" -boot_image any replay \

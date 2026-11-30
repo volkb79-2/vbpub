@@ -285,9 +285,9 @@ nonsecret_umask027() { # nonsecret_umask027 LABEL OUT
   no_part_left "$label" "$(dirname "$out")"
 }
 nonsecret_umask027 umask027-plain "$WORK/umask027-plain.iso"
-no_part_left umask027-plain "$WORK"
+# r4: the umask restore is kept; the value the test just assigned needs no comparison and the helper above already checks
+# for leftovers, so the second call after it is gone.
 umask "$SAVED_UMASK"
-[ "$(umask)" = "$SAVED_UMASK" ] || bad "the test did not restore the umask it saved"
 umask 022
 # after a yes line the document states the limit of the mode: a copy does not keep it
 for label in cred-fixed cred-config cred-both; do
@@ -555,6 +555,158 @@ if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/bad-choice.iso" --b
   exit 1
 fi
 grep -q -- '--bootloader must be grub or systemd-boot' "$WORK/invalid.out"
+
+# --- a base ISO that already carries /dr is refused (DR-161) -------------------------------------------------------
+# xorriso merges a mapped tree into the base's tree, so every /dr member the new staging tree does not overwrite survives
+# from the base: an earlier build's /dr/root-authorized-keys (dr-autoinstall passes those keys to the installer while the
+# new document says none) and its /dr/dr-install.conf (read as the ISO-embedded config) would be shipped by a build whose
+# document describes only the new payload. The base is meant to be a stock Debian live ISO, so a root that holds /dr is
+# refused before anything is created or written, and absence of /dr must follow from a successful root listing.
+TREE=""
+new_base_tree() { # new_base_tree LABEL: a copy of the usable base tree at $WORK/tree-LABEL, sets TREE
+  TREE=$WORK/tree-$1
+  rm -rf -- "$TREE"
+  cp -a "$WORK/base" "$TREE"
+}
+base_build() { # base_build LABEL BASE [ARGS...] -> $WORK/LABEL.out, .err; sets BUILD_RC
+  local label=$1 base=$2; shift 2
+  BUILD_RC=0
+  "$HERE/build-iso.sh" --base "$base" --bootloader grub --out "$WORK/$label.iso" "$@" \
+    >"$WORK/$label.out" 2>"$WORK/$label.err" || BUILD_RC=$?
+}
+# A base with /dr/root-password-hash: the hash an unattended ISO stages, so a build over it may ship a password hash
+# nobody chose at this build time.
+new_base_tree dr-hash
+mkdir -p "$TREE/dr"
+# shellcheck disable=SC2016  # the literal $ of a hash shape, not a substitution
+printf '%s\n' '\$6\$dr161\$notarealhash' >"$TREE/dr/root-password-hash"
+xorriso -as mkisofs -R -J -o "$WORK/base-dr-hash.iso" "$TREE" >/dev/null 2>&1
+base_build dr-hash "$WORK/base-dr-hash.iso" --allow-unverified
+[ "$BUILD_RC" != 0 ] || bad "dr-hash: a base ISO whose /dr holds a root password hash was accepted"
+grep -qF '/dr' "$WORK/dr-hash.err" || bad "dr-hash: the refusal does not name /dr: $(tr '\n' ' ' <"$WORK/dr-hash.err")"
+grep -qF 'stock Debian live ISO' "$WORK/dr-hash.err" \
+  || bad "dr-hash: the refusal does not say the base must be a stock Debian live ISO: $(tr '\n' ' ' <"$WORK/dr-hash.err")"
+[ ! -e "$WORK/dr-hash.iso" ] || bad "dr-hash: a refused build left an ISO"
+[ ! -e "$WORK/dr-hash.iso.credentials.md" ] || bad "dr-hash: a refused build wrote a credentials document"
+no_part_left dr-hash "$WORK"
+# A base whose /dr holds ONLY the baked root SSH keys: dr-autoinstall passes those key lines to the installer, so they
+# would open root logins on the installed target while the new document says none.
+new_base_tree dr-keys
+mkdir -p "$TREE/dr"
+printf '%s\n' "ssh-ed25519 $KEY_ED old@earlier-build" >"$TREE/dr/root-authorized-keys"
+xorriso -as mkisofs -R -J -o "$WORK/base-dr-keys.iso" "$TREE" >/dev/null 2>&1
+base_build dr-keys "$WORK/base-dr-keys.iso" --allow-unverified
+[ "$BUILD_RC" != 0 ] || bad "dr-keys: a base ISO whose /dr holds only root-authorized-keys was accepted"
+grep -qF '/dr' "$WORK/dr-keys.err" || bad "dr-keys: the refusal does not name /dr: $(tr '\n' ' ' <"$WORK/dr-keys.err")"
+[ ! -e "$WORK/dr-keys.iso.credentials.md" ] || bad "dr-keys: a refused build wrote a credentials document"
+# An earlier output of this script is the ordinary way a /dr-bearing base appears (--allow-unverified accepts it). A
+# refusal must leave the older ISO and document at --out exactly as they are: they describe the image already installed.
+cp "$WORK/default.iso" "$WORK/base-real-output.iso"
+printf 'older iso bytes\n' >"$WORK/dr-old.iso"
+printf 'older document\n' >"$WORK/dr-old.iso.credentials.md"
+base_build dr-real "$WORK/base-real-output.iso" --out "$WORK/dr-old.iso" --allow-unverified
+[ "$BUILD_RC" != 0 ] || bad "dr-real: an earlier output of build-iso.sh was accepted as --base"
+grep -qF '/dr' "$WORK/dr-real.err" || bad "dr-real: the refusal does not name /dr: $(tr '\n' ' ' <"$WORK/dr-real.err")"
+[ "$(cat "$WORK/dr-old.iso")" = 'older iso bytes' ] || bad "dr-real: the previous ISO was replaced by a refused build"
+[ "$(cat "$WORK/dr-old.iso.credentials.md")" = 'older document' ] \
+  || bad "dr-real: the previous document was disturbed by a refused build"
+no_part_left dr-real "$WORK"
+# An EXACT name match, not a substring: a root directory called drivers is an ordinary payload directory, not /dr.
+new_base_tree drivers
+mkdir -p "$TREE/drivers"
+printf 'a driver\n' >"$TREE/drivers/thing.bin"
+xorriso -as mkisofs -R -J -o "$WORK/base-drivers.iso" "$TREE" >/dev/null 2>&1
+base_build drivers "$WORK/base-drivers.iso" --allow-unverified
+[ "$BUILD_RC" = 0 ] || bad "drivers: a base whose root holds a directory 'drivers' (no 'dr') was refused ($(tr '\n' ' ' <"$WORK/drivers.err"))"
+iso_member "$WORK/drivers.iso" /dr/target-bootloader "$WORK/drivers-marker" || bad "drivers: the build produced no /dr/target-bootloader"
+# The name matches whatever the entry IS, not only a directory: a regular file /dr is a leftover of an earlier build
+# just like the directory, xorriso keeps it (the mapped tree has no /dr file to overwrite it with), and a listing
+# restricted to directories (`-find ... -type d`) would accept such a base.
+new_base_tree dr-file
+printf 'a leftover regular file\n' >"$TREE/dr"
+xorriso -as mkisofs -R -J -o "$WORK/base-dr-file.iso" "$TREE" >/dev/null 2>&1
+base_build dr-file "$WORK/base-dr-file.iso" --allow-unverified
+[ "$BUILD_RC" != 0 ] || bad "dr-file: a base ISO whose root entry 'dr' is a regular file was accepted"
+grep -qF 'already carries /dr' "$WORK/dr-file.err" \
+  || bad "dr-file: the refusal does not say the base already carries /dr: $(tr '\n' ' ' <"$WORK/dr-file.err")"
+[ ! -e "$WORK/dr-file.iso" ] || bad "dr-file: a refused build left an ISO"
+[ ! -e "$WORK/dr-file.iso.credentials.md" ] || bad "dr-file: a refused build wrote a credentials document"
+no_part_left dr-file "$WORK"
+# A refused base creates NOTHING: the decision is made before the first mkdir, so a --scratch directory that does not
+# exist yet is still absent afterwards. A base check moved below `mkdir -p "$SCRATCH_PARENT"` leaves that directory
+# behind and this assertion catches it.
+base_build no-create "$WORK/base-dr-hash.iso" --allow-unverified --scratch "$WORK/scratch-never-made"
+[ "$BUILD_RC" != 0 ] || bad "no-create: a base ISO carrying /dr was accepted"
+[ ! -e "$WORK/no-create.iso" ] || bad "no-create: a refused build left an ISO"
+[ ! -e "$WORK/scratch-never-made" ] \
+  || bad "no-create: a refused base created the --scratch directory $WORK/scratch-never-made, although it refuses before it creates anything"
+no_part_left no-create "$WORK"
+# The listing fails closed, in both directions: a listing command that fails refuses, and so does one that succeeds with
+# EMPTY output. A parse that matched nothing must never be read as "the base has no /dr".
+listing_stub() { # listing_stub NAME BODY: a xorriso stub that handles only the base root listing (args carry -find)
+  mkdir -p "$WORK/$1-bin"
+  cat >"$WORK/$1-bin/xorriso" <<STUB
+#!/bin/sh
+case "\$*" in
+  *-find*)
+$2
+    ;;
+esac
+exec "$REAL_XORRISO" "\$@"
+STUB
+  chmod +x "$WORK/$1-bin/xorriso"
+}
+listing_stub list-fail "echo 'xorriso: stub failure for the base root listing' >&2; exit 1"
+BUILD_RC=0
+PATH="$WORK/list-fail-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
+  --out "$WORK/list-fail.iso" >"$WORK/list-fail.out" 2>"$WORK/list-fail.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "list-fail: a failing base root listing did not fail the build"
+# the exit status itself is the reason here: the `/boot` guard below cannot stand in for it, because a listing that FAILS
+# is not the same fact as a listing that succeeds and parses to nothing
+grep -qF 'could not be listed' "$WORK/list-fail.err" \
+  || bad "list-fail: the refusal does not say the base could not be listed: $(tr '\n' ' ' <"$WORK/list-fail.err")"
+grep -qF 'xorriso failed on -indev' "$WORK/list-fail.err" \
+  || bad "list-fail: the refusal does not name the failing listing command: $(tr '\n' ' ' <"$WORK/list-fail.err")"
+[ ! -e "$WORK/list-fail.iso" ] || bad "list-fail: a refused build left an ISO"
+[ ! -e "$WORK/list-fail.iso.credentials.md" ] || bad "list-fail: a refused build wrote a credentials document"
+no_part_left list-fail "$WORK"
+listing_stub list-empty "exit 0"
+BUILD_RC=0
+PATH="$WORK/list-empty-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
+  --out "$WORK/list-empty.iso" >"$WORK/list-empty.out" 2>"$WORK/list-empty.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "list-empty: an empty base root listing was read as a base without /dr"
+grep -qF 'could not be listed' "$WORK/list-empty.err" \
+  || bad "list-empty: the refusal does not say the base could not be listed: $(tr '\n' ' ' <"$WORK/list-empty.err")"
+grep -qF 'does not name /boot' "$WORK/list-empty.err" \
+  || bad "list-empty: the refusal is not the parse guard (it does not say the listing names no /boot): $(tr '\n' ' ' <"$WORK/list-empty.err")"
+[ ! -e "$WORK/list-empty.iso" ] || bad "list-empty: a refused build left an ISO"
+no_part_left list-empty "$WORK"
+
+# --- a listing LARGER than the pipe buffer: the decision must not depend on printf's write timing -------------------
+# `grep -q` exits at its first match. Under `set -o pipefail` a `printf` that is still writing the rest of a large listing
+# then gets SIGPIPE, the pipeline reports that (non-zero) status although grep matched, and the `if` reads it as "no
+# match". That is one shape and two outcomes: a base carrying /dr would be ACCEPTED, and a stock base whose /boot is the
+# last line would be REFUSED. Both listings below are about 1 MB, far over any pipe buffer, so the timing is not a race
+# here: /dr first with /boot last must be refused for /dr, /boot first with the filler behind it must be built.
+listing_stub list-big-dr "echo /dr; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'; echo /boot"
+BUILD_RC=0
+PATH="$WORK/list-big-dr-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
+  --out "$WORK/list-big-dr.iso" >"$WORK/list-big-dr.out" 2>"$WORK/list-big-dr.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "list-big-dr: a base ISO whose root listing names /dr (first, in a listing larger than the pipe buffer) was accepted"
+grep -qF 'already carries /dr' "$WORK/list-big-dr.err" \
+  || bad "list-big-dr: the refusal does not say the base already carries /dr: $(tr '\n' ' ' <"$WORK/list-big-dr.err")"
+[ ! -e "$WORK/list-big-dr.iso" ] || bad "list-big-dr: a refused build left an ISO"
+[ ! -e "$WORK/list-big-dr.iso.credentials.md" ] || bad "list-big-dr: a refused build wrote a credentials document"
+no_part_left list-big-dr "$WORK"
+listing_stub list-big-good "echo /boot; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'"
+BUILD_RC=0
+PATH="$WORK/list-big-good-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
+  --out "$WORK/list-big-good.iso" >"$WORK/list-big-good.out" 2>"$WORK/list-big-good.err" || BUILD_RC=$?
+[ "$BUILD_RC" = 0 ] || bad "list-big-good: a stock base whose root listing is larger than the pipe buffer (/boot first) was refused ($(tr '\n' ' ' <"$WORK/list-big-good.err"))"
+[ -e "$WORK/list-big-good.iso" ] || bad "list-big-good: the build left no ISO"
+iso_member "$WORK/list-big-good.iso" /dr/target-bootloader "$WORK/list-big-good-marker" \
+  || bad "list-big-good: the build produced no /dr/target-bootloader"
+no_part_left list-big-good "$WORK"
 
 [ "$BAD" = 0 ] || exit 1
 echo "test-build-iso: OK"
