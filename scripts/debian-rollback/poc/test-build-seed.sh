@@ -276,15 +276,25 @@ printf 'ssh-ed25519 %s root@builder\n' "$KEY_ED" >"$WORK/seed-with-comment/root-
 run_marker_block with-key "$WORK/seed-with-key"
 [ "$MARKER_RC" = 0 ] && [ "$MARKER_OUT" = "BL:grub" ] \
   || bad "marker-block with a staged key: rc=$MARKER_RC output='$MARKER_OUT'"
-[ "$(sed -n 5p "$WORK/with-key.argv")" = "--root-ssh-authorized-key" ] \
-  || bad "user-data did not pass --root-ssh-authorized-key for a staged key: $(tr '\n' ' ' <"$WORK/with-key.argv")"
-[ "$(sed -n 6p "$WORK/with-key.argv")" = "ssh-ed25519 $KEY_ED" ] \
-  || bad "the staged key did not reach the installer as one argument: $(tr '\n' ' ' <"$WORK/with-key.argv")"
+# The key is ONE argv entry: the line right after the option, never split on its space.
+key_after_option() { # key_after_option LABEL ARGV_FILE -> the argv entry that follows --root-ssh-authorized-key
+  local label=$1 file=$2 n
+  n=$(grep -n -x -- '--root-ssh-authorized-key' "$file" | cut -d: -f1)
+  if [ -z "$n" ]; then
+    bad "$label: user-data did not pass --root-ssh-authorized-key: $(tr '\n' ' ' <"$file")"
+    return
+  fi
+  sed -n "$((n + 1))p" "$file"
+}
+out=$(key_after_option with-key "$WORK/with-key.argv")
+[ "$out" = "ssh-ed25519 $KEY_ED" ] \
+  || bad "with-key: the key reached the installer as '$out' (want one argument 'ssh-ed25519 $KEY_ED')"
 [ "$(wc -l <"$WORK/with-key.argv")" = 7 ] \
-  || bad "the installer argv for a staged key has $(wc -l <"$WORK/with-key.argv") lines, want 7"
+  || bad "with-key: the installer argv has $(wc -l <"$WORK/with-key.argv") lines, want 7 (option + key, not the key split)"
 run_marker_block with-key-comment "$WORK/seed-with-comment"
-[ "$(sed -n 6p "$WORK/with-key-comment.argv")" = "ssh-ed25519 $KEY_ED root@builder" ] \
-  || bad "the comment was lost on the way to the installer: $(tr '\n' ' ' <"$WORK/with-key-comment.argv")"
+out=$(key_after_option with-key-comment "$WORK/with-key-comment.argv")
+[ "$out" = "ssh-ed25519 $KEY_ED root@builder" ] \
+  || bad "with-key-comment: the comment was lost on the way to the installer: '$out'"
 
 # Unknown values are refused before staging or packing.
 "$HERE/build-seed.sh" --bootloader grub2 "$WORK/unknown.iso" >"$WORK/unknown.out" 2>"$WORK/unknown.err"
