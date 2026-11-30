@@ -6,7 +6,9 @@
 # The ISO build fixes the target bootloader in /dr/target-bootloader. Install configuration cannot override it.
 # Order: network (DHCP) -> config (CIDATA stick, else ISO-embedded /dr/dr-install.conf, else dr.config=https://URL)
 #        -> disk decision (dr-plan: refuses when unsure) -> tools via apt -> install-btrfs.sh -> poweroff|reboot|none.
-# Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -DONE rc=N.
+# Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -DONE rc=N, and
+# DR-AUTOINSTALL-HOSTKEY <type> <base64> per target host public key (printed by install-btrfs.sh itself, so the NoCloud
+# seed path without this script prints the same lines; parse them with dr-parse-hostkeys).
 # It never writes to any device other than the one dr-plan returned, and it re-checks that device right before.
 #
 # Command line (all optional): dr.mode=auto  dr.after=poweroff|reboot|none (default poweroff: the ISO is still
@@ -153,8 +155,11 @@ make_plan() {
 make_plan
 marker "PLAN decision=$decision target=$target"
 declare -A S=()
-while IFS='=' read -r k v; do
-  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|REINSTALL) S[$k]=$v ;; esac
+# Split on the FIRST '=' only, keeping the value byte for byte: a public key may end in base64 padding ('=').
+while IFS= read -r line; do
+  k=${line%%=*}
+  v=${line#*=}
+  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|ROOT_SSH_AUTHORIZED_KEY|REINSTALL) S[$k]=$v ;; esac
 done <<<"$PLAN"
 
 # a medium that is still attached after a finished install must not wipe the installed system again
@@ -201,6 +206,8 @@ args=(--device "$target" --yes --bootloader "$TARGET_BOOTLOADER")
 [ -z "${S[SUITE]:-}" ] || args+=(--suite "${S[SUITE]}")
 [ -z "${S[MIRROR]:-}" ] || args+=(--mirror "${S[MIRROR]}")
 [ -z "${S[SECURITY_MIRROR]:-}" ] || args+=(--security-mirror "${S[SECURITY_MIRROR]}")
+# carried through unchanged, spaces and comment included: dr-plan already validated it as one OpenSSH public key
+[ -z "${S[ROOT_SSH_AUTHORIZED_KEY]:-}" ] || args+=(--root-ssh-authorized-key "${S[ROOT_SSH_AUTHORIZED_KEY]}")
 pw=${S[ROOT_PASSWORD]:-}
 if [ -n "${S[ROOT_PASSWORD_HASH]:-}" ]; then
   args+=(--root-password-hash "${S[ROOT_PASSWORD_HASH]}")   # a hash: no plaintext in the ISO or the command line

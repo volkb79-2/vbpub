@@ -55,7 +55,7 @@ if [ "$NOCONFIG" = 0 ] && [ -z "$CONFIG" ]; then echo "dr-plan: give --config FI
 
 refuse() { echo "DECISION=refuse"; echo "dr-plan: refusing: $*" >&2; exit 3; }
 
-KNOWN=" TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH REINSTALL "
+KNOWN=" TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL "
 declare -A CFG=()
 if [ "$NOCONFIG" = 0 ]; then
   [ -r "$CONFIG" ] || refuse "config file $CONFIG is not readable"
@@ -71,6 +71,12 @@ if [ "$NOCONFIG" = 0 ]; then
     if [ "$key" = ROOT_PASSWORD_HASH ]; then   # a crypt(3) hash: $id$salt$hash, e.g. from `mkpasswd -m yescrypt`
       hash_re='^(\$[A-Za-z0-9./,=-]+){3,}$'   # $id$salt$hash, every component non-empty; in a variable (an unquoted $- is the shell's option list)
       [[ "$val" =~ $hash_re ]] || refuse "config line $lineno: ROOT_PASSWORD_HASH is not a crypt hash"
+    elif [ "$key" = ROOT_SSH_AUTHORIZED_KEY ]; then
+      # One OpenSSH public key: type, one base64 field, optional comment. It needs its own rule because the generic value
+      # charset has no space; a key is exactly one line, so options, quotes, a second key or a private-key text are all
+      # refused. The refusal names the key and never echoes the value (it would be a credential in a log).
+      authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
+      [[ "$val" =~ $authorized_key_re ]] || refuse "config line $lineno: ROOT_SSH_AUTHORIZED_KEY is not exactly one OpenSSH public key (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa, one base64 field, optional comment; no options, no quotes, not a private key)"
     else
       [[ "$val" =~ ^[A-Za-z0-9_./:@,+=-]*$ ]] || refuse "config line $lineno: value of $key has a character outside A-Za-z0-9_./:@,+=-"
     fi
@@ -85,6 +91,7 @@ if [ "$CHECK" = 1 ]; then
   for k in TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR; do [ -z "${CFG[$k]:-}" ] || echo "$k=${CFG[$k]}"; done
   [ -z "${CFG[ROOT_PASSWORD]:-}" ] || echo "ROOT_PASSWORD=(set)"   # never echoed back
   [ -z "${CFG[ROOT_PASSWORD_HASH]:-}" ] || echo "ROOT_PASSWORD_HASH=(set)"
+  [ -z "${CFG[ROOT_SSH_AUTHORIZED_KEY]:-}" ] || echo "ROOT_SSH_AUTHORIZED_KEY=(set)"
   exit 0
 fi
 
@@ -152,7 +159,7 @@ done <<<"$full_input"
 
 emit_settings() {
   local k
-  for k in HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH REINSTALL; do
+  for k in HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL; do
     [ -z "${CFG[$k]:-}" ] || echo "$k=${CFG[$k]}"
   done
 }

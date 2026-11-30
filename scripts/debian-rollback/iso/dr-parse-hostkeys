@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# dr-parse-hostkeys: turn the target host public keys of an install console (or a recorded serial log) into the pins
+# that are stored beside a base image.
+#
+#   dr-parse-hostkeys FILE        (use "-" for stdin)
+#
+# install-btrfs.sh prints one `DR-AUTOINSTALL-HOSTKEY <type> <base64>` line per target host public key on stdout, which
+# the console and the serial log carry. A base is a disk image with its own host keys, so those pins must be recorded
+# beside it; these lines are what gets recorded, never the raw install log (it also holds the generated root password).
+#
+# Prints `<type> <base64>` per marker line, unique, in order of first appearance. One trailing CR per line is ignored
+# (a serial log may carry CRLF). Exit 0 on success and 2 on a usage error, otherwise 1 with nothing on stdout when:
+#   * a line containing DR-AUTOINSTALL-HOSTKEY does not match the line rule from its first to its last character
+#     (a cut-short line, or kernel text appended to it),
+#   * one type appears with two different keys,
+#   * no ssh-ed25519 line exists.
+set -uo pipefail
+
+if [ "$#" -ne 1 ] || [ -z "${1:-}" ] || [ "$1" = --help ] || [ "$1" = -h ]; then
+  echo "usage: dr-parse-hostkeys FILE   (use - for stdin)" >&2
+  exit 2
+fi
+FILE=$1
+if [ "$FILE" = - ]; then
+  INPUT=$(cat) || exit 1
+else
+  [ -f "$FILE" ] && [ -r "$FILE" ] || { echo "dr-parse-hostkeys: $FILE is not a readable regular file" >&2; exit 1; }
+  INPUT=$(cat -- "$FILE") || exit 1
+fi
+
+# One marker line, from the first to the last character: `<type> <base64 without padding>`, no comment.
+line_re='DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ([A-Za-z0-9+/]+=*)'
+declare -A SEEN=()   # type -> key it was first printed with
+declare -a ORDER=()  # types, in order of first appearance
+OUTPUT=""
+ed25519=0
+
+while IFS= read -r line || [ -n "$line" ]; do
+  line=${line%$'\r'}
+  case "$line" in *DR-AUTOINSTALL-HOSTKEY*) ;; *) continue ;; esac
+  if [[ ! "$line" =~ ^$line_re$ ]]; then
+    echo "dr-parse-hostkeys: a DR-AUTOINSTALL-HOSTKEY line does not match the line rule (cut short, or other text on it)" >&2
+    exit 1
+  fi
+  type=${BASH_REMATCH[1]}
+  key=${BASH_REMATCH[2]}
+  if [ -n "${SEEN[$type]+x}" ]; then
+    [ "${SEEN[$type]}" = "$key" ] || { echo "dr-parse-hostkeys: $type appears with two different keys" >&2; exit 1; }
+    continue
+  fi
+  SEEN[$type]=$key
+  ORDER+=("$type")
+  OUTPUT+="$type $key"$'\n'
+  [ "$type" != ssh-ed25519 ] || ed25519=1
+done <<<"$INPUT"
+
+[ "$ed25519" = 1 ] || { echo "dr-parse-hostkeys: no ssh-ed25519 line in the input" >&2; exit 1; }
+if [ "${#ORDER[@]}" -gt 0 ]; then printf '%s' "$OUTPUT"; fi
