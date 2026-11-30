@@ -115,11 +115,14 @@ write_sshd_no_password() { # write_sshd_no_password TARGET -> the binding rule t
   run chmod 644 "$dropin"
   run own_target "$dropin"
 }
-install_ssh_files() { # install_ssh_files TARGET KEY... (no key at all = no key was asked for)
-  local target=$1
+install_ssh_files() { # install_ssh_files TARGET KEY... (no key, or only empty keys, = no key was asked for)
+  local target=$1 key
+  local -a keys=()
   shift
-  if [ $# -gt 0 ]; then
-    write_root_authorized_keys "$target" "$@"
+  # An empty value is what a caller's unset variable expands to; it is not a key, and it must not create /root/.ssh.
+  for key in "$@"; do [ -z "$key" ] || keys+=("$key"); done
+  if [ ${#keys[@]} -gt 0 ]; then
+    write_root_authorized_keys "$target" "${keys[@]}"
   else
     # No key: the install still succeeds, and says plainly what is (not) possible afterwards.
     echo "install-btrfs: no root SSH key was given: SSH login is impossible until a key is added to /root/.ssh/authorized_keys"

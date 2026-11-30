@@ -176,7 +176,9 @@ ok_case
 KEYLESS=$WORK/target-keyless
 mkdir -p "$KEYLESS/etc/ssh"
 printf 'Include /etc/ssh/sshd_config.d/*.conf\n' >"$KEYLESS/etc/ssh/sshd_config"
-install_ssh_files "$KEYLESS" "" >"$WORK/keyless.out" 2>&1
+# dr-autoinstall passes NO key argument when neither the ISO nor the config has one, so that shape is what an install
+# without a key really is. The empty-argument shape (a caller's empty variable) is exercised separately below.
+install_ssh_files "$KEYLESS" >"$WORK/keyless.out" 2>&1
 assert_rc install-without-key 0 $?
 ok_case
 if [ -e "$KEYLESS/root/.ssh" ]; then bad "an install without a key created /root/.ssh"; fi
@@ -186,6 +188,17 @@ ok_case
 ok_case
 grep -q 'SSH login is impossible until a key is added' "$WORK/keyless.out" \
   || bad "an install without a key does not say SSH login is impossible: $(cat "$WORK/keyless.out")"
+# an empty argument (the shape a caller's empty variable takes in an unquoted-free expansion) must behave the same
+KEYLESS_EMPTY=$WORK/target-keyless-empty
+mkdir -p "$KEYLESS_EMPTY/etc/ssh" "$KEYLESS_EMPTY/root"
+printf 'Include /etc/ssh/sshd_config.d/*.conf\n' >"$KEYLESS_EMPTY/etc/ssh/sshd_config"
+install_ssh_files "$KEYLESS_EMPTY" "" >"$WORK/keyless-empty.out" 2>&1
+assert_rc install-with-an-empty-key-argument 0 $?
+ok_case
+if [ -e "$KEYLESS_EMPTY/root/.ssh" ]; then bad "an empty key argument created /root/.ssh"; fi
+ok_case
+grep -q 'SSH login is impossible until a key is added' "$WORK/keyless-empty.out" \
+  || bad "an empty key argument does not say SSH login is impossible: $(cat "$WORK/keyless-empty.out")"
 
 # --- the host-key lines
 HOSTKEY_RE='DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+=*'
