@@ -36,7 +36,7 @@ own_target() { chown 0:0 "$@"; }
 
 # BEGIN ssh and hostkey helpers
 # One OpenSSH public key, in an install config (iso/dr-plan validates that file) or on this script's command line.
-root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
+root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
 valid_root_ssh_authorized_key() { # valid_root_ssh_authorized_key VALUE -> nonzero when it is not exactly one public key
   local re=$root_ssh_authorized_key_re
   [[ $1 =~ $re ]]
@@ -177,7 +177,7 @@ case "$BOOTLOADER" in grub|systemd-boot) ;; *) die "--bootloader must be grub or
 # The value is never echoed back.
 if [ -n "$ROOT_SSH_KEY" ]; then
   valid_root_ssh_authorized_key "$ROOT_SSH_KEY" \
-    || die "--root-ssh-authorized-key is not exactly one OpenSSH public key (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa, one base64 field, optional comment; no options, no quotes, not a private key)"
+    || die "--root-ssh-authorized-key is not exactly one OpenSSH public key (ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa, one base64 field, optional comment; no options, no quotes, not a private key)"
 fi
 if [ -d "$HERE/files" ]; then
   FILES_PAYLOAD=$HERE/files
