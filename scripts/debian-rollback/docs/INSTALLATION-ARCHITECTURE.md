@@ -60,7 +60,7 @@ flowchart TB
 |---|---|---|
 | Debian input media | Supplies a Debian Live installer environment or a booted cloud-image builder guest | Path-specific |
 | Installation media | Adds the M2 installer payload to Debian Live, or gives cloud-init its NoCloud instructions and PoC payload | Path-specific |
-| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, and credentials | M2 uses `dr-install.conf`; the builder uses cloud-init data |
+| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, credentials and one root SSH key | M2 uses `dr-install.conf`; the builder uses cloud-init data |
 | Disk planning and guards | Selects/validates a whole target disk and refuses ambiguous or unsafe targets | M2 runs `dr-plan`; the cloud PoC controls its disposable VM disks |
 | Target installer | Partitions the target, installs Debian with `debootstrap`, creates btrfs subvolumes, and installs the requested bootloader | Shared: `poc/install-btrfs.sh` |
 | Rollback runtime | Snapshots before package changes, refreshes boot entries, lists states, changes defaults, selects one-shot boots, and manages state retention | Shared `dr-state` and hooks; boot-entry writer is backend-specific |
@@ -107,8 +107,8 @@ NoCloud builder is different: it uses a one-line
 `iso/build-iso.sh` starts from the official Debian Live ISO and uses `xorriso`
 to add or replace files in its ISO filesystem:
 
-- `/dr/` contains `dr-autoinstall`, `dr-plan`, `dr-pick-disk`,
-  `install-btrfs.sh`, `dr-state`, and optionally an embedded
+- `/dr/` contains `dr-autoinstall`, `dr-plan`, `dr-parse-hostkeys`,
+  `dr-pick-disk`, `install-btrfs.sh`, `dr-state`, and optionally an embedded
   `dr-install.conf`; `/dr/target-bootloader` fixes the target bootloader for
   this ISO build.
 - `/live/config-hooks/10-dr-autoinstall` starts the installer service in the
@@ -155,6 +155,97 @@ nothing of it is still mounted. A mount table that cannot be read is not an
 empty one: the installer then refuses to report a finished install as successful
 (and a failed run says its unmount could not be checked) instead of claiming
 success with nothing looked at.
+
+### SSH on the installed target
+
+`install-btrfs.sh` decides what SSH can do on the installed system, and the
+install config only supplies one optional input for it.
+
+- **One root key, optional.** `ROOT_SSH_AUTHORIZED_KEY` in `dr-install.conf`
+  names exactly one OpenSSH public key (`ssh-ed25519`, `ecdsa-sha2-nistp256` or
+  `ssh-rsa`; one base64 field; an optional comment). It is validated by
+  `dr-plan` with its own rule, because the generic config value charset has no
+  space; the refusal names the key and never echoes the value. The same value is
+  passed unchanged to
+  `install-btrfs.sh --root-ssh-authorized-key KEY`, which validates it again (the
+  script can also be run by hand) and writes it to the target's
+  `/root/.ssh/authorized_keys`: directory `0700`, file `0600`, `root:root`.
+  Without the option nothing under `/root/.ssh` is created.
+- **The NoCloud builder path** uses
+  `build-seed.sh --root-ssh-authorized-key-file FILE` instead: `FILE` must hold
+  exactly one public-key line, which is validated and staged on the medium as
+  `root-ssh-authorized-key`; `poc/seed/user-data` passes it to the installer only
+  when that staged file exists.
+- **No user can log in with a password.** Every install, with or without a key,
+  writes `<target>/etc/ssh/sshd_config.d/00-dr-no-password.conf` (`0644`,
+  `root:root`) holding `PasswordAuthentication no` and
+  `KbdInteractiveAuthentication no`, with a comment saying who wrote it. The name
+  starts with `00-` because sshd keeps the **first** value it reads, so a
+  drop-in that sorts later (cloud-init writes one) cannot turn password login back
+  on. `sshd_config` itself is not edited. `PermitRootLogin` stays at Debian's
+  default (`prohibit-password`), which admits key login and refuses password
+  login for root; console and serial logins are unchanged.
+- **The installer refuses when the drop-in would not be read.** If the target's
+  `/etc/ssh/sshd_config` has no active
+  `Include /etc/ssh/sshd_config.d/*.conf` line before any active
+  `PasswordAuthentication`/`KbdInteractiveAuthentication` line, the install fails
+  by name instead of installing a system whose SSH still accepts passwords.
+- **Without a key the install still succeeds** and prints one line saying SSH
+  login is impossible until a key is added.
+
+#### Paste-ready examples
+
+An install config with one root key (the value is one line; the comment is
+optional), and the same install driven from a shell on a bare target:
+
+```text
+# dr-install.conf
+TARGET_DISK=/dev/disk/by-id/ata-EXAMPLE
+HOSTNAME=drpoc
+ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... operator@laptop
+```
+
+```sh
+# one key, then the pins the base should be stored with
+install-btrfs.sh --device /dev/vdb --yes --bootloader grub \
+  --root-ssh-authorized-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... operator@laptop"
+iso/dr-parse-hostkeys /path/to/serial.log > base.hostkeys
+```
+
+On the NoCloud builder path the same key goes in a file of exactly one line:
+
+```sh
+printf '%s\n' "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... operator@laptop" > root-key.pub
+build-seed.sh --bootloader grub --root-ssh-authorized-key-file root-key.pub seed.iso
+```
+
+#### Host public keys on the console
+
+After the install steps have succeeded and before the target is unmounted,
+`install-btrfs.sh` prints one line per target host public key:
+
+```text
+DR-AUTOINSTALL-HOSTKEY <type> <base64>
+```
+
+The lines come only from regular `<target>/etc/ssh/ssh_host_*_key.pub` files (a
+symlink is refused, a private-key file is never read), and the comment field is
+dropped. The prefix is `dr-autoinstall`'s marker prefix, written by the installer
+itself because the NoCloud seed path runs without `dr-autoinstall`. The whole set
+is validated before the first line is printed: a `.pub` file that does not yield
+such a line, or a missing ed25519 key, fails the install by name, so a partial
+set can never look complete to whoever pins it. `--dry-run` prints no key line.
+
+`iso/dr-parse-hostkeys FILE` turns those lines (rendered serial output or an
+install log; one trailing CR per line is ignored) into `<type> <base64>` pins,
+unique, in order of first appearance. It exits non-zero with nothing printed when
+a line containing the marker does not match the line rule from its first to its
+last character (cut short, or kernel text appended), when one type appears with
+two different keys, or when no `ssh-ed25519` line exists.
+
+**What is stored with a base:** only the parsed pins. The raw install log or
+serial log is not a base's record: it also carries the install's generated root
+password marker (DR-146), and a `.pub` file line with a comment is not a pin.
 
 State names use the same schema with either bootloader. The sequence is first,
 so lexical order matches creation order even if the guest clock moves backward
@@ -290,6 +381,7 @@ automation, where cloud-init uses it to start the builder install.
 | Topic | Source or evidence |
 |---|---|
 | M2 ISO construction and config flow | `iso/build-iso.sh`, `iso/dr-autoinstall`, `iso/dr-plan`, `iso/build-cidata.sh` |
+| Root SSH key, no-password SSH, host-key pins | `poc/install-btrfs.sh`, `iso/dr-plan`, `iso/dr-parse-hostkeys`, `poc/build-seed.sh`, `poc/seed/user-data` |
 | Shared target installation and layout | `poc/install-btrfs.sh` |
 | Snapshots, menus, boot-once, defaults, deletion, pruning | `files/usr/local/sbin/dr-state` and `files/usr/local/lib/dr-state/dr_state/` |
 | Recovery contract, destructive acceptance scenarios, and recovery boundary | [ROLLBACK-RECOVERY.md](ROLLBACK-RECOVERY.md) |

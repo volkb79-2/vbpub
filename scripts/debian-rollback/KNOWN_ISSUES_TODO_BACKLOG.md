@@ -337,3 +337,17 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** `install_current_dr_state` and `_update_dr_state` call `_hot_patch_refused`, so with `DR_ACCEPTANCE=1` every scenario that reaches them refuses — including s2-s3, which then cannot run at all in acceptance mode even when the guest's installed payload digest already equals the `files/` tree under test. The refusal is correct only when something would actually be replaced.
 **Wanted.** Compare the guest's installed payload digest with the local manifest first and skip the upload when they are equal; refuse only a real replacement, so an acceptance run of s2-s3 is possible on a guest whose runtime already matches (P-31c).
+
+## DR-146 — The generated root password marker lands in every serial log
+
+**State:** open · **Severity:** high · **Owner:** rollback · **Links:** P-rollback-31b, P-rollback-40, iso/dr-autoinstall, poc/install-btrfs.sh, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** When the install config sets neither `ROOT_PASSWORD` nor `ROOT_PASSWORD_HASH`, `dr-autoinstall` generates a 16-character root password and prints it as `DR-AUTOINSTALL-ROOT-PASSWORD-GENERATED <plaintext>`. Everything it prints is also teed into `/var/log/dr-autoinstall.log`, and the console copy is captured in every VM's `serial.log` and in the base-build evidence. So a generated root password is written in clear text to a file that survives on the installed target and to console logs that are copied around as build evidence.
+**Wanted.** Mark the password instead of printing it: the marker names that a password was generated (or that one was baked/random, per the credential decision), and the plaintext reaches only the operator's own channel, not the log. Until that lands, a recorded serial log from an install that generated a password is a credential and must not be stored with a base (the host-key pins parsed by `iso/dr-parse-hostkeys` are the only lines meant to be kept).
+
+## DR-147 — DR-80's cloud image regenerates the recorded host-key pins
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-80, P-rollback-31b, iso/dr-parse-hostkeys, docs/DESIGN-GUIDE.md §3
+
+**Problem.** A base image's SSH host keys are recorded beside it as the pins an operator or driver trusts without first contact: `install-btrfs.sh` prints them as `DR-AUTOINSTALL-HOSTKEY` lines and `iso/dr-parse-hostkeys` turns those into `<type> <base64>` pins. DR-80 (the cloud-image form of the product) has cloud-init regenerate machine ID and SSH host keys on first boot, and DESIGN-GUIDE §3 ("Identity survives") requires host keys to survive. Any base built that way has a different host key from the one recorded, so every pin beside it is stale and a first boot silently replaces the keys an operator was told to trust.
+**Wanted.** Decide the identity contract for an image-based base: either the first boot keeps the keys that were recorded beside the image (the pin then stays true), or the recorded pins are explicitly per-boot and are re-observed after each boot before anything trusts them. The marker lines and the parser stay as they are; what must change is the sentence that tells an operator which keys a base has.

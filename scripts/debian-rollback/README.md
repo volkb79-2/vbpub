@@ -6,6 +6,20 @@ an earlier state while keeping user and service data outside that rollback.
 It is built from Debian's installer components and existing bootloaders; it is
 not a separate Debian distribution or an image-based update system.
 
+## What an install gives you
+
+A `poc/install-btrfs.sh` install (from the unattended ISO or the NoCloud
+builder seed) produces a Debian 13 target whose root can be reached over SSH
+with **one** authorised public key, if the install asked for it, and whose SSH
+**refuses password login for every user**. The installer prints the target's
+host public keys on the console as `DR-AUTOINSTALL-HOSTKEY <type> <base64>`
+lines and ships `iso/dr-parse-hostkeys` to turn them into the pins stored with
+a base. The key is the install-config setting `ROOT_SSH_AUTHORIZED_KEY`
+(`install-btrfs.sh --root-ssh-authorized-key`, or on the builder seed path
+`build-seed.sh --root-ssh-authorized-key-file`). See
+[INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md) "SSH on the
+installed target" for the rules and the reasons.
+
 ## Status
 
 [TODO.md](TODO.md) is the only current status page and work order. This

@@ -59,6 +59,9 @@ not transfer (section 6).
 | D32 | loader contracts verified against the real loader (bootctl parser or loader boot), never only our own reading (H3; rewords the 2026-11-18 guest-only rule). |
 | D33 | TODO.md is the only status page (M11). |
 | D34 | No automatic retention yet (operator 2026-11-24); `prune` stays manual with a `check` warning; revisit after the P-rollback-40 ESP-exhaustion evidence; source DESIGN-CORE-SPLIT D34. |
+| D35 | Operator 2026-11-30: no user may log in over SSH with a password, on every install, with or without a key. The installer writes `/etc/ssh/sshd_config.d/00-dr-no-password.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`) and leaves `PermitRootLogin` at Debian's default, which admits key login. Console and serial logins are unchanged. |
+| D36 | The install authorises **one** OpenSSH public key for root, from the install config (`ROOT_SSH_AUTHORIZED_KEY`) or `install-btrfs.sh --root-ssh-authorized-key` (NoCloud seed: `build-seed.sh --root-ssh-authorized-key-file`), written to the data subvolume mounted at `/root`. Without one, nothing is created and the install says SSH login is impossible. |
+| D37 | The installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` console markers, and `iso/dr-parse-hostkeys` turns them into pins. Only the parsed pins are stored with a base; the raw install/serial log is not a base's record (it also holds the generated root password, DR-146). |
 
 ## 3. What "the operating system" means here
 
@@ -369,3 +372,45 @@ experiment E1 to read boot menus), then Y5, Y4, Y6.
 | Q7 | Health check for phase 2: what counts as "booted well" (reachable by SSH, key services up) | Design |
 | Q8 | Project name and final location | Operator |
 | Q9 | Partition-table ownership between our installer and `debian-install-v2` | Design |
+
+## 11. SSH identity at install time
+
+Four choices here are not free, so the reasons are recorded once.
+
+**Why the key lives on the data subvolume.** `/root` is one of the paths that
+are *outside* the OS state (section 3, D18). An authorised key written to
+`<target>/root/.ssh/authorized_keys` therefore survives every rollback: booting
+an earlier state does not lock the operator out of their own host, which is the
+entire point of a recovery mechanism that is reached over SSH. The install
+writes the directory `0700` and the file `0600` itself, and asserts `root:root`
+instead of inheriting the uid of whoever ran the script, so a pre-existing
+`/root/.ssh` from an earlier attempt cannot keep a foreign owner.
+
+**Why the drop-in is called `00-dr-no-password.conf`.** sshd keeps the **first**
+value it reads for a keyword, and the `Include /etc/ssh/sshd_config.d/*.conf`
+line that Debian ships near the top of `sshd_config` reads the directory in name
+order. A later drop-in (cloud-init writes `50-cloud-init.conf`) could therefore
+turn password login back on if ours sorted after it; sorting first is what makes
+"no password login" binding rather than advisory. `sshd_config` itself is not
+edited: the target's own distribution file stays readable and the local intent
+is one small, greppable file.
+
+**Why the install refuses when the drop-in would not be read.** sshd's
+first-value rule cuts both ways: if the target's `sshd_config` has no active
+`Include /etc/ssh/sshd_config.d/*.conf` line before any active
+`PasswordAuthentication`/`KbdInteractiveAuthentication`, the drop-in is dead
+text. The install then fails by name instead of reporting a system whose SSH
+accepts passwords. The alternative considered and rejected was to `sed` the
+target's `sshd_config`; that edits a file the distribution owns and one the
+operator may also have edited, and it makes the local intent invisible.
+
+**Why the host keys are printed instead of copied.** A pin is only useful if it
+can be trusted without first contact, so the target announces its own keys on the
+console it also reports every other install fact on. The installer reads only
+`ssh_host_*_key.pub` regular files (never a private key, never a symlink) and
+prints them through the same `DR-AUTOINSTALL-` marker prefix `dr-autoinstall`
+uses, so the NoCloud seed path produces identical lines without `dr-autoinstall`
+at all. The whole set is validated before the first line so a partial set cannot
+read as a complete one, and the parser (`iso/dr-parse-hostkeys`) is the single
+place that decides what a line means; the base rebuild consumes parsed pins, not
+log text.
