@@ -15451,7 +15451,7 @@ def _ops_request(job_id="ops-run-1"):
     return request
 
 
-def _real_book_worker(tmp_path, *, transitions=None):
+def _real_book_worker(tmp_path):
     """A worker holding a real admitted job's real job lock (FD-105)."""
 
     policy, _checkout = _policy(tmp_path, identities=_OPS_IDENTITIES)
@@ -15466,7 +15466,9 @@ def _real_book_worker(tmp_path, *, transitions=None):
     assert admitted.handle is not None and admitted.handle.live
     agent.book.mark_start_requested(admitted.handle)
     job_dir = state_dir / "jobs" / request["job_id"]
-    job_dir.mkdir(parents=True)
+    job_dir.mkdir(parents=True, mode=0o700)
+    job_dir.parent.chmod(0o700)
+    job_dir.chmod(0o700)
     (job_dir / "start.lock").touch(mode=0o600)
     (job_dir / "state.json").write_text(json.dumps({
         "schema": "fleet-host-job-state/1", "job_id": request["job_id"],
@@ -15474,8 +15476,12 @@ def _real_book_worker(tmp_path, *, transitions=None):
         "scope": f"fleetd-job-{request['job_id']}.scope",
         "guard": {"present": False, "reason": "thrashguard-absent"},
     }), encoding="utf-8")
+    # The executor hands the child its own copy of the lock and closes the parent's:
+    # a dup keeps the flock held by the worker exactly as an inherited fd does.
+    lock_fd = os.dup(admitted.handle.fileno())
+    admitted.handle.handoff()
     worker = HostJobWorker(
-        state_dir, policy, request["job_id"], admitted.handle.fileno(),
+        state_dir, policy, request["job_id"], lock_fd,
         user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
         runner_factory=lambda _identity: _VersionRunner({}), docker=object(),
         waiter=_refuse_retry(),
@@ -15485,6 +15491,7 @@ def _real_book_worker(tmp_path, *, transitions=None):
     )
     worker.request = request
     worker.group = identity.group
+    worker.request_digest = agent.request_model(request).digest()
     worker.runner_identity = RunnerIdentity("runner", 1001, 1001, (1001,), str(tmp_path))
     worker.runner = _VersionRunner({})
     worker.repo_root = policy.repo_roots[request["repo"]]
@@ -15499,8 +15506,6 @@ def _real_book_worker(tmp_path, *, transitions=None):
         worker=worker, agent=agent, identity=identity, policy=policy, request=request,
         job_dir=job_dir, state_dir=state_dir, handle=admitted.handle, book=agent.book,
     )
-    if transitions is not None:
-        transitions(agent.book)
     return context
 
 
@@ -15515,9 +15520,7 @@ def _refuse_retry():
 
 def _close_real_book_chains(context):
     worker = context.worker
-    if context.handle.live:
-        context.handle.close()
-    for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+    for fd in (worker.lock_fd, worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
         if fd >= 0:
             os.close(fd)
 
@@ -15545,30 +15548,31 @@ def test_worker_completes_a_real_admission_whose_job_lock_it_holds(tmp_path):
         _close_real_book_chains(context)
 
 
-def _fail_terminal_write(book):
-    """Make the book's own terminal record write fail at the rename (first fault)."""
-
-    for directory in (book.completed_dir, book.admitted_dir):
-        directory.chmod(0o500)
-
-
-def _heal_terminal_write(book):
-    for directory in (book.completed_dir, book.admitted_dir):
-        directory.chmod(0o700)
-
-
-def test_a_completion_that_raises_keeps_the_charge_and_says_why(tmp_path):
-    context = _real_book_worker(tmp_path, transitions=_fail_terminal_write)
+def test_a_completion_that_raises_keeps_the_charge_and_says_why(tmp_path, monkeypatch):
+    context = _real_book_worker(tmp_path)
     worker = context.worker
     job_id = context.request["job_id"]
     terminal = worker._simple_result("PASS", 0, "verified")
     worker._persist_pending_terminal(terminal)
     worker.waiter = _refuse_retry()
+    real_new_json = admission_module._atomic_new_json
+
+    def fail_the_terminal_write(path, value):
+        if path.parent.name == "completed":
+            failure = AdmissionError(
+                ExitCode.QUEUED_WITHDRAWN, "cannot atomically write admission record: simulated fault",
+            )
+            failure.precedes_rename = True
+            raise failure
+        return real_new_json(path, value)
+
+    monkeypatch.setattr(admission_module, "_atomic_new_json", fail_the_terminal_write)
     try:
-        with pytest.raises(AdmissionError, match="terminal record persistence"):
+        # The waiter is the retry bound: a persistent fault must not loop forever.
+        with pytest.raises(AssertionError, match="retried a completion"):
             worker._publish_terminal(terminal, final_state="done", reason=None)
     finally:
-        _heal_terminal_write(context.book)
+        monkeypatch.setattr(admission_module, "_atomic_new_json", real_new_json)
     try:
         state = worker._state()
         assert state["state"] == "stopping"
@@ -15624,9 +15628,9 @@ def test_a_second_completion_refuses_and_a_completed_job_cannot_be_released(tmp_
     try:
         worker._complete_admission(terminal)
         durable = (context.book._terminal_path(job_id)).read_bytes()
-        with pytest.raises(AdmissionError, match="live job handle") as second:
+        with pytest.raises(AdmissionError, match="no inherited live admission lock") as second:
             worker._complete_admission(terminal)
-        assert second.value.exit_code == ExitCode.REFUSAL
+        assert second.value.exit_code == ExitCode.QUEUED_WITHDRAWN
         assert context.book._terminal_path(job_id).read_bytes() == durable
         assert context.agent.status(
             job_id, context.identity, None,

@@ -1731,9 +1731,12 @@ def test_a_repeated_submit_of_a_marker_false_job_whose_lock_is_held_takes_the_re
 
 
 def test_a_marker_that_turns_true_before_the_lock_closes_the_retained_handle(tmp_path):
+    """L6: the retained outcome of a re-read must close the handle it resumed."""
+
     agent, identity, policy, request, _record = _crashed_admitting_agent(tmp_path)
     job_id = request["job_id"]
     real_cancel = agent.book.cancel
+    assert agent.book.is_live(job_id) is False
 
     def cancel_then_mark(asked, group):
         record = real_cancel(asked, group)
@@ -1748,7 +1751,32 @@ def test_a_marker_that_turns_true_before_the_lock_closes_the_retained_handle(tmp
     assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
     assert agent.book._record_path(job_id).exists()
     assert not agent.book._terminal_path(job_id).exists()
+    assert _admitted_record_json(agent, job_id)["start_requested"] is True
+    # The resumed flock is closed on every outcome: a leaked one still reads live.
     assert agent.book.is_live(job_id) is False, "the retained outcome kept its resumed handle live"
+
+
+def test_a_status_whose_false_marker_turns_true_before_the_free_lock_check_answers_the_state(tmp_path):
+    """L5: the re-read answer is today's path when the record is no longer never-requested."""
+
+    agent, identity, _policy_object, request, _record = _crashed_admitting_agent(tmp_path)
+    job_id = request["job_id"]
+    real_status = agent.book.status
+    turned = []
+
+    def status_then_mark(asked, group):
+        record = real_status(asked, group)
+        if not turned:
+            turned.append(True)
+            _rewrite_admitted_record(agent, asked, True)
+        return record
+
+    agent.book.status = status_then_mark
+    reading = SimpleNamespace(read_state=lambda asked: {"job_id": asked, "state": "running"})
+    assert agent.status(job_id, identity, reading) == {"job_id": job_id, "state": "running"}
+    assert turned == [True]
+    assert agent.book._record_path(job_id).exists()
+    assert not agent.book._terminal_path(job_id).exists()
 
 
 _TERMINAL_DETAILS = {
@@ -1800,7 +1828,11 @@ def test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_t
     real_fsync_dir = admission_module._fsync_dir
 
     def fail_after_the_rename(path):
-        if path.name == "admitted":
+        try:
+            landed = json.loads((path / f"{job_id}.json").read_text(encoding="utf-8"))
+        except OSError:
+            landed = {}
+        if landed.get("start_requested") is True:
             raise OSError("simulated directory fsync failure")
         return real_fsync_dir(path)
 
@@ -1808,6 +1840,7 @@ def test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_t
     executor = SimpleNamespace(
         start=lambda *_args: calls.append("start"),
         read_state=lambda _job_id: None,
+        request_stop=lambda *_args: None,
     )
     with pytest.raises(AdmissionError, match="charge is retained") as start_error:
         agent.submit(request, identity, executor)
@@ -1818,11 +1851,17 @@ def test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_t
     assert job_id not in agent._uncertain_start_handles
     assert agent.book._record_path(job_id).exists()
     assert not agent.book._terminal_path(job_id).exists()
-    executor.read_state = lambda _job_id: pytest.fail("nothing started, so no state record can exist")
-    with pytest.raises(AdmissionError, match="start never requested") as never:
+
+    # FD-104's third way: the marker reads true, nothing started, and no state
+    # record can exist, so nothing can release the retained charge.
+    with pytest.raises(AdmissionError, match="executor has no state") as absent:
         agent.status(job_id, identity, executor)
-    assert never.value.exit_code == ExitCode.QUEUED_WITHDRAWN
-    with pytest.raises(AdmissionError, match="cannot be cancelled") as finished:
+    assert absent.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    with pytest.raises(AdmissionError, match="executor has no state") as refused_cancel:
         agent.cancel(job_id, "operator request", identity, executor)
-    assert finished.value.exit_code == ExitCode.REFUSAL
-    assert agent.book._terminal_path(job_id).exists()
+    assert refused_cancel.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    with pytest.raises(AdmissionError, match="executor has no state") as repeated:
+        agent.submit(request, identity, executor)
+    assert repeated.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert agent.book._record_path(job_id).exists()
+    assert not agent.book._terminal_path(job_id).exists()
