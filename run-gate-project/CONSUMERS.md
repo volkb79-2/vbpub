@@ -3196,6 +3196,86 @@ emits `lane-started` before Run-Gate removes the container, its identity can
 no longer be confirmed by `docker inspect`, and the ERROR verdict is not
 passed.
 
+## Retained lane containers (`--retain-lane-container`)
+
+A job that wants the lane's container to outlive Run-Gate's own cleanup adds the third member of the event pair:
+
+```bash
+run-gate suite --event-file /var/lib/fleetd/jobs/JOB/events.jsonl --job-id JOB \
+  --retain-lane-container
+```
+
+The flag takes no value and has no default or environment fallback; Run-Gate
+refuses it on its own (`--retain-lane-container requires --event-file and
+--job-id`). With it, Run-Gate skips both `docker rm -f` and the removal of the
+in-flight record **only** when three facts hold — the flag, a full lowercase
+64-hex container id, and a nonempty `run-gate.job` label. Otherwise the container
+and the record are handled exactly as without the flag, and one line names the
+missing half. A record with a `retained` marker that is present, ownerless and
+not proven removable now refuses (exit 2) instead of collecting; the consumer
+owns that container.
+
+**What the consumer must do.** The record at
+`<effective project dir>/.run-gate/inflight/<lane>.json` (schema `2`) carries
+`retained: {container, container_id, job, recorded}`, and the run's log says the
+container was retained, naming the same name, full id, job and record path. Read
+those facts, then reduce the container to nothing yourself:
+
+1. `docker inspect --type container --format '{{.Id}} {{.State.Running}}' \
+   <container_id>` and require the id to equal the recorded one (a name can be
+   re-worn by another container; only the full id is an identity).
+2. `docker inspect --format '{{index .Config.Labels "run-gate.job"}}' \
+   <container_id>` and require it to equal the recorded `job` before touching
+   anything — that label is the ownership claim Run-Gate did not verify for you.
+3. Read the run's own facts from the container while it still exists (logs,
+   `docker inspect` timings, exits) — once it is removed nothing is left to read.
+4. Remove it by `docker rm <container_id>` — the exact id, never the name, and
+   only after it is stopped; `docker rm -f` (or `docker rm` on a running
+   container) is your decision about your own container, not a sanctioned way for
+   the next gate to free a lane.
+
+Run-Gate does not write `recorded: true` until the run's history entry exists, so
+a marker without it means this run's result may not have been recorded; Run-Gate
+still lets a later invocation record the run `aborted` when the container is
+gone without that flag. With `--retain-lane-container` every `lane-started`
+event carries a boolean `retain` (`R-39c`); without the flag the key is absent.
+`retain: true` means this run's ephemeral container was kept for the owning job
+(flag, full 64-hex id and `run-gate.job` label); `retain: false` means a start
+that did not retain — a fresh start that cannot retain, a failed `docker run`,
+an adopted in-flight container, any exec-lane form, a sequence's own start, or
+a host or bare-host lane. An absent key means the flag was not given, never
+that a container was not retained. Either way the in-flight record and the log
+line remain the facts to act on: the container name, the full id and the
+owning job.
+
+**Retries.** A retained run is not rechecked serially, so a failure that the
+serial recheck might have explained keeps its plain FAIL reason instead of
+`XDIST_ISOLATION`.
+
+**The escape.** If a retained container must be cleared without the consumer,
+stop it (`docker stop <container_id>`) and run the same lane with `--fresh`.
+`--fresh` removes it only when every condition is proven: a well-formed marker
+whose id equals the record's own, owner liveness exactly `dead`, and one
+inspect by that full id answering the same id, the recorded name and
+`State.Running` exactly `false`. It then runs `docker rm <full id>` (never by
+name, never `-f`), clears the record and starts an ordinary fresh ephemeral run
+that retains per the flag. Anything unproven refuses (exit 2) and keeps the
+record; `--dry-run --fresh` names the same decision and removes nothing.
+
+**Without `--fresh`.** A present, ownerless retained container is refused (exit
+2), so a run that passes no escape request cannot remove one. `--dry-run` removes and
+clears nothing, with or without `--fresh`; without it the escape is not even
+considered, so a dry run cannot announce a removal
+(`SPEC.md` `R-39c`).
+
+**A record of an unknown schema that carries a `retained` key** is refused with
+and without `--fresh`: a marker under a grammar this client does not read is
+unreadable, not absent, so nothing is removed, attached to, collected or cleared
+and `--fresh` does not apply to it. **A `retained` value that cannot be read**
+(it is not a JSON object) is still a retention: a client that finishes or
+promotes that run keeps the container and the record, removes and clears nothing,
+and says the marker is unreadable rather than naming no id or job.
+
 ## Partner integration notes
 
 - **assay:** see the split table above. assay's own docs document

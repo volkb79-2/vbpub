@@ -149,15 +149,14 @@ def test_campaign_bounded_deadline_scopes_the_nearer_expiry_in_both_directions()
             wall_now=UTC_NOW,
             monotonic_now=30.0,
         )
-
-        # Paired control: the input expiry (40.0) is nearer than the campaign
-        # (30.0 + 20.0 = 50.0), so the attempt scope and its message are the
-        # ones that must survive. A dropped carry keeps "lane" here; an
-        # unconditional copy keeps "attempt" in the loop above.
         assert bounded.expiry_scope == "lane"
         with pytest.raises(AssayError, match="the lane-wide deadline expired"):
             bounded.remaining()
 
+    # Paired control: the input expiry (40.0) is nearer than the campaign
+    # (30.0 + 20.0 = 50.0), so the attempt scope and its message are the
+    # ones that must survive. A dropped carry keeps "lane" here; an
+    # unconditional copy keeps "attempt" in the loop above.
     lane_deadline = runner.LaneDeadline(
         expires_at=40.0, monotonic=lambda: 40.0, expiry_scope="attempt"
     )

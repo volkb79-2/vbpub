@@ -784,9 +784,32 @@ but existing callers in the same test process (for example `array_strings_accept
 and the hello parsing tests) spin on the mutated helper, so the whole suite ends only at the
 lane's timeout. Killing them would need a killable child-process harness per probe. Decision
 (controller, 2026-11-18): keep it simple, a documented known limit. The lane's timeout classifies
-both as TIMEOUT; today each costs the full 120-second floor (assay.toml), and assay B560 (timeout
-floor derived from the baseline, still OPEN) would make them cheap once implemented. The
-expected `assay-r2` result for `hostobs/crates/client` is 0 MISSED and 2 TIMEOUT.
+both as TIMEOUT, and that classification is unchanged by the floor below: cargo-mutants `Timeout`
+normalises to `budget_exceeded` in `assay/src/assay/mutation_parsers/cargo_mutants_outcomes.py`
+(`_STATUS_BUCKETS`), so a timeout is never a kill. The floor is now 25 s with the multiplier still
+10 (`assay.toml` `[lanes.assay-r2]`, `--timeout-multiplier 10 --minimum-test-timeout 25`), so each
+of the two hang mutants costs at most 25 s of test-run timeout (plus its own build), not 120 s. The
+expected `assay-r2` result for `hostobs/crates/client` stays 0 MISSED and 2 TIMEOUT. The
+timed rerun B560 owed has been run (2026-11-29, v1001, `rgw-assay-r2-20261129T153419-v1001`,
+head `749780997`, which is the 2026-11-18 tree with **two** changes: the two floor tokens (120 → 25) in
+`assay.toml`, and an added `stall_timeout = "5h"` with its RG-326 rationale comment in `run-gate.toml`
+(base `0dd7230b1`, judged scope unchanged at 20 files `+6384`). The second change is not cosmetic: the
+first attempt (`rgw-assay-r2-20261129T152401-v1001`, head `2acf879b9`, the same tree with the floor tokens
+only) ended **ERROR** at the default **300 s silence bound** — `lane 'assay-r2' STALLED`, last line seen
+`(no output yet)` — because the 2026-11-18 lane declaration predates RG-326 and `assay run` writes its
+candidate progress to a file this command lane never reads. Only the run below measured anything.
+`345 mutants tested in 8m: 21 missed,
+271 caught, 47 unviable, 6 timeouts` against the first run's `17m` and the identical counts.
+The assay command window fell from 1031 s to 466.5 s, a saving of 564.5 s against the 570 s the
+arithmetic predicted (`6 × (120 − 25)`), so the floor lowered exactly the six timed-out mutants
+and nothing else (the non-timeout remainder moved 311 s → 316.5 s). The six former 120 s
+timeouts now read `in 0s build + 25s test`. B560 closes on this measurement — the 7.8-minute
+figure, not the 5-6 minute estimate the item was written against, is the close condition's
+renegotiated value. The lane's verdict still reports `BUDGET_EXCEEDED / LANE_TIMEOUT` at exit 4,
+which is cargo-mutants' timeout exit and not a lane-level timeout: the run finished in 8 minutes
+against a 5 h bound, so the label is unchanging verdict semantics (assay's own B559/B560 work),
+not a regression from the floor. The 25 s itself is assay's consumer template floor, q399
+`3eec6a78b`, not a hostobs measurement.
 
 **Exit criteria.** Either a child-process probe harness kills both loops with a fast FAIL, or the
 two mutants are listed as accepted timeouts in the lane's mutation policy so that the lane
@@ -1856,3 +1879,31 @@ WIRE §4.10 states the empty-window case.
 Source: M3 B7 reviews `.controller-state/hostobs/reviews/m3b7-sol-r2.md` (Findings H and M;
 Backlog candidates) and `.controller-state/hostobs/reviews/m3b7-sol-r3.md` (“Nit, not blocking”);
 static reading of `live.rs`, `conn.rs`, and `store/src/events.rs` at `9eea9dc84`.
+
+## HOB-120 — The 25 s floor bounds nothing once the baseline test time passes 2.5 s
+
+**Where:** `hostobs/assay.toml` (`[lanes.assay-r2]`, `--timeout-multiplier 10
+--minimum-test-timeout 25`); `hostobs/KNOWN_ISSUES_TODO_BACKLOG.md` (HOB-61).
+
+`--minimum-test-timeout 25` is a **floor** under `--timeout-multiplier 10`, so cargo-mutants' per-mutant limit is
+`max(25 s, 10 × the unmutated baseline test time)`. It is 25 s today only because the measured baseline test time
+is 2 s (10 × 2 s = 20 s < 25 s). If the judged suite's baseline grows past 2.5 s the limit rises proportionally
+and silently, and HOB-61's sentence — "each of the two hang mutants costs at most 25 s of test-run timeout (plus
+its own build)" — stops being true with nothing able to notice. The B560 closure review
+(`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`, finding L1) raised it. It is the same shape as the defect
+that review round 1 found, seen from the other side: a durable prose bound that holds only for one measured
+baseline.
+
+**Impact.** A prose ceiling that silently tracks a moving baseline. No behaviour is wrong today (the measured
+baseline is 2 s), which is exactly why no test can catch the moment it stops holding.
+
+**Exit criteria.** HOB-61 states the derivation (`max(25 s, 10 × baseline)`) instead of a bare ceiling, so the
+sentence stays true at any baseline. What is already derived and what is not, stated exactly: the per-mutant
+**limit** already follows the baseline, because `--timeout-multiplier 10` makes cargo-mutants compute `10 × the
+measured baseline` itself; the **floor literal** 25 s does not, and is correct today only by coincidence
+(10 × 2 s = 20 s < 25 s). The stronger form — assay computing the floor from the baseline into the lane's
+`argv` — is what assay deliberately did **not** build, so it is recorded here as the reason the criterion stops
+where it does, not as an available exit path.
+
+Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`);
+`assay/docs/CONSUMERS.md:3336-3341` for the `10 x baseline, at least 25 s` rule.

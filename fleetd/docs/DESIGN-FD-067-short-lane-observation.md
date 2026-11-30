@@ -154,7 +154,7 @@ brief forbids and forgeable by a same-uid host lane while FD-069 is open.
 | adopted ephemeral (owner dead, container present) | `:19004`, `:19007` | `false` | Run-Gate: it is *collecting* this container and owns the finish (`:18573`); the consumer only observes |
 | shard ephemeral | `:19536` under `<lane>.shard<K>of<N>` | as fresh | as fresh |
 | failed `docker run` | `:19491`, `:19497`, `:19502` | `false` | Run-Gate, immediately (`:19512`) |
-| `--fresh` discard | no own event for the discarded container | `false` on the new run's event | Run-Gate (`:18971`) |
+| `--fresh` discard | no own event for the discarded container | the new run's event follows the fresh-ephemeral row above | the DISCARDED container is removed by Run-Gate; the new run is a fresh ephemeral run and follows the fresh-ephemeral row above (it retains per the flag) |
 | exec (`mode = "exec"`) | `:19842`, `:19872`, `:19876` | **always `false`** | nobody: the persistent runner is never retained and never removed, by either side (`executor_worker.py:3215-3216`, `recovery.py:338-345`) |
 | sequence top lane | `:22833` | `false` (no container) | n/a |
 | host / `bare-host` | `:23202` | `false` (no container) | n/a |
@@ -253,16 +253,19 @@ releases the charge there, never as PASS.
   `+reason+retain` — and validates `retain` when present (`:2858-2874`); any
   other key set stays refused. This is the FIRST slice, before any emitter
   writes the field (§3.6).
-- `_run_lane_started` adds the flag after the existing pair (`:2238`).
+- `_run_lane_started` adds the flag before the existing pair.
 - **Refusal of an older Run-Gate, mechanically and before any work:**
   `_select_run_gate` (`:1719-1750`) keeps rejecting below the floor, but
   `_RG_VERSION_FLOOR` (`:61`) is raised to the release that ships revision 78
-  and the field, and the selected binary must also print the flag token in
-  `--help`; a missing token is `PREREQUISITE_MISSING` naming the binary. The
-  check moves **before** `_create_checkout` (today `_prerequisites` runs at
-  `:3921`, after the checkout at `:3916-3918`). A version string alone is a
-  name-for-object check; the floor compares the release identity, `--help`
-  the shipped surface; both are required.
+  and the field, and the selected binary must also answer a bare
+  `--retain-lane-container` call with exit 2 and `--retain-lane-container requires
+  --event-file and --job-id` on stderr; anything else is `PREREQUISITE_MISSING`
+  naming the binary. (An earlier text asked for the token in `--help`; `--help`
+  needs a `run-gate.toml` in the cwd, which the repo root lacks.) The check
+  moves **before** `_create_checkout` (today `_prerequisites` runs at `:3921`,
+  after the checkout at `:3916-3918`). A version string alone is a
+  name-for-object check; the floor compares the release identity, the probe the
+  shipped surface; both are required.
 - **Nothing relaxes:** `_inspect_container_binding` (`:3165-3210`), the
   exact-id comparison (`:3113`), the checkout mount (`:3116-3129`), the label
   conjunction (`:3130-3144`) and the exec-name compare (`:3117-3119`) are
@@ -282,7 +285,7 @@ own tests (§3.6 slice 5). No label, ancestor or pattern query enters recovery:
 |---|---|---|---|
 | worker alive, Run-Gate gone | the in-flight record (`retained` marker) + the event line; the worker's own `run-gate.job` sweep | the worker, by exact id (existing paths) | this job's charge stays until the sweep proves absence (`:3007-3067`, `:3057-3061`) |
 | worker alive, observation succeeded | the durable observation + label sweep | the worker, by exact id | released after removal (`:3788` before `:3804`) |
-| worker died before observing | **today: the leak is a skip, not a gap in the id set.** `recovery.py:294-313` adds observation ids and `:314-325` adds **every `lane-started` event's `container_id`** from the re-read event file, so a retained id **is** in the set and **is** inspected (`:326-345`); but only `Running is True` is collected into `running`, so a stopped one falls through, `_container_proof` returns `running, running` (`:344`), `left_running_container_ids` is empty (`:224`) and `handle.complete` (`:212`) releases the charge while the container survives. `recovery.py` performs no removal at all (no `remove_stopped`/`_ensure_job_containers_stopped` anywhere in it) | **FD-s4, no new durable key:** the ids are derived from the event file recovery must read anyway (`:258-269` require it and exactly one verdict). A stopped id that passes the conjunction is reported in `left_running_container_ids`/state and **removed by exact id**; one failing a clause stays, is reported, and blocks. The conjunction *calls* `HostJobWorker._verify_container_observation` (`executor_worker.py:3096-3158`) — today's recovery checks only `Id`/`State`/`Restarting`/`Running` (`recovery.py:326-345`), so the label, mount, lane, repo, project and commit checks are **new work the slice adds**, not something already applied; it is feasible because `recovery.py:167-180` builds a `HostJobWorker` and calls `worker._read_request()`, so `checkout_rel` (`executor_worker.py:1389`) and `repo_root` are available | **unreleased** until that proof passes; exactly today's release point (`handle.complete`, `:216-222`) |
+| worker died before observing | **today: the leak is a skip, not a gap in the id set.** `recovery.py:294-313` adds observation ids and `:314-325` adds **every `lane-started` event's `container_id`** from the re-read event file, so a retained id **is** in the set and **is** inspected (`:326-345`); but only `Running is True` is collected into `running`, so a stopped one falls through, `_container_proof` returns `running, running` (`:344`), `left_running_container_ids` is empty (`:224`) and `handle.complete` (`:212`) releases the charge while the container survives. `recovery.py` performs no removal at all (no `remove_stopped`/`_ensure_job_containers_stopped` anywhere in it) | **FD-s4, no new durable key:** the ids are derived from the event file recovery must read anyway (`:258-269` require it and exactly one verdict). A stopped id that passes the conjunction is reported in state `recovery.removed_container_ids` and **removed by exact id**; one failing a clause stays, is reported, and blocks. The conjunction *calls* `HostJobWorker._verify_container_observation` (`executor_worker.py:3096-3158`) — today's recovery checks only `Id`/`State`/`Restarting`/`Running` (`recovery.py:326-345`), so the label, mount, lane, repo, project and commit checks are **new work the slice adds**, not something already applied; it is feasible because `recovery.py:167-180` builds a `HostJobWorker` and calls `worker._read_request()`, so `checkout_rel` (`executor_worker.py:1389`) and `repo_root` are available | **unreleased** until that proof passes; exactly today's release point (`handle.complete`, `:216-222`) |
 | worker died, container already removed by Run-Gate (no retention) | the event + absent inspect | none | released as today |
 | host / exec mode | recovery refuses outright (`recovery.py:248`, `:306`; FD-069) | none | retained, unchanged |
 | nobody answers (no worker, no reconciliation) | the record and the label | nobody | one stopped container per job; the label query in CONSUMERS.md `:3120-3128` finds it |
@@ -300,11 +303,11 @@ blocked (`recovery.py:197-199`). A missing container is **absence, not proof**
 | normal short lane | retains, writes verdict, discloses | observes while present, verdict as the event, then removes by exact id via the label sweep | released after removal |
 | the worker reads the line only after the lane ended | container still present (retained) | inspects, records durably, proceeds | released after removal |
 | worker dies before observing | container retained, record retained | recovery: the event-file id, proven by the §3.4 conjunction, is removed; failing that the job is blocked and reported | unreleased until the proof passes |
-| worker dies after PASS, before removal | container retained, record retained | next `serve` tick removes by label | stays charged until then |
+| worker dies after PASS, before removal | container retained, record retained | next `serve` tick removes the event-file ids, each proven by the §3.4 conjunction | stays charged until then |
 | Run-Gate killed mid-lane | container outlives its client, record names a dead pid (`:18930-18980`) and stays retained | this job never adopts it (different `run-gate.job`). If the worker lives it removes by exact id; if the container is stopped the §3.2 escape removes it; **if it is still running the escape and `--fresh` both refuse** and a person runs `docker stop <recorded full id>` then `run-gate <lane> --fresh` (the refusal prints both) | this job stays charged until one of those proves the container gone |
 | consumer never answers | one stopped, labelled container per job | none | label query finds it |
 | failed `docker run` | removes as today (`:19512`) | ERROR (SPEC.md `:431-434`) | released with the ERROR result |
-| exec / host lane | unchanged | unchanged | unchanged (FD-068/069/070) |
+| exec / host lane | refused before start (FD-068 narrowed) | refused before start | refused before start (FD-068/069/070 block these modes) |
 
 No wall-clock limit is added: retention is bounded by the consumer's teardown
 and the charge by the existing sweep and the §3.4 proof, never by a timer.
@@ -355,7 +358,7 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
   already gone is still ERROR — that pins the fix to retention, not to a
   relaxed check.
 - **T8 (fleetd, version refusal):** a fake `run-gate` below the new floor, and
-  one above it whose `--help` lacks the flag: both refuse
+  one above it that fails the flag probe: both refuse
   `PREREQUISITE_MISSING` naming the binary, **before** any checkout helper
   call (assert the helper fake was never invoked).
 - **T9 (fleetd recovery):** durable state with complete events and a stopped
@@ -384,17 +387,18 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
 3. **RG-s2 — every emitter class:** `retain` in all emitters with §3.1's
    values, exec hard-coded `false`, the composite member forwarding
    (`:22100-22130`); T5, T6.
-4. **FD-s2 — flag and floor:** pass the flag (`:2238`), the floor/`--help`
+4. **FD-s2 — flag and floor:** pass the flag (`:2238`), the floor/flag-probe
    refusal moved before `_create_checkout` (`:3916-3921`); T8.
 5. **FD-s3 — closure proof and release duty:** T7, and the live-worker sweep
-   before `_publish_terminal`; T10.
+   before `_publish_terminal`; T10. Implemented as tests and docs only: the live sweep and `_teardown_containers` already ran before `_publish_terminal`. T10 rests on two facts: teardown skips exec bindings, and a persistent runner, created before the job, cannot carry the job's label; the label sweep is mode-agnostic.
 6. **FD-s4 — recovery removal:** derive the retained ids from the event file
-   recovery already reads (`recovery.py:314-325`), report a stopped one in `left_running_container_ids`
+   recovery already reads (`recovery.py:314-325`; line numbers in this item and in §3.4 are the pre-FD-s4 ones at bcaf4d12a), report each removed one in state `recovery.removed_container_ids`
    instead of silently skipping it (`:344`), and remove it by exact id only
    after calling `_verify_container_observation` (§3.4); T9; fleetd
    CHANGES/SPEC/CONSUMERS.
 7. **Enablement (not this note's work):** `executor_enabled = true` plus
-   `runner_user`, only after FD-068 is resolved, FD-067 closed, and the release
+   `runner_user`, only after FD-067 is closed (FD-068 blocks only exec mode
+   since the 2026-11-29 ruling), and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
 
@@ -459,6 +463,11 @@ requirement in prose; nothing compares a fact to it.
 
 ### 4.3 Classification
 
+**Superseded 2026-11-29 (main controller ruling):** fleetd refuses exec- and
+host-mode lanes, composite members included, before runner start, so FD-068
+blocks only those modes. The text below records the state at design time;
+FD-068-s1..s3 are not implemented.
+
 **FD-068 stays a common blocker** for FD-067: (i) is unmet — nothing refuses an
 exec-mode submission mechanically, only the global `executor_enabled` switch
 — and (ii) is unmet — a live no-verdict end is released in `ephemeral` and
@@ -514,8 +523,8 @@ gate with FD-070.
 
 - The exact release version carrying revision 78 plus the field — revision 78
   is unreleased (`CHANGES.md:29-31`); a requirement, not a fact.
-- That `run-gate --help` prints the flag token: argued from `add_argument`
-  (`run_gate.py:22206-22209`), not run.
+- The flag probe was run by hand on the 25.11 candidate (exit 2 and the sentence) and on 25.10.0 (usage error); `--help` without a
+  `run-gate.toml` exits 2 on both.
 - `_wait_for_lane_containers` (`executor_worker.py:2943`) has no production
   call site — the review's grep agrees (tests only:
   `test_agent_executor.py:2453`, `:10456-10489`, `:11269-11284`, `:11538`,

@@ -58,13 +58,22 @@ _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{64}\Z")
 _RG_VERSION_RE = re.compile(
     r"(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?(?:\+[A-Za-z0-9.]+)?\Z",
 )
-_RG_VERSION_FLOOR = "25.0.1"
+_RG_VERSION_FLOOR = "25.11.0"
+_RG_RETAIN_FLAG = "--retain-lane-container"
+# Run-Gate's parse-time answer to the bare flag: it needs no project config and starts nothing.
+_RG_RETAIN_PROBE_SENTENCE = b"--retain-lane-container requires --event-file and --job-id"
 _RG_FALLBACK = "/home/vscode/.venvs/gate-tools2502/bin/run-gate"
 _STORE_PATH_RE = re.compile(r"[A-Za-z0-9._@+=,:-]+(?:/[A-Za-z0-9._@+=,:-]+)*\Z")
 _IMAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,254}\Z")
 _CONTAINER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 _SYSTEMD_SLICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:-]*\.slice\Z")
 _SHARD_EVENT_RE = re.compile(r"(.+)\.shard[1-9][0-9]*of[1-9][0-9]*\Z")
+# FD-068: modes a production worker may start. Exec and host lanes stay refused
+# until FD-068, FD-069 and FD-070 are closed.
+_DEFAULT_LANE_MODES = frozenset({"ephemeral"})
+_NESTED_RUN_GATE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:(?:\./)?(?:run-gate(?:\.py)?|run_gate\.py)|-m\s*run_gate(?:\.[A-Za-z0-9_]+)*)(?![A-Za-z0-9_./-])"
+)
 _RELEASE_TAG_RE = re.compile(r"[^/\s]+-v[0-9][^\s]*\Z")
 _PSI_LIMIT = 25.0
 _PSI_WAIT_S = 900
@@ -914,6 +923,7 @@ class HostJobWorker:
         thrashguard_client: object | None = None,
         gate_cgroup_parent: str | None = None,
         gate_unit_loaded: Callable[[str], bool] | None = None,
+        allowed_lane_modes: frozenset[str] = _DEFAULT_LANE_MODES,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.jobs_dir = self.state_dir / "jobs"
@@ -934,9 +944,11 @@ class HostJobWorker:
         self.monotonic = monotonic
         self.clock = clock or _utc_now
         self.run_gate_finder = run_gate_finder
+        self.run_gate_selection: tuple[str, str] | None = None
         self.process_signals = process_signals or SystemProcessSignals()
         self.scope_process_reader = scope_process_reader or _scope_processes
         self.thrashguard_client = thrashguard_client
+        self.allowed_lane_modes = frozenset(allowed_lane_modes)
         self.request: dict[str, object] = {}
         self.request_digest = ""
         self.group = ""
@@ -1377,7 +1389,9 @@ class HostJobWorker:
                 finally:
                     os.close(gate_fd)
 
-    def _create_checkout(self) -> None:
+    def _open_repo_root(self) -> tuple[str, str]:
+        """Validate the request's repo and commit id, then open the repository root."""
+
         repo = self.request.get("repo")
         sha = self.request.get("sha")
         if not isinstance(repo, str) or repo not in self.policy.repo_roots:
@@ -1385,7 +1399,18 @@ class HostJobWorker:
         if not isinstance(sha, str) or _COMMIT_RE.fullmatch(sha) is None:
             raise AdmissionError(ExitCode.REFUSAL, "job request sha is not a full commit id")
         self.repo_root = self.policy.repo_roots[repo]
-        self.repo_root_fd = _open_absolute_directory(self.repo_root)
+        previous, self.repo_root_fd = self.repo_root_fd, _open_absolute_directory(self.repo_root)
+        _close(previous)
+        return repo, sha
+
+    def _check_run_gate(self) -> None:
+        """Refuse an unusable Run-Gate before any checkout work (FD-067 slice 2)."""
+
+        self._open_repo_root()
+        self.run_gate_selection = self._select_run_gate()
+
+    def _create_checkout(self) -> None:
+        repo, sha = self._open_repo_root()
         self.checkout_rel = f".fleetd-worktrees/{self.job_id}"
         self._helper("prepare", "--relative", ".fleetd-worktrees")
         checkout_record = {"schema": "fleet-host-checkout/1", "repo": repo, "relative": self.checkout_rel}
@@ -1732,6 +1757,12 @@ class HostJobWorker:
                     [binary, "--version"], cwd_fd=self.repo_root_fd, env=self._environment(),
                     timeout=self.policy.query_timeout_s,
                 )
+            except AdmissionError as exc:
+                cause = exc.__cause__
+                if not isinstance(cause, (OSError, subprocess.SubprocessError, DockerInspectionError)):
+                    raise
+                rejected.append(f"{binary}: {exc.reason}")
+                continue
             except (OSError, subprocess.SubprocessError) as exc:
                 rejected.append(f"{binary}: {exc}")
                 continue
@@ -1744,20 +1775,110 @@ class HostJobWorker:
             except ValueError:
                 supported = False
             if supported:
+                self._require_retain_probe(binary)
                 return binary, version
             rejected.append(f"{binary}: version {version} is below {_RG_VERSION_FLOOR}")
         detail = "; ".join(rejected) if rejected else "no run-gate executable was found"
         raise AdmissionError(ExitCode.PREREQUISITE_MISSING, f"no usable run-gate >= {_RG_VERSION_FLOOR}: {detail}")
 
+    def _require_retain_probe(self, binary: str) -> None:
+        """A version string alone is not proof: the bare flag must draw Run-Gate's own parse-time refusal."""
+
+        assert self.runner is not None
+        env = self._environment()  # outside the try: a policy refusal keeps its own exit code
+        try:
+            answer = self.runner.run(
+                [binary, _RG_RETAIN_FLAG], cwd_fd=self.repo_root_fd, env=env,
+                timeout=self.policy.query_timeout_s,
+            )
+        except (AdmissionError, OSError, subprocess.SubprocessError) as exc:
+            detail = exc.reason if isinstance(exc, AdmissionError) else str(exc)
+            raise AdmissionError(
+                ExitCode.PREREQUISITE_MISSING, f"run-gate {binary}: {_RG_RETAIN_FLAG} probe failed: {detail}",
+            ) from exc
+        if answer.returncode != 2 or _RG_RETAIN_PROBE_SENTENCE not in answer.stderr:
+            raise AdmissionError(
+                ExitCode.PREREQUISITE_MISSING,
+                f"run-gate {binary} does not support {_RG_RETAIN_FLAG}: probe exit {answer.returncode}, "
+                "expected 2 with its parse-time refusal on stderr",
+            )
+
+    def _require_enabled_lane_mode(self, lane_name: str, lane: Mapping[str, object], mode: str) -> None:
+        """Refuse, before any runner start, a lane whose mode is not enabled (FD-068)."""
+
+        if mode not in self.allowed_lane_modes:
+            raise AdmissionError(
+                ExitCode.REFUSAL,
+                f"lane-mode-not-enabled: lane {lane_name!r} resolves to mode {mode!r} (FD-068)",
+            )
+        if {"exec", "host"} <= self.allowed_lane_modes:
+            return
+        words: list[str] = []
+        for key in ("argv", "assay_command"):
+            value = lane.get(key)
+            words.extend(str(item) for item in (value if isinstance(value, list) else [value]) if item is not None)
+        if _NESTED_RUN_GATE_RE.search("\n".join(words)) is not None:
+            raise AdmissionError(
+                ExitCode.REFUSAL,
+                f"lane-mode-not-enabled: lane {lane_name!r} invokes run-gate itself, "
+                "so its member modes cannot be determined (FD-068)",
+            )
+
+    def _require_checkout_resolution(self, project: str, lane_name: str, lane: Mapping[str, object]) -> None:
+        """Refuse a job whose child Run-Gate could resolve another lane or mode than the one checked (FD-068)."""
+
+        if {"exec", "host"} <= self.allowed_lane_modes:
+            return
+        extra_argv = self.request.get("extra_argv")
+        for token in extra_argv if isinstance(extra_argv, list) else ():
+            name = str(token).split("=", 1)[0]
+            # argparse accepts any unambiguous abbreviation of a long option.
+            if len(name) > 2 and ("--worktree".startswith(name) or "--project".startswith(name)):
+                self._refuse_resolution(f"request extra_argv {token!r} can relocate the config Run-Gate loads")
+        env = self.request.get("env")
+        for key in env if isinstance(env, Mapping) else ():
+            if key in ("PATH", "HOME") or str(key).startswith(("PYTHON", "LD_", "GIT_")):
+                self._refuse_resolution(f"request env {key!r} can change the code or git view of Run-Gate")
+        project_config_path = "run-gate.toml" if project == "." else f"{project}/run-gate.toml"
+        project_config = _parse_toml_fd(self.checkout_fd, project_config_path) or {}
+        root_config = _parse_toml_fd(self.checkout_fd, "run-gate.root.toml") or {}
+        if project == ".":
+            # Run-Gate searches for run-gate.root.toml strictly above the project, so not this checkout's.
+            lanes = project_config.get("lanes")
+            environments = project_config.get("environments")
+            if not (isinstance(lanes, Mapping) and lane_name in lanes
+                    and isinstance(environments, Mapping) and lane.get("environment") in environments):
+                self._refuse_resolution("project '.' does not declare the lane and its environment in run-gate.toml")
+        for parent in PurePosixPath(project).parents:
+            # Run-Gate takes the nearest run-gate.root.toml above the project; only the checkout root's was read.
+            candidate = f"{parent}/run-gate.root.toml"
+            if str(parent) != "." and _parse_toml_fd(self.checkout_fd, candidate) is not None:
+                self._refuse_resolution(f"Run-Gate would read {candidate!r}, not the checkout-root config")
+        if lane.get("kind") == "assay" and "assay_command" not in lane:
+            # For project "." Run-Gate's fallback [assay] table lies above the checkout and is not read here.
+            defaults = project_config.get("assay", None if project == "." else root_config.get("assay"))
+            command = defaults.get("command") if isinstance(defaults, Mapping) else None
+            if project == "." and command is None:
+                self._refuse_resolution(f"lane {lane_name!r} could inherit an [assay] command from above the checkout")
+            words = command if isinstance(command, list) else [command]
+            if _NESTED_RUN_GATE_RE.search("\n".join(str(word) for word in words)) is not None:
+                self._refuse_resolution(f"lane {lane_name!r} inherits an [assay] command that invokes run-gate")
+
+    @staticmethod
+    def _refuse_resolution(reason: str) -> None:
+        raise AdmissionError(ExitCode.REFUSAL, f"lane-mode-not-enabled: {reason} (FD-068)")
+
     def _prerequisites(self) -> tuple[str, str, Mapping[str, object]]:
         assert self.runner is not None and self.checkout_fd >= 0
-        binary, version = self._select_run_gate()
+        binary, version = self.run_gate_selection or self._select_run_gate()
         project = self.request.get("project")
         lane_name = self.request.get("lane")
         if not isinstance(project, str) or not isinstance(lane_name, str):
             raise AdmissionError(ExitCode.REFUSAL, "request project or lane is invalid")
         lane, environment = _lane_environment(self.checkout_fd, project, lane_name)
         mode = str(environment["mode"])
+        self._require_enabled_lane_mode(lane_name, lane, mode)
+        self._require_checkout_resolution(project, lane_name, lane)
         if mode == "ephemeral":
             self._require_gate_tier()
         project_rel = "" if project == "." else project
@@ -2235,7 +2356,7 @@ class HostJobWorker:
         base = self.request.get("base")
         if isinstance(base, str):
             argv.extend(("--base", base))
-        argv.extend(("--event-file", str(self.event_path), "--job-id", self.job_id))
+        argv.extend((_RG_RETAIN_FLAG, "--event-file", str(self.event_path), "--job-id", self.job_id))
         env = self._lane_runner_environment(mode, facts)
         log_fd = os.open(self.job_dir / "lane.log", os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         try:
@@ -3917,6 +4038,7 @@ class HostJobWorker:
             self.runner = self.runner_factory(self.runner_identity)
             self._save_state(state="running", api="fleet-host-agent/1", lane=self.request.get("lane"))
             self._log("executor worker started")
+            self._check_run_gate()
             self._create_checkout()
             self._cancel_checkpoint()
             if self.request.get("kind") != "lane":

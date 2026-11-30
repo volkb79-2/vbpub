@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import io
+import os
 import sys
 from concurrent.futures import Future
 from datetime import datetime, timezone
@@ -2461,7 +2462,7 @@ def test_no_progress_wall_stop_is_unclassified_and_retried_on_resume(
             else "wall time before comparable pressure data"
         ) in str(error)
         assert "attempt is unclassified" in str(error)
-        assert "retried on resume" in str(error)
+        assert "a candidate with no saved record runs again" in str(error)
         # A second resume reaches the same command because the interrupted
         # attempt wrote no candidate result or budget/hung bucket.
         assert not list(state_root.rglob("*.json"))
@@ -2814,14 +2815,637 @@ def test_real_liveness_stop_drains_parallel_peer_and_resume_retries_missing_iden
         (2, (0,), (0,), (1,)),
         (2, (1,), (1,), ()),
     ]
-    # The resumed pending list is [the missing first identity, the untouched
-    # third candidate], so its local positions are 0 and 1 again.
-    assert executors[1].submitted == [0, 1]
+    # (B597) The stopped first identity is now DEFERRED: the never-started
+    # third candidate is dispatched first, the missing identity last, so a
+    # repeated stall can no longer keep it from being tried.
+    assert executors[1].submitted == [1, 0]
     assert timeline[2:] == [
         (2, "stopped", "peer-complete"),
         (2, "third", "peer-complete"),
     ]
     assert {path.stem for path in state_root.glob("*.json")} == set(candidate_ids)
+
+
+# --- B597: a wall-stopped candidate must not block the others on resume ----
+
+_WALL_STOP_MARKER = ".wall-stops.v1"
+_WALL_STOP_FILE_TEXT = "def flag():\n    {name} = True\n    return {name}\n"
+_THREE_NAMES = ("a", "b", "c")
+
+_WALL_STOP_TARGETS = tuple(
+    MutationTarget(
+        path=f"pkg/{name}.py",
+        text=_WALL_STOP_FILE_TEXT.format(name=name),
+        lines=frozenset({2}),
+    )
+    for name in _THREE_NAMES
+)
+
+
+def _three_file_repo(tmp_path):
+    """One bool constant per file, so the mutated file names the candidate."""
+    repo = GitRepo(path=tmp_path / "repo")
+    repo.path.mkdir()
+    repo.git("init", "-q", "-b", "main")
+    repo.git("config", "user.email", "assay-tests@example.com")
+    repo.git("config", "user.name", "assay tests")
+    for name in _THREE_NAMES:
+        repo.write(f"pkg/{name}.py", _WALL_STOP_FILE_TEXT.format(name=name))
+    repo.commit_all("add flags")
+    return repo
+
+
+def _mutated_wall_stop_name(cwd):
+    found = [
+        name
+        for name in _THREE_NAMES
+        if f"    {name} = False\n"
+        in (Path(cwd) / "pkg" / f"{name}.py").read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _wall_stop_exception(argv, timeout):
+    return liveness.LivenessNoProgressWallExpired(
+        argv,
+        timeout=timeout,
+        wall_seconds=48.25,
+        eligible_seconds=0.0,
+        wall_bound_s=48.0,
+        pressure_credit_active=False,
+        output=b"",
+        stderr=b"",
+    )
+
+
+def _wall_stop_world(tmp_path):
+    """(repo, lane, baseline, state_root, scratch, progress_path, ids, names).
+
+    ``names`` is the canonical candidate order (the order jobs are collected),
+    so ``names.index(name)`` is that candidate's position; ``ids[name]`` is the
+    identity the wall-stop marker records.
+    """
+    repo = _three_file_repo(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    state_root = tmp_path / "state-root"
+    state_root.mkdir()
+    progress_path = tmp_path / ".assay" / "lane.progress.jsonl"
+    lane = make_lane(argv=("pytest", "-q"))
+    baseline = execute_command(
+        lane,
+        cwd=repo.path,
+        process_runner=lambda argv, *, env, cwd, timeout: completed_process(
+            list(argv), returncode=0
+        ),
+    )
+    jobs = mutation_module.collect_mutation_sites(
+        _WALL_STOP_TARGETS,
+        adapter=PythonAdapter(),
+        operators=("python:bool-const-flip",),
+        limit=10,
+    )
+    names = [Path(job.path).stem for job in jobs]
+    ids = {Path(job.path).stem: mutation_module.candidate_id(job) for job in jobs}
+    assert len(names) == 3
+    return repo, lane, baseline, state_root, scratch, progress_path, ids, names
+
+
+def _wall_stop_run(
+    world,
+    decide,
+    *,
+    jobs=1,
+    resume=False,
+    armed=True,
+    budget=12.0,
+    executor_factory=None,
+):
+    repo, lane, baseline, state_root, scratch, progress_path = world[:6]
+    with prepared_snapshot(repo, scratch_root=scratch) as prepared:
+        return run_mutation(
+            baseline=baseline,
+            prepared=prepared,
+            plan=make_plan(lane),
+            deadline=make_deadline(budget_seconds=180.0),
+            targets=_WALL_STOP_TARGETS,
+            adapter=PythonAdapter(),
+            jobs=jobs,
+            max_mutants=10,
+            operators=("python:bool-const-flip",),
+            process_runner=decide,
+            clock=lambda: datetime.now(timezone.utc),
+            budget_per_candidate_seconds=budget,
+            liveness_watch_armed=armed,
+            liveness_cpu_without_progress_bound_s=12.0,
+            liveness_per_test_baseline_s={},
+            progress_artifact=progress_path,
+            state_root=state_root,
+            resume=resume,
+            **(
+                {"executor_factory": executor_factory}
+                if executor_factory is not None
+                else {}
+            ),
+        )
+
+
+def _marker_document(state_root):
+    return json.loads(
+        (state_root / _WALL_STOP_MARKER).read_text(encoding="utf-8")
+    )
+
+
+def _recorded_candidates(state_root):
+    return sorted(
+        path.stem for path in state_root.glob("*.json")
+    )
+
+
+def test_a_wall_stopped_candidate_is_marked_and_runs_last_on_the_next_resume(
+    tmp_path,
+):
+    """B597: the stop still ends the sweep; the marker only reorders resume."""
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+    order = []
+    stops = {"names": set(names)}
+
+    def decide(argv, *, env, cwd, timeout):
+        name = _mutated_wall_stop_name(cwd)
+        order.append(name)
+        if name in stops["names"]:
+            raise _wall_stop_exception(argv, timeout)
+        return completed_process(list(argv), returncode=0)
+
+    with pytest.raises(AssayError) as excinfo:
+        _wall_stop_run(world, decide)
+    error = excinfo.value
+    assert error.outcome is Outcome.BUDGET_EXCEEDED
+    assert error.reason_code is ReasonCode.LANE_TIMEOUT
+    assert "attempt is unclassified" in str(error)
+    assert "after the other pending ones" in str(error)
+    # The stopped candidate is still the first outstanding one, and the sweep
+    # still ends there: nothing ran after it.
+    assert order == [names[0]]
+    assert _marker_document(state_root) == {
+        "schema": "assay-wall-stops/1",
+        "stops": {ids[names[0]]: 1},
+    }
+    assert _recorded_candidates(state_root) == []
+
+    stops["names"] = {names[0]}
+    order.clear()
+    with pytest.raises(AssayError) as excinfo:
+        _wall_stop_run(world, decide, resume=True)
+    assert "after the other pending ones" in str(excinfo.value)
+    # The other candidates ran FIRST, the marked one last -- even though it is
+    # still the first outstanding candidate in canonical order.
+    assert order == names[1:] + [names[0]]
+    assert _marker_document(state_root)["stops"] == {ids[names[0]]: 2}
+    assert _recorded_candidates(state_root) == sorted(
+        ids[name] for name in names[1:]
+    )
+
+
+@pytest.mark.parametrize(
+    "stops",
+    [
+        {"a": 1, "b": 1},
+        {"a": 2, "b": 1},
+        {"b": 2, "a": 1},
+    ],
+    ids=("position-tie-break", "count-then-position", "count-then-position-swapped"),
+)
+def test_two_wall_stopped_candidates_are_ordered_by_count_then_position(
+    tmp_path, stops
+):
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+    marker_path = state_root / _WALL_STOP_MARKER
+    marker_text = (
+        json.dumps(
+            {
+                "schema": "assay-wall-stops/1",
+                "stops": {ids[name]: count for name, count in stops.items()},
+            },
+            sort_keys=True,
+        )
+        + "\n"
+    )
+    marker_path.write_text(marker_text, encoding="utf-8")
+    order = []
+
+    def decide(argv, *, env, cwd, timeout):
+        order.append(_mutated_wall_stop_name(cwd))
+        return completed_process(list(argv), returncode=0)
+
+    result = _wall_stop_run(world, decide, resume=True)
+    assert result is not None and not isinstance(result, str)
+    expected = [name for name in names if name not in stops]
+    expected += sorted(stops, key=lambda name: (stops[name], names.index(name)))
+    assert order == expected
+    # Ordering advice only: it is never cleared, and it changed no total.
+    assert marker_path.read_text(encoding="utf-8") == marker_text
+    assert result.total == 3
+
+
+def test_a_run_without_resume_ignores_the_marker(tmp_path):
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+    (state_root / _WALL_STOP_MARKER).write_text(
+        json.dumps(
+            {"schema": "assay-wall-stops/1", "stops": {ids[names[0]]: 1}},
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    order = []
+
+    def decide(argv, *, env, cwd, timeout):
+        order.append(_mutated_wall_stop_name(cwd))
+        return completed_process(list(argv), returncode=0)
+
+    result = _wall_stop_run(world, decide)
+    assert result is not None and not isinstance(result, str)
+    assert order == names
+
+
+def test_a_marker_naming_a_candidate_that_already_has_a_record_changes_no_total(
+    tmp_path,
+):
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+
+    def decide(argv, *, env, cwd, timeout):
+        return completed_process(
+            list(argv),
+            returncode=1 if _mutated_wall_stop_name(cwd) == names[0] else 0,
+        )
+
+    buckets = ("killed", "survived", "crashed", "hung", "budget_exceeded")
+
+    def totals(result):
+        return (result.total, {name: len(getattr(result, name)) for name in buckets})
+
+    base = _wall_stop_run(world, decide)
+    plain = _wall_stop_run(world, decide, resume=True)
+    assert totals(base) == totals(plain)
+    (state_root / _WALL_STOP_MARKER).write_text(
+        json.dumps(
+            {"schema": "assay-wall-stops/1", "stops": {ids[names[0]]: 5}},
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    marked = _wall_stop_run(world, decide, resume=True)
+    assert totals(marked) == totals(plain)
+
+
+def test_a_parallel_resume_dispatches_the_stopped_candidate_after_the_unstarted_one(
+    tmp_path, monkeypatch
+):
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+    order = []
+    stops = {"names": {names[0]}}
+
+    def decide(argv, *, env, cwd, timeout):
+        name = _mutated_wall_stop_name(cwd)
+        order.append(name)
+        if name in stops["names"]:
+            raise _wall_stop_exception(argv, timeout)
+        return completed_process(list(argv), returncode=0)
+
+    class _SynchronousExecutor:
+        """Runs each submitted candidate at submit time, so the sweep is
+        deterministic without threads and without real processes."""
+
+        def __init__(self, _jobs):
+            self.submitted = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def submit(self, function, position):
+            self.submitted.append(position)
+            future = Future()
+            try:
+                future.set_result(function(position))
+            except BaseException as exc:
+                future.set_exception(exc)
+            return future
+
+    executors = []
+
+    def executor_factory(requested_jobs):
+        executor = _SynchronousExecutor(requested_jobs)
+        executors.append(executor)
+        return executor
+
+    monkeypatch.setattr(
+        mutation_module,
+        "wait",
+        lambda futures, *, return_when, timeout=None: (set(futures), set()),
+    )
+    from assay import _window_host, runner as runner_module
+
+    monkeypatch.setattr(
+        mutation_module.SnapshotRepository,
+        "cheap_clone",
+        property(lambda _self: True),
+    )
+    monkeypatch.setattr(_window_host, "can_host", lambda _runner, _clock: True)
+    monkeypatch.setattr(
+        _window_host,
+        "run_window",
+        lambda plan, *, cwd, timeout, process_runner, clock, profile=None: (
+            runner_module.execute_plan(
+                plan, cwd=cwd, timeout=timeout, process_runner=process_runner, clock=clock
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        mutation_module, "_read_candidate_resource_counters", lambda: None
+    )
+    monkeypatch.setattr(
+        mutation_module,
+        "_read_candidate_resource_counters_during_campaign",
+        lambda: (None, "scripted unobserved limit counters"),
+    )
+    monkeypatch.setattr(liveness, "terminate_live_window_hosts", lambda: None)
+    monkeypatch.setattr(
+        liveness.os, "getpgid", lambda _pid: (_ for _ in ()).throw(ProcessLookupError())
+    )
+    with pytest.raises(AssayError):
+        _wall_stop_run(world, decide, jobs=2, executor_factory=executor_factory)
+    assert executors[0].submitted == [0, 1]
+    assert order == [names[0], names[1]]
+    assert _marker_document(state_root)["stops"] == {ids[names[0]]: 1}
+    assert _recorded_candidates(state_root) == [ids[names[1]]]
+
+    order.clear()
+    with pytest.raises(AssayError):
+        _wall_stop_run(
+            world, decide, jobs=2, resume=True, executor_factory=executor_factory
+        )
+    # Resume's pending list is the stopped candidate (position 0) and the
+    # never-started one (position 1): the unstarted one is dispatched first.
+    assert executors[-1].submitted == [1, 0]
+    assert order == [names[2], names[0]]
+    assert _marker_document(state_root)["stops"] == {ids[names[0]]: 2}
+
+
+def test_a_wall_stop_in_the_tail_retry_writes_the_marker(tmp_path):
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+    seen = {}
+
+    def decide(argv, *, env, cwd, timeout):
+        name = _mutated_wall_stop_name(cwd)
+        seen[name] = seen.get(name, 0) + 1
+        if name == names[0] and seen[name] > 1:
+            raise _wall_stop_exception(argv, timeout)
+        if name == names[0]:
+            raise timeout_expired(cmd=list(argv), timeout=timeout)
+        return completed_process(list(argv), returncode=0)
+
+    with pytest.raises(AssayError) as excinfo:
+        _wall_stop_run(world, decide, armed=False, budget=0.05)
+    assert "after the other pending ones" in str(excinfo.value)
+    assert _marker_document(state_root)["stops"] == {ids[names[0]]: 1}
+    # The first attempt's own `budget_exceeded` record is kept (the usual
+    # resume rules); the stopped RETRY wrote no record of its own, so the
+    # marker is what carries its identity forward.
+    assert len(_recorded_candidates(state_root)) == 3
+
+    order = []
+
+    def retry(argv, *, env, cwd, timeout):
+        order.append(_mutated_wall_stop_name(cwd))
+        return completed_process(list(argv), returncode=0)
+
+    _wall_stop_run(world, retry, resume=True, armed=False, budget=0.05)
+    # Every candidate has a saved record, including the stopped one's first
+    # `budget_exceeded` record, so the resume reuses them all and runs nothing:
+    # the marker orders pending candidates and makes none pending.
+    assert order == []
+
+
+def test_a_resume_that_runs_out_of_lane_time_masks_exactly_the_undispatched_candidates(
+    tmp_path,
+):
+    world = _wall_stop_world(tmp_path)
+    ids, names, state_root = world[6], world[7], world[3]
+    mutation_module._record_wall_stop(state_root, None, ids[names[0]])
+    deadline_error = AssayError(
+        "native R2 candidate reached the lane deadline",
+        outcome=Outcome.BUDGET_EXCEEDED,
+        reason_code=ReasonCode.LANE_TIMEOUT,
+    )
+    submitted = []
+    ran = []
+
+    class _SecondSubmitExpires:
+        def __init__(self, _jobs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def submit(self, function, position):
+            submitted.append(position)
+            future = Future()
+            if len(submitted) == 1:
+                future.set_result(function(position))
+            else:
+                future.set_exception(deadline_error)
+            return future
+
+    def decide(argv, *, env, cwd, timeout):
+        ran.append(_mutated_wall_stop_name(cwd))
+        return completed_process(list(argv), returncode=0)
+
+    result = _wall_stop_run(
+        world, decide, resume=True, executor_factory=_SecondSubmitExpires
+    )
+
+    # The marked first candidate goes last, so the tail that was never
+    # dispatched is that candidate alone, not canonical positions 2 onwards.
+    assert submitted == [1, 2]
+    assert ran == [names[1]]
+    assert result.total == 3
+    assert [outcome.path for outcome in result.survived] == [f"pkg/{names[1]}.py"]
+    assert sorted(outcome.path for outcome in result.budget_exceeded) == sorted(
+        [f"pkg/{names[0]}.py", f"pkg/{names[2]}.py"]
+    )
+    assert not result.killed
+    assert not result.crashed
+    assert not result.hung
+
+
+_WALL_STOP_BAD_DOCUMENTS = {
+    "bad-json": (b"\xff\xfe", ("not UTF-8 JSON",)),
+    "too-deeply-nested": (b"[" * 100_000, ("not UTF-8 JSON",)),
+    "top-level-list": (b"[]\n", ("wrong schema",)),
+    "wrong-schema": (
+        b'{"schema": "assay-wall-stops/2", "stops": {}}\n',
+        ("wrong schema",),
+    ),
+    "stops-not-object": (
+        b'{"schema": "assay-wall-stops/1", "stops": []}\n',
+        ("no stops object",),
+    ),
+    "count-zero": (
+        b'{"schema": "assay-wall-stops/1", "stops": {"x": 0}}\n',
+        ("not a positive integer",),
+    ),
+    "count-bool": (
+        b'{"schema": "assay-wall-stops/1", "stops": {"x": true}}\n',
+        ("not a positive integer",),
+    ),
+    "count-string": (
+        b'{"schema": "assay-wall-stops/1", "stops": {"x": "3"}}\n',
+        ("not a positive integer",),
+    ),
+    "count-float": (
+        b'{"schema": "assay-wall-stops/1", "stops": {"x": 1.0}}\n',
+        ("not a positive integer",),
+    ),
+}
+
+
+def _write_unusable_marker(state_root, shape):
+    path = state_root / _WALL_STOP_MARKER
+    if shape == "symlink":
+        target = state_root.parent / "wall-stop-target.json"
+        target.write_text(
+            '{"schema": "assay-wall-stops/1", "stops": {}}\n', encoding="utf-8"
+        )
+        path.symlink_to(target)
+    elif shape == "directory":
+        path.mkdir()
+    elif shape == "oversized":
+        path.write_bytes(b"x" * (mutation_module._WALL_STOP_MARKER_LIMIT_BYTES + 1))
+    else:
+        path.write_bytes(_WALL_STOP_BAD_DOCUMENTS[shape][0])
+
+
+@pytest.mark.parametrize("use_fd", [False, True], ids=("path", "fd"))
+@pytest.mark.parametrize(
+    ("shape", "needles"),
+    [
+        ("symlink", ("is unreadable",)),
+        ("directory", ("not a regular file", "is unreadable")),
+        ("oversized", ("exceeds its size limit", "is unreadable")),
+        *[(shape, needles) for shape, (_raw, needles) in _WALL_STOP_BAD_DOCUMENTS.items()],
+    ],
+)
+def test_read_wall_stops_ignores_an_unusable_marker_and_says_so(
+    tmp_path, capsys, shape, needles, use_fd
+):
+    state_root = tmp_path / "state-root"
+    state_root.mkdir()
+    _write_unusable_marker(state_root, shape)
+    descriptor = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY) if use_fd else None
+    try:
+        stops = mutation_module._read_wall_stops(state_root, descriptor)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    assert stops == {}
+    error = capsys.readouterr().err
+    assert error.startswith("Assay advisory: ignoring the wall-stop marker: ")
+    assert any(needle in error for needle in needles)
+
+
+def test_read_wall_stops_is_silent_for_an_absent_marker_and_no_state_root(
+    tmp_path, capsys
+):
+    state_root = tmp_path / "state-root"
+    state_root.mkdir()
+    assert mutation_module._read_wall_stops(state_root, None) == {}
+    assert mutation_module._read_wall_stops(None, None) == {}
+    descriptor = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert mutation_module._read_wall_stops(state_root, descriptor) == {}
+    finally:
+        os.close(descriptor)
+    assert capsys.readouterr().err == ""
+
+
+def test_read_wall_stops_ignores_a_fifo_marker_through_the_state_root_descriptor(
+    tmp_path, capsys
+):
+    state_root = tmp_path / "state-root"
+    state_root.mkdir()
+    os.mkfifo(state_root / _WALL_STOP_MARKER)
+    descriptor = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert mutation_module._read_wall_stops(state_root, descriptor) == {}
+    finally:
+        os.close(descriptor)
+    assert "the wall-stop marker is not a regular file" in capsys.readouterr().err
+
+
+def test_record_wall_stop_counts_up_and_reads_back_with_a_descriptor(tmp_path):
+    state_root = tmp_path / "state-root"
+    state_root.mkdir()
+    mutation_module._record_wall_stop(state_root, None, "candidate-a")
+    mutation_module._record_wall_stop(state_root, None, "candidate-a")
+    mutation_module._record_wall_stop(state_root, None, "candidate-b")
+    marker_path = state_root / _WALL_STOP_MARKER
+    assert marker_path.read_bytes().endswith(b"\n")
+    assert _marker_document(state_root) == {
+        "schema": "assay-wall-stops/1",
+        "stops": {"candidate-a": 2, "candidate-b": 1},
+    }
+    descriptor = os.open(state_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert mutation_module._read_wall_stops(state_root, descriptor) == {
+            "candidate-a": 2,
+            "candidate-b": 1,
+        }
+    finally:
+        os.close(descriptor)
+
+
+def test_record_wall_stop_without_a_state_root_writes_nothing(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        mutation_module,
+        "_write_state_side_file",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    mutation_module._record_wall_stop(None, None, "candidate-a")
+    assert calls == []
+
+
+def test_a_wall_stop_marker_write_failure_is_only_an_advisory(
+    tmp_path, capsys, monkeypatch
+):
+    state_root = tmp_path / "state-root"
+    state_root.mkdir()
+
+    def explode(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mutation_module, "_write_state_side_file", explode)
+    mutation_module._record_wall_stop(state_root, None, "candidate-a")
+    assert (
+        "Assay advisory: could not write the wall-stop marker: disk full"
+        in capsys.readouterr().err
+    )
+
 
 
 @pytest.mark.parametrize(

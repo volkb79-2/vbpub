@@ -70,7 +70,7 @@
 | FD-065 | Legacy-job listing is point-in-time and completed directories consume the entry ceiling | P2 | OPEN | 2026-11-27 |
 | FD-066 | Synchronous Docker process creation cannot be cancelled by the query deadline | P2 | OPEN | 2026-11-27 |
 | FD-067 | Close the short-lane event-observation race before enabling the executor | P1 | OPEN; BLOCKER BEFORE ENABLEMENT | 2026-11-27 |
-| FD-068 | Prove persistent exec-lane work stopped before cancellation releases its charge | P1 | OPEN; cancellation remains stopping | 2026-11-27 |
+| FD-068 | Prove persistent exec-lane work stopped before cancellation releases its charge | P1 | OPEN; blocks exec mode only | 2026-11-27 |
 | FD-069 | Protect host-owned Run-Gate events from a same-uid host lane | P1 | OPEN; transport limit | 2026-11-27 |
 | FD-070 | Verify exec checkout mount against a real persistent runner before enablement | P1 | OPEN; LIVE PROBE REQUIRED | 2026-11-27 |
 | FD-071 | Preserve store collection failure detail in the host result | P2 | FIXED IN THIS BRANCH (C3b-1) | 2026-11-27 |
@@ -82,6 +82,15 @@
 | FD-079 | Runner-user lane can write outside its checkout | P2 | OPEN; RESIDUAL | 2026-11-28 |
 | FD-080 | Per-tick admitted-job recovery scan is unbounded over skipped records | P2 | FIXED; admitted listing remains history-sized | 2026-11-28 |
 | FD-081 | Finish unfinished publication after a durable terminal record | P2 | OPEN, parked (not merged) | 2026-11-28 |
+| FD-082 | FD-s1 review lows: a now-subset reader test awaits a ruling (reflow, subset test and retain observation test) | P3 | FIXED | 2026-11-29 |
+| FD-083 | FD-s1 review lows: no case pairs `retain` with an invalid reason, `adopted` or `image_id` | P3 | FIXED | 2026-11-29 |
+| FD-084 | `_select_run_gate`'s fallback is unreachable for a timeout or OSError of `run-gate --version` | P3 | FIXED | 2026-11-29 |
+| FD-085 | FD-s2 review lows: a `--` in extra_argv, the second repo-root open, the probe's sentence coupling | P3 | OPEN | 2026-11-29 |
+| FD-086 | FD-s3 review lows: no case re-enumerates an id after a successful removal; the scenario helper has no cleanup of its own | P3 | OPEN | 2026-11-29 |
+| FD-087 | FD-s4 review lows: a partial removal is not recorded in state; the checkout path is re-derived; some proof arms are untested | P3 | OPEN | 2026-11-29 |
+| FD-088 | A cancel that lands during a prerequisite refusal reads ERROR; an allow-listed "--" in extra_argv would swallow the event flags | P3 | OPEN | 2026-11-29 |
+| FD-089 | Agent status and cancel refuse every admitted job | P1 | OPEN | 2026-11-29 |
+| FD-090 | Run-Gate selection leftovers: the `admission show` cause, the retain-probe candidate, the every-candidate reading | P3 | OPEN | 2026-11-29 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1080,6 +1089,18 @@ rollback cannot be confirmed, the waiter counts the stray record against itself
 and expires with "never started" while the record stays charged. Unlink only
 after a successful rename, and check for the record inside the loop.
 
+**Partly done (2026-11-29):** a write failure positively before the rename leaves
+the target untouched, and at expiry a waiter returns a record for its own request
+instead of reporting "never started". **Still open:** the wait loop counts the
+request's own leftover record against it, so when the capacity fits the charge
+once but not twice the waiter expires, a job caller gets 70 ("executor has no
+state") and nothing in the product releases the charge. Returning the record from
+the loop was rejected in review: it removes the recovery that admits again over
+that record. Wanted: leave the request's own unlocked record out of the fit and
+admit over it. Also open: a BaseException before the rename, or a failed removal
+of the temporary file, still takes the rollback. Close when: a test with that
+capacity admits with a handle.
+
 Source: P-fd-05 C2 review r2 L-5.
 
 ## FD-056 Wait deadline is not rechecked under the lock
@@ -1300,8 +1321,9 @@ a very short-lived container before the worker can inspect it, the observation
 is an ERROR and the job cannot PASS. Close this race in Run-Gate or establish an
 equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
-policy false until this item and FD-068 are closed and Run-Gate revision 78 is
-released and deployed.
+policy false until this item is closed and Run-Gate revision 78 is released and
+deployed. FD-068 blocks only exec mode since the lane mode refusal (main
+controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
 accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
@@ -1309,19 +1331,34 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, and slice FD-s4.
+
+Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
+
+Slice FD-s4 is implemented: dead-worker recovery removes the stopped retained containers its event file names, after the full container proof, before it releases the charge; a failed proof keeps the job blocked. Closing FD-067 is the main controller's decision.
+
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H3 (2026-11-27).
 
 ## FD-068 Persistent exec cancellation cannot prove the in-runner process stopped
 
-**State:** OPEN; cancellation remains `stopping`. **Priority:** P1. **Filed:** 2026-11-27.
+**State:** OPEN; blocks only exec mode. **Priority:** P1. **Filed:** 2026-11-27.
 
 The executor cannot prove that terminating the local `docker exec` client stopped
 the process inside a persistent runner. Cancellation of `mode = "exec"` and an
 end without the Run-Gate verdict proof therefore retain the checkout, containers
 and admission charge. Define and test a host-observable stop protocol before
-allowing either path to finalize. Keep the global `executor_enabled` policy
-false until this item and FD-067 are closed and Run-Gate revision 78 is released
-and deployed.
+allowing either path to finalize. Limit: an ephemeral lane whose script calls
+run-gate indirectly cannot be detected before start. Exec-mode lanes are refused
+before runner start while this item is open (main controller ruling 2026-11-29);
+the refusal proves nothing about an in-runner process. The same refusal also
+covers a request whose `extra_argv` holds `--worktree` or `--project` (or an
+abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
+`GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a
+project `.` that does not declare the lane and its environment in its own
+`run-gate.toml` (an assay lane there without its own `assay_command` also needs an `[assay]` `command` in that file, because Run-Gate takes an inherited one for project `.` from a root config above the job checkout, which fleetd does not read), and an assay lane that inherits an `[assay]` command invoking
+run-gate, because Run-Gate could resolve another lane or mode. The global
+`executor_enabled` policy stays false until FD-067 is closed and Run-Gate
+revision 78 is released and deployed.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H4 (2026-11-27).
 
@@ -1333,9 +1370,10 @@ The event file is outside the checkout and inaccessible to the lane container,
 but a host-mode lane runs as the configured runner uid that owns the file. It can
 rewrite that file and influence event binding. Before host-mode submissions are
 enabled, move event ownership behind a host-only writer or provide an equivalent
-mechanism that preserves the Run-Gate event contract. Even after the common
-FD-067/FD-068 and Run-Gate revision 78 rollout conditions are met, host-mode
-submissions stay disabled until this item is closed. Host-mode started lanes
+mechanism that preserves the Run-Gate event contract. Even after the FD-067 and
+Run-Gate revision 78 rollout conditions are met, host-mode lanes are refused
+before runner start until this item is closed and a later change lifts the
+refusal. Host-mode started lanes
 stay charged until FD-069 closes: recovery does not release them.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for M6 (2026-11-27).
@@ -1348,8 +1386,9 @@ The executor keeps the strict requirement that the inspected persistent runner
 has a bind mount whose source is this job's checkout. No real persistent runner
 has been probed to establish that the configured runner can satisfy that
 per-job source. Keep exec-mode enablement behind a live acceptance probe; do not
-weaken the mount check. Exec mode stays unavailable until this probe is complete
-and the common FD-067/FD-068 and Run-Gate revision 78 rollout conditions are met.
+weaken the mount check. Exec-mode lanes are refused before runner start until
+this probe and FD-068 are complete and a later change lifts the refusal; the
+FD-067 and Run-Gate revision 78 rollout conditions apply too.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for M7 (2026-11-27).
 
@@ -1400,7 +1439,8 @@ reads each readable admitted record that has no terminal record, and sorts and r
 that list by `job_id`; only `resume_job` attempts are capped at 16 per pass.
 Listing and reading still grow with job history. A
 null `job_id` cannot stall the cursor: `admitted_job_records` reads each record
-with `expected_id=file stem`, so such a record is not listed. It reacquires the job flock,
+that has no terminal record with `expected_id=file stem` and skips unreadable or
+invalid ones silently, so such a record is not listed. It reacquires the job flock,
 validates matching state/request records, proves the exact scope stopped, and
 uses the worker's strict final event reader to require one last verdict for the
 request lane plus consistent observations and read-only inspections of exact
@@ -1440,8 +1480,9 @@ ruling C2 (2026-11-28).
 If all 16 are held/skipped, the cursor advances to the last tried record, so
 later records receive a turn on a subsequent pass. A pass that tries fewer
 than 16 records keeps its prior behavior. A null `job_id` cannot stall the
-cursor: `admitted_job_records` reads each record with `expected_id=file stem`,
-so such a record is not listed.
+cursor: `admitted_job_records` reads each record that has no terminal record with
+`expected_id=file stem` and skips unreadable or invalid ones silently, so such a
+record is not listed.
 
 Each pass lists admitted and completed record names, reads each listed
 readable admitted record that has no terminal record, and sorts and rotates that list.
@@ -1555,3 +1596,152 @@ container-layer or other mounted writes are outside FD-077's measurements.
 Eliminating this residual requires an ownership or isolation redesign.
 
 Source: P-fd-05 FD-077 review ruling (2026-11-28).
+
+## FD-082 — FD-s1 review lows: prose reflow and two missing test neighbours
+
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29.
+**Links:** FD-067, FD-074, FD-080, FD-081.
+
+From the FD-s1 review (`/home/vscode/core-runs/fd067-s1-review.md`; file these
+with the next fleetd CODE branch):
+
+- **S1-L1:** reflow the "readable" paragraphs
+  (`docs/DESIGN-GUIDE.md` ~363-365, `docs/SPEC.md` ~229-230); the backlog
+  ~1400/~1447 neighbour sentences still say "reads each record", and two
+  edited lines are over-long. The wording must keep the fact that
+  `admitted_job_records` skips unreadable or invalid admitted records silently.
+  Fixed.
+- **S1-L2:** `test_event_reader_rejects_an_extra_lane_started_field` is now a
+  subset of `test_event_reader_refuses_unknown_lane_started_key`; whether to
+  remove the subset needs a main ruling before it is touched. Ruled by main 2026-11-29: removed; covered by case `{"retain_extra": True}` of
+  `test_event_reader_refuses_unknown_lane_started_key`. Fixed.
+- **S1-L3:** no test carries a retain-bearing `lane-started` event through
+  observation save, `_container_proof` and `_bind_container_events`. Fixed. The
+  new test does not exercise removal ownership of a retained container (FD-067
+  slices s3/s4).
+
+Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
+
+## FD-083 — FD-s1 review low: `retain` is never paired with an invalid neighbour field
+
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-082, FD-067.
+
+From the same FD-s1 review:
+
+- **S1-L4:** no case pairs `retain` with an invalid `reason`, `adopted` or
+  `image_id`, so the accepted key sets in
+  `docs/DESIGN-FD-067-short-lane-observation.md` 3.1 are not all exercised
+  against a bad neighbour value. Add one case per neighbour.
+
+Fixed by `test_event_reader_refuses_retain_beside_invalid_field`, which pairs
+`retain=True` and `retain=False` with each of the invalid `container_id`,
+`reason`, `adopted` and `image_id` values.
+
+Source: core-rgs1 run 5 (2026-11-29), from the FD-s1 review notes.
+
+## FD-084 — `_select_run_gate` cannot fall back when a version query fails
+
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+The real runner turns a timeout or OSError of `run-gate --version` into
+AdmissionError(QUEUED_WITHDRAWN), so `_select_run_gate`'s `except (OSError,
+SubprocessError)` never tries the fallback binary and the job does not report
+PREREQUISITE_MISSING. Found while building FD-067 slice 2; unchanged by it.
+
+Done: the `--version` query also catches `AdmissionError`; when its `__cause__`
+is an `OSError`, `subprocess.SubprocessError` or `DockerInspectionError`, that
+binary is recorded as rejected and the next candidate is tried, and an
+`AdmissionError` with any other cause is re-raised unchanged. The unreachable
+fallback and the missing PREREQUISITE_MISSING are both covered by tests, one of
+them through the real `SubprocessRunnerCommands`.
+
+Source: FD-067 slice 2 implementation (2026-11-29).
+
+## FD-085 — FD-s2 review lows: `--` in extra_argv, repo-root re-open, probe sentence coupling
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+- S2-L2 (predates FD-s2): `agent.toml.extra_argv` is checked for allow-list
+  membership only. An allowed `--` token makes Run-Gate read the retain flag and
+  the event pair as lane arguments, so the lane runs without job events and the
+  executor fails it afterwards.
+- S2-L3: `_open_repo_root` runs twice per job. The second open is a new path
+  lookup, not an identity check against the directory the probe used, and a
+  failing close of the previous descriptor would leak the new one.
+- S2-L4: the probe matches Run-Gate's refusal sentence byte for byte. Rewording
+  it in Run-Gate makes every host refuse although the version floor is met.
+- S2-L1 residual: the generic job-container cleanup waits without a deadline
+  while a job container is running. FD-s3 must not widen that with retention.
+
+Source: FD-s2 review (2026-11-29).
+
+## FD-086 — FD-s3 review lows: re-enumeration arm and test helper cleanup
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+- S3-L3: the fake Docker ties an empty enumeration to the removal, so no case
+  returns the id once more after a successful `rm` and checks the second removal
+  and re-query before admission completion.
+- S3-L4: `_finalize_scenario` can raise after `_ready_worker` opened the worker's
+  descriptors and has no cleanup of its own.
+
+Source: FD-s3 review (2026-11-29).
+
+## FD-087 — FD-s4 review lows: partial-removal record, checkout path source, untested proof arms
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-067.
+
+- S4-L1: a recovery tick that removes a retained container and then refuses
+  records no `removed_container_ids`; the job log line is the only trace, and a
+  removal whose following budget check or inspection fails is not logged either.
+- S4-L3: recovery derives the checkout path from the job id instead of reading
+  `checkout.json`; a changed checkout placement would block every retained job.
+- Untested: a non-string or relative mount `Destination`, a retained id whose
+  `State` has no `Running` key or is not a mapping, a shard-form member lane,
+  two retained lanes that both pass, and a completing tick after a partial removal.
+
+Source: FD-s4 review (2026-11-29).
+
+## FD-088 — Late cancel reads ERROR on a prerequisite refusal; `--` in `extra_argv`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-068.
+
+- A cancel that arrives between the last cancel checkpoint and a prerequisite refusal ends `failed` / `ERROR` instead of
+  cancelled. Nothing starts and the charge is released.
+- A host allow-listed `extra_argv` containing `--` would turn the worker's appended `--event-file` and `--job-id` into lane
+  arguments. Not a mode change; the allow-list is host-owned.
+
+Source: FD-068 review (2026-11-29).
+
+## FD-089 — Agent status and cancel refuse every admitted job
+
+**State:** OPEN. **Priority:** P1. **Filed:** 2026-11-29. **Links:** FD-067.
+
+`AdmissionBook._admit_locked` writes schema `fleet-admission/1`
+(`admission.py:1224`), but `AgentAdmission.status` and `.cancel` accept only
+`fleet-admission-job/1` (`agent_admission.py:436` and `agent_admission.py:467`)
+and answer "is not an admitted job" for every record the book actually writes.
+The tests build fake records under the second name (`tests/test_agent_admission.py`,
+`tests/test_recovery.py:74`), so none of them sees the mismatch. Source read,
+not reproduced. Fix before `executor_enabled` is ever set.
+
+Close when: a test admits a job through `AdmissionBook` and `status` and `cancel`
+accept it.
+
+Source: FD-055 fix review (2026-11-29).
+
+## FD-090 — Run-Gate selection leftovers
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-084.
+
+- In `_prerequisites` (`executor_worker.py:1893`) the `admission show` query
+  catches only `OSError` and `subprocess.SubprocessError`, so the real runner's
+  `AdmissionError` (`executor_worker.py:261`) exits 75 instead of
+  `PREREQUISITE_MISSING`.
+- A candidate whose retain probe fails does not try the next candidate
+  (`executor_worker.py:1778`).
+- A runner failure on every candidate reads as `PREREQUISITE_MISSING`
+  (`executor_worker.py:1782`).
+
+Source: FD-084 review (2026-11-29).
+

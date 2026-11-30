@@ -268,6 +268,7 @@ Read the `.done` marker's outcome word before deciding what to do next:
 | `USAGE-LIMIT` | Wait for the reset recorded in the account state, then `resume-usage-limited.sh`. |
 | `TOOL-CALL-NO-TEXT` | The run ended on a tool call and said nothing: inspect the worktree and the last tool output, then resume with a concrete instruction or restart. A message with text **and** a trailing tool call is `SUCCESS` instead (see the row above), so this row is never the one to use for it. |
 | `CONTEXT-FULL` | The context window filled; the work is intact. Start a FRESH successor session seeded from the run's forward-oriented state file: continuing a full context cannot succeed, and a fresh session costs about an hour of re-orientation, so this is the controller's decision. |
+| `CONTEXT-BLOCKED` | The context guard ended a run that kept calling blocked tools after the forced yield. The work is unfinished: check the worktree and `<run>.prime.md`, then start a fresh successor. |
 | `ERROR` / `INCOMPLETE` | Read `<run>.err` and the stream's last events before deciding. |
 
 Check the stream, exit code, and account outcome with the route that was
@@ -373,6 +374,27 @@ Codex automatically resumes a reasoning-only completed DeepSeek turn up to
 two times by default; Luna defaults to zero. Set `CODEX_AUTO_CONTINUE` to
 change the count. Each run records its attempts in `.autoresume.log` and
 `AUTORESUME=<k>` in `.done`.
+
+## Take over from a pi implementer that yielded
+
+An implementer run learns its context size from `[context]` notes on its own
+tool results; the brief needs no gauge instruction. A run that yields ends
+`SUCCESS` (or `UNCOMMITTED`) and the last line of `<run>.last.txt` is
+
+```text
+YIELD run=impl-a gauge=214k boundary="item 2 committed" brief=<runs-dir>/impl-a.prime.md next="start item 3"
+```
+
+Check that line before treating a run as finished. If it is there, start a fresh
+successor under a NEW run name whose prompt holds the original task and says to
+read the brief first. The brief is per run name (the last writer wins), so
+reusing a name retires it with the other records (with `CONTROLLER_RUN_FORCE=1`
+it moves to `<runs-dir>/retired/<name>/<utc-stamp>/`). The wrapper starts no
+successor, and review runs get no notes. To move the thresholds for one launch:
+
+```bash
+E021_SOFT=150000 E021_HARD=220000 scripts/controller/pi-impl.sh "$worktree" "$prompt" impl-a2
+```
 
 ## Build a session read-back
 

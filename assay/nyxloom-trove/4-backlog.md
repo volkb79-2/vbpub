@@ -267,6 +267,24 @@ items:
   - {id: B625, title: "The B620 test stays green when judge_sha256 is given no infrastructure digests", type: bugfix, component: mutation, context_estimate: small}
   - {id: B626, title: "No test or statement pins that a linked SPEC reference's destination is ignored", type: bugfix, component: docs, context_estimate: small}
   - {id: B627, title: "The paired-control comment in the campaign-deadline test sits above the wrong block", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B628, title: "The real-path B624 test rewrites the stored record in a shape the store writer does not produce", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B629, title: "No test pins the strength order of the first three provenance matches", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B630, title: "The real-pytest child of the B578 test still sees ambient pytest channels", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B631, title: "The gate/tests lane coverage check misses `*_test.py` files", type: bugfix, component: gate, context_estimate: small}
+  - {id: B632, title: "The lane coverage check counts any gate/tests token in the script as run", type: bugfix, component: gate, context_estimate: small}
+  - {id: B633, title: "Not-yet-evaluated lane exclusions need no tracking", type: bugfix, component: gate, context_estimate: small}
+  - {id: B634, title: "A failed removal of the probe capture file is reported as an ownership failure", type: bugfix, component: gate, context_estimate: small}
+  - {id: B635, title: "A persistently undeletable probe capture file leaves a second temporary file", type: bugfix, component: gate, context_estimate: small}
+  - {id: B636, title: "The mutation_store import walk over-reports and misses two import forms", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B637, title: "The lane cut-off message promises a retry on resume that a cut-off tail retry does not get", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B638, title: "Decide whether an armed lane cut-off should leave a budget_exceeded record for resume", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B639, title: "Evaluate the 15 gate/tests files excluded from tooling-tests", type: bugfix, component: gate, context_estimate: medium}
+  - {id: B640, title: "A self-qualification container teardown helper fails when a process exits while it is read", type: bugfix, component: gate, context_estimate: small}
+  - {id: B641, title: "The lane coverage check cannot prove which files pytest collects", type: bugfix, component: gate, context_estimate: small}
+  - {id: B642, title: "Rust adapter design documents still state the 120 s timeout floor", type: bugfix, component: docs, context_estimate: small}
+  - {id: B643, title: "No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window", type: bugfix, component: gate, context_estimate: small}
+  - {id: B644, title: "Two B630 changes and the B636 package keyword have no oracle", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B645, title: "SPEC line citations into mutation.py point at unrelated lines", type: bugfix, component: mutation, context_estimate: small}
 ---
 
 # assay — backlog
@@ -13686,7 +13704,7 @@ raised on) is proven for every bucket.
 
 ## B186 — malformed diagnostic resources make R2 state resume fatal
 
-**Status: OPEN.** In `mutation.py:2428-2484`, malformed diagnostic-only
+**Status: FIXED on branch assay-20261129_175258-b555, gate evidence pending.** Was: in the record loader (now `mutation_store._load_validated_state_record`), malformed diagnostic-only
 `resources` fields raise `MutationStateError` before judge-identity
 revalidation. Treat these fields as a cache miss so the candidate is re-run.
 
@@ -15901,7 +15919,7 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B555 — a file-kind ingested mutation lane whose command writes no report and exits 0 yields a payload-free R2 claim that `assay verify` rejects
 
-**Status: OPEN (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence: `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` in `tests/core/test_runner_ingested_r2.py` asserts the claim but never round-trips the verdict through `verify_document`. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
+**Status: FIXED on branch assay-20261129_175258-b555, gate evidence pending (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence at filing: the test then named `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` asserted the claim but never round-tripped the verdict through `verify_document`; it is now `test_a_command_that_writes_no_report_is_an_unreadable_artifact_not_a_pass` in `tests/core/test_runner_ingested_r2.py` and does. The fix covers the ABSENT report only; an empty, `{}` or wrong-format report is B646. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
 
 ## B556 — a non-git `OSError` during snapshot preparation or cleanup is reported as `ERROR/GIT_FAILED` without the failing call or path
 
@@ -15987,7 +16005,9 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B571 — Judge temp directories leak into the run-gate scratch
 
-**Status: OPEN (filed 2026-11-24 by vbpub-assay on a main-controller request); severity: medium (disk).** Assay creates its scratch with `tempfile.TemporaryDirectory(prefix="assay-…")`; under run-gate that lands in the repo scratch whenever the judged worktree is not the repo itself (`TMPDIR=<repo>/.run-gate`, `run_gate.py:15049`; RG-98 withholds TMPDIR when the state root lies inside the judged tree). A judge that ends without unwinding (lane deadline kill, container stop, host restart) leaves the directory behind, and no tool removes it: run-gate's `doctor --prune` knows only its own names (`SCRATCH_LEGACY_PREFIXES`/`SCRATCH_TEMP_PREFIX`, `run_gate.py:227-228`; `_scratch_prune_category`, `:11245`). Measured on the cockpit 2026-11-24: 39 `assay-liveness-*` (`runner.py:7474`, 2026-10-19..11-18, 3.0 GB, removed by exact name, inventory `.controller-state/assay/liveness-cleanup-20261124.txt`), 39 `assay-p23-*` (`runner.py:396`, 5.4 GB, still present), 12 `assay-mutation-witness-*` (`mutation.py:6529`). Same class: `assay-witness-*` (`runner.py:7478`), `assay-ff-preflight-*` (`runner.py:1542`), `assay-plan-seed-*` (`cli.py:4144`), `assay-stmtpos-*` (`adapters/go_stmtpos.py:168`). **Wanted.** One owned scratch helper for every assay temp dir: it writes an owner marker (pid, boot id, start time, lane budget) and, at judge start, removes its own prefixed directories whose owner is gone and that are older than the lane budget. Alternative: register the assay prefixes with run-gate's prune (a T2 contract: run-gate's `.owner.json` schema 1). Prefer the assay-side sweep: it also covers runs outside run-gate. **Close when.** A test kills a judge mid-run (in a lane container), and the next judge start removes the leftover directory but keeps the directory of a live concurrent judge; no judge temp directory (the prefixes listed above: `assay-p23-*`, `assay-liveness-*`, `assay-witness-*`, `assay-mutation-witness-*`, `assay-ff-preflight-*`, `assay-plan-seed-*`, `assay-stmtpos-*`) older than its lane budget remains under `.run-gate` after a gate wave; the durable `assay-state*` roots are out of scope. Source: main-controller housekeeping request 2026-11-24; `.controller-state/core/STATE.md` (P-core-01 prune measurement).
+**Status: OPEN (filed 2026-11-24 by vbpub-assay on a main-controller request; assay-side sweep implemented 2026-11-29, registered gate evidence pending); severity: medium (disk).** Assay creates its scratch with `tempfile.TemporaryDirectory(prefix="assay-…")`; under run-gate that lands in the repo scratch whenever the judged worktree is not the repo itself (`TMPDIR=<repo>/.run-gate`, `run_gate.py:15049`; RG-98 withholds TMPDIR when the state root lies inside the judged tree). A judge that ends without unwinding (lane deadline kill, container stop, host restart) leaves the directory behind, and no tool removes it: run-gate's `doctor --prune` knows only its own names (`SCRATCH_LEGACY_PREFIXES`/`SCRATCH_TEMP_PREFIX`, `run_gate.py:227-228`; `_scratch_prune_category`, `:11245`). Measured on the cockpit 2026-11-24: 39 `assay-liveness-*` (`runner.py:7474`, 2026-10-19..11-18, 3.0 GB, removed by exact name, inventory `.controller-state/assay/liveness-cleanup-20261124.txt`), 39 `assay-p23-*` (`runner.py:396`, 5.4 GB, still present), 12 `assay-mutation-witness-*` (`mutation.py:6529`). Same class: `assay-witness-*` (`runner.py:7478`), `assay-ff-preflight-*` (`runner.py:1542`), `assay-plan-seed-*` (`cli.py:4144`), `assay-stmtpos-*` (`adapters/go_stmtpos.py:168`). **Wanted.** One owned scratch helper for every assay temp dir: it writes an owner marker (pid, boot id, start time, lane budget) and, at judge start, removes its own prefixed directories whose owner is gone and that are older than the lane budget. Alternative: register the assay prefixes with run-gate's prune (a T2 contract: run-gate's `.owner.json` schema 1). Prefer the assay-side sweep: it also covers runs outside run-gate. **Close when.** A test kills a judge mid-run (in a lane container), and the next judge start removes the leftover directory but keeps the directory of a live concurrent judge; no judge temp directory (the prefixes listed above: `assay-p23-*`, `assay-liveness-*`, `assay-witness-*`, `assay-mutation-witness-*`, `assay-ff-preflight-*`, `assay-plan-seed-*`, `assay-stmtpos-*`) older than its lane budget remains under `.run-gate` after a gate wave; the durable `assay-state*` roots are out of scope. Source: main-controller housekeeping request 2026-11-24; `.controller-state/core/STATE.md` (P-core-01 prune measurement).
+
+**Implemented 2026-11-29.** The seven prefixes are created through assay.scratch_dirs.OwnedTemporaryDirectory, which writes .assay-owner.json (pid, boot id, start time, lane budget) and holds an exclusive flock on it. At the start of a run and of a plan the judge removes directories directly under its temporary root that carry an owned prefix and a readable marker, are not locked, and are older than the recorded budget; symbolic links are not followed. **Why this stays OPEN.** Code never removes a directory without a marker (every leftover of an earlier release, including those measured above), and keeps a directory of a lane without a budget; a one-off cleanup of the existing leftovers and a check after a gate wave are still needed before the close condition holds. The kill test ends a process that owns a scratch directory through the helper, not a complete assay run.
 
 ## B572 — Source-backed judges record no judge provenance
 
@@ -16016,9 +16036,11 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B576 — mutation_store contract-test gaps (P-assay-11 review)
 
-**Status: OPEN (filed 2026-11-24 from the P-assay-11 Opus r1 review, merged as q248 ba15e8dda); severity: low.** Two findings outside the P-assay-11 contract, neither with any effect today:
+**Status: FIXED 2026-11-29 in `a699928b9`; registered gate evidence pending, filed 2026-11-24 from the P-assay-11 Opus r1 review, merged as q248 ba15e8dda; severity: low.** Two findings outside the P-assay-11 contract, neither with any effect today:
 1. **The store import contract misses two import forms.** `tests/core/test_import_contracts.py:150-180` enforces "`mutation_store` never imports `mutation` at runtime". It catches the relative forms and `import assay.mutation`. It misses `from assay import mutation` and `importlib.import_module("assay.mutation")`. Extend the AST walk to both, with one negative fixture each.
 2. **One contract key is misplaced.** In `dataclass-contract.json:802` the key `assay.mutation_store.FlexOptions` sits among the `assay.mutation.*` keys. The lookup is dict-based, so this is cosmetic. Move it into sorted position when the file is next regenerated.
+
+**Implementation.** The runtime-import walk is now the helper `_runtime_mutation_imports(tree)`, which also reports `from assay import mutation` and any `import_module("assay.mutation")` call, with one negative fixture per new form and a `TYPE_CHECKING` fixture that stays clean. Item 2 is closed as cosmetic; `dataclass-contract.json` was not edited.
 
 **Close when.** Item 1 is fixed with its two fixtures, and item 2 is sorted or closed as cosmetic in that package's hand-over. Source: `.controller-state/assay/reviews/p11-opus-review.md` (items 2 and 3).
 
@@ -16054,7 +16076,7 @@ The single error is at `descendants[0]`, so the only difference between an accep
 - This makes Wanted item 1 (name the judge component that moved) the way to find it, rather than another manual record diff.
 - Source: the main controller's message to vbpub-assay, ~01:35Z 2026-11-25.
 
-**Implementation note (2026-11-27).** Judge components use sidecar schema `/2` at `.diagnostics/judge-components/<judge>.json` inside the state-store root, outside candidate records and judge generations. It travels with collected and seeded stores; a merged target store writes the current judge's sidecar after record and deadline work, and only after a successful current-judge record commit or a validated resumed record. A mismatch reports changed component names in the `resume` event and stderr. “Only `PATH` and `PYTHONPATH` receive per-name passthrough value digests.” Other passthrough values share one aggregate digest; its diagnostic names candidates as “one or more of,” while names that appear or disappear are exact. Sidecar names and diagnostic sizes are bounded and validated; malformed or oversized metadata is unavailable. A `/1` sidecar at the legacy `judges/<judge>/judge-components.json` path is not read; only this unmerged branch ever wrote `/1` (B602). The first resume after the pre-injection identity change re-executes old records whose judge included run-local assay-injected `PYTHONPATH` entries, including when `PYTHONPATH` was absent before injection and was not passed through. Older stores without usable sidecars report component digests unavailable but do not change record acceptance. A valid-format sidecar can still misname which component changed; that affects the diagnostic only, not resume acceptance (B603).
+**Implementation note (2026-11-27).** At that time judge components used sidecar schema `/2` at `.diagnostics/judge-components/<judge>.json` inside the state-store root, outside candidate records and judge generations. Since B603 the reader accepts only schema `/3`, which also carries `binding_sha256`; a `/2` sidecar is read as absent, so it explains no mismatch at all. It travels with collected and seeded stores; a merged target store writes the current judge's sidecar after record and deadline work, and only after a successful current-judge record commit or a validated resumed record. A mismatch reports changed component names in the `resume` event and stderr. “Only `PATH` and `PYTHONPATH` receive per-name passthrough value digests.” Other passthrough values share one aggregate digest; its diagnostic names candidates as “one or more of,” while names that appear or disappear are exact. Sidecar names and diagnostic sizes are bounded and validated; malformed or oversized metadata is unavailable. A `/1` sidecar at the legacy `judges/<judge>/judge-components.json` path is not read; only this unmerged branch ever wrote `/1` (B602). The first resume after the pre-injection identity change re-executes old records whose judge included run-local assay-injected `PYTHONPATH` entries, including when `PYTHONPATH` was absent before injection and was not passed through. Older stores without usable sidecars report component digests unavailable but do not change record acceptance. A valid-format sidecar can still misname which component changed; that affects the diagnostic only, not resume acceptance (B603).
 
 ## B578 — A kill with rc!=0 and no failing test named is still counted as killed
 
@@ -16162,13 +16184,24 @@ Renumbered from B581 on 2026-11-26 at the merge with main, which had taken B581 
 
 ## B583 — a missing per-candidate budget leaves the native-R2 retry guard without a threshold
 
-**Status: OPEN (filed 2026-11-26 from P-assay-P4 fix round 1, item A); severity: low (retry scheduling can spend the lane tail on a retry); effort: undecided.**
+**Status: FIXED 2026-11-29: tests `3ab9eca35`, `49ad039c9`, `666badc09`; docs `a589fcdfd`, `3dce2242b`; tester-unified `rgw-tester-unified-20261129T095013-r1002` and changed-tests `rgw-changed-tests-20261129T095015-v1001` PASS on `3dce2242b` (filed 2026-11-26 from P-assay-P4 fix round 1, item A); severity: low (retry scheduling can spend the lane tail on a retry); effort: undecided.**
 
 When `budget_per_candidate_seconds` is `None`, the first attempt receives the entire remaining lane deadline as its command timeout (`src/assay/mutation.py:3751-3768`). The tail-retry guard at `src/assay/mutation.py:4882-4884` only compares remaining time when that per-candidate value is present, so it cannot decline a retry because the lane is nearly out of time. The retry then runs with the newly remaining lane deadline and can consume it.
 
 **Wanted.** Decide a retry rule for the no-per-candidate-budget case that is derived from recorded attempt/lane facts. Keep the existing finite lane deadline; do not add a guessed duration or a new config refusal.
 
 **Close when.** A test demonstrates the no-budget retry decision near the lane deadline, the chosen rule is documented, and the retry either proceeds or is skipped for that measured reason.
+
+**Decision (2026-11-29).** With no per-candidate budget, or with the liveness
+watch armed, a positive lane remainder admits the tail retry; no reserve is
+subtracted, and a cut-off attempt is never counted killed or survived -- the
+sweep raises the lane-deadline error with no record for that attempt, an armed
+one included (an armed attempt's command deadline is the whole remainder, so a
+command that times out has spent the lane). Admission and cut-off are pinned by
+`test_no_budget_tail_retry_runs_on_a_tiny_positive_remainder`,
+`test_no_budget_tail_retry_cut_off_raises_and_saves_no_record`,
+`test_no_budget_tail_retry_never_started_at_exact_zero_remainder` and
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record`.
 
 ## B584 — synchronize the normative liveness SPEC with P4
 
@@ -16224,7 +16257,7 @@ without changing ordinary pytest event behavior.
 
 ## B581 — release-gate.sh's controller read loses a field on a newline, and one default spelling falls through
 
-**Status: OPEN (filed 2026-11-25 by the P14 round-2 review, finding nit 1); severity: low (edge cases, deliberate in one half).**
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-25 by the P14 round-2 review, finding nit 1); severity: low (edge cases, deliberate in one half).**
 
 **Symptom.** `tools/release-gate.sh:112-118` returns the four controller values as ONE `printf "%s\n%s\n%s\n%s\n"` and reads them back with `mapfile`, so a configured value that contains a newline shifts every field AFTER it: a newline in `CONTROLLER_HOME`, `CONTROLLER_HOSTS_FILE` or `CONTROLLER_REMOTE_HOSTS_FILE` pushes the later fields one line down (`CONTROLLER_REMOTE_OUT` then reads whatever line its own source moved to, or nothing), while the last field's own newline merely truncates itself. The controller file is operator-owned and a path with a newline is legal on Linux.
 
@@ -16233,6 +16266,14 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 **Wanted.** Return the four values through something a newline cannot corrupt (one line per value with the newline rejected, a temp file, or a delimiter that is refused if present), and either keep the default-spelling rule with a test that pins the explicit-set case as accepted behaviour, or make an explicit `CONTROLLER_HOSTS_FILE` a stated fact like `REMOTE_GATE_HOSTS` is.
 
 **Close when.** A controller file with a newline inside `CONTROLLER_REMOTE_HOSTS_FILE` still resolves `CONTROLLER_REMOTE_OUT` correctly (the field a mapfile reader shifts), and a test pins the chosen disposition of the default-spelling fall-through. Source: P14 round-2 review (`assay/tools/release-gate.sh` finding nit 1), 2026-11-25.
+
+**Decision.** The four controller values travel NUL-separated through a temporary
+file (`mapfile -d ''`), so a newline inside one, or output printed by the controller
+file, cannot shift another. The default-spelling fall-through is kept: a
+`CONTROLLER_HOSTS_FILE` spelled exactly `$CONTROLLER_HOME/hosts.local.json` that does
+not exist still means "this controller configures no host table", documented in
+`docs/CONSUMERS.md` and pinned by a test, because a controller that never set the
+variable and one that stated the same string cannot be told apart.
 
 ## B590 — release-gate.sh can signal a reaped pid when TERM or INT arrives after the remote child's `wait`
 
@@ -16259,13 +16300,19 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 
 ## B592 — release-gate.sh can signal a reaped heartbeat pid during heartbeat shutdown
 
-**Status: OPEN (filed 2026-11-26 from the P-assay-14c round 1 review, finding 6); severity: low.**
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-26 from the P-assay-14c round 1 review, finding 6); severity: low.**
 
 **Symptom.** `stop_heartbeat` sends a signal to `heartbeat_pid`, waits for that process, and only then clears the variable. A signal handled after the wait has reaped the heartbeat but before the assignment can re-enter `stop_heartbeat` and signal the stale pid; if the kernel has reused it, an unrelated process could receive the signal. This is pre-existing and narrower than B590.
 
 **Wanted.** Make heartbeat shutdown safe when the signal handler re-enters after the heartbeat has been reaped, while still stopping and waiting for a live heartbeat.
 
 **Close when.** A gate-lane test pins the post-wait, pre-clear window and proves the handler does not signal the reaped heartbeat pid, while the live-heartbeat cancellation test still proves shutdown completes.
+
+**Decision.** Both pids are signalled only while `jobs -pr` still lists them (one
+helper, `is_running_job`), which also closes the same window for the remote client
+(found by the P14b final review); the remote cancellation request stays, because a
+failed client does not prove the host job ended. Known limit: the check and the
+signal are two steps, so a child that exits between them is still signalled.
 
 ## B593 — R3 canary control failures omit the first failing test and bounded output tail
 
@@ -16345,13 +16392,21 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 
 ## B595 — native R2 tail retries can start with any positive lane time when the candidate budget is disabled
 
-**Status: OPEN (filed 2026-11-27 from vbpub-core 2026-11-26 follow-up 3); severity: low (campaign time use).**
+**Status: FIXED 2026-11-29: tests `3ab9eca35`, `49ad039c9`, `666badc09`; docs `a589fcdfd`, `3dce2242b`; tester-unified `rgw-tester-unified-20261129T095013-r1002` and changed-tests `rgw-changed-tests-20261129T095015-v1001` PASS on `3dce2242b` (filed 2026-11-27 from vbpub-core 2026-11-26 follow-up 3); severity: low (campaign time use).**
 
 **Symptom.** The claim that `budget_per_candidate = "none"` is silently unbounded is false (established by reading): the runner warns that each mutant command is unbounded (`src/assay/runner.py:6031-6038`), and inactive pytest liveness also emits a warning that liveness and hung detection are off (`src/assay/liveness.py:585-597`). The remaining behavior is that the serial retry admission guard compares remaining time with the per-candidate budget only when that budget is non-null (`src/assay/mutation.py:4814-4821`). With the explicit `none` setting, a retry can start whenever the lane deadline has any positive time left; the lane deadline still bounds that attempt. No live gate was run for this filing.
 
 **Wanted.** Define and pin whether an unbounded per-candidate setting permits a best-effort tail retry on any positive lane remainder or whether a separate admission rule should apply. Any reserve must come from a declared or derived source, not a host-specific constant.
 
 **Close when.** A registered-lane test exercises a retry with `budget_per_candidate = "none"` and little lane time remaining, and the chosen admission policy is recorded and enforced.
+
+**Decision (2026-11-29).** Admission is unchanged and needs no reserve: the lane
+deadline bounds the attempt. An armed watch with a budget smaller than the
+remainder still admits the retry -- the armed attempt receives the whole remainder
+as its command deadline -- and when that command times out the next deadline
+check raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` with NO record for the attempt, so
+it is never recorded killed or survived. Both halves are pinned by
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record`.
 
 ## B596 — release gate should simulate the cmru CHANGES fold as a pre-flight
 
@@ -16381,7 +16436,7 @@ Second half (deliberate, hence documented rather than taken here): `tools/releas
 
 ## B597 — an armed no-progress wall stop ends the sweep and can repeat on resume
 
-**Status: OPEN (filed 2026-11-27 from the P-assay-4f final review); severity: medium.**
+**Status: FIXED 2026-11-29 in `88fcfa61f`; registered gate evidence pending (filed 2026-11-27 from the P-assay-4f final review); severity: medium.**
 
 **Symptom.** The no-progress wall stop is an unclassified fatal lane timeout. It
 leaves no candidate result, so resume retries the missing candidate in normal
@@ -16425,6 +16480,20 @@ semantics and making resume safe for the candidate's retry.
 serial and parallel jobs, including a repeated stall, without turning the
 attempt into `hung` or `budget_exceeded` and without persisting a candidate
 result for the stopped attempt.
+
+**Decision (2026-11-29).** The sweep still ends at the stop: ending only the
+stopped candidate and continuing was not taken, so the stop keeps its
+unclassified `BUDGET_EXCEEDED/LANE_TIMEOUT` shape, its exception and its
+no-result/no-bucket rule. Instead, a NON-RESULT marker (`.wall-stops.v1` in
+the state directory) remembers which candidate was wall-stopped, and the next
+resume dispatches those candidates after every other pending one, fewest
+recorded stops first, so one repeated stall no longer keeps later candidates
+from running. The marker is ordering advice only: never a result, never
+counted in any total, summary or verdict, never cleared, and ignored by a run
+without resume. Limits: one resume per stall (each further stall needs
+another resume, and an unreadable marker is ignored with an advisory while a
+missing one is silent), and no deferral at all if the marker cannot be written --
+the next resume then uses the normal order.
 
 ## B598 — P-assay-4f final-review follow-ups M1, M3 and L4-L7
 
@@ -16497,7 +16566,7 @@ the lane started). The matching run-gate admission defect is RG-332.
 
 ## B600 — P4 advisory-budget comments overstate when the budget binds
 
-**Status: OPEN, filed 2026-11-27 (P-assay-4f round-4 review, low); severity:
+**Status: FIXED 2026-11-29 in `0320a56f8`; registered gate evidence pending, filed 2026-11-27 (P-assay-4f round-4 review, low); severity:
 low.**
 
 The comments at `assay/src/assay/runner.py:6121` and
@@ -16509,12 +16578,14 @@ later while the event stream stays intact, the budget stays advisory, and
 continuing completed events can keep resetting the no-progress wall stop. The
 stream-break exception in both comments is accurate.
 
+**Implementation.** Both comments now say the budget binds only when candidate CPU "was never readable", so a later loss of CPU reads leaves the budget advisory.
+
 **Close when.** Both comments say "was never readable", or the runtime policy
 changes to bind on a later loss and a test pins that behaviour.
 
 ## B601 — the `tooling-tests` lane runs only part of `gate/tests`
 
-**Status: OPEN, filed 2026-11-27 (found while gating B599); severity:
+**Status: FIXED 2026-11-29 in `9f7c05c9e`; registered gate evidence pending, filed 2026-11-27 (found while gating B599); severity:
 medium.**
 
 The `tooling-tests` lane in `assay/run-gate.toml` names its test files one by
@@ -16527,13 +16598,15 @@ there, `test_cgroup_parent.py` among them, are collected only by the
 `assay/tools/cgroup-parent.sh`: the B599 PASS
 `rgw-tooling-tests-20261127T141630-v1001` did not run its new tests.
 
+**Implementation.** `gate/tests/test_gate_lane_coverage.py` parses the lane's argv and fails when a `gate/tests/**/test_*.py` file is in neither the lane nor the exclusion table (and when an exclusion is stale or also listed in the lane); the lane now also runs `test_cgroup_parent.py`, `test_changed_tests_lane.py` and the new file itself. Fifteen of the eighteen excluded files are marked "not yet evaluated for this lane"; the other three name what they need and the lane lacks.
+
 **Close when.** The lane collects every `gate/tests` file it can run, with each
 exclusion named and explained, or a check fails when a `gate/tests` file is in
 neither the lane's list nor that exclusion list.
 
 ## B602 — A `/1` judge-component sidecar at the legacy path is not read
 
-**Status: OPEN, filed 2026-11-27 (Assay B577 review, finding 1); severity:
+**Status: FIXED 2026-11-29 in `273952716`; registered gate evidence pending, filed 2026-11-27 (Assay B577 review, finding 1); severity:
 low (diagnostic only).**
 
 `read_judge_components` falls back to
@@ -16543,13 +16616,15 @@ schema `/2`. A `/1` sidecar at the legacy path is therefore unavailable and
 the resume diagnostic reports component digests unavailable. Only this
 unmerged branch ever wrote `/1`; no released store was produced with it.
 
+**Implementation.** The legacy fallback is removed because the released 12.4.1 writes only the current `.diagnostics/judge-components/<judge>.json` path; the legacy `judges/<judge>/judge-components.json` path was written only by unreleased intermediate commits.
+
 **Close when.** The reader accepts valid `/1` metadata at the legacy path, or
 the fallback is removed and the documentation consistently describes the
 metadata as unavailable.
 
 ## B603 — A valid-format judge-component sidecar can misname the mismatch cause
 
-**Status: OPEN, filed 2026-11-27 (Assay B577 review, finding 4); severity:
+**Status: FIXED 2026-11-29 in `1b43a8b26`; registered gate evidence pending, filed 2026-11-27 (Assay B577 review, finding 4); severity:
 low (diagnostic only).**
 
 A sidecar can pass its schema and digest-shape checks while carrying a
@@ -16558,13 +16633,15 @@ that metadata can report the wrong changed component. This cannot change
 record acceptance or a mutation result; it only weakens the explanation shown
 for a judge mismatch.
 
+**Implementation.** The sidecar now carries a checksum binding its components to the judge it is named for, and schema `/3` is the only accepted one; the binding is not a recomputation of the judge identity, which would need environment values the sidecar never stores.
+
 **Close when.** A valid-format sidecar with an incorrect component digest is
 rejected as unavailable or its contents are bound to the recorded judge, with
 a test proving the diagnostic cannot name a false cause.
 
 ## B608 — a failed removal of the probe's capture file is ignored
 
-**Status: OPEN, filed 2026-11-27 (final B599 review, accepted as a follow-up);
+**Status: FIXED 2026-11-29 in `b5c82d319`; registered gate evidence pending, filed 2026-11-27 (final B599 review, accepted as a follow-up);
 severity: low.**
 
 `inspect_owned_unit_probe` (`assay/tools/cgroup-parent.sh:155`) runs
@@ -16573,6 +16650,8 @@ from `if` and `||` contexts, where `errexit` does not apply. If the removal
 fails, an exact absent-object answer still returns 1,
 `discard_failed_unit_probe` clears the probe identity, the unmounted retry
 runs, and the file stays behind.
+
+**Implementation.** The removal is now `rm -f -- "$stderr_file" || return 3`, and the new `tester-unified` case fails only the first capture-file removal: it sees one probe run, no `docker rm`, a second (EXIT-trap) capture-file removal and the "could not verify probe ownership; no container was removed" notice.
 
 **Close when.** A failed removal returns 3 (`rm -f -- "$stderr_file" || return
 3`), so there is no unmounted retry and the identity stays for the EXIT trap,
@@ -16682,18 +16761,324 @@ The CLI combine path consumes state records and admits same-judge records only a
 
 ## B625 — The B620 test stays green when judge_sha256 is given no infrastructure digests
 
-**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
 
 **Close when.** A control with the name present in `env_effective` shows the supplied digest changes the judge digest, or a paired assertion shows `None` gives the distinct "missing SHA-256 digests" message. Component mutation, small, severity medium (test gap). Source: pi review assay-b611-review1, finding 1.
 
 ## B626 — No test or statement pins that a linked SPEC reference's destination is ignored
 
-**Status: OPEN (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
 
 **Close when.** A test pins that accepted set and a comment states that destinations are not validated. Component docs, small, severity low (test gap). Source: pi review assay-b611-review1, finding 2.
 
 ## B627 — The paired-control comment in the campaign-deadline test sits above the wrong block
 
-**Status: OPEN (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
 
 **Close when.** The comment stands above that block. Component mutation, small, severity low (comment). Source: pi review assay-b611-review1, finding 3.
+
+## B628 — The real-path B624 test rewrites the stored record in a shape the store writer does not produce
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: medium (test gap).** In
+`tests/core/test_mutation_carry_forward.py` the B624 test replaces the real run's
+`execution` block with only `mode` and `witness`, so the record validates but no
+longer has the shape the store writer produces. `_stamp_hint_provenance` sets
+`carry_over.into_judge_sha256` to `"f"*64` and to a source path that never
+existed, so the record is rewritten non-canonically, and the current lookup kind
+(`exact-id`) is never asserted (finding 3), so a run whose lookup reported
+another kind would still pass.
+
+**Close when.** The test keeps the real execution block and only adds the
+witness, the carry block matches what `_carry_forward_records` writes, and the
+`exact_id`/`locus`/`window` counts are asserted. Component mutation, small,
+severity medium (test gap). Source: pi review assay-b621-review1, finding 3.
+
+## B629 — No test pins the strength order of the first three provenance matches
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).**
+`_PROVENANCE_MATCH_ORDER` is documented strongest to weakest (`exact-id`,
+`locus`, `window`, `hint`) and both carry sites rank through it with
+`max(..., key=index)`. The B623 test compares the constant's values with
+`_PROVENANCE_MATCHES` only, so the test would stay green if `exact-id` and
+`locus` were swapped, and the wrong stored match would win.
+
+**Close when.** A test pins the full order, not only its value set. Component
+mutation, small, severity low (test gap). Source: pi review assay-b621-review1.
+
+## B630 — The real-pytest child of the B578 test still sees ambient pytest channels
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).** In the B578 real-behaviour test the pytest child is built from the ambient environment:
+entry-point plugin autoload stays on (`PYTEST_DISABLE_PLUGIN_AUTOLOAD` is never
+set), the inherited `PYTHONPATH` is kept, and only the four named `PYTEST_*`
+values are dropped (every other `PYTEST_*` name still passes through), so a
+host setting can change the child's behaviour. The timeout message prints the
+child's output as bytes or `None` and names no argv, so a timeout does not say
+what ran.
+
+**Close when.** The child drops every `PYTEST_*` name, disables plugin autoload
+with the needed plugins named explicitly, and its timeout message prints the
+argv and readable output. Done; `PYTHONPATH` is still inherited, which the close condition does not ask to change. Component mutation, small, severity low (test gap).
+Source: pi review assay-b621-review1.
+
+## B631 — The gate/tests lane coverage check misses `*_test.py` files
+
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; registered gate evidence pending (filed 2026-11-29); severity: medium (test gap).**
+`gate/tests/test_gate_lane_coverage.py` collects only `test_*.py` files, but
+pytest also collects `*_test.py` and the `tester-unified` lane runs the whole
+tree (`pytest tests gate/tests`), so a `gate/tests/**/*_test.py` file would be
+run by the release lane and never checked against the `tooling-tests` lane or
+its exclusion table. No such file exists today, so the gap is latent.
+
+**Close when.** Both name patterns are collected by the coverage check.
+Component gate, small, severity medium (test gap). Source: pi review
+assay-b601-review1.
+
+## B632 — The lane coverage check counts any gate/tests token in the script as run
+
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; registered gate evidence pending (filed 2026-11-29); severity: medium (false negative).**
+`gate/tests/test_gate_lane_coverage.py` splits the lane's whole `bash -c` script
+into words, so a `gate/tests` path after `--deselect` or `--ignore` counts as
+run, and so does a path in a shell comment; conversely `--ignore=<path>` is not
+recognised as naming a file. A path that is not actually run can therefore
+satisfy the check, which is the false certification the check exists to
+prevent.
+
+**Close when.** Only pytest's positional arguments count as run, and
+ignore/deselect arguments naming `gate/tests` paths are refused.
+Component gate, small, severity medium (false negative). Source: pi review
+assay-b601-review1.
+
+## B633 — Not-yet-evaluated lane exclusions need no tracking
+
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; registered gate evidence pending (filed 2026-11-29); severity: medium (process gap).** 15 of the 18
+exclusion reasons in `gate/tests/test_gate_lane_coverage.py` are the identical
+string "not yet evaluated for this lane; collected by tester-unified", and the
+check only requires a non-empty one-line reason. The exclusion table therefore
+records that a file was never triaged without recording that anyone owns the
+triage.
+
+**Close when.** Reason kinds are a closed set, a not-yet-evaluated reason
+carries a backlog id, and the 15 files are evaluated or tracked. The 15 files
+are tracked, not yet evaluated: B639.
+Component gate, small, severity medium (process gap). Source: pi review
+assay-b601-review1.
+
+## B634 — A failed removal of the probe capture file is reported as an ownership failure
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-29); severity: medium (misleading diagnostic).**
+Since B608, `assay/tools/cgroup-parent.sh` returns 3 when
+`rm -f -- "$stderr_file"` fails, but the callers print "could not verify probe
+ownership; no container was removed" for that status, and neither the `rm` stderr nor the
+inspect stderr is shown, so an operator is told a container-ownership fact that
+the failure never established. `gate/tests/test_cgroup_parent.py` asserts that
+message, so the wrong wording is pinned.
+
+**Close when.** The message names the capture-file removal failure, and the
+test asserts that message.
+Component gate, small, severity medium (misleading diagnostic). Source: pi
+review assay-b601-review1.
+
+**Decision.** A failed capture-file removal is exit status 4, reported at the point of
+failure with a message naming the file and the captured inspect stderr
+(`could not remove the probe capture file <path> ...`); the cleanup helper says
+ownership was not established because of that removal, never that ownership failed.
+
+## B635 — A persistently undeletable probe capture file leaves a second temporary file
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed 2026-11-29); severity: low (leak).** When the capture file
+cannot be removed at all, the EXIT trap runs the same inspect path again, which
+creates a second `mktemp` capture file and fails to remove that one too, so a
+failed run leaks temporary files instead of cleaning up or naming them.
+
+**Close when.** The leftover paths are removed or reported.
+Component gate, small, severity low (leak). Source: pi review
+assay-b601-review1.
+
+**Decision.** Each leftover path is reported with its own message (the helper and then
+the EXIT trap, so a persistent failure names both files); nothing retries the removal,
+because a `rm` that keeps failing will not start succeeding.
+
+## B636 — The mutation_store import walk over-reports and misses two import forms
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).**
+`tests/core/test_import_contracts.py` flags `from <any module> import mutation`
+and `import_module("mutation")`, including modules that are not assay's, and it
+misses `__import__("assay.mutation")` and `import_module(".mutation", "assay")`
+entirely, although the test name says it walks every import form.
+
+**Close when.** The condition is limited to assay's module, and the two missed
+forms are covered or the test name states the covered set.
+Component mutation, small, severity low (test gap). Source: pi review
+assay-b601-review1.
+
+## B637 — The lane cut-off message promises a retry on resume that a cut-off tail retry does not get
+
+**Status: FIXED 2026-11-29 in `c3ebdef7c`; registered gate evidence pending (filed 2026-11-29); severity: low.**
+`src/assay/mutation.py:4364-4382` raises "the attempt is unclassified and will
+be retried on resume". That holds for a first attempt, but a tail retry's first
+attempt record is already saved, and `--resume` reuses it unless
+`--rejudge-outcome` selects its bucket or the resource settings changed, so the
+cut-off retry itself is not retried on resume. Established by reading, no test.
+
+**Close when.** The message states which record is kept, or resume re-executes
+the candidate, pinned by a test.
+Component mutation, small, severity low (message). Source: B583/B595
+documentation.
+
+## B638 — Decide whether an armed lane cut-off should leave a budget_exceeded record for resume
+
+**Status: FIXED 2026-11-29 in `c3ebdef7c`; registered gate evidence pending (filed 2026-11-29); severity: low.**
+Today an armed attempt cut off by the lane remainder is raised with NO record,
+because the deadline checks raise before the classifier ever sees the run
+(`test_armed_watch_lane_cut_off_raises_and_saves_no_record` pins the raise and
+the absent record). Resume therefore runs that candidate again -- correct for a
+first attempt, but a cut-off TAIL retry leaves the first attempt's record in
+place, so resume does not re-execute the retry (B637). The classifier would map
+a lane-timeout run to `budget_exceeded`, but it is never reached. No source
+change was made; this is a decision, not a defect report.
+
+**Close when.** The decision is recorded and the chosen behaviour is pinned by
+a test.
+
+**Decision (2026-11-29, main controller).** Keep today's behaviour: a cut-off
+attempt writes no record and resume runs a first attempt again. A saved
+`budget_exceeded` record would be reused although the candidate never produced
+that result. The error reaches the caller only for a tail retry; a cut-off
+first attempt is caught by the sweep and listed under `budget_exceeded` in the
+lane result. A cut-off tail retry keeps the first attempt's record (B637).
+Pinned by `test_armed_first_attempt_cut_off_saves_no_record_and_resume_runs_it_again`,
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record` and
+`test_no_budget_tail_retry_cut_off_raises_and_saves_no_record`.
+
+## B639 — Evaluate the 15 gate/tests files excluded from tooling-tests
+
+**Status: OPEN (filed 2026-11-29); severity: low (process).** 15 files in
+`gate/tests/test_gate_lane_coverage.py` carry the reason kind
+`not-yet-evaluated`: `tester-unified` collects them, and nobody has checked
+whether the `tooling-tests` lane should run them.
+
+The 15 files, all under `gate/tests/`: `test_analysis_r2_pilot.py`,
+`test_b105_report_check_real_plan.py`, `test_b110_pilot_report_check.py`,
+`test_b110_screen_report_check.py`, `test_dependency_purity.py`,
+`test_distribution_build_release.py`, `test_distribution_release_wheel.py`,
+`test_gate_failure_diagnostics.py`, `test_go_helper_is_packaged.py`,
+`test_qualify_sql.py`, `test_self_hosting.py`, `test_standalone.py`,
+`test_verdict_schema_wheel.py`, `qualification/test_go_r1_real.py`,
+`qualification/test_javascript_real_vitest.py`.
+
+**Close when.** Each of the 15 files is either listed in the lane or excluded
+with a specific reason kind. The coverage check fails if this entry is closed
+while a file still names it.
+
+## B640 — A self-qualification container teardown helper fails when a process exits while it is read
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; registered gate evidence pending (filed
+2026-11-29); severity: low (flaky test).** `_process_starttime` in
+`gate/tests/test_self_qualification_container.py` caught only `FileNotFoundError`,
+but reading `/proc/<pid>/stat` can raise `ProcessLookupError` when the process exits
+while it is being read, so a teardown helper failed on a correct run. Seen once in
+`tooling-tests` run `rgw-tooling-tests-20261129T103237-v1001` (1 failed of 1084:
+`ProcessLookupError` raised out of this helper under
+`test_cancellation_cleanup_signals_every_client_before_it_waits_for_any`); the
+rerun passed.
+
+**Close when.** The helper accepts both errors (done: it returns `None`, which the
+caller's identity comparison already reads as "the process is gone").
+Component gate, small, severity low. Source: `tooling-tests` run 2026-11-29.
+
+## B641 — The lane coverage check cannot prove which files pytest collects
+
+**Status: OPEN (filed 2026-11-29); severity: low (check strength).**
+`gate/tests/test_gate_lane_coverage.py` parses the lane script and the pytest
+configuration statically (positional arguments, `--ignore`/`--deselect`, addopts,
+collection hooks), and a static parse cannot be complete: a conftest, an option the
+parser does not know or a future pytest feature can change what is collected
+without the check seeing it.
+
+**Close when.** The lane compares the check against `pytest --collect-only` for its
+own arguments, or the static limit is recorded as accepted.
+Component gate, small, severity low. Source: pi review of B631/B632/B633.
+
+## B642 — Rust adapter design documents still state the 120 s timeout floor
+
+**Status: OPEN (filed 2026-11-29); severity: low (stale docs).** B560 lowered the
+cargo-mutants lane template floor to 25 s (`docs/CONSUMERS.md`), but
+`docs/DESIGN-RUST-ADAPTER.md` lines 199 and 207 and the dated
+`docs/DESIGN-RUST-ADAPTER-2026-11-08.md` lines 146 and 152 still state
+`--minimum-test-timeout 120` or a 120 s floor, and `docs/DESIGN-RUST-ADAPTER.md`
+line 135 mentions the 120 s test timeout of a past measurement.
+
+**Close when.** Current statements say 25 s and dated or measured statements are
+marked as historical.
+Component docs, small, severity low. Source: B560 follow-up.
+
+## B643 — No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window
+
+**Status: OPEN (filed 2026-11-29); severity: low (test gap).** B592 made
+`tools/release-gate.sh` signal a pid only while `is_running_job` lists it. The
+live-client direction is asserted by
+`test_release_gate_forwards_real_signals_and_cancels_before_waiting`.
+`test_release_gate_heartbeat_still_cancels_the_remote_run_on_term` relies on the
+heartbeat being stopped but records no delivered signal, and the `heartbeat_pid`
+case of `test_release_gate_does_not_signal_a_pid_reaped_before_it_was_cleared`
+holds inside `stop_heartbeat` and was not shown to fail with an unguarded `kill`.
+Neither the heartbeat kill nor its window after `wait` and before the pid is
+cleared has a direct oracle, and no run with the fix reverted proves one.
+
+**Close when.** A test records the signal delivered to a live heartbeat, a test
+holds the normal-path `stop_heartbeat` window and sends TERM, and both are shown
+to fail against a script with the guard removed or inverted.
+Component gate, small, severity low (test gap). Source: pi review
+assay-b634-review1, finding 3.
+
+## B644 — Two B630 changes and the B636 package keyword have no oracle
+
+**Status: OPEN (filed 2026-11-29); severity: medium (test gap).** In
+`tests/core/test_mutation_resource_evidence.py` the real child's environment
+(every `PYTEST_*` name dropped, plugin autoload disabled) is only input to the
+child, so restoring the old five-name drop loop passes in an image that exports
+no `PYTEST_*` name. The readable timeout message is tested as a helper only:
+replacing the raise in the except branch with a fixed text passes. The child
+still inherits `PYTHONPATH`. In `tests/core/test_import_contracts.py`, deleting
+the `package=` keyword read leaves every test passing. Established by reading.
+
+**Close when.** The child environment is built by a helper whose output is
+asserted; a test reaches the except branch's message; `PYTHONPATH` is set to
+what the child needs or the open channel is recorded as accepted;
+`import_module(".mutation", package="other")` is listed as not reported. Each
+new assertion is shown to fail against the removed behaviour.
+Source: pi review assay-b625-review1, findings 1, 2, 4 and 7.
+B630 stays marked FIXED (main controller, 2026-11-29), but its close condition
+has no test oracle: the change meets it in code only.
+
+## B645 — SPEC line citations into mutation.py point at unrelated lines
+
+**Status: OPEN (filed 2026-11-29); severity: low (documentation).**
+`docs/SPEC.md` cites source as `path:line`. At `89d0f2ea2` the LIV-145
+citations `src/assay/mutation.py:4164` and `src/assay/mutation.py:5131`
+already point at lines unrelated to the wall stop (a comment about arming
+reservations, and a `for event in events:` loop), and B637 adds 8 lines near
+line 245, which shifts later citations further. `tests/core/test_spec_ids.py`
+checks only that a cited line is inside the file, so nothing reports the drift.
+Other citations were not surveyed.
+
+**Close when.** The citations into `src/assay/mutation.py` are corrected or
+replaced by symbol names, and either a check covers future drift or the
+decision not to add one is recorded.
+Source: pi review assay-b637-review1, finding 2.
+
+## B646 — an empty, `{}` or wrong-format ingested mutation report yields a verdict `assay verify` rejects
+
+**Status: OPEN (filed 2026-11-29); severity: medium (a defect, not by design: the runner emits a verdict its own verifier refuses; red, never a silent green).**
+For a file-kind ingested mutation lane, a report that exists but is empty, is
+`{}` or does not match the declared format gives `ERROR`/`FORMAT_MISMATCH`.
+`src/assay/verify.py` lists `FORMAT_MISMATCH` in neither R2 terminal set, so
+`verify_document` rejects the document. Older than the B555 fix, which covers
+the absent report only. Reported by review; no test reproduces it yet.
+
+**Open decision.** Fail closed in the runner as `ERROR`/`UNREADABLE_ARTIFACT`,
+or have `verify` accept `FORMAT_MISMATCH` as an R2 terminal.
+
+**Close when.** Each of the three report shapes produces a verdict that passes
+`verify_document`, with a test per shape.
+Source: pi review assay-b555-review1, finding 1.
