@@ -209,9 +209,11 @@ ISO_SHA256=$(sha256sum "$OUT.part" | cut -d' ' -f1) \
   || { rm -f "$OUT.part"; die "cannot compute the ISO's sha256; refusing to write a credentials document without it"; }
 [ -n "$ISO_SHA256" ] \
   || { rm -f "$OUT.part"; die "the ISO's sha256 came out empty; refusing to write a credentials document without it"; }
-# An OLD document of the same --out is removed before the new ISO takes its place: interrupted between the two moves it
-# would otherwise stay beside a newer ISO and describe a different image (old password, old keys, old checksum).
-rm -f -- "$CRED" || { rm -f "$OUT.part"; die "cannot remove the previous credentials document $CRED"; }
+# A document of a previous build of the same --out is removed only immediately before the new ISO takes its place,
+# after the new document is completely written: interrupted between the two moves it would otherwise stay beside a newer
+# ISO and describe a different image (old password, old keys, old checksum). Removing it earlier is worse the other way
+# round: a failure while the NEW document is produced (no space, an unwritable directory entry) would leave the older
+# ISO without its only description - for a `fixed` image, the only copy of its password.
 CRED_TMP=$(mktemp "$CRED.tmp.XXXXXX") || { rm -f "$OUT.part"; die "cannot create the credentials document"; }
 chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 on the credentials document"; }
 {
@@ -268,6 +270,7 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
   echo "ROOT_PASSWORD= is not a password and changes nothing; an empty ROOT_PASSWORD_HASH= is"
   echo "refused by the installer's config check as not a crypt hash."
 } >"$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot write the credentials document"; }
+rm -f -- "$CRED" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot remove the previous credentials document $CRED"; }
 mv "$OUT.part" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move $OUT.part into place"; }
 mv "$CRED_TMP" "$CRED" || { rm -f "$OUT"; die "cannot move the credentials document into place"; }
 CRED_TMP=""
