@@ -358,7 +358,7 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 **State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-cred, iso/build-iso.sh, docs/DESIGN-GUIDE.md D38
 
 **Problem.** P-rollback-cred made the ISO build choose what ships for root access (`--root-ssh-keys`, `--root-password first-boot|fixed`, and the `<OUT>.credentials.md` document), but deliberately added **no** API-key build option: nothing in the product consumes an API key today, so an option would be a guess about a future consumer's shape (per-key scope, where it is read, what it authenticates).
-**Wanted.** Add the build option when a consumer exists, and design it against that consumer: its scope, where the image reads it, and how it is kept out of the ISO, the logs and the credentials document in the same way the root password is. Until then a build may carry no API key at all; the credentials document already says what a bake can and cannot set.
+**Wanted.** Add the build option when a consumer exists, and design it against that consumer: its scope, where the image reads it, and how it is kept out of the ISO, the logs and the credentials document in the same way the root password is. Until then a build may carry no API key at all; the credentials document already says what a bake can and cannot set. **When the option lands, the API key must also add its reason to the one secret decision in `iso/build-iso.sh`** (`ISO_SECRET_REASONS`, next to `root password hash` and `embedded install config`): an image that carries an API key is a credential, and the file mode and the document's claim derive from that single place (DR-156).
 
 ## DR-149 — The key rule accepts truncated or type-mismatched keys
 
@@ -429,3 +429,17 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem (unverified).** `poc/seed/user-data` runs the builder under `exec > >(tee /dev/ttyS0 /var/log/dr-build.log) 2>&1` (~:15): `tee` writes one bare copy to the serial port and also passes everything on to cloud-init's own stdout. If cloud-final forwards that to the console, the same serial log holds `[ <seconds>] cloud-init[<pid>]: DR-AUTOINSTALL-HOSTKEY <type> <base64>` lines as well as the bare ones, and `iso/dr-parse-hostkeys` refuses the whole file for the identifier it does not accept (`cloud-init`, not `dr-autoinstall`). The docs say this NoCloud path prints identical lines for the parser, so the builder and the parser can disagree about the shape of a real log.
 **Wanted.** Count the lines matching `cloud-init\[.*DR-AUTOINSTALL-HOSTKEY` in the serial log of the next builder run, then make the builder and the parser agree: either the builder stops forwarding its output to the console, or the accepted prefix covers the shape cloud-init actually writes (and the docs say which).
+
+## DR-160 — The CIDATA image holds the install config under the caller's umask
+
+**State:** open · **Severity:** high · **Owner:** rollback · **Links:** DR-156, P-rollback-cred, iso/build-cidata.sh, iso/build-iso.sh, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** `iso/build-cidata.sh` images the same `dr-install.conf` that `build-iso.sh` embeds: a config that may set `ROOT_PASSWORD` in clear text. It writes it with `install -m 0644` into a `mktemp -d` tree (:28-31) and then writes `$OUT.part` under the caller's umask (:33), so on a `umask 022` host the medium is `0644` from its first byte — the defect DR-156 fixed for the installer ISO, still open on the physical-host path. The part file's name is predictable (`$OUT.part` beside `--out`, and the script removes it up front at :32), so a stale one from an interrupted run stays readable; the EXIT trap (:29) removes only the temporary tree, never `$OUT.part` — only the explicit `rm -f` before the writer (:32) and the `xorriso` failure branch (:33) remove that file.
+**Wanted.** The mechanism `build-iso.sh` now uses: a fresh `0700` directory next to `--out`, `umask 077`, the finished file set to `0600` and read back, one claim on the document, and tests for each of them. Until then the operator builds it under `umask 077`.
+
+## DR-161 — A base ISO that already carries /dr keeps old secrets
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-156, iso/build-iso.sh, docs/INSTALLATION-ARCHITECTURE.md
+
+**Problem.** The remaster adds the payload with `-map "$STAGE/dr" /dr` (`iso/build-iso.sh:234`): xorriso merges a mapped tree into the base's tree, so a base that already has `/dr` keeps every member the new tree does not overwrite. That includes `/dr/root-password-hash` and `/dr/dr-install.conf` from an earlier build. `--base` is only checked for existence and, when a `.sha256` sits beside it, for that checksum; `--allow-unverified` accepts any other file, an earlier output of this same script included, and an earlier output of this script already carries `/dr`. The new document then says `ISO is a credential: no`, the image is `0644` under the caller's umask, and the install still reads the old hash and the old config.
+**Wanted.** Refuse a base that already carries `/dr` (the base is meant to be a stock Debian live ISO), with a test that a base whose `/dr` holds a hash fails the build by name.
