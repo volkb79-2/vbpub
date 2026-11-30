@@ -14841,7 +14841,7 @@ rather than in its own registered lane until that image ships `pip`.
 
 ## B525 — R2 lane explicit test-file selections silently omit newly added tests that cover the mutated target
 
-**Status: OPEN, partly fixed 2026-11-30 on branch `assay-20261130_011644-b646` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`, lane inventories `aee3f8dc7`, record contract `f1840e397`, self-check repairs `87fe0fad1`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
+**Status: OPEN, partly fixed 2026-11-30 on branch `assay-20261130_011644-b646` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`, lane inventories `aee3f8dc7`, record contract `f1840e397`, self-check repairs `87fe0fad1`, series review follow-up `6c6acee48`, `99ebbf761`, `5035e71e7`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
 
 **Problem.** An R2 lane may select tests with an explicit file list in `assay.toml` `[lanes.<x>_r2] argv`. A test file added later to kill surviving mutants can pass in the unit lane but remain outside that list, so its mutants are reported as `survived` and the lane ends `FAIL/MUTANTS_SURVIVED`. Lane validation gives no warning that a test importing a mutated target is outside the declared selection. B144 changes per-candidate test order while preserving full suite membership; this item is the distinct selection-completeness problem.
 
@@ -14903,11 +14903,11 @@ findings. (d) The self-qualification lanes themselves declare directories, so
 this item's new check is inert on them. (e) A pytest option outside the shared
 option tables, or a test file named by an absolute path, is not understood (the
 first skips the check unless the lane is strict, the second reports the file).
-(f) An R2 input error raised as a whole-lane refusal after the check (invalid
-rejudge id or candidate selection, invalid campaign plan, R2 baseline timeout,
-command-proof, manifest failure or R2 baseline timeout -- the re-raise tuple at
-`src/assay/runner.py:6823`) does not carry the warning in its detail. (g) filed
-as B649.
+(f) An R2 error raised as a whole-lane refusal after the check (invalid rejudge
+id or candidate selection, invalid campaign plan, R2 command-proof failure,
+manifest write failure or R2 baseline timeout -- the re-raise tuple in
+`_run_prepared_lane`, `src/assay/runner.py`) does not carry the warning in its
+detail. (g) filed as B649.
 
 **Series review follow-up (2026-11-30).** A directory selector no longer counts
 a file that `--ignore`, `--ignore-glob` or a whole-file `--deselect` keeps out
@@ -17225,7 +17225,8 @@ green).**
 
 `run_lane` can render such a claim when the lane deadline ends in an R2 step
 before the mutation payload exists (the B525 selection walk is one such step;
-mutation discovery faults rendered the shape before it). `LANE_TIMEOUT` is in
+a deadline during mutation discovery or the mutation run may render the same
+shape, not verified). `LANE_TIMEOUT` is in
 neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` in
 `src/assay/verify.py`, so verification reports a disagreement with the
 re-derived judgment (seen in remote-gate run
@@ -17246,8 +17247,8 @@ the mutation store, and include them in what a campaign collects.
 
 **Schema.** Keeping files beside the records needs no verdict schema change;
 referring to them from the verdict would. A new key in the mutation-state
-record needs a decision on `MUTATION_STATE_SCHEMA_VERSION`. The shard-merge
-twin is stricter today: `merge_mutation_shards` (`src/assay/mutation_store.py:3002`)
+record needs a decision on `MUTATION_STATE_SCHEMA_VERSION`. Separately, a shard
+summary has a closed key set today: `merge_mutation_shards` (`src/assay/mutation_store.py:3002`)
 refuses any key outside `_SHARD_REQUIRED_KEYS` and `_SHARD_OPTIONAL_KEYS`
 outright (`invalid shard summary: unknown keys [...]`), so a new key added to a
 shard summary would be rejected by a merge until those sets are extended in the
@@ -17271,6 +17272,18 @@ check).**
 3. The blob is read in full before the size bound applies.
 4. The warning puts the remedy last, so a long list cuts it from the bounded
    `detail`, and an existing detail that fills the bound drops the whole warning.
+5. A whole-file `--deselect` of a file the argv names itself is not seen (the
+   named file counts as selected), nor is a `--deselect` value written relative
+   to a rootdir other than the lane's `cwd` or without the `.py` suffix. No test
+   runs real pytest to pin whether a named file below an `--ignore`d directory is
+   collected; if it is not, the warning stays silent and its "add each file to
+   the lane argv" remedy only silences it.
+6. A namespace package under a nested or `"."` source root: the real import name
+   of its modules is not matched.
+7. Test gaps: no runner test with an `__init__.py` under a nested source root
+   (the `package_dirs` wiring), none for a file selector beside `-k`, none for a
+   directory-kind `{}` report; the non-UTF-8 test asserts no exact reason; the
+   `test_a_`..`test_f_` names do not follow the module docstring's row mapping.
 
-**Close when.** Each point is fixed with a test that fails without the fix, or is
-documented in `docs/CONSUMERS.md` as a limit.
+**Close when.** Points 1-6 are each fixed with a test that fails without the fix,
+or documented in `docs/CONSUMERS.md` as a limit; the tests of point 7 exist.
