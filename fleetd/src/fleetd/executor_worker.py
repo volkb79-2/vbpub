@@ -3749,6 +3749,20 @@ class HostJobWorker:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "pending terminal result has an invalid closed shape")
         return value
 
+    def _terminal_completed_exit_code(self) -> int | None:
+        """Publish the recorded terminal of an admission this worker already completed.
+
+        A retry after `complete` returned must not recompute anything: the finish
+        line is publication and the final state save (FD-105 M1).
+        """
+
+        recorded = self.terminal_record
+        if not self.terminal_completed or recorded is None:
+            return None
+        self._publish_terminal(recorded, final_state=self.terminal_final_state, reason=self.terminal_reason)
+        exit_code = recorded.get("exit_code")
+        return int(exit_code) if type(exit_code) is int else int(ExitCode.QUEUED_WITHDRAWN)
+
     def _publish_terminal(self, terminal: Mapping[str, object], *, final_state: str, reason: str | None) -> None:
         """Publish the terminal result, then the final state, after the charge is released.
 
@@ -3862,6 +3876,9 @@ class HostJobWorker:
     def _finalize_lane(self, process_status: int) -> int:
         while True:
             try:
+                completed = self._terminal_completed_exit_code()
+                if completed is not None:
+                    return completed
                 pending_path = self.job_dir / "terminal-pending.json"
                 if pending_path.is_file():
                     terminal = self._read_pending_terminal()
@@ -3988,24 +4005,26 @@ class HostJobWorker:
                     ExitCode.PREREQUISITE_MISSING, ExitCode.CHECKOUT_FAILURE, ExitCode.MISSING_BASE,
                 } and self.lane_error is None:
                     self.lane_error = exc.reason
-                try:
-                    self._save_state(
-                        state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                        reason=f"lane finalization deferred: {exc.reason}", retry_required=True,
-                    )
-                except (AdmissionError, OSError):
-                    pass
+                if not self.terminal_completed:
+                    try:
+                        self._save_state(
+                            state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
+                            reason=f"lane finalization deferred: {exc.reason}", retry_required=True,
+                        )
+                    except (AdmissionError, OSError):
+                        pass
                 self.waiter(1)
             except (OSError, ValueError, UnicodeError) as exc:
                 if self.lane_error is None:
                     self.lane_error = f"lane finalization failed: {exc}"
-                try:
-                    self._save_state(
-                        state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                        reason=f"lane finalization deferred: {exc}", retry_required=True,
-                    )
-                except (AdmissionError, OSError):
-                    pass
+                if not self.terminal_completed:
+                    try:
+                        self._save_state(
+                            state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
+                            reason=f"lane finalization deferred: {exc}", retry_required=True,
+                        )
+                    except (AdmissionError, OSError):
+                        pass
                 self.waiter(1)
 
     def _finish_unstarted(self, exit_code: int, reason: str) -> int:
