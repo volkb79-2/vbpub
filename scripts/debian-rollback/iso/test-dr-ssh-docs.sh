@@ -231,13 +231,14 @@ for term in 'first-boot' 'fixed' '0600'; do
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the password modes and the document's mode)"
 done
 
-# --- the limits of the guarantee are stated, not implied (review m5/B4): a filesystem without POSIX modes, a separate
-# --scratch that is never checked, and the leftovers of a killed build or an older version of the script.
-for term in 'POSIX modes' 'is not checked at all' '.dr-iso.*' 'a later build'; do
+# --- the limits of the guarantee are stated, not implied (review m5/B4, r1): a filesystem without POSIX modes, a separate
+# --scratch that is never checked, the read-back being about the FINISHED part file only, and the leftovers of a killed
+# build or an older version of the script.
+for term in 'POSIX modes' 'is not checked at all' '.dr-iso.*' 'a later build' 'the finished part file'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the limits of the 0600 guarantee)"
 done
-for term in 'POSIX modes' '.dr-iso.*'; do
+for term in 'POSIX modes' '.dr-iso.*' 'the finished part file'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" || bad "README.md lacks '$term' (the limits of the 0600 guarantee)"
 done
@@ -276,13 +277,20 @@ done
 # --- the ISO is a credential when it embeds a secret (DR-156): the architecture page states the claim, the mode it
 # creates, and that a copy loses it; the README says the same thing where an adopter chooses the build options.
 for term in 'ISO is a credential' 'ISO is a credential: yes' 'ISO is a credential: no' 'a copy does not keep the file mode' \
-            "keeps the caller's umask"; do
+            "keeps the caller's umask" 'two forms'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the ISO's credential status)"
 done
 for term in 'ISO is a credential' "keeps the caller's umask"; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" || bad "README.md lacks '$term' (the ISO's credential status)"
+done
+
+# --- the decision D40 itself is written down, both halves: the document override that is kept simple on purpose, and
+# the base /dr refusal that is a refusal instead of a cleanup.
+for term in 'kept simple on purpose' 'REFUSED instead of cleaned'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$GUIDE" || bad "docs/DESIGN-GUIDE.md lacks '$term' (D40, the override and the base /dr refusal)"
 done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
