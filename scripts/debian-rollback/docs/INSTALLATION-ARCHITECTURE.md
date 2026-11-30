@@ -284,8 +284,10 @@ any more (DR-146 is closed by the build-time credential choice described below).
 
 The root password of the installed system is chosen at **ISO build time**, and
 the build writes a document beside the image saying what that image ships. There
-is no "no password" image: every image has a console login, because a system
-nobody can log in to on the console is not recoverable.
+is no "no password" image: every image ends up with a working console login
+(in `first-boot` mode the first boot makes and shows the password, because a
+system nobody can log in to on the console is not recoverable), and before that
+boot only a baked SSH key gets in.
 
 - **`build-iso.sh --root-password first-boot|fixed`** (default `first-boot`)
   selects where the password comes from and is always staged as
@@ -352,9 +354,14 @@ next boot tries again.
 
 The `profile.d` hook is **sourced** by `/etc/profile` for every login shell, so it
 never calls `exit` or `return` at top level (that would end the login shell of
-every user, root's included). It acts only in an **interactive root** shell and
-only when the issue file exists, and then removes the issue file *and* the flag;
-the next boot therefore keeps the password that login set. Non-interactive root
+every user, root's included) and it leaves no variable of its own in the shell
+that sourced it (its names are `_dr_`-prefixed and unset before it ends, so a
+`ROOT` or `ISSUE` the caller already held is neither changed nor exported to its
+children). It acts only in an **interactive root** shell and only when the issue
+file exists, and then removes the issue file *and* the flag; the next boot
+therefore keeps the current password. The first login sets no password — it
+only removes the flag and the shown block, so `passwd` remains the thing that
+changes the password. Non-interactive root
 shells (`ssh root@host command`, `su -c`), any non-root user and login shells
 without a shown password change nothing.
 
@@ -368,7 +375,7 @@ asks for another suite while the mode is first-boot and the config sets no
 password. A config password and a `fixed` image carry the password elsewhere and
 work with any suite.
 
-Three consequences an operator must plan for, two of which live in the root
+Four consequences an operator must plan for, three of which live in the root
 state:
 
 - **The password is also on the serial console, so a serial capture records it.**
@@ -384,7 +391,18 @@ state:
 - **Until the first root login, every boot replaces the password.** The
   password printed above the prompt belongs to the boot that printed it; a
   reboot before that login makes and shows a new one, so a reboot or a power cut
-  cannot leave a machine that shows no password and has none.
+  cannot leave a machine that shows no password and has none. **That includes a
+  password set without an interactive root login:** while the flag exists, a
+  password set by `ssh -t root@host passwd`, by `ssh root@host chpasswd`, by
+  automation or by a later cloud-init step is overwritten at the next boot, so
+  log in interactively first (the hook then removes the flag) and change the
+  password after that.
+- **Before the first boot has set a password root's password is locked.** There
+  is no "no password" image, but in `first-boot` mode the `!` hash makes every
+  PAM password check fail until the generator runs, so at that first console
+  prompt only a baked SSH key gets in: the console prints the prompt and accepts
+  nothing typed at it. The first boot then makes and shows the password that
+  works.
 
 State names use the same schema with either bootloader. The sequence is first,
 so lexical order matches creation order even if the guest clock moves backward

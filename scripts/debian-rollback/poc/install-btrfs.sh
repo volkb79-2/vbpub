@@ -525,11 +525,12 @@ install_first_boot_password() { # install_first_boot_password TARGET
 # The flag is NOT removed here. Until the first interactive root login (the profile.d hook removes the flag and the issue
 # file) every boot makes and shows a NEW password, so a reboot or a power cut before that login can never leave a
 # machine with no password to read. One consequence: the password above the login prompt belongs to the boot that
-# printed it, and a further boot replaces it.
+# printed it, and a further boot replaces it - including one that was set another way (`ssh -t root@host passwd`,
+# `chpasswd`, automation), which is why an operator logs in interactively first.
 #
 # The flag and the shadow entry both live in the root state, so a rollback to a state from before the first root login
-# makes the next boot generate a new password. Until the first boot has set one, only an SSH key (or the console) is a
-# way in, because root's password is locked.
+# makes the next boot generate a new password. Until the first boot has set one, only a baked SSH key gets in: root's
+# password is locked, so the console prompts but nothing typed there authenticates yet.
 #
 # Offline test hook: DR_FIRSTBOOT_ROOT prefixes every path this script reads or writes (its flag and /run/issue.d), and
 # `chpasswd` is looked up on PATH, so a test runs this file as an unprivileged user against a temporary tree with a
@@ -558,7 +559,8 @@ password=$( (head -c 4096 /dev/urandom || true) | tr -dc 'A-Z0-9' | head -c 12) 
 command -v chpasswd >/dev/null 2>&1 || fail "chpasswd is not installed; root's password stays locked"
 
 mkdir -p -- "$ISSUE_DIR" || fail "cannot create $ISSUE_DIR"
-# agetty reads the directory, so it must be traversable: 755, not the umask's 700 (a 0700 /run/issue.d shows nothing).
+# agetty reads the directory, so it must be traversable: the umask would make it 0700, and a directory agetty cannot
+# enter is one it cannot read.
 chmod 755 -- "$ISSUE_DIR" || fail "cannot set 0755 on $ISSUE_DIR"
 # Written before the password is set: agetty prints it above the login prompt of the next console, and a failure below
 # removes it again. umask 077 makes it 0600 from creation; the chmod states that the mode is intended, not inherited.
@@ -591,22 +593,27 @@ DR_FIRSTBOOT_SCRIPT_HEREDOC
     'WantedBy=multi-user.target' | write_file "$target/$FIRSTBOOT_UNIT"
   run chmod 644 "$target/$FIRSTBOOT_UNIT"
   # POSIX sh and SOURCED: /etc/profile runs `. $i` for every /etc/profile.d/*.sh, so this file must never call `exit`
-  # (nor `return`) at top level: that would end the login shell of every user, root's and everyone else's. It acts only
-  # in an INTERACTIVE ROOT shell and only when the issue file exists, and then removes the issue file and the flag, so
-  # the password stops being advertised and the next boot keeps the password it already set.
-  # DR_FIRSTBOOT_ROOT is the same offline test hook the generator carries: a test sources this file against a temporary
-  # tree instead of this machine's /etc and /run. Unset (the default, every installed system) means the real paths.
+  # (nor `return`) at top level: that would end the login shell of every user, root's and everyone else's. It shares the
+  # login shell's variables, so it must not leave any behind either: every name it uses is `_dr_`-prefixed and unset
+  # before it ends, and the three paths are built inline from DR_FIRSTBOOT_ROOT instead of from variables. A plain
+  # ROOT/ISSUE/FLAG would be handed to every script that sources /etc/profile, and an exported ROOT would reach its
+  # children. It acts only in an INTERACTIVE ROOT shell and only when the issue file exists, and then removes the issue
+  # file and the flag, so the password stops being advertised and the next boot keeps the password it already set.
+  # DR_FIRSTBOOT_ROOT is the same offline test hook the generator carries: `${DR_FIRSTBOOT_ROOT:-}` is safe under
+  # `set -u`, and a test sources this file against a temporary tree instead of this machine's /etc and /run. Unset (the
+  # default, every installed system) means the real paths.
   # shellcheck disable=SC2016  # the single-quoted lines are the profile.d file's literal text, never expansions here
   printf '%s\n' \
     '#!/bin/sh' \
     '# written by install-btrfs.sh (debian-rollback): the first interactive root login removes the shown root password.' \
     '# This file is SOURCED by /etc/profile, so it must never exit or return: it would end every user'\''s login shell.' \
-    'ROOT=${DR_FIRSTBOOT_ROOT:-}' \
-    'ISSUE=$ROOT/run/issue.d/50-dr-root-password.issue' \
-    'FLAG=$ROOT/etc/dr-firstboot-password.pending' \
-    'if [ "$(id -u)" = 0 ] && [ -f "$ISSUE" ]; then' \
-    '  case $- in *i*) rm -f -- "$ISSUE" "$FLAG" 2>/dev/null || true ;; esac' \
-    'fi' | write_file "$target/$FIRSTBOOT_PROFILE"
+    '# It must not change the sourcing shell either: every name it uses is _dr_-prefixed and unset at the end.' \
+    '_dr_issue="${DR_FIRSTBOOT_ROOT:-}/run/issue.d/50-dr-root-password.issue"' \
+    '_dr_flag="${DR_FIRSTBOOT_ROOT:-}/etc/dr-firstboot-password.pending"' \
+    'if [ "$(id -u)" = 0 ] && [ -f "$_dr_issue" ]; then' \
+    '  case $- in *i*) rm -f -- "$_dr_issue" "$_dr_flag" 2>/dev/null || true ;; esac' \
+    'fi' \
+    'unset _dr_issue _dr_flag' | write_file "$target/$FIRSTBOOT_PROFILE"
   run chmod 644 "$target/$FIRSTBOOT_PROFILE"
   run chroot "$target" systemctl enable dr-firstboot-password.service
 }
