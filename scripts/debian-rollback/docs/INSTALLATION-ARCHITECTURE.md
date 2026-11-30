@@ -222,7 +222,8 @@ ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... operator@laptop
 
 ```sh
 # a build that bakes two root keys in and fixes the root password; the plaintext ends up in
-# <OUT>.credentials.md (mode 0600) and nowhere else, and the build prints that path
+# <OUT>.credentials.md (mode 0600) and nowhere else, and the build prints that path. Because the
+# image embeds the password hash, the ISO itself is a credential: created 0600 (DR-156)
 build-iso.sh --base debian-live.iso --out dr.iso --bootloader systemd-boot \
   --root-ssh-keys root-keys.pub --root-password fixed
 ```
@@ -320,7 +321,9 @@ boot only a baked SSH key gets in.
     and nowhere else: not in an argument list, not in the ISO, not on stdout,
     stderr or in any file left behind. A `fixed` image whose hash file is
     missing or is not a crypt(3) hash is refused by `dr-autoinstall` before any
-    disk write.
+    disk write. Because the image now carries the hash, **a `fixed` build makes
+    the ISO itself a credential** (see the subsection "The ISO is a credential
+    when it embeds a secret" below).
 - **`build-iso.sh --root-ssh-keys FILE`** (optional) bakes the image's root SSH
   keys in, `authorized_keys` style: blank lines and lines starting with `#` are
   skipped, one trailing CR is ignored, and every other line must pass the key
@@ -349,10 +352,61 @@ boot only a baked SSH key gets in.
   `0600` from the moment it exists, moved into place atomically after the ISO.
   It records the ISO file name and sha256, the target bootloader, where the root
   password comes from (the password itself only for `fixed`), the baked public
-  key lines or `none`, that SSH password login is refused, and that an install
-  config can still add a key or set the password. The build prints its path. A
-  failed build leaves neither a new ISO nor a document, and a document from an
-  earlier build of the same `--out` never survives beside a newer ISO.
+  key lines or `none`, that SSH password login is refused, that an install
+  config can still add a key or set the password, and whether the ISO is itself
+  a credential. The build prints its path. A failed build leaves neither a new
+  ISO nor a document, and a document from an earlier build of the same `--out`
+  never survives beside a newer ISO.
+
+#### The ISO is a credential when it embeds a secret
+
+An ISO carries a secret when the root password mode is `fixed` (it holds
+`/dr/root-password-hash`, a hash of the installed system's root password) or
+when `--config` was given (`/dr/dr-install.conf` is embedded **without being
+inspected**, so any config counts: one may set `ROOT_PASSWORD` in clear text).
+Baked root SSH keys are public keys and do not count. The build decides this in
+one place and derives both the file mode and the document's claim from it, so
+the two cannot disagree silently (DR-156).
+
+- **Every build writes the ISO into a fresh private directory**, `mktemp -d`
+  mode `0700`, in `--out`'s own directory, so the final move into place stays a
+  rename on one filesystem. **Only a build that embeds a secret creates the
+  image `0600`:** the writer runs under `umask 077`, then the finished part
+  file's mode is set to `0600` and read back. Anything but `0600` fails the
+  build with a message naming the file mode it read, leaving neither a new ISO
+  nor a new document, and leaving an older pair at `--out` untouched. That also
+  holds when an older, wider file already sits at `--out`. The read-back checks
+  what the filesystem applied: it refuses a filesystem that does not apply that
+  mode, and it does not turn a writer that ignored the `umask` into a refusal:
+  the `chmod 0600` runs before the read and repairs such a file, while the `0700`
+  directory is what keeps the image unreadable during the write.
+- **A build without a secret keeps the caller's umask**: the image is written
+  into the same private directory, but it is not `chmod`ed (a plain `first-boot`
+  image with no `--config` is `0644` under `umask 022`, `0640` under `umask 027`).
+- **The guarantee needs a filesystem with POSIX modes.** With `--out` on `vfat`
+  or `exFAT` (a stick), or on a mount whose mode is decided by the mount itself,
+  `chmod` does not apply: the secret bytes of the part ISO and of the scratch
+  (default beside `--out`: the hash and a copy of the config) lie under the
+  mount's protection while they exist, and the refusal comes only after they
+  were written. The directory whose mode the build checks is `--out`'s
+  filesystem; a separate `--scratch` on another filesystem is not checked at all.
+  Read from the code and from how those filesystems behave, not measured.
+- **Leftovers from a killed build are not cleaned up by a later build.** A
+  build that dies without its `EXIT` trap leaves `.dr-iso.*` and `dr-build.*`
+  directories beside `--out` (or in `--scratch`), and a `*.iso.part` file left
+  by an older version of this script is no longer removed by a later build. They
+  may hold the password hash or the embedded config, so check for them and
+  delete them.
+- **The document states the claim**, right after the sha256 line, in one of
+  three forms: `ISO is a credential: yes (<reasons>), file mode 0600`, where
+  `<reasons>` is `root password hash`, `embedded install config`, or both
+  joined with `, `; or `ISO is a credential: no (no password hash and no install
+  config embedded)`. A config-only build therefore writes `yes (embedded install
+  config), file mode 0600`. After a `yes` line one sentence follows: anyone who
+  can read the ISO, or a stick or a copy made from it, can read what it
+  embeds, and a copy does not keep the file mode. **A copy loses that
+  protection** (a Ventoy stick, an upload, another user's job directory), so a
+  copy must be handled like the credentials document.
 
 #### The first boot of a `first-boot` image
 
@@ -526,7 +580,10 @@ The target bootloader changes how each OS state is made bootable:
 The optional M2 `CIDATA` medium is a **configuration medium**, not a NoCloud
 cloud-init seed. It supplies `dr-install.conf` directly to `dr-autoinstall`.
 Without it, settings may come from the ISO, URL, or guarded console-confirm
-path.
+path. `iso/build-cidata.sh` builds it, and it does **not** yet have the `0600`
+mechanism described above: it writes the image under the caller's umask through
+a predictable `$OUT.part` (DR-160), so until that lands build it under `umask 077`
+and treat the medium exactly like the credentials document.
 
 ### Automated PoC installation: cloud image plus NoCloud seed
 
