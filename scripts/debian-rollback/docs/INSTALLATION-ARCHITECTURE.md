@@ -112,7 +112,10 @@ to add or replace files in its ISO filesystem:
   `dr-install.conf`; `/dr/target-bootloader` fixes the target bootloader for
   this ISO build.
 - `/live/config-hooks/10-dr-autoinstall` starts the installer service in the
-  Live environment when the selected GRUB entry includes `dr.mode=auto`.
+  Live environment when the selected GRUB entry includes `dr.mode=auto`. That
+  unattended entry also carries `noeject`, so a finished install powers the
+  machine off by itself instead of waiting for a person to press ENTER at the
+  "please remove the live-medium" prompt.
 - `/boot/grub/grub.cfg` gains an unattended-install entry and a Live entry
   that leaves the Live system available for manual use.
 
@@ -126,7 +129,11 @@ currently supports UEFI only. The M2 installer needs network access for
 
 `poc/install-btrfs.sh` wipes the selected whole target disk, creates a 512 MiB
 EFI System Partition and a btrfs root partition, then uses Debian
-`debootstrap` to create a fresh Debian system. The OS lives in a writable
+`debootstrap` to create a fresh Debian system. The target's package list names
+`dbus`, `dbus-user-session` and `libpam-systemd` explicitly (rather than relying
+on `debootstrap`'s choice among alternative dependencies), so `systemd-logind` is
+active on the installed system and an ACPI power-button press powers it off. The
+OS lives in a writable
 subvolume such as `@os-000001-20261121-120000Z-install`. Separate subvolumes hold `/home`, `/root`, `/srv`,
 `/var/www`, `/var/log`, `/var/lib/docker`, `/var/lib/containers`,
 `/var/lib/postgresql`, `/var/lib/mysql`, and `/usr/local`; rolling back the OS
@@ -138,6 +145,16 @@ snapshots before dpkg changes files, a `Pre-Invoke` fallback with a dedupe
 window, an apt post-invoke hook that refreshes boot entries, and kernel
 post-install/post-remove hooks that refresh entries after kernel changes. This
 is not an immutable OS or an alternate package manager.
+
+`dr-state` mounts `/.top` itself from its `/etc/fstab` entry whenever a verb
+reads or writes states there, and it refuses to publish a boot menu into an
+unmounted `/boot/efi`; a `--sysroot DIR` tree that an operator assembled is only
+checked, never mounted. `poc/install-btrfs.sh` therefore does not need to mount
+`/.top` inside the chroot, and it verifies after unmounting the target that
+nothing of it is still mounted. A mount table that cannot be read is not an
+empty one: the installer then refuses to report a finished install as successful
+(and a failed run says its unmount could not be checked) instead of claiming
+success with nothing looked at.
 
 State names use the same schema with either bootloader. The sequence is first,
 so lexical order matches creation order even if the guest clock moves backward
@@ -169,7 +186,10 @@ dr-state snapshot --reason before-upgrade --note "Before testing graphics driver
 Each initialized install state and new snapshot has a report sidecar under
 `/.top/.dr-state/metadata/`, outside the OS subvolumes. It records the sequence
 and slug as well as the full reason, optional note, OS release, kernel, selected
-package versions, and APT plan. `dr-state list` gives a compact inventory,
+package versions, and APT plan. For the initial install state that kernel is the
+state's own newest complete kernel/initrd pair, not the kernel of the environment
+that ran `initialize-state` (inside the installer chroot `uname -r` reports the
+Live ISO's kernel). `dr-state list` gives a compact inventory,
 `dr-state list --long` expands every state, and `dr-state show STATE` reports
 the captured UTC creation time, source, reason, note, parent state, OS release,
 running kernel, selected core package versions, and any APT package actions.
@@ -182,9 +202,10 @@ The target bootloader changes how each OS state is made bootable:
 - **GRUB:** the installer installs Debian's GRUB EFI package. GRUB reads a
   state's kernel from btrfs; `dr-state` generates menu entries and manages the
   persistent default and one-shot selection.
-- **systemd-boot:** the installer installs `systemd-boot` and
-  `systemd-boot-efi`, runs `bootctl install --no-variables`, and records the
-  backend in `/etc/dr-state.conf` and an ESP marker. Since systemd-boot cannot
+- **systemd-boot:** the installer installs `systemd-boot`,
+  `systemd-boot-efi` and `systemd-boot-tools`, runs `bootctl install --no-variables`, and records the
+  backend in `/etc/dr-state.conf` and an ESP marker. `bootctl` is in `systemd-boot-tools`, not
+  `systemd`: both this install and every later `set-default`/`boot-once`/`gen-menu` run it. Since systemd-boot cannot
   read kernels from btrfs, `dr-state` copies each bootable state's kernel and
   initrd to the ESP and writes Boot Loader Specification entries. The apt and
   `zz-dr-state` kernel hooks ship as root-owned files under `files/etc/` and are

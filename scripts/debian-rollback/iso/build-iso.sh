@@ -90,7 +90,7 @@ grep -q '^# Live boot' "$SCRATCH/grub.base" || die "base grub.cfg has no '# Live
     /^# Live boot/ && !done {
       print "# debian-rollback entries (added by build-iso.sh)"
       print "menuentry \"debian-rollback: UNATTENDED install to the disk named by the config (UEFI)\" {"
-      print "\tlinux\t" k " boot=live components live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall dr.mode=auto console=tty0 console=ttyS0,115200n8"
+      print "\tlinux\t" k " boot=live components noeject live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall dr.mode=auto console=tty0 console=ttyS0,115200n8"
       print "\tinitrd\t" i
       print "}"
       print "menuentry \"debian-rollback: live system with the installer payload in /run/live/medium/dr\" {"

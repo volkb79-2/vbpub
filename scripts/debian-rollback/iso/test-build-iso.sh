@@ -62,6 +62,17 @@ for bootloader in grub systemd-boot; do
   done
   xorriso -osirrox on -indev "$out" -extract /boot/grub/grub.cfg "$WORK/grub.cfg" >/dev/null 2>&1
   grep -q '/live/vmlinuz-test' "$WORK/grub.cfg"
+  # exactly one linux line is the unattended entry, it is the one carrying noeject, and nothing else does
+  # shellcheck disable=SC2016  # $0 is awk's own record, never a shell expansion
+  awk '
+    /^[[:space:]]*linux[[:space:]]/ {
+      if ($0 ~ / dr\.mode=auto /) {
+        auto++
+        if ($0 !~ / noeject /) bad = 1
+      } else if ($0 ~ / noeject /) bad = 1
+    }
+    END { exit !(auto == 1 && !bad) }' "$WORK/grub.cfg" \
+    || { echo "FAIL $bootloader: want one linux line with dr.mode=auto and noeject and no other linux line with noeject" >&2; exit 1; }
 done
 
 if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/no-choice.iso" >"$WORK/missing.out" 2>&1; then

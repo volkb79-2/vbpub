@@ -29,6 +29,7 @@ from .errors import (
     UsageError,
 )
 from .lock import FileLock, atomic_write
+from .mounts import Mounts, boundary_for
 from .paths import Paths
 from .storage import KernelPair, Storage, Stored
 from .storage.btrfs import BtrfsStorage
@@ -82,6 +83,7 @@ class Context:
     stderr: TextIO = sys.stderr
     boot: Boot | None = None
     writer_lock: FileLock | None = None
+    mounts: Mounts | None = None
 
     def out(self, text: str = "") -> None:
         print(text, file=self.stdout)
@@ -135,10 +137,16 @@ def make_context(
     boot: Boot | None = None,
     clock: Callable[[], datetime] | None = None,
     env: Mapping[str, str] | None = None,
+    mounts: Mounts | None = None,
     stdout: TextIO = sys.stdout,
     stderr: TextIO = sys.stderr,
 ) -> Context:
-    """Build the production or injected execution context."""
+    """Build the production or injected execution context.
+
+    The mount boundary is DERIVED from the resolved sysroot, never guessed: the
+    real root mounts ``/.top`` through its fstab entry, and ``--sysroot DIR`` is
+    the tree the operator assembled, where nothing is mounted (D28).
+    """
 
     process_runner = runner or Runner()
     backend = storage or detect_storage(paths, process_runner)
@@ -148,6 +156,7 @@ def make_context(
         runner=process_runner,
         clock=clock or (lambda: datetime.now(UTC)),
         env=os.environ if env is None else env,
+        mounts=mounts,
         stdout=stdout,
         stderr=stderr,
         boot=boot,
@@ -161,7 +170,7 @@ def _require_boot(context: Context) -> Boot:
     if marker is None:
         raise Refused(
             f"bootloader marker {context.paths.esp_marker} is missing; "
-            "run install-grub first"
+            f"check that the ESP {context.paths.esp} is mounted, and run install-grub only if it is"
         )
     if not marker:
         raise Refused(
@@ -183,9 +192,29 @@ def _grub(context: Context) -> GrubBoot:
     return GrubBoot(context.paths, context.storage, context.runner)
 
 
+def mount_boundary(context: Context) -> Mounts:
+    """The mount boundary this context uses, derived from its resolved sysroot.
+
+    The real root mounts ``/.top`` from its fstab entry; ``--sysroot DIR`` is the
+    tree the operator assembled, so dr-state only checks it (D28). A context built
+    by an injection that names no boundary gets the derived one, never none.
+    """
+
+    if context.mounts is None:
+        context.mounts = boundary_for(context.paths, context.runner)
+    return context.mounts
+
+
 def _ensure_top(context: Context) -> None:
-    if not context.paths.top.is_dir():
-        raise StorageError(f"btrfs top level {context.paths.top} is missing")
+    """Make the btrfs top level readable before any verb reads a state from it."""
+
+    mount_boundary(context).ensure_top(context.paths)
+
+
+def _ensure_esp(context: Context) -> None:
+    """Refuse to publish a boot menu into an unmounted ESP."""
+
+    mount_boundary(context).ensure_esp(context.paths)
 
 
 def _ensure_control(context: Context) -> None:
@@ -434,6 +463,10 @@ def _publish(
     requested: ids.StateId | None = None,
     clear_default_variable: bool = False,
 ) -> None:
+    # Every publication reads the states and writes the boot menu, so both
+    # preconditions belong here rather than in one caller.
+    _ensure_top(context)
+    _ensure_esp(context)
     boot = _require_boot(context)
     excluded = frozenset(exclude)
     managed = _managed(_stored(context))
@@ -948,6 +981,10 @@ def cmd_prune(context: Context, command: Sequence[str]) -> int:
         else:
             raise UsageError(f"prune: {option}")
     running = _running_for_required_verb(context, "prune")
+    # The boot selectors are read through the storage's own listing, so the top level must be readable
+    # first: otherwise an unmounted /.top answers every selector question with a refusal about the
+    # selector instead of about the mount. Every other verb already ensures it before reading states.
+    _ensure_top(context)
     boot = _require_boot(context)
     default = boot.default(strict=True)
     oneshot = boot.oneshot(strict=True)
@@ -1020,7 +1057,13 @@ def cmd_initialize(context: Context, command: Sequence[str]) -> int:
         raise Refused(
             f"initialize-state requires a fresh filesystem containing only {name}"
         )
-    if not (context.paths.top / name).is_dir():
+    try:
+        status = os.lstat(context.paths.top / name)
+    except FileNotFoundError as error:
+        raise Refused(f"initial state {name} is not a real top-level directory") from error
+    except OSError as error:
+        raise Refused(f"cannot inspect initial state {name}: {error}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISDIR(status.st_mode):
         raise Refused(f"initial state {name} is not a real top-level directory")
     kernels = context.storage.kernels(name)
     if not kernels:
@@ -1052,7 +1095,12 @@ def cmd_initialize(context: Context, command: Sequence[str]) -> int:
     )
     sidecar = replace(
         sidecar,
-        kernel=_kernel_at_snapshot(context) or kernels[0].version,
+        # This verb runs inside the installer's chroot, where
+        # /proc/sys/kernel/osrelease is the Live system's kernel and not the
+        # one the installed state carries. The removed shell runtime therefore
+        # passed latest_kernel as an explicit override; record the state's own
+        # newest complete pair, never the installer's kernel.
+        kernel=kernels[0].version,
         kind="live",
         pinned=True,
     )
@@ -1103,8 +1151,7 @@ def cmd_apt_hook(context: Context, command: Sequence[str]) -> int:
 def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-grub takes no arguments")
-    if not context.paths.esp.is_dir():
-        raise Refused(f"ESP {context.paths.esp} is missing or not mounted")
+    _ensure_esp(context)
     context.paths.esp_dir.mkdir(parents=True, exist_ok=True)
     (context.paths.esp / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
     completed = context.runner.run(
@@ -1156,6 +1203,7 @@ def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
 def cmd_install_systemd_boot(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-systemd-boot takes no arguments")
+    _ensure_esp(context)
     SdbootBoot(
         context.paths,
         context.storage,
