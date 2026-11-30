@@ -235,6 +235,17 @@ record and its charge are gone, `result.json` is published, the job state is
 terminal verdict (FD-105). These are tests against the real book in the
 worker's state directory, not a live host run (FD-097).
 
+After completion, `status` answers `state: completed` and so does a repeated
+`submit` of the same request: the terminal record's answer is `job_id`, `state`
+and `completed_at`, plus `verdict`, `exit_code`, `lane`, `api`, `collected_at`,
+`result_sha256` and `result_size` when present, and it carries **no `reason`**
+(`agent_admission.py:532-544`, `status` `:469-476`, submit `:422-424`). The reply
+fields carry none of the binding reasons; those live in host files. `fetch` with
+`artifact=result.json` returns the whole result document, binding reasons
+included (`agent_protocol.py:28-31`, closed-set check `:454`, dispatch
+`agent_verbs.py:1553`, `_fetch` `:1896-1935`); the document keeps them under
+`binding.reasons` (`executor_worker.py:3575`, `:3673`).
+
 A submit
 whose `extra_argv` holds the element `--` is refused with exit 2 before any
 durable request record or admission charge, even when the host allow-lists it;
