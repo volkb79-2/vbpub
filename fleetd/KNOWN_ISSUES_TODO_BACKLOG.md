@@ -107,7 +107,7 @@
 | FD-104 | A start requested and never confirmed keeps its charge with no supported release; check before executor enable | P2 | OPEN | 2026-11-30 |
 | FD-105 | The worker could not complete any admission (it built `AdmissionBook` without its required `clock` and `waiter`) | P1 | FIXED | 2026-11-30 |
 | FD-106 | Recovery does not retain a carried-over job when `state.json` exists but the marker is `false` | P3 | OPEN | 2026-11-30 |
-| FD-107 | A job a cancel released reads `completed` with no verdict and a success exit | P3 | OPEN | 2026-11-30 |
+| FD-107 | A job a cancel released reads `completed` with no verdict | P3 | OPEN | 2026-11-30 |
 | FD-108 | Recovery spends one job per tick on never-requested records | P3 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
@@ -2223,10 +2223,11 @@ even for a restored state directory.
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-100.
 
 The never-requested release leaves a `fleet-admission-terminal/1` record whose
-`state` is `completed`, with no `verdict` and a success
-`exit_code` (`agent_admission.py:518-527`). A poller that reads only `state`
-and `exit_code` can take a released job for a passing run, although no work
-ran.
+`state` is `completed` and whose only other fields are `completed_at` and the
+identity (`agent_admission.py:2087-2160`; the terminal record carries no
+`verdict` and no `exit_code` at all, and `_terminal_state` `:532-544` copies
+only the keys that are there). A poller that reads `state` alone, as the review
+noted (B4), can take a released job for a passing run although no work ran.
 
 Close when: a released job answers a state or verdict that cannot be read as a
 successful run, or `docs/SPEC.md` and `docs/CONSUMERS.md` state the exact
