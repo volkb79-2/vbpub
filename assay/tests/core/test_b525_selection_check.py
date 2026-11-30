@@ -130,7 +130,9 @@ class _Recording:
 def _files(omitted: str = _IMPORTS_TARGET) -> dict[str, str]:
     return {
         "src/mod.py": SOURCE,
-        "tests/test_selected.py": "import src.mod\n",
+        # Selected by the default argv, and imports nothing, so a test that
+        # names another file cannot be confused with its neighbour's warning.
+        "tests/test_selected.py": "def test_y():\n    assert True\n",
         "tests/test_omitted.py": omitted,
     }
 
@@ -565,7 +567,10 @@ def _lane_text(extra: str, *, argv: str = _FILES_ARGV, language: str = "python")
     body = set_key(R0_LANE, "rigor", '["R0", "R2"]')
     body = set_key(body, "argv", argv)
     judge = _LANE_JUDGE.format(language=language)
-    return body + _LANE_ISOLATION + judge + _LANE_MUTATION + extra
+    mutation = _LANE_MUTATION if language == "python" else _LANE_MUTATION.replace(
+        '"python:compare-swap"', f'"{language}:compare-swap"'
+    )
+    return body + _LANE_ISOLATION + judge + mutation + extra
 
 
 def test_m_the_key_is_absent_when_undeclared_and_false_by_default(project: Project):
@@ -594,8 +599,8 @@ def test_m_the_key_loads_and_is_echoed(project: Project):
         (
             "strict_test_selection = true\n",
             _FILES_ARGV,
-            "javascript",
-            "judge.language = 'python'",
+            "go",
+            "judge.language = 'go'",
         ),
     ],
 )
