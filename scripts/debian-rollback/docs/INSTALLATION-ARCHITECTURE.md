@@ -271,16 +271,29 @@ set can never look complete to whoever pins it. `--dry-run` prints no key line.
 `iso/dr-parse-hostkeys FILE` turns those lines (rendered serial output or an
 install log; one trailing CR per line is ignored) into `<type> <base64>` pins,
 unique, in order of first appearance. In a serial log recorded from the unattended
-ISO, every line carries the journal console prefix
-`[ <seconds>] dr-autoinstall[<pid>]: `, which the parser accepts in front of the
-bare marker line; any other text in front of it (another identifier, a second
-prefix), or anything after the base64 (kernel text, a comment), is refused. It
-exits non-zero with nothing printed when a line containing the marker is
-therefore not a pin (cut short, prefixed twice, or carrying other text), when one
-type appears with two different keys, or when no `ssh-ed25519` line exists. The
-prefix is accepted rather than removed from the installer's output because the
-unit's console copy is the install's only record: `iso/config-hook` keeps
-`StandardOutput=journal+console` and the parser matches what it writes.
+ISO, every installer line carries the journal console prefix
+`[ <seconds>] dr-autoinstall[<pid>]: ` (kernel, systemd and getty lines do not),
+which the parser accepts in front of the bare marker line; any other text in front
+of it (another identifier, a second prefix), or anything after the base64 (kernel
+text, a comment), is refused. It exits non-zero with nothing printed when a line
+containing the marker does not match. A line cut before the key field is refused;
+a line cut *inside* the base64 of a type that appears once on the log is not
+detected and becomes that type's pin, which is DR-158. So the refusals are: a cut
+before the key field, a prefixed line carrying other text, a doubled prefix, one
+type with two different keys, or no `ssh-ed25519` line at all. The prefix is
+accepted rather than removed from the installer's output because printing bare
+lines on the console would mean taking the unit's output out of journald
+(`StandardOutput=journal+console` in `iso/config-hook`, which the parser matches):
+the journal copy is what the running live system keeps, and the recorded serial
+capture is the record that survives the power-off, because the journal and the
+installer's own `/var/log/dr-autoinstall.log` are both in the RAM of a live system.
+
+If the parser refuses a log, the keys can still be read from the machine itself:
+log in on the console of the installed target and read the public keys from
+`/etc/ssh/ssh_host_*_key.pub`. Those files are exactly what the pins are made
+from. A refusal is typically caused by text the console mixed into a key line
+(a login prompt reprinted while a key was printed, or a kernel message splitting
+the line on a serial console).
 
 **What is stored with a base:** only the parsed pins. The raw install log or
 serial log is not a base's record: it is not advertised as one, a `.pub` file
