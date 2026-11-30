@@ -19,13 +19,16 @@
 # (isolinux) menu is unchanged: the installer is UEFI-only. md5sum.txt/sha256sum.txt on the medium describe the base
 # files; they are not regenerated (the 'verify checksums' menu entry of the base will report the changed grub.cfg).
 #
-# An ISO that embeds a secret is a credential. A build embeds one when the root password is `fixed` (the crypt(3) hash
-# is staged as /dr/root-password-hash) or when any --config is given (it is embedded as /dr/dr-install.conf without
-# being inspected, and it may set ROOT_PASSWORD in clear text). Such an image is written into a fresh 0700 directory
-# beside --out and created 0600 from its first byte, its mode is read back, and the credentials document beside it
-# states that the ISO is a credential. A copy of it (a Ventoy stick, an upload, another user's job directory) does not
-# keep that mode, so a copy must be treated like the credentials document. A build that embeds no secret keeps the
-# caller's umask. Baked root SSH keys are public keys and are not a secret. DR-156.
+# Every build writes the ISO into a fresh 0700 private directory beside --out, so the final move into place is a
+# rename. An ISO that embeds a secret is a credential: a build embeds one when the root password is `fixed` (the
+# crypt(3) hash is staged as /dr/root-password-hash) or when any --config is given (it is embedded as
+# /dr/dr-install.conf without being inspected, and it may set ROOT_PASSWORD in clear text). Only such a build creates
+# the image 0600: the writer runs under umask 077, the finished part file's mode is set to 0600 and read back, and a
+# filesystem that does not apply that mode is refused. The read-back does NOT turn a writer that ignores the umask
+# into a failed build: the 0700 directory protects the write, and the chmod repairs the finished file. The credentials
+# document beside the image states the claim. A copy of the image (a Ventoy stick, an upload, another user's job
+# directory) does not keep that mode, so a copy must be treated like the credentials document. A build that embeds no
+# secret keeps the caller's umask. Baked root SSH keys are public keys and are not a secret. DR-156.
 #
 # Controller conditions: one process under nice -n 19 / ionice -c3, scratch only inside the given directory (default
 # next to the output), no docker, no write to any device (output is a file), scratch removed on exit. The base ISO is
@@ -34,6 +37,9 @@ set -euo pipefail
 
 BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0
 ROOT_SSH_KEYS="" ROOT_PASSWORD_MODE="" ROOT_PASSWORD_EXPLICIT=0 CRED_TMP=""
+# Every path the EXIT trap removes is initialised here, before the trap is armed: a value inherited from the caller's
+# environment (an exported ISO_STAGE or CRED_TMP) must never name something this run did not create.
+ISO_STAGE=""
 # One OpenSSH public key line: the rule iso/dr-plan applies to ROOT_SSH_AUTHORIZED_KEY, applied here to the key file.
 root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
 ROOT_SSH_TYPES='ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa'
@@ -108,10 +114,11 @@ fi
 [ -n "$SCRATCH_PARENT" ] || SCRATCH_PARENT=$(dirname "$OUT")
 mkdir -p "$SCRATCH_PARENT"
 SCRATCH=$(mktemp -d "$SCRATCH_PARENT/dr-build.XXXXXX")
-# The scratch, a half-written credentials document and the private directory that holds the part ISO (which carries the
-# baked hash and any embedded config password) are removed on every exit, including an interruption between the two
-# moves at the end. Nothing else is removed: ISO_STAGE exists only because it was created here.
-trap 'rm -rf -- "${SCRATCH:-}"; if [ -n "${ISO_STAGE:-}" ]; then rm -rf -- "$ISO_STAGE"; fi; if [ -n "${CRED_TMP:-}" ]; then rm -f -- "$CRED_TMP"; fi' EXIT
+# The private directory that holds the part ISO (it carries the baked hash and any embedded config password) is
+# removed FIRST, then the scratch, then a half-written credentials document, on every exit, including an interruption
+# between the two moves at the end. All three are initialised empty above, so the trap removes only what this run
+# created: a directory the caller had in its environment is never named here.
+trap 'if [ -n "${ISO_STAGE:-}" ]; then rm -rf -- "$ISO_STAGE"; fi; rm -rf -- "${SCRATCH:-}"; if [ -n "${CRED_TMP:-}" ]; then rm -f -- "$CRED_TMP"; fi' EXIT
 STAGE=$SCRATCH/stage
 mkdir -p "$STAGE/dr/files" "$STAGE/hooks"
 printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
@@ -217,9 +224,10 @@ mkdir -p "$OUT_DIR"
 ISO_STAGE=$(mktemp -d "$OUT_DIR/.dr-iso.XXXXXX") || die "cannot create a private build directory beside $OUT"
 chmod 700 "$ISO_STAGE" || { rm -rf -- "$ISO_STAGE"; ISO_STAGE=""; die "cannot set 0700 on the private build directory $OUT_DIR/.dr-iso.XXXXXX"; }
 OUT_PART=$ISO_STAGE/$OUT_NAME.part
-# An ISO that embeds a secret is created 0600 from its first byte: the writer runs under umask 077, so no other user can
-# read the image even for an instant, and the mode is read back below because a writer that ignores the umask must fail
-# the build instead of publishing a readable image.
+# A build that embeds a secret creates the image 0600 from its first byte: the writer runs under umask 077 inside the
+# 0700 directory, so no other user can read the image even for an instant. The finished file's mode is then set to
+# 0600 and read back below: the read-back refuses a filesystem that does not apply that mode, and does not repair a
+# writer that ignored the umask (the 0700 directory covers that write).
 CALLER_UMASK=$(umask)
 if [ -n "$ISO_SECRET_REASONS" ]; then umask 077; fi
 xorriso -indev "$BASE" -outdev "$OUT_PART" -boot_image any replay \
