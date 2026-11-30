@@ -7113,6 +7113,50 @@ def test_executor_remaining_directory_identity_and_state_open_refusals(tmp_path,
         executor.read_state(request["job_id"])
 
 
+def test_executor_absent_job_directory_answers_seventy_five_as_never_started(tmp_path):
+    executor, _policy_value, _state_dir = _executor(tmp_path)
+    request = _submit()
+    job_id = request["job_id"]
+
+    with pytest.raises(AdmissionError, match="never started") as refused:
+        executor._job_dir(job_id, create=False)
+    assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert "is not private" not in refused.value.reason
+
+    with pytest.raises(AdmissionError, match="never started") as read:
+        executor.read_state(job_id)
+    assert read.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+
+    with pytest.raises(AdmissionError, match="never started") as stopped:
+        executor.request_stop(job_id, "stop")
+    assert stopped.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert "is not private" not in stopped.value.reason
+
+
+def test_executor_absent_state_record_answers_seventy_five_with_its_own_reason(tmp_path):
+    executor, _policy_value, state_dir = _executor(tmp_path)
+    request = _submit()
+    job_dir = _durable_job(state_dir, request)
+    assert executor.read_state(request["job_id"]) is None
+
+    with pytest.raises(AdmissionError, match="has no state") as missing:
+        executor.request_stop(request["job_id"], "stop")
+    assert missing.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert "never started" not in missing.value.reason
+
+    with pytest.raises(AdmissionError, match="never started") as absent:
+        executor.read_state(request["job_id"].replace("controller-run-1", "another-run"))
+    assert absent.value.reason != missing.value.reason
+
+    (job_dir / "state.json").write_text(
+        '{"schema":"wrong","job_id":"controller-run-1"}', encoding="utf-8",
+    )
+    with pytest.raises(AdmissionError, match="invalid identity") as tampered:
+        executor.read_state(request["job_id"])
+    assert tampered.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert tampered.value.reason not in {missing.value.reason, absent.value.reason}
+
+
 def test_executor_uses_default_user_resolution_and_handles_guard_probe_failure(tmp_path, monkeypatch):
     policy, _checkout = _policy(tmp_path)
     resolved = RunnerIdentity(policy.runner_user, 1001, 1002, (1002,))
