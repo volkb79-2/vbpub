@@ -3799,15 +3799,15 @@ class HostJobWorker:
             self.terminal_final_state = final_state
             self.terminal_reason = reason
         recorded = self.terminal_record
-        if recorded is None:
-            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "completed admission kept no terminal result")
+        final = self.terminal_final_state or final_state
         self._publish_completed_result()
         self._retry_state_save(
-            state=self.terminal_final_state or final_state,
+            state=final,
             verdict=recorded.get("verdict"), exit_code=recorded.get("exit_code"),
             result_sha256=recorded.get("result_sha256"), result_size=recorded.get("result_size"),
             lane=recorded.get("lane"), api=recorded.get("api"), collected_at=recorded.get("collected_at"),
             reason=self.terminal_reason, ended_utc=self.clock(), retry_required=False,
+            _published=final,
         )
 
     def _publish_completed_result(self) -> None:
@@ -4007,6 +4007,10 @@ class HostJobWorker:
                     ExitCode.PREREQUISITE_MISSING, ExitCode.CHECKOUT_FAILURE, ExitCode.MISSING_BASE,
                 } and self.lane_error is None:
                     self.lane_error = exc.reason
+                # A failure after the admission was completed leaves the
+                # publication to the recorded-terminal branch above: the final
+                # state and reason are never overwritten with a retry note
+                # (FD-105 M1).
                 if not self.terminal_completed:
                     try:
                         self._save_state(
