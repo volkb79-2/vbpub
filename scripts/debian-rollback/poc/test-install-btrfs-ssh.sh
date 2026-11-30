@@ -299,5 +299,40 @@ DRY=0
 ok_case
 if grep -q 'DR-AUTOINSTALL-HOSTKEY' "$WORK/dry.out"; then bad "a dry run printed a host-key line"; fi
 
+# --- the shipped option loop, end to end in a dry run (no disk, no mount, no chroot)
+"$INSTALL" --dry-run --yes --device /dev/dr-not-used \
+  --root-ssh-authorized-key "ssh-ed25519 $KEY_ED root@example-host" >"$WORK/dry-key.out" 2>"$WORK/dry-key.err"
+assert_rc dry-run-with-key 0 $?
+ok_case
+grep -Fq '+ mkdir -p /mnt/drtarget/root/.ssh' "$WORK/dry-key.err" \
+  || bad "a dry run with a key does not report creating /root/.ssh"
+ok_case
+grep -Fq '+ chmod 600 /mnt/drtarget/root/.ssh/authorized_keys' "$WORK/dry-key.err" \
+  || bad "a dry run with a key does not report the 0600 key file"
+ok_case
+grep -Fq '+ chmod 644 /mnt/drtarget/etc/ssh/sshd_config.d/00-dr-no-password.conf' "$WORK/dry-key.err" \
+  || bad "a dry run with a key does not report the no-password drop-in"
+ok_case
+if grep -q 'no root SSH key was given' "$WORK/dry-key.err"; then bad "a dry run with a key says no key was given"; fi
+"$INSTALL" --dry-run --yes --device /dev/dr-not-used >"$WORK/dry-nokey.out" 2>"$WORK/dry-nokey.err"
+assert_rc dry-run-without-key 0 $?
+ok_case
+grep -Fq 'no root SSH key was given: SSH login is impossible until a key is added' "$WORK/dry-nokey.err" \
+  || bad "a dry run without a key does not say SSH login is impossible"
+ok_case
+if grep -q '/root/.ssh' "$WORK/dry-nokey.err"; then bad "an install without a key creates /root/.ssh"; fi
+ok_case
+grep -Fq '+ chmod 644 /mnt/drtarget/etc/ssh/sshd_config.d/00-dr-no-password.conf' "$WORK/dry-nokey.err" \
+  || bad "an install without a key writes no no-password drop-in"
+# a value the rule refuses is refused by the shipped option loop, by name, without echoing it
+"$INSTALL" --dry-run --yes --device /dev/dr-not-used \
+  --root-ssh-authorized-key 'command="x" ssh-ed25519 AAAA' >"$WORK/dry-bad.out" 2>"$WORK/dry-bad.err"
+assert_rc dry-run-refuses-a-bad-key 1 $?
+ok_case
+grep -qF -- '--root-ssh-authorized-key is not exactly one OpenSSH public key' "$WORK/dry-bad.err" \
+  || bad "the installer's refusal does not name the option: $(cat "$WORK/dry-bad.err")"
+ok_case
+if grep -qF 'command=' "$WORK/dry-bad.err"; then bad "the installer's refusal echoed the value"; fi
+
 [ "$fail" = 0 ] && echo "test-install-btrfs-ssh: OK ($cases cases)"
 exit "$fail"
