@@ -274,6 +274,16 @@ for doc in "$ARCH" "$README"; do
   done
 done
 
+# --- the override of the credentials document happens in the LAST moves of a build, so the documents must send the
+# reader to save a `fixed` password before ANY rebuild, not only before a successful one. build-iso.sh removes the old
+# document just before it moves the new ISO into place: a build that fails in those two moves loses it as well, and if
+# the document move fails no ISO is left at --out.
+for doc in "$ARCH" "$README"; do
+  cases=$((cases + 1))
+  grep -Fq -- 'before any rebuild' "$doc" \
+    || bad "$(basename "$doc") does not say to save a fixed root password before any rebuild (the old credentials document is removed before the new ISO is moved into place, so a failed build can lose it too)"
+done
+
 # --- the ISO is a credential when it embeds a secret (DR-156): the architecture page states the claim, the mode it
 # creates, and that a copy loses it; the README says the same thing where an adopter chooses the build options.
 for term in 'ISO is a credential' 'ISO is a credential: yes' 'ISO is a credential: no' 'a copy does not keep the file mode' \
