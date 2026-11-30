@@ -400,9 +400,10 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    `runner_user`, only after FD-067 is closed (FD-068 blocks only exec mode
    since the 2026-11-29 ruling), the FD-097 live retain and removal run on a
    host has passed, the FD-104 requested-but-unconfirmed case has been checked,
-   and FD-105 is closed (the worker cannot complete an admission: today every
-   completion raises `TypeError`, so a job stays `stopping` with its charge
-   held); check FD-109 as well (a cancel may not stop a running lane, guard
+   and FD-105's completion fix is merged (the worker now completes a really
+   admitted job through the real `AdmissionBook`: a finished lane, a binding
+   failure, and a refusal, setup failure or cancel before the lane starts;
+   FD-105); check FD-109 as well (a cancel may not stop a running lane, guard
    presence true or unknown), and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
