@@ -290,6 +290,40 @@ fail_case empty-pub empty_pub 'does not hold an OpenSSH public key line'
 fail_case symlinked-pub symlinked_pub 'symbolic link'
 fail_case private-key-only private_only 'no ed25519 host public key'
 
+# --- the key list: every occurrence of --root-ssh-authorized-key is written, in the order given, an identical line once
+KEY_RSA_PUB="ssh-rsa $KEY_RSA admin_1@host.example.org"
+MULTI=$WORK/target-multi
+mkdir -p "$MULTI/etc/ssh" "$MULTI/root"
+printf 'Include /etc/ssh/sshd_config.d/*.conf\n' >"$MULTI/etc/ssh/sshd_config"
+: >"$OWN_LOG"
+write_root_authorized_keys "$MULTI" "ssh-ed25519 $KEY_ED root@example-host" "$KEY_RSA_PUB" "ssh-ed25519 $KEY_ED root@example-host"
+assert_rc authorized-keys-written-in-order 0 $?
+ok_case
+[ "$(cat "$MULTI/root/.ssh/authorized_keys")" = "$(printf '%s\n%s\n' "ssh-ed25519 $KEY_ED root@example-host" "$KEY_RSA_PUB")" ] \
+  || bad "the authorised key file is not the given keys in the given order with the duplicate dropped: $(cat "$MULTI/root/.ssh/authorized_keys")"
+ok_case
+[ "$(wc -l <"$MULTI/root/.ssh/authorized_keys")" = 2 ] \
+  || bad "an identical key line was written more than once: $(cat "$MULTI/root/.ssh/authorized_keys")"
+ok_case
+[ "$(stat -c %a "$MULTI/root/.ssh/authorized_keys")" = 600 ] \
+  || bad "a multi-key authorized_keys mode is $(stat -c %a "$MULTI/root/.ssh/authorized_keys"), want 600"
+ok_case
+grep -Fqx "$MULTI/root/.ssh/authorized_keys" "$OWN_LOG" || bad "a multi-key authorized_keys is not asserted root:root"
+# a duplicate that is NOT adjacent is still dropped, and a key differing only in its comment is a different line
+NOADJ=$WORK/target-noadj
+mkdir -p "$NOADJ/etc/ssh" "$NOADJ/root"
+printf 'Include /etc/ssh/sshd_config.d/*.conf\n' >"$NOADJ/etc/ssh/sshd_config"
+write_root_authorized_keys "$NOADJ" "ssh-ed25519 $KEY_ED a@b" "$KEY_RSA_PUB" "ssh-ed25519 $KEY_ED a@b" "ssh-ed25519 $KEY_ED c@d"
+ok_case
+[ "$(wc -l <"$NOADJ/root/.ssh/authorized_keys")" = 3 ] \
+  || bad "a non-adjacent duplicate or a comment-only difference was not handled: $(cat "$NOADJ/root/.ssh/authorized_keys")"
+ok_case
+[ "$(sed -n 1p "$NOADJ/root/.ssh/authorized_keys")" = "ssh-ed25519 $KEY_ED a@b" ] || bad "the first key is not the first one given"
+ok_case
+[ "$(sed -n 2p "$NOADJ/root/.ssh/authorized_keys")" = "$KEY_RSA_PUB" ] || bad "the second key is not the second one given"
+ok_case
+[ "$(sed -n 3p "$NOADJ/root/.ssh/authorized_keys")" = "ssh-ed25519 $KEY_ED c@d" ] || bad "the third key is not the third one given"
+
 # --- the installer's call sites
 ok_case
 # shellcheck disable=SC2016  # the searched text is the installer's literal source line
@@ -297,8 +331,12 @@ grep -Fq 'DRY" != 1 ]; then print_target_hostkeys "$T"; fi' "$INSTALL" \
   || bad "the installer does not gate print_target_hostkeys on a non-dry run"
 ok_case
 # shellcheck disable=SC2016  # the searched text is the installer's literal source line
-grep -Fq 'install_ssh_files "$T" "$ROOT_SSH_KEY"' "$INSTALL" \
+grep -Fq 'install_ssh_files "$T" "${ROOT_SSH_KEYS[@]}"' "$INSTALL" \
   || bad "the installer does not install the SSH files at the target root"
+ok_case
+# shellcheck disable=SC2016  # the searched text is the installer's literal source line
+grep -Fq 'ROOT_SSH_KEYS+=("${2:?}")' "$INSTALL" \
+  || bad "the installer does not accumulate --root-ssh-authorized-key"
 ok_case
 grep -Fq -- "-name 'ssh_host_*_key.pub'" "$INSTALL" \
   || bad "the host-key helper no longer reads only ssh_host_*_key.pub"

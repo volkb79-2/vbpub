@@ -89,5 +89,87 @@ fi
 # shellcheck disable=SC2016  # the searched text is the script's literal source line
 grep -Fq 'args+=(--root-ssh-authorized-key "${S[ROOT_SSH_AUTHORIZED_KEY]}")' "$HERE/dr-autoinstall" \
   || { echo "FAIL installer-argv: dr-autoinstall does not pass the key to install-btrfs.sh"; fail=1; }
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'args+=(--root-ssh-authorized-key "$baked_key")' "$HERE/dr-autoinstall" \
+  || { echo "FAIL installer-argv-baked-keys: dr-autoinstall does not pass the baked keys to install-btrfs.sh"; fail=1; }
+
+# --- the root-password selection: missing, invalid, or `fixed` without a usable hash must refuse before any disk write
+modecase() { # modecase LABEL WANT_RC [MODE_FILE_CONTENT] [HASH_FILE_CONTENT]
+  local label=$1 want_rc=$2 mode=${3-__absent__} hash=${4-__absent__} dir=$WORK/echo-$1 rc
+  mkdir -p "$dir"
+  [ "$mode" = __absent__ ] || printf '%s\n' "$mode" >"$dir/root-password-mode"
+  [ "$hash" = __absent__ ] || printf '%s\n' "$hash" >"$dir/root-password-hash"
+  "$HERE/dr-autoinstall" _root-password-mode "$dir" >"$WORK/$label.out" 2>"$WORK/$label.err"; rc=$?
+  [ "$rc" = "$want_rc" ] || { echo "FAIL root-password-mode-$label: want rc $want_rc, got $rc ($(cat "$WORK/$label.err"))"; fail=1; }
+}
+# shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+HASH='$6$drfirstboot$0123456789abcdefghijABCDEFGHIJ'
+modecase 1 0 first-boot
+modecase 2 0 fixed "$HASH"
+modecase 3 1
+modecase 4 1 manual
+modecase 5 1 ''
+modecase 6 1 fixed
+modecase 7 1 fixed not-a-hash
+modecase 8 1 fixed ''
+[ "$(cat "$WORK/1.out")" = first-boot ] || { echo "FAIL root-password-mode-first-boot: it did not print 'first-boot'"; fail=1; }
+[ "$(cat "$WORK/2.out")" = fixed ] || { echo "FAIL root-password-mode-fixed-with-hash: it did not print 'fixed'"; fail=1; }
+for n in 3 4 5 6 7 8; do
+  grep -q 'root-password selection' "$WORK/$n.err" \
+    || { echo "FAIL root-password-mode-$n: the refusal does not name the selection: $(cat "$WORK/$n.err")"; fail=1; }
+done
+# The runner must refuse a missing selection by name, not install a system nobody can log in to.
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'ISO payload has no valid build-time root-password selection' "$HERE/dr-autoinstall" \
+  || { echo "FAIL root-password-mode-refusal: the runner does not refuse a missing selection"; fail=1; }
+
+# --- the installer argument lists, one precedence case each (extracted from the script under test)
+# shellcheck disable=SC2016  # the single-quoted sed range is a literal source line
+sed -n '/^# BEGIN root password and key arguments/,/^# END root password and key arguments/p' "$HERE/dr-autoinstall" \
+  >"$WORK/pw-helpers.sh"
+if [ ! -s "$WORK/pw-helpers.sh" ]; then
+  echo "FAIL password-argv: the argument helpers are gone from dr-autoinstall"; fail=1
+else
+  # shellcheck disable=SC1091  # extracted from the script under test
+  source "$WORK/pw-helpers.sh"
+  # shellcheck disable=SC2016  # literal crypt-shaped strings, never expansions
+  CFG_HASH='$6$cfgsalt$cfgHashValue'
+  CFG_PW='config-secret'
+  # shellcheck disable=SC2016  # literal crypt-shaped strings, never expansions
+  ISO_HASH='$6$isosalt$isoHashValue'
+  # a config hash wins over a config password and over the ISO's own hash
+  got=$(password_args fixed "$CFG_HASH" "$CFG_PW" "$ISO_HASH" | tr '\n' ' ')
+  [ "$got" = "--root-password-hash $CFG_HASH " ] && [ "$(password_source fixed "$CFG_HASH" "$CFG_PW")" = config ] \
+    || { echo "FAIL password-argv-config-hash: got '$got'"; fail=1; }
+  got=$(password_args first-boot "" "$CFG_PW" "" | tr '\n' ' ')
+  [ "$got" = "--root-password $CFG_PW " ] && [ "$(password_source first-boot "" "$CFG_PW")" = config ] \
+    || { echo "FAIL password-argv-config-password: got '$got'"; fail=1; }
+  got=$(password_args fixed "" "" "$ISO_HASH" | tr '\n' ' ')
+  [ "$got" = "--root-password-hash $ISO_HASH " ] && [ "$(password_source fixed "" "")" = fixed ] \
+    || { echo "FAIL password-argv-baked-hash: got '$got'"; fail=1; }
+  got=$(password_args first-boot "" "" "" | tr '\n' ' ')
+  [ "$got" = "--root-password-first-boot " ] && [ "$(password_source first-boot "" "")" = first-boot ] \
+    || { echo "FAIL password-argv-first-boot: got '$got'"; fail=1; }
+  # exactly one password option, never two, even when an ISO hash and a config password both exist
+  [ "$(password_args fixed "" "$CFG_PW" "$ISO_HASH" | grep -c '^--root-password')" = 1 ] \
+    || { echo "FAIL password-argv-exactly-one-option"; fail=1; }
+  # the baked keys are read in the order the ISO build wrote them, a trailing CR dropped, empty lines skipped
+  printf 'ssh-ed25519 AAAAexampleBakedKey1 root@a\r\n\nssh-rsa AAAAB3exampleBakedKey2 root@b\n' >"$WORK/baked-keys"
+  got=$(baked_key_lines "$WORK/baked-keys" | tr '\n' '|')
+  [ "$got" = 'ssh-ed25519 AAAAexampleBakedKey1 root@a|ssh-rsa AAAAB3exampleBakedKey2 root@b|' ] \
+    || { echo "FAIL baked-keys: got '$got'"; fail=1; }
+  got=$(baked_key_lines "$WORK/no-such-key-file")
+  [ -z "$got" ] || { echo "FAIL baked-keys-absent: got '$got'"; fail=1; }
+fi
+# The generated-password plaintext and its marker must not come back (DR-146).
+if grep -q 'ROOT-PASSWORD-GENERATED' "$HERE/dr-autoinstall"; then
+  echo "FAIL dr-146: dr-autoinstall still prints the generated root password"; fail=1
+fi
+if grep -q 'ROOT-PASSWORD-GENERATED' "$HERE/../poc/install-btrfs.sh" 2>/dev/null; then
+  echo "FAIL dr-146: install-btrfs.sh still prints a generated root password"; fail=1
+fi
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'marker "ROOT-PASSWORD source=$(password_source' "$HERE/dr-autoinstall" \
+  || { echo "FAIL dr-146: the source-only marker is missing"; fail=1; }
 [ "$fail" = 0 ] && echo "test-dr-autoinstall-guard: OK"
 exit "$fail"
