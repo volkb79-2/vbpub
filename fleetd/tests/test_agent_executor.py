@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import fleetd.admission as admission_module
 import fleetd.executor_worker as executor_worker_module
 import fleetd.executor as executor_module
 
@@ -24,6 +25,7 @@ from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_protocol import validate_request
 from fleetd.agent_policy import load_agent_policy
 from fleetd.contracts import ContractError
+from fleetd.recovery import JobRecovery
 from fleetd.executor import (
     HostJobExecutor,
     RunnerIdentity,
@@ -15468,6 +15470,7 @@ def _seed_commit(tmp_path, *, lane="r0-r1", lane_body=None):
 
 def _admitted_lane_job(
     tmp_path, *, verdict="PASS", events=True, kind="lane", lane_body=None, base=None, cancel=False,
+    start_requested=True, waiter_hook=None,
 ):
     """A really admitted lane job whose real job lock the worker holds (FD-105)."""
 
@@ -15486,7 +15489,8 @@ def _admitted_lane_job(
         capacity_provider=lambda: _ops_capacity(identity), legacy_jobs_provider=lambda: (), wait_s=0,
     )
     assert admitted.handle is not None and admitted.handle.live
-    agent.book.mark_start_requested(admitted.handle)
+    if start_requested:
+        agent.book.mark_start_requested(admitted.handle)
     job_dir = state_dir / "jobs" / request["job_id"]
     job_dir.mkdir(parents=True, mode=0o700)
     job_dir.parent.chmod(0o700)
@@ -15590,6 +15594,8 @@ def _admitted_lane_job(
     def waiter(duration):
         waits.append(duration)
         calls.append(duration)
+        if waiter_hook is not None:
+            waiter_hook(len(calls), job_dir)
         if len(calls) == 200:
             stuck.append(_reason(state_dir / "jobs" / request["job_id"]))
             settled.set()
@@ -15767,5 +15773,118 @@ def test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled(
             context, verdict="CANCELLED", exit_code=int(ExitCode.CANCELLED), final_state="cancelled",
             reasons=["cancelled before lane start"],
         )
+    finally:
+        _close_chains(context)
+
+
+def test_a_terminal_write_that_fails_keeps_the_charge_and_completes_exactly_once(tmp_path, monkeypatch):
+    """FD-105: a deferred terminal write keeps the charge, then completes once when it heals.
+
+    The fault is the book's own durable terminal write. The worker's waiter is
+    where the deformation becomes visible: the first call that sees the
+    deferred-persistence reason snapshots every durable record and then removes
+    the fault, so the same run() finishes its single completion.
+    """
+
+    real_new_json = admission_module._atomic_new_json
+    fault = {"enabled": True}
+    completed_writes = []
+    observed = {}
+    holder = {}
+
+    def failing_new_json(path, value):
+        if holder.get("completed_dir") is not None and path.parent == holder["completed_dir"]:
+            if fault["enabled"]:
+                raise AdmissionError(
+                    ExitCode.QUEUED_WITHDRAWN,
+                    "cannot atomically write admission record: simulated terminal fault",
+                )
+            completed_writes.append(path.name)
+        return real_new_json(path, value)
+
+    def heal_when_the_reason_is_visible(calls, job_dir):
+        if observed:
+            return
+        reason = _reason(job_dir) or ""
+        if "terminal record persistence deferred" not in reason:
+            return
+        book, job_id = holder["book"], holder["job_id"]
+        observed.update(
+            calls=calls, reason=reason,
+            charge=book._record_path(job_id).exists(),
+            terminal=book._terminal_path(job_id).exists(),
+            live=book.is_live(job_id),
+        )
+        fault["enabled"] = False
+
+    monkeypatch.setattr(admission_module, "_atomic_new_json", failing_new_json)
+    context = _admitted_lane_job(tmp_path, waiter_hook=heal_when_the_reason_is_visible)
+    holder["book"], holder["job_id"] = context.book, context.request["job_id"]
+    holder["completed_dir"] = context.book.completed_dir
+    try:
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        assert observed, "the durable terminal write was never deferred: " + _diagnosis(context)
+        assert observed["reason"].startswith("terminal record persistence deferred"), observed["reason"]
+        assert observed["charge"] is True, "the charge was released before a terminal result existed"
+        assert observed["terminal"] is False, "a terminal record existed while its write was failing"
+        assert observed["live"] is True, "the job lock was released before a terminal result existed"
+        assert completed_writes == [f"{holder['job_id']}.json"], completed_writes
+        assert [path.name for path in context.book.completed_dir.iterdir()] == [f"{holder['job_id']}.json"], (
+            "the healed run wrote the terminal record more than once: " + _diagnosis(context)
+        )
+    finally:
+        _close_chains(context)
+
+
+def test_a_cancel_and_a_recovery_pass_release_nothing_while_the_worker_holds_the_lock(tmp_path):
+    """FD-105: with a false start marker, cancel and recovery reach the release path and release nothing."""
+
+    context = _admitted_lane_job(tmp_path, start_requested=False)
+    job_id = context.request["job_id"]
+    book = context.book
+    admitted_bytes = book._record_path(job_id).read_bytes()
+    executor = HostJobExecutor(context.state_dir, context.policy, policy_path=tmp_path / "agent.toml")
+    entered = []
+    real_release = AgentAdmission._release_never_started
+
+    def recording_release(asked, identity):
+        outcome, record = real_release(context.agent, asked, identity)
+        entered.append((outcome, dict(record or {}).get("start_requested")))
+        return outcome, record
+
+    context.agent._release_never_started = recording_release
+    try:
+        assert json.loads(admitted_bytes)["start_requested"] is False
+        assert book.is_live(job_id) is True, "the worker does not hold the job lock"
+        outcomes = JobRecovery(book, context.state_dir, context.policy).recover_jobs()
+        assert [outcome["status"] for outcome in outcomes] == ["skipped"], outcomes
+        assert "live owner or terminal record" in outcomes[0]["reason"], outcomes[0]
+        assert book._record_path(job_id).read_bytes() == admitted_bytes, "recovery released a held charge"
+        assert not book._terminal_path(job_id).exists()
+        cancelled = context.agent.cancel(job_id, "operator request", context.identity, executor)
+        assert entered == [("live", False)], entered
+        assert cancelled["job_id"] == job_id and cancelled["cancel_requested"] is True, cancelled
+        assert book._record_path(job_id).read_bytes() == admitted_bytes, "a cancel released a held charge"
+        assert not book._terminal_path(job_id).exists()
+        assert book.is_live(job_id) is True
+    finally:
+        _close_chains(context)
+
+
+def test_a_second_completion_of_a_finished_job_refuses_and_changes_nothing(tmp_path):
+    """FD-105: a completion after the job's own terminal record refuses and changes nothing."""
+
+    context = _admitted_lane_job(tmp_path)
+    job_id = context.request["job_id"]
+    try:
+        terminal, _published, _state = _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        durable = context.book._terminal_path(job_id).read_bytes()
+        assert context.worker.lock_fd == -1
+        with pytest.raises(AdmissionError, match="no inherited live admission lock") as refused:
+            context.worker._complete_admission(terminal)
+        assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert context.book._terminal_path(job_id).read_bytes() == durable
+        assert not context.book._record_path(job_id).exists()
+        assert [path.name for path in context.book.completed_dir.iterdir()] == [f"{job_id}.json"]
     finally:
         _close_chains(context)
