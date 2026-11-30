@@ -19,7 +19,7 @@ RSA_KEY='AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleRsaHostKey'
 ECDSA_KEY='AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYexampleEcdsaHostKey'
 SHORT_KEY='AAAAC3NzaC1lZDI1NTE5AAAAIexampleShortHostKey'
 
-parses() { # parses LABEL FILE WANT_OUTPUT
+parses() { # parses LABEL FILE WANT_LINES (one pin per line, no trailing separator: $(...) strips it)
   local label=$1 file=$2 want=$3 out rc
   out=$("$PARSE" "$file" 2>"$WORK/$label.err"); rc=$?
   ok_case
@@ -46,7 +46,7 @@ fails() { # fails LABEL FILE NEEDLE_IN_DIAGNOSIS
   printf '%s %s %s\n' "$header" ssh-ed25519 "$ED_KEY"
   printf '%s %s %s\n' "$header" ssh-rsa "$RSA_KEY"
 } >"$WORK/install.out"
-parses installer-output "$WORK/install.out" "$(printf 'ssh-ed25519 %s\nssh-rsa %s' "$ED_KEY" "$RSA_KEY")"$'\n'
+parses installer-output "$WORK/install.out" "$(printf 'ssh-ed25519 %s\nssh-rsa %s' "$ED_KEY" "$RSA_KEY")"
 
 # --- uniqueness, order of first appearance, and repeats of the same key
 {
@@ -56,15 +56,15 @@ parses installer-output "$WORK/install.out" "$(printf 'ssh-ed25519 %s\nssh-rsa %
   printf '%s %s %s\n' "$header" ecdsa-sha2-nistp256 "$ECDSA_KEY"
 } >"$WORK/repeats.out"
 parses repeated-lines "$WORK/repeats.out" \
-  "$(printf 'ssh-ed25519 %s\nssh-rsa %s\necdsa-sha2-nistp256 %s' "$ED_KEY" "$RSA_KEY" "$ECDSA_KEY")"$'\n'
+  "$(printf 'ssh-ed25519 %s\nssh-rsa %s\necdsa-sha2-nistp256 %s' "$ED_KEY" "$RSA_KEY" "$ECDSA_KEY")"
 
 # --- one trailing CR per line is ignored (a serial log may carry CRLF)
 printf '%s %s %s\r\n%s %s %s\r\n' "$header" ssh-ed25519 "$ED_KEY" "$header" ssh-rsa "$RSA_KEY" >"$WORK/crlf.out"
-parses crlf "$WORK/crlf.out" "$(printf 'ssh-ed25519 %s\nssh-rsa %s' "$ED_KEY" "$RSA_KEY")"$'\n'
+parses crlf "$WORK/crlf.out" "$(printf 'ssh-ed25519 %s\nssh-rsa %s' "$ED_KEY" "$RSA_KEY")"
 
 # --- base64 padding ('=') is part of the key, not a separator
 printf '%s %s %s=\n' "$header" ssh-ed25519 "$ED_KEY" >"$WORK/padded.out"
-parses padded-key "$WORK/padded.out" "ssh-ed25519 $ED_KEY="$'\n'
+parses padded-key "$WORK/padded.out" "ssh-ed25519 $ED_KEY="
 
 # --- stdin, so a pipe works
 ok_case
@@ -80,10 +80,14 @@ fails no-marker-line-at-all "$WORK/no-marker.out" 'no ssh-ed25519'
 printf '%s %s %s\n%s %s %s\n' "$header" ssh-ed25519 "$ED_KEY" "$header" ssh-ed25519 "$SHORT_KEY" \
   >"$WORK/two-ed25519-keys.out"
 fails one-type-two-keys "$WORK/two-ed25519-keys.out" 'ssh-ed25519 appears with two different keys'
-# A cut-short line (the serial console dropped its tail) must not be pinned.
-printf '%s %s %s\n%s %s %s\n' "$header" ssh-ed25519 "$ED_KEY" "$header" ssh-ed25519 "${ED_KEY:0:20}" \
-  >"$WORK/cut-short.out"
+# A cut-short line (the console dropped its tail) must not be pinned. A cut that keeps the type but loses the key field
+# is refused by the line rule; a cut inside the base64 is indistinguishable from a second key of the same type and is
+# refused by the one-type-two-keys rule below.
+printf '%s %s %s\n%s %s\n' "$header" ssh-ed25519 "$ED_KEY" "$header" ssh-ed25519 >"$WORK/cut-short.out"
 fails cut-short-line "$WORK/cut-short.out" 'does not match the line rule'
+printf '%s %s %s\n%s %s %s\n' "$header" ssh-ed25519 "$ED_KEY" "$header" ssh-ed25519 "${ED_KEY:0:24}" \
+  >"$WORK/truncated-base64.out"
+fails truncated-base64-is-a-second-key "$WORK/truncated-base64.out" 'appears with two different keys'
 # Kernel text appended to the marker (interleaved output on the console) must not be pinned either.
 printf '%s %s %s\n%s %s %s [12345.678] br0: link up\n' "$header" ssh-ed25519 "$ED_KEY" "$header" ssh-rsa "$RSA_KEY" \
   >"$WORK/kernel-text.out"
