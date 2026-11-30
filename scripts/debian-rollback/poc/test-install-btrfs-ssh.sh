@@ -59,6 +59,16 @@ accept_key ecdsa            "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY
 accept_key ecdsa-comment    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYexampleEcdsaKey me@box:22"
 accept_key rsa              "ssh-rsa $KEY_RSA"
 accept_key rsa-comment      "ssh-rsa $KEY_RSA admin_1@host.example.org"
+accept_key ecdsa-p384       "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQexampleEcdsa384Key"
+accept_key ecdsa-p384-comment "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQexampleEcdsa384Key me@box:22"
+# The operator's own key type. Real shape: 232 base64 characters (comment carries '@', '.' and '-').
+NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
+for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
+NIST521_B64+='AAA='
+ok_case
+[ "${#NIST521_B64}" = 232 ] || bad "fixture nistp521 base64 has ${#NIST521_B64} characters, want 232"
+accept_key ecdsa-p521      "ecdsa-sha2-nistp521 $NIST521_B64"
+accept_key ecdsa-p521-comment "ecdsa-sha2-nistp521 $NIST521_B64 operator@host.example.net-dot"
 refuse_key empty            ""
 refuse_key options          "command=\"/bin/true\" ssh-ed25519 $KEY_ED"
 refuse_key quoted           "\"ssh-ed25519 $KEY_ED\""
