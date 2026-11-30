@@ -214,6 +214,9 @@ unknown guard state returns 75. This applies to jobs and leases.
 The closed exit-code table assigns 79 to prerequisite-missing; 73 is reserved
 by fleetd's runner. Code 75 is a missing required fact, a held admission, or a
 wait withdrawn before start; code 2 is a request or static-eligibility refusal.
+The host agent's `status` and `cancel` also answer 75 when the executor state of
+an admitted job is missing or unreadable; that 75 does not show that the job
+never started or was withdrawn (see the executor state table below).
 
 ## Host agent protocol, admission providers and executor (P-fd-05 C3a, C3b-1, C3b-2a)
 
@@ -322,13 +325,12 @@ never set identity or group. Unknown peer/group and transport failures use
 exit 3. Policy loading rejects overlapping authenticated group prefixes so a
 group cannot claim another group's `job_id` namespace. The group, not the
 caller, is the boundary: any caller authenticated as the same group may read
-and cancel every admitted job of that group, and a job state reply carries that
-job's absolute host paths (the event file and each container binding's checkout
-mount), its systemd scope unit name, its container ids and names (container
-lanes only), its `run-gate.` labels (ephemeral lanes only), and the requested
-lane name. Fleetd copies no `agent.toml` `env_values` and no request `env` into
-it and writes no credential field, but a free-text `reason` or `start_error` can
-quote runner and Run-Gate output.
+and cancel every admitted job of that group. A job reply carries only the fields
+listed below, so it has no field for the state document's event file, checkout,
+scope unit, containers, container bindings, lane event observations or
+`start_error`. The free-text `reason` and `cancel_reason` are copied, truncated
+to their bound: `reason` can quote error messages and Run-Gate results, host
+paths included, and `cancel_reason` is the text a canceller sent.
 
 Every connection begins with a four-byte big-endian length and one UTF-8 JSON
 object, capped at 64 KiB. Requests are read completely before dispatch; response
@@ -336,15 +338,25 @@ frames use the same cap. `put` streams its declared body after the request and
 `fetch`/`progress` may stream a body after the response frame. The idle
 connection deadline applies while the first request is being read, not while a
 submit waits for admission or after a lease is granted. The same framing is
-used on the socket and forced-command stdin/stdout. A reply to `submit`,
-`status` or `cancel` carries the whole job state document, which is bounded at 1
-MiB (`MAX_STATE_RECORD_BYTES`) rather than at the frame cap; a state document
-that pushes the reply frame above 64 KiB is readable by the executor but cannot
-be answered, so the write raises `FrameError` and the connection answers the
-exit-3 error frame with no job data (FD-093). For `submit` that refusal can
-arrive after the job has already started: a fresh submit composes its reply
-after `executor.start`, and a repeated submit of a running job returns the state
-already on disk. A server error response
+used on the socket and forced-command stdin/stdout. A successful reply to
+`submit`, `status` or `cancel` is the agent envelope plus a closed projection of
+the job's state or admission record; no other field of that document is copied:
+
+| Fields | JSON type | Bound |
+|---|---|---|
+| `job_id`, `state`, `started_utc`, `ended_utc`, `collected_at`, `stop_signal`, `verdict`, `result_sha256`, `lane`, `api` | string | 512 bytes each |
+| `reason`, `cancel_reason` | string | 1024 bytes each |
+| `exit_code`, `result_size` | integer | magnitude at most 2^53 |
+| `cancel_requested`, `cancel_refused` | boolean | none needed |
+| `completed_at` | integer or float, as written | finite, magnitude at most 2^53 |
+
+A string bound counts the bytes of the value's UTF-8 JSON encoding, quotes and
+escapes included. A longer string is cut to a prefix that ends in
+`…[truncated]` and fits the bound. A field is omitted, with no error, when the
+source lacks it or holds null, a value of another type, a number outside its
+bound, or a string that UTF-8 cannot encode. These bounds keep the reply under
+the 64 KiB frame cap whatever the size of the state document, which the executor
+reads up to 1 MiB. A server error response
 carries `error: {exit_code, reason}` inside the normal envelope; `error` has
 exactly those fields, with an integer exit code and string reason. Error
 responses omit top-level `exit_code` and `reason`. Success responses omit
@@ -363,11 +375,10 @@ for admission.
 Every answer also carries the `fleet-host-agent/1` schema and the agent's
 SemVer `agent_version`. Those two envelope keys are always the agent's own: a
 success reply's `schema` is `fleet-host-agent/1` and its `agent_version` is the
-answering agent's version, whatever the reply's other fields hold. A job state
-document answered by `submit`, `status` or `cancel` therefore appears without
-its own `schema` value; at the top level of that reply `schema` is the agent's
-envelope schema, not `fleet-host-job-state/1`, and the client's reply check
-accepts it. The `facts` answer places the validated
+answering agent's version, whatever the reply's other fields hold. A `submit`,
+`status` or `cancel` reply copies no `schema` or `length` from the job state
+document, so its `schema` is never `fleet-host-job-state/1` and a state key
+cannot announce a body. The `facts` answer places the validated
 `host-facts/2` document under its `facts` field, preserving that document's
 own schema and facts metadata.
 
@@ -486,7 +497,14 @@ charging admission, while status and cancel of an admitted job answer exit 70
 (`RUNNER_FAILURE`, executor unavailable). Keep it false until FD-067 is closed
 and run-gate 25.11.0 or later (revision 78) is released and deployed on the
 host, with a fleetd that includes the FD-s4 slice of FD-067 and the lane mode
-refusal described here. The worker runs `ephemeral` lanes only. Before any lane
+refusal described here, and until a live agent, worker and Run-Gate run on a
+host has shown a retained lane container being removed (FD-097). A `submit`
+whose `extra_argv` holds the element `--` is refused with exit 2 before any
+request record or admission charge, even when the host allow-lists it, because
+the worker appends its `--event-file` and `--job-id` options after
+`extra_argv`; the worker refuses a stored request holding it before the lane
+starts, and the job ends `failed` with verdict `ERROR` and its charge
+released. The worker runs `ephemeral` lanes only. Before any lane
 runner starts it refuses a lane that resolves to `exec` or `host` mode, a lane
 whose mode cannot be determined (a `sequence` lane included), and a lane whose
 `argv` or `assay_command` invokes run-gate itself, because its member modes
@@ -671,6 +689,29 @@ legacy of those tests, not an input a caller should use. Without a
 configured executor both exit 70 for an admitted job. Cancel records stop intent
 through the executor (`request_stop` writes the `stopping` state) and releases no
 charge itself; the worker releases the charge only at terminal completion.
+
+With a configured executor, status and cancel of an admitted job answer by what
+the executor finds under its state directory (FD-094):
+
+| Executor state | Status and cancel exit |
+|---|---|
+| `jobs` is missing, a symlink or not a directory, or other users can access it | 2 |
+| `jobs/<job_id>` does not exist | 75; the reason says the directory does not exist and whether the job started is unknown |
+| `jobs/<job_id>` is a symlink, not a directory, accessible by other users, or cannot be inspected | 2 |
+| `state.json` does not exist | 75, `executor has no state for job` (cancel adds that the durable state record is missing) |
+| `state.json` is a symlink, cannot be opened, is not a regular file, exceeds 1 MiB, is not valid JSON, or has another schema or job id | 75; the reason names the state record |
+| cancel only: `state.lock` cannot be opened or locked, or is not a private regular file with one link | 75 |
+
+Cancel also refuses with exit 2 a state that is already `done`, `failed` or
+`cancelled`, or whose lane process has exited and is being finalized.
+
+Agent submit creates `jobs/<job_id>` and writes `request.json` there before
+admission, in the state directory the executor reads. A job whose submit stopped
+before the executor wrote its first state therefore normally has a job directory
+and answers the missing-`state.json` row, whose reason does not say whether the
+job started. For a job agent submit admitted, a missing directory means it was
+removed afterwards, and the job may still be running; neither answer is proof
+that a job never started.
 
 ## Contracts
 

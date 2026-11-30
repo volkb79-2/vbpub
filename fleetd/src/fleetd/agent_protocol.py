@@ -541,6 +541,9 @@ def validate_request(
     if not isinstance(extra_argv_value, list):
         _refuse("extra_argv must be an argv array")
     extra_argv = tuple(_string(item, f"extra_argv[{index}]") for index, item in enumerate(extra_argv_value))
+    if "--" in extra_argv:
+        # The worker appends its own Run-Gate options after extra_argv (FD-088).
+        _refuse("extra_argv may not contain '--'")
     candidate_indexes = [index for index, item in enumerate(extra_argv) if item == "--only-candidates"]
     if candidate_indexes:
         if len(candidate_indexes) != 1 or candidate_indexes[0] + 1 >= len(extra_argv):

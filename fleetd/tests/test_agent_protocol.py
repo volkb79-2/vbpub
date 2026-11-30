@@ -629,6 +629,37 @@ def test_validate_request_checks_symlink_escapes_and_store_paths(tmp_path):
         validate_request(request, policy.resolve_peer(1000, 100), policy)
 
 
+@pytest.mark.parametrize(
+    ("allowed", "extra_argv"),
+    [
+        ('[["--"]]', ["--"]),
+        ('[["--verbose", "--", "x"]]', ["--verbose", "--", "x"]),
+        ('[["--verbose"]]', ["--"]),
+        ('[["--only-candidates", "<host-candidates>"]]', ["--only-candidates", "--"]),
+    ],
+    ids=["allow-listed", "allow-listed-in-the-middle", "not-allow-listed", "candidates-value"],
+)
+def test_validate_submit_refuses_a_double_dash_element_before_the_allow_list(tmp_path, allowed, extra_argv):
+    policy, _checkout = _policy(tmp_path, extra_argv=allowed)
+    request = _submit()
+    request["extra_argv"] = extra_argv
+
+    with pytest.raises(AdmissionError, match="extra_argv may not contain '--'") as raised:
+        validate_request(request, policy.resolve_peer(1000, 100), policy)
+
+    assert raised.value.exit_code == ExitCode.REFUSAL
+
+
+def test_validate_submit_accepts_a_double_dash_inside_a_longer_allow_listed_element(tmp_path):
+    policy, _checkout = _policy(tmp_path, extra_argv='[["--label=--", "---"]]')
+    request = _submit()
+    request["extra_argv"] = ["--label=--", "---"]
+
+    normalized = validate_request(request, policy.resolve_peer(1000, 100), policy)
+
+    assert normalized["extra_argv"] == ["--label=--", "---"]
+
+
 def test_validate_request_checks_put_and_fetch_closed_names_and_ranges(tmp_path):
     policy, _checkout = _policy(tmp_path)
     identity = policy.resolve_peer(1000, 100)

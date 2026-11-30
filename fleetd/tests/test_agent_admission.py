@@ -8,6 +8,7 @@ import pytest
 
 from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, InspectorAnswer
 from fleetd.agent_admission import AgentAdmission, BoundedCall
+from fleetd.executor import HostJobExecutor
 from fleetd.contracts import ContractError, validate_host_facts
 from fleetd import agent_admission
 from test_agent_capacity import _collect
@@ -1062,6 +1063,54 @@ def _really_admitted_job(tmp_path):
     assert result.handle is not None
     assert result.record["schema"] == "fleet-admission/1"
     return agent, identity, result
+
+
+def _absent_executor(tmp_path, policy):
+    """A real HostJobExecutor whose jobs directory exists but holds no state for the job."""
+
+    state_dir = tmp_path / "host-state"
+    (state_dir / "jobs").mkdir(parents=True, mode=0o700)
+    (state_dir / "jobs").chmod(0o700)
+    return HostJobExecutor(state_dir, policy, policy_path=tmp_path / "agent.toml")
+
+
+def test_status_and_cancel_answer_seventy_five_when_the_executor_job_directory_is_absent(tmp_path):
+    identities = (
+        '[[identities]]\n'
+        'transport = "peer"\n'
+        'principal = "ops"\n'
+        'group = "ops"\n'
+        'uid = 1000\n'
+        'gid = 100\n'
+    )
+    policy, _checkout = _policy(tmp_path, identities=identities)
+    identity = policy.resolve_peer(1000, 100)
+    agent = AgentAdmission(tmp_path / "state", policy, lambda: {})
+    result = agent.book.submit(
+        _request(job_id="ops-job-1"),
+        authenticated_group=identity.group,
+        capacity_provider=lambda: _capacity(),
+        legacy_jobs_provider=lambda: (),
+        wait_s=0,
+    )
+    assert result.handle is not None
+    executor = _absent_executor(tmp_path, policy)
+
+    try:
+        with pytest.raises(AdmissionError, match="executor has no state") as absent:
+            agent.status("ops-job-1", identity, executor)
+        assert absent.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert absent.value.reason == (
+            "executor has no state for job 'ops-job-1': the executor job directory does not exist, "
+            "so whether the job started is unknown"
+        )
+
+        with pytest.raises(AdmissionError, match="executor has no state") as cancelled:
+            agent.cancel("ops-job-1", "operator request", identity, executor)
+        assert cancelled.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+        assert cancelled.value.reason == absent.value.reason
+    finally:
+        result.handle.close()
 
 
 def test_status_accepts_a_job_admitted_by_a_real_book(tmp_path):
