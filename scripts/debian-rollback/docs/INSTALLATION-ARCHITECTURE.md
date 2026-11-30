@@ -60,7 +60,7 @@ flowchart TB
 |---|---|---|
 | Debian input media | Supplies a Debian Live installer environment or a booted cloud-image builder guest | Path-specific |
 | Installation media | Adds the M2 installer payload to Debian Live, or gives cloud-init its NoCloud instructions and PoC payload | Path-specific |
-| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, credentials and one root SSH key | M2 uses `dr-install.conf`; the builder uses cloud-init data |
+| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, credentials and one root SSH key | M2 uses `dr-install.conf`; the builder uses cloud-init data. The image's own root password mode and baked keys are chosen at ISO build time, not here |
 | Disk planning and guards | Selects/validates a whole target disk and refuses ambiguous or unsafe targets | M2 runs `dr-plan`; the cloud PoC controls its disposable VM disks |
 | Target installer | Partitions the target, installs Debian with `debootstrap`, creates btrfs subvolumes, and installs the requested bootloader | Shared: `poc/install-btrfs.sh` |
 | Rollback runtime | Snapshots before package changes, refreshes boot entries, lists states, changes defaults, selects one-shot boots, and manages state retention | Shared `dr-state` and hooks; boot-entry writer is backend-specific |
@@ -110,7 +110,11 @@ to add or replace files in its ISO filesystem:
 - `/dr/` contains `dr-autoinstall`, `dr-plan`, `dr-pick-disk`,
   `install-btrfs.sh`, `dr-state`, and optionally an embedded
   `dr-install.conf`; `/dr/target-bootloader` fixes the target bootloader for
-  this ISO build.
+  this ISO build, `/dr/root-password-mode` (`first-boot` or `fixed`) fixes where
+  the target's root password comes from, `/dr/root-password-hash` carries the
+  hash of a `fixed` one, and `/dr/root-authorized-keys` carries the baked root
+  SSH keys when the build was given any. See "Root password and the credentials
+  document" below.
 - `/live/config-hooks/10-dr-autoinstall` starts the installer service in the
   Live environment when the selected GRUB entry includes `dr.mode=auto`. That
   unattended entry also carries `noeject`, so a finished install powers the
@@ -161,8 +165,9 @@ success with nothing looked at.
 `install-btrfs.sh` decides what SSH can do on the installed system, and the
 install config only supplies one optional input for it.
 
-- **One root key, optional.** `ROOT_SSH_AUTHORIZED_KEY` in `dr-install.conf`
-  names exactly one OpenSSH public key (`ssh-ed25519`, `ecdsa-sha2-nistp256` or
+- **One root key, optional, and repeatable on the command line.** `ROOT_SSH_AUTHORIZED_KEY` in `dr-install.conf`
+  names exactly one OpenSSH public key (`ssh-ed25519`, `ecdsa-sha2-nistp256`,
+  `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521` or
   `ssh-rsa`; one base64 field; an optional comment). It is validated by
   `dr-plan` with its own rule, because the generic config value charset has no
   space; the refusal names the key and never echoes the value. The same value is
@@ -170,7 +175,12 @@ install config only supplies one optional input for it.
   `install-btrfs.sh --root-ssh-authorized-key KEY`, which validates it again (the
   script can also be run by hand) and writes it to the target's
   `/root/.ssh/authorized_keys`: directory `0700`, file `0600`, `root:root`.
-  Without the option nothing under `/root/.ssh` is created.
+  On the command line the option is **repeatable**: each occurrence is validated
+  on its own, the lines are written in the order given, and an identical line is
+  written once. The ISO build bakes its keys in with
+  `build-iso.sh --root-ssh-keys FILE` and hands them to the installer as
+  repeated `--root-ssh-authorized-key` arguments, ahead of the config's key.
+  Without any key nothing under `/root/.ssh` is created.
 - **The NoCloud builder path** uses
   `build-seed.sh --root-ssh-authorized-key-file FILE` instead: `FILE` must hold
   exactly one public-key line, which is validated and staged on the medium as
@@ -203,6 +213,23 @@ optional), and the same install driven from a shell on a bare target:
 TARGET_DISK=/dev/disk/by-id/ata-EXAMPLE
 HOSTNAME=drpoc
 ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... operator@laptop
+```
+
+```sh
+# a build that bakes two root keys in and fixes the root password; the plaintext ends up in
+# <OUT>.credentials.md (mode 0600) and nowhere else, and the build prints that path
+build-iso.sh --base debian-live.iso --out dr.iso --bootloader systemd-boot \
+  --root-ssh-keys root-keys.pub --root-password fixed
+```
+
+```sh
+# two keys for the same target, one of them spelled identically twice: written once, in this order
+install-btrfs.sh --device /dev/vdb --yes --bootloader grub \
+  --root-ssh-authorized-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... operator@laptop" \
+  --root-ssh-authorized-key "ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAI... backup@laptop"
+
+# and a target whose root password is generated at its first boot instead
+install-btrfs.sh --device /dev/vdb --yes --bootloader grub --root-password-first-boot
 ```
 
 ```sh
@@ -244,8 +271,79 @@ last character (cut short, or kernel text appended), when one type appears with
 two different keys, or when no `ssh-ed25519` line exists.
 
 **What is stored with a base:** only the parsed pins. The raw install log or
-serial log is not a base's record: it also carries the install's generated root
-password marker (DR-146), and a `.pub` file line with a comment is not a pin.
+serial log is not a base's record: it is not advertised as one, a `.pub` file
+line with a comment is not a pin, and no root password or hash is written to it
+any more (DR-146 is closed by the build-time credential choice described below).
+
+### Root password and the credentials document
+
+The root password of the installed system is chosen at **ISO build time**, and
+the build writes a document beside the image saying what that image ships. There
+is no "no password" image: every image has a console login, because a system
+nobody can log in to on the console is not recoverable.
+
+- **`build-iso.sh --root-password first-boot|fixed`** (default `first-boot`)
+  selects where the password comes from and is always staged as
+  `/dr/root-password-mode`.
+  - `first-boot`: the installer locks root's password (the `!` hash) and the
+    installed system generates one at its first boot. `fixed`: the build
+    generates 12 characters from `A-Z0-9` out of `/dev/urandom`, hashes them with
+    `openssl passwd -6 -stdin` and stages **only the hash** as
+    `/dr/root-password-hash`. The plaintext appears in the credentials document
+    and nowhere else: not in an argument list, not in the ISO, not on stdout,
+    stderr or in any file left behind. A `fixed` image whose hash file is
+    missing or is not a crypt(3) hash is refused by `dr-autoinstall` before any
+    disk write.
+- **`build-iso.sh --root-ssh-keys FILE`** (optional) bakes the image's root SSH
+  keys in, `authorized_keys` style: blank lines and lines starting with `#` are
+  skipped, one trailing CR is ignored, and every other line must pass the key
+  rule. Zero keys, or one bad line, refuses the build naming the line number and
+  never echoing the line. The keys are staged as `/dr/root-authorized-keys`.
+- **The config still wins.** A `dr-install.conf` (embedded with `--config` or
+  attached as a `CIDATA` medium) may set `ROOT_PASSWORD` or
+  `ROOT_PASSWORD_HASH`, and that password wins at install time over the image's
+  own choice; the document says so and does not pretend otherwise. Passing
+  `--root-password` explicitly together with a config that sets a password is
+  therefore refused by the build instead of silently losing.
+- **Password precedence at install time** is exactly one of three sources, and
+  `dr-autoinstall` names the one it used with the marker
+  `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` (no secret): the
+  config's own `ROOT_PASSWORD_HASH`/`ROOT_PASSWORD`, else the hash baked into a
+  `fixed` image, else `--root-password-first-boot`.
+- **`<OUT>.credentials.md`** is written beside every successful build: mode
+  `0600` from the moment it exists, moved into place atomically after the ISO.
+  It records the ISO file name and sha256, the target bootloader, where the root
+  password comes from (the password itself only for `fixed`), the baked public
+  key lines or `none`, that SSH password login is refused, and that an install
+  config can still add a key or set the password. The build prints its path. A
+  failed build leaves neither a new ISO nor a document, and a document from an
+  earlier build of the same `--out` never survives beside a newer ISO.
+
+#### The first boot of a `first-boot` image
+
+With `--root-password first-boot` the installer writes four things and, in
+another mode, none of them: the flag `/etc/dr-firstboot-password.pending`
+(`0600`), the generator `/usr/local/sbin/dr-firstboot-password`, the oneshot
+`dr-firstboot-password.service` (`ConditionPathExists=` the flag,
+`Wants=`/`Before=getty-pre.target`, wanted by `multi-user.target`), and
+`/etc/profile.d/dr-firstboot-password.sh`. At the first boot the generator
+writes `/run/issue.d/50-dr-root-password.issue` (`0600`) with a line naming the
+root password and the password itself (agetty shows `/run/issue.d/*.issue` above
+the console login prompt), sets it through `chpasswd` on stdin, and removes the
+flag. The password never reaches stdout, stderr, the journal, an argument list
+or any other file, and the generator never runs under `set -x`. On failure it
+removes the issue file, keeps the flag and exits non-zero. The `profile.d` hook
+removes the issue file at a root login shell, so the password is shown until the
+first root login or the next reboot.
+
+Two consequences an operator must plan for, because both live in the root state:
+
+- **A rollback to a state from before the first boot makes a new password.** The
+  flag and the shadow entry roll back with the OS state, so the next boot
+  generates and shows another password.
+- **A reboot before the first root login leaves only SSH keys as a way in.** The
+  issue file is gone and the password has not been generated yet; with no baked
+  key, the console is the only route and it needs one login first.
 
 State names use the same schema with either bootloader. The sequence is first,
 so lexical order matches creation order even if the guest clock moves backward

@@ -10,15 +10,33 @@ not a separate Debian distribution or an image-based update system.
 
 A `poc/install-btrfs.sh` install (from the unattended ISO or the NoCloud
 builder seed) produces a Debian 13 target whose root can be reached over SSH
-with **one** authorised public key, if the install asked for it, and whose SSH
+with the authorised public keys the install asked for, and whose SSH
 **refuses password login for every user**. The installer prints the target's
 host public keys on the console as `DR-AUTOINSTALL-HOSTKEY <type> <base64>`
 lines and ships `iso/dr-parse-hostkeys` to turn them into the pins stored with
-a base. The key is the install-config setting `ROOT_SSH_AUTHORIZED_KEY`
-(`install-btrfs.sh --root-ssh-authorized-key`, or on the builder seed path
-`build-seed.sh --root-ssh-authorized-key-file`). See
-[INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md), section
-"SSH on the installed target", for the rules and the reasons.
+a base. A key comes from the install-config setting `ROOT_SSH_AUTHORIZED_KEY`
+(`install-btrfs.sh --root-ssh-authorized-key`, repeatable, or on the builder
+seed path `build-seed.sh --root-ssh-authorized-key-file`), or is baked into the
+ISO at build time with `build-iso.sh --root-ssh-keys FILE`.
+
+**The operator chooses at ISO build time what the image ships**, and the build
+writes a document beside the image saying what it chose:
+
+- `build-iso.sh --root-ssh-keys FILE` bakes root SSH keys in (or none);
+- `build-iso.sh --root-password first-boot|fixed` chooses the root password. The
+default `first-boot` locks the password at install time and generates a
+12-character one at the installed system's first boot, showing it above the
+console login prompt and logging it nowhere; `fixed` generates it at build time
+and writes it **only** into the credentials document.
+- `<OUT>.credentials.md` (mode 0600, atomic, path printed by the build) records
+the ISO's name and sha256, the target bootloader, where the root password comes
+from, the baked public keys or `none`, that SSH password login is refused, and
+that an install config can still add a key or set the password.
+
+There is no "no password" image: every image has a console login. See
+[INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md), sections
+"SSH on the installed target" and "Root password and the credentials
+document", for the rules and the reasons.
 
 ## Status
 

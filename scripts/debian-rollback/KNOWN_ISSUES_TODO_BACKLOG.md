@@ -340,10 +340,11 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 ## DR-146 — The generated root password marker lands in every serial log
 
-**State:** open · **Severity:** high · **Owner:** rollback · **Links:** P-rollback-31b, P-rollback-40, iso/dr-autoinstall, poc/install-btrfs.sh, docs/INSTALLATION-ARCHITECTURE.md
+**State:** closed · **Severity:** high · **Owner:** rollback · **Links:** P-rollback-31b, P-rollback-40, P-rollback-cred, iso/dr-autoinstall, poc/install-btrfs.sh, docs/INSTALLATION-ARCHITECTURE.md
 
 **Problem.** When the install config sets neither `ROOT_PASSWORD` nor `ROOT_PASSWORD_HASH`, `dr-autoinstall` generates a 16-character root password and prints it as `DR-AUTOINSTALL-ROOT-PASSWORD-GENERATED <plaintext>`. Everything it prints is also teed into `/var/log/dr-autoinstall.log`, and the console copy is captured in every VM's `serial.log` and in the base-build evidence. So a generated root password is written in clear text to a file that survives on the installed target and to console logs that are copied around as build evidence.
 **Wanted.** Mark the password instead of printing it: the marker names that a password was generated (or that one was baked/random, per the credential decision), and the plaintext reaches only the operator's own channel, not the log. Until that lands, a recorded serial log from an install that generated a password is a credential and must not be stored with a base (the host-key pins parsed by `iso/dr-parse-hostkeys` are the only lines meant to be kept).
+**Closed by P-rollback-cred.** The install-time generator and its marker are gone: `dr-autoinstall` no longer generates a password at all and prints the source-only marker `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` (`iso/dr-autoinstall`). The password is now a build-time choice — `build-iso.sh --root-password first-boot|fixed`, whose `fixed` plaintext exists only in `<OUT>.credentials.md` (`0600`, atomic) — or comes from the install config, and the `first-boot` mode's password is generated on the target by `/usr/local/sbin/dr-firstboot-password` and shown only in `/run/issue.d/50-dr-root-password.issue` above the console login prompt, never in a log. The raw install log is therefore no longer a credential; `iso/test-dr-autoinstall-guard.sh` fails if the old marker comes back, and `docs/INSTALLATION-ARCHITECTURE.md` states the current rule.
 
 ## DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 
@@ -351,3 +352,10 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** A base image's SSH host keys are recorded beside it as the pins an operator or driver trusts without first contact: `install-btrfs.sh` prints them as `DR-AUTOINSTALL-HOSTKEY` lines and `iso/dr-parse-hostkeys` turns those into `<type> <base64>` pins. DR-80 (the cloud-image form of the product) has cloud-init regenerate machine ID and SSH host keys on first boot, and DESIGN-GUIDE §3 ("Identity survives") requires host keys to survive. Any base built that way has a different host key from the one recorded, so every pin beside it is stale and a first boot silently replaces the keys an operator was told to trust.
 **Wanted.** Decide the identity contract for an image-based base: either the first boot keeps the keys that were recorded beside the image (the pin then stays true), or the recorded pins are explicitly per-boot and are re-observed after each boot before anything trusts them. The marker lines and the parser stay as they are; what must change is the sentence that tells an operator which keys a base has.
+
+## DR-148 — The API-key build option has no consumer yet
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-cred, iso/build-iso.sh, docs/DESIGN-GUIDE.md D38
+
+**Problem.** P-rollback-cred made the ISO build choose what ships for root access (`--root-ssh-keys`, `--root-password first-boot|fixed`, and the `<OUT>.credentials.md` document), but deliberately added **no** API-key build option: nothing in the product consumes an API key today, so an option would be a guess about a future consumer's shape (per-key scope, where it is read, what it authenticates).
+**Wanted.** Add the build option when a consumer exists, and design it against that consumer: its scope, where the image reads it, and how it is kept out of the ISO, the logs and the credentials document in the same way the root password is. Until then a build may carry no API key at all; the credentials document already says what a bake can and cannot set.
