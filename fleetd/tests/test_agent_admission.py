@@ -19,6 +19,9 @@ from test_admission import _capacity, _lease_request, _request
 from test_agent_protocol import _policy, _submit
 
 
+_ABSENT_MARKER = object()
+
+
 def test_bounded_call_returns_values_and_propagates_callback_errors(tmp_path):
     call = BoundedCall(5, name="test")
 
@@ -1123,12 +1126,8 @@ def _request_document(model):
 def _executor_without_a_state_record(tmp_path, policy, job_id):
     """A real HostJobExecutor whose private job directory holds no state record."""
 
-    state_dir = tmp_path / "host-state"
-    jobs_dir = state_dir / "jobs"
-    jobs_dir.mkdir(parents=True, mode=0o700)
-    jobs_dir.chmod(0o700)
-    (jobs_dir / job_id).mkdir(mode=0o700)
-    executor = HostJobExecutor(state_dir, policy, policy_path=tmp_path / "agent.toml")
+    executor = _absent_executor(tmp_path, policy)
+    (executor.jobs_dir / job_id).mkdir(mode=0o700)
     starts = []
     return SimpleNamespace(
         read_state=executor.read_state,
@@ -1243,7 +1242,6 @@ def test_cancel_accepts_a_job_admitted_by_a_real_book(tmp_path):
     result.handle.close()
 
 
-_ABSENT_MARKER = object()
 _QUEUE_LEVELS = ("merge-gate", "dev", "gate", "campaign")
 
 
