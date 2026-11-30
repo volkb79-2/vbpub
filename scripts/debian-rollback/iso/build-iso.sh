@@ -248,7 +248,7 @@ mkdir -p "$OUT_DIR"
 # 0600 file). The part file keeps its name: <basename of --out>.part.
 ISO_STAGE=$(mktemp -d "$OUT_DIR/.dr-iso.XXXXXX") || die "cannot create a private build directory beside $OUT"
 chmod 700 "$ISO_STAGE" || { rm -rf -- "$ISO_STAGE"; ISO_STAGE=""; die "cannot set 0700 on the private build directory $OUT_DIR/.dr-iso.XXXXXX"; }
-OUT_PART=$ISO_STAGE/${OUT_NAME}x.part
+OUT_PART=$ISO_STAGE/$OUT_NAME.part
 # A build that embeds a secret creates the image 0600 from its first byte: the writer runs under umask 077 inside the
 # 0700 directory, so no other user can read the image even for an instant. The finished file's mode is then set to 0600
 # and read back below. The read-back refuses a filesystem that does not apply that mode; it does NOT turn a writer that
