@@ -60,5 +60,34 @@ if ! { grep -q -- '-o LABEL' "$WORK/args" && grep -q '/dev/vda' "$WORK/args"; };
 fi
 # no -d: with it lsblk would not list the partition rows that carry the label, and the guard could never fire
 if grep -qE -- '(^| )-[a-zA-Z]*d' "$WORK/args"; then echo "FAIL lsblk-must-not-be-called-with--d"; fail=1; fi
+# The plan's settings block: a public key carries spaces and may end in base64 padding ('='), so the parse must split on
+# the FIRST '=' and keep the value byte for byte. Extracted from the script under test rather than copied.
+# shellcheck disable=SC2016  # the single-quoted sed ranges are literal source lines, never expansions
+sed -n '/^declare -A S=()$/,/^done <<<"$PLAN"$/p' "$HERE/dr-autoinstall" >"$WORK/settings.sh"
+if [ ! -s "$WORK/settings.sh" ] || ! grep -Fq 'ROOT_SSH_AUTHORIZED_KEY' "$WORK/settings.sh"; then
+  echo "FAIL settings-block: the plan parsing block is missing or no longer carries ROOT_SSH_AUTHORIZED_KEY"; fail=1
+else
+  KEY='AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdKeyBase64Pad='
+  # shellcheck disable=SC2034  # read by the sourced block
+  PLAN=$(printf 'DECISION=install\nTARGET=/dev/vda\nHOSTNAME=h1\nROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 %s root@example-host\n' "$KEY")
+  # shellcheck disable=SC1091  # extracted from the script under test
+  source "$WORK/settings.sh"
+  [ "${S[ROOT_SSH_AUTHORIZED_KEY]:-}" = "ssh-ed25519 $KEY root@example-host" ] \
+    || { echo "FAIL settings-key: dr-autoinstall kept '${S[ROOT_SSH_AUTHORIZED_KEY]:-}'"; fail=1; }
+  [ "${S[HOSTNAME]:-}" = h1 ] || { echo "FAIL settings-hostname: dr-autoinstall kept '${S[HOSTNAME]:-}'"; fail=1; }
+  # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+  printf 'DECISION=install\nTARGET=/dev/vda\nROOT_PASSWORD_HASH=$6$salt$hash\n' >"$WORK/plan2"
+  # shellcheck disable=SC2034  # read by the sourced block
+  PLAN=$(cat "$WORK/plan2")
+  # shellcheck disable=SC1091  # extracted from the script under test
+  source "$WORK/settings.sh"
+  # shellcheck disable=SC2016  # the literal crypt-shaped string, never an expansion
+  [ "${S[ROOT_PASSWORD_HASH]:-}" = '$6$salt$hash' ] \
+    || { echo "FAIL settings-hash: a crypt hash lost a field: '${S[ROOT_PASSWORD_HASH]:-}'"; fail=1; }
+fi
+# the value is passed to the installer as one argument, still unquoted-expanded only at the call site
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'args+=(--root-ssh-authorized-key "${S[ROOT_SSH_AUTHORIZED_KEY]}")' "$HERE/dr-autoinstall" \
+  || { echo "FAIL installer-argv: dr-autoinstall does not pass the key to install-btrfs.sh"; fail=1; }
 [ "$fail" = 0 ] && echo "test-dr-autoinstall-guard: OK"
 exit "$fail"
