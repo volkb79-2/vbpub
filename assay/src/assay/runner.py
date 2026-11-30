@@ -94,6 +94,7 @@ from typing import (
     cast,
     ContextManager,
     Final,
+    Iterable,
     Iterator,
     Literal,
     Mapping,
@@ -4652,6 +4653,21 @@ def _with_selection_warning(claim: Claim, warning: str | None) -> Claim:
     )
 
 
+class _ReplayableContextSources:
+    """(B526) A context-source stream that can be read again.
+
+    Each iteration reads the prepared files afresh, so the bounded collection
+    and the over-cap count each stream the sources and neither retains their
+    text.
+    """
+
+    def __init__(self, read: Callable[[], Iterator[tuple[str, str]]]) -> None:
+        self._read = read
+
+    def __iter__(self) -> Iterator[tuple[str, str]]:
+        return self._read()
+
+
 def _mutation_context_sources(
     *,
     prepared: "isolation.SnapshotRepository",
@@ -4660,7 +4676,7 @@ def _mutation_context_sources(
     adapter: LanguageAdapter,
     deadline: LaneDeadline,
     target_source_identities: frozenset[str] = frozenset(),
-) -> Iterator[tuple[str, str]] | None:
+) -> Iterable[tuple[str, str]] | None:
     """Read non-target adapter sources under declared roots for cross-file rules.
 
     Candidate selection controls which files may produce mutants. It cannot
@@ -4716,8 +4732,7 @@ def _mutation_context_sources(
                 ),
             )
 
-    return read_context()
-
+    return _ReplayableContextSources(read_context)
 
 def _mutation_targets_from_diff(
     added: diff.AddedLines,
@@ -6835,8 +6850,11 @@ def _run_prepared_lane(
                 # that is a choice about scope, not verifier policy: `verify`
                 # does accept a truthful R2-only ``BAD_LANE_CONFIG`` beside a
                 # passing baseline where the producer refuses inside its PASS
-                # arm. It does not accept an R2-only baseline timeout or
-                # manifest write failure beside a passing baseline.
+                # arm. (B649) It now also accepts an R2-only baseline
+                # ``LANE_TIMEOUT`` there; this arm still refuses that shape as
+                # a WHOLE-lane refusal, which renders the same pair on every
+                # declared level. It does not accept an R2-only manifest
+                # write failure beside a passing baseline.
                 raise
             except AssayError as exc:
                 # (B053/A-409) Announced once, here. The SAME error also
