@@ -174,8 +174,6 @@ DR-155 — vm-lab serial captures should redact the first-boot password block
 DR-157 — Install markers print before the suite refusal
 DR-158 — The host-key parser can pin a damaged key
 DR-159 — The NoCloud serial log may carry host-key lines the parser refuses
-DR-160 — The CIDATA image holds the install config under the caller's umask
-DR-161 — A base ISO that already carries /dr keeps old secrets
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -214,6 +212,19 @@ cases=$((cases + 1))
 grep -q '^DR-156 | A built ISO is world-readable although it may carry a password hash | 1d6fb12b0 | 2026-11-30$' "$ARCHIVE" \
   || bad "archive/2026-Q4.md has no one-line record for DR-156 (fix commit 1d6fb12b0, closed 2026-11-30)"
 
+# --- DR-160 and DR-161 are closed by this package (the CIDATA image is a credential, a /dr-bearing base is refused):
+# both entries left the backlog and the archive carries their one line with the fix commit and the UTC close date.
+cases=$((cases + 1))
+grep -q '^## DR-160 ' "$BACKLOG" && bad "DR-160 is still an open backlog entry although this package closed it"
+cases=$((cases + 1))
+grep -q '^## DR-161 ' "$BACKLOG" && bad "DR-161 is still an open backlog entry although this package closed it"
+cases=$((cases + 1))
+grep -q '^DR-160 | The CIDATA image holds the install config under the caller'"'"'s umask | e8a024d74 | 2026-11-30$' "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no anchored one-line record for DR-160 (fix commit e8a024d74, closed 2026-11-30)"
+cases=$((cases + 1))
+grep -q '^DR-161 | A base ISO that already carries /dr keeps old secrets | a93289d05 | 2026-11-30$' "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no anchored one-line record for DR-161 (fix commit a93289d05, closed 2026-11-30)"
+
 # --- the credentials document describes an ISO build, so the build options and their staged payload are documented
 for term in 'first-boot' 'fixed' '0600'; do
   cases=$((cases + 1))
@@ -238,11 +249,29 @@ done
 cases=$((cases + 1))
 grep -Fq 'ignores the umask' "$GUIDE" \
   || bad "docs/DESIGN-GUIDE.md does not say that a writer that ignores the umask is not turned into a refusal"
-# the CIDATA medium is built by another script that has not got the mechanism yet (DR-160)
+
+# --- the CIDATA config medium carries a config that may hold a password, so it is a credential too (DR-160) -------------
+# The operator no longer has to build it under a narrower umask by hand: the script does it, in the same way the ISO build
+# does. The document names that file, its private directory and the exact claim, and the README names the script an
+# adopter runs.
 cases=$((cases + 1))
-# shellcheck disable=SC2016  # the backticks are literal text of the document, not a substitution
-grep -Fq 'build it under `umask 077`' "$ARCH" \
-  || bad "the architecture page does not tell the operator to build the CIDATA medium under umask 077 until DR-160 lands"
+grep -Fq 'every CIDATA image is a credential' "$ARCH" \
+  || bad "the architecture page does not say that every CIDATA image is a credential (DR-160)"
+cases=$((cases + 1))
+grep -Fq '.dr-cidata.' "$ARCH" \
+  || bad "the architecture page does not name the CIDATA image's private build directory .dr-cidata.* (DR-160)"
+cases=$((cases + 1))
+grep -Fq 'build-cidata.sh' "$README" \
+  || bad "README.md does not name iso/build-cidata.sh (the CIDATA config image)"
+# the leftovers of a killed build hold the clear password of a `fixed` build too, so both documents say what a rebuilt
+# --out and a /dr-bearing base mean for it (D40)
+for doc in "$ARCH" "$README"; do
+  for term in '.credentials.md.tmp.' 'replaces the earlier credentials document' 'a base ISO that already carries /dr'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") lacks '$term' (the credentials document override and the base /dr refusal, D40)"
+  done
+done
 
 # --- the ISO is a credential when it embeds a secret (DR-156): the architecture page states the claim, the mode it
 # creates, and that a copy loses it; the README says the same thing where an adopter chooses the build options.
