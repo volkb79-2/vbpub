@@ -265,7 +265,8 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot set 0600 o
   echo "with no CIDATA config, the embedded one is used. Either may add one more root key"
   echo "(ROOT_SSH_AUTHORIZED_KEY) and may set the root password (ROOT_PASSWORD or ROOT_PASSWORD_HASH)."
   echo "Its password wins over the baked one; its key is added after the baked keys. An empty"
-  echo "ROOT_PASSWORD= or ROOT_PASSWORD_HASH= is not a password and changes nothing."
+  echo "ROOT_PASSWORD= is not a password and changes nothing; an empty ROOT_PASSWORD_HASH= is"
+  echo "refused by the installer's config check as not a crypt hash."
 } >"$CRED_TMP" || { rm -f "$CRED_TMP" "$OUT.part"; die "cannot write the credentials document"; }
 mv "$OUT.part" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move $OUT.part into place"; }
 mv "$CRED_TMP" "$CRED" || { rm -f "$OUT"; die "cannot move the credentials document into place"; }
