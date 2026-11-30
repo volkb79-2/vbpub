@@ -2453,3 +2453,20 @@ the 9b sentence this package fixed is not repeated.
 
 **Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium. Operator decision 2026-11-29: use pi RPC mode.
 Wanted: the controller and the harness can send a running pi implementer or reviewer a note, abort it or compact it.
+
+**Done by P-plat-3B(a):** `PI_TRANSPORT=rpc` starts `pi-rpc-driver.py` instead of `pi -p --mode json -- <prompt>`
+(`print` stays the default with a byte-identical argv); the driver owns the pi child, writes the same `<run>.jsonl`
+stream and the same `.done` classes, and takes one command at a time from `<runs-dir>/<run>.ctl/` through
+`pi-run-ctl.sh <run> state|steer|abort|compact` (exit 0/2/3/4). An answer is whitelisted before it reaches the
+stream, `steer` records `queued` and then `delivered`, `abort` is `clear_queue` then `abort` and ends `INCOMPLETE`,
+`compact` interrupts the current tool call (pi aborts first) and the driver resumes the run with a prompt naming the
+interruption; a dialog that is not a notify/status/widget/title/editor-text is answered `cancelled` at once. The run
+gains `<run>.control.jsonl` (an append-only journal) and the `<run>.ctl/` directory, and both retire with the rest of
+the run records. The trust boundary is the runs directory: a same-user writer can queue a command, the running agent
+included, by design — an audit trail, not a tamper boundary. `tests/test-pi-rpc.sh` proves argv, stream, journal,
+answer and refusal behaviour against a fake pi; lane `suite` passes on the final head.
+
+**Still open:** the default transport stays `print` until real packages have run on `rpc`. The guards of RPC mode
+are proven at argv level only — a live proof with a real pi (a real compaction, a real steer and a real dialog) is
+owed by the controller. No automatic notes exist yet: no start check, no ~50-call digest, no review "write the
+report now", and no successor started on a yield.
