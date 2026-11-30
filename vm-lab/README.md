@@ -191,13 +191,23 @@ vm-lab/vm-lab start \
   --serial-console
 ```
 
-That is the install command without `--seed-iso` and without `--boot-order dc`,
-and with `--resume`. `--resume` accepts the omission of the media, attaches no
-CD-ROM, keeps the recorded `readonly_media` entry in `runner.json`, and does not
-need the recorded ISO file to still exist. The recorded boot order is replaced
-by this start's (`c`, so the key is absent as on any disk boot). A resume that
-gives `--readonly-media`/`--iso`/`--seed-iso` must name the recorded ISO exactly;
-a different ISO is refused, also after any number of media-less resumes.
+That is the install command without the media options and without
+`--boot-order dc`, and with `--resume`; repeat `--config-disk` and every
+`--data-disk-size` value of the install start, because those are still compared.
+`--resume` accepts the omission of the media, attaches no CD-ROM, keeps the
+recorded `readonly_media` entry in `runner.json`, and does not need the recorded
+ISO file to still exist. The recorded boot order is replaced by this start's
+(`c`, so the key is absent as on any disk boot). A resume that gives
+`--readonly-media`/`--iso`/`--seed-iso` must name the recorded ISO exactly; a
+different ISO is refused, also after any number of media-less resumes.
+
+**Keep the installer ISO if the guest may ever boot it again.** Deleting or
+replacing it is irreversible for that guest: `rebind-media` can move the record
+to a new path only while the recorded file is still present and unchanged, a
+resume that names a re-downloaded copy is refused (its inode and mtime differ),
+and a media-less resume keeps the entry in `runner.json`, so once the recorded
+file is gone no later start can attach media again. (The reason is in the
+[design guide](docs/DESIGN-GUIDE.md#boot-inputs-are-a-record-not-identity).)
 
 The selected slice must be active and loaded. An inactive slice has an empty
 `ControlGroup`, so vm-lab refuses it; the host lease must select one that is active

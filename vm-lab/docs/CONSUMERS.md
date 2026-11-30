@@ -128,7 +128,9 @@ vm-lab/vm-lab stop $S
 PPM file in `$VM`.
 
 After the install, `stop` the guest, then resume it with the **same** command
-without the media options and without `--boot-order dc`, plus `--resume`:
+without the media options and without `--boot-order dc`, plus `--resume`. Repeat
+`--config-disk` and every `--data-disk-size` value of the install start, because
+those are still compared:
 
 ```
 vm-lab/vm-lab stop --name deb1 --state-dir "$VM"
@@ -149,9 +151,17 @@ in `runner.json`, and does not need the installer ISO file to still exist, and
 the recorded boot order follows the resume (`c`, so the key is absent). A resume
 that does give media must name the recorded ISO exactly; a different ISO is
 refused, also after any number of media-less resumes. Everything else is still
-compared: the base disk, firmware, image, network, slice, sizing, forwards and
-config disk must match, and a first start without an ISO may still add one on
-resume. `destroy` removes the stopped container and keeps the disk state.
+compared: the base disk, firmware, image, network, slice, guest sizing, CPU
+shares, forwards, config disk and data-disk sizes must match, a resume accepts
+any boot order, and a first start without an ISO may still add one on resume.
+`destroy` removes the stopped container and keeps the disk state.
+
+**Keep the installer ISO if the guest may ever boot it again.** Deleting or
+replacing the recorded file is irreversible for that guest: `rebind-media` can
+move the record to a new path only while the recorded file is still present and
+unchanged, a resume that names a re-downloaded copy is refused (its inode and
+mtime differ), and a media-less resume keeps the entry, so once the recorded
+file is gone no later start of this guest can attach media again.
 
 Reach the guest from another container on the same Docker network at
 `<container address>:2222`. Nothing is published on the host.

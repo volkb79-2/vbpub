@@ -304,7 +304,7 @@ The disk and the firmware variable store **are** the guest. A boot order and an
 attached ISO are only *how one start boots it* (VML-BL-15, VML-BL-20). They
 therefore sit in
 `runner.json` beside `serial_console`, as records of the last start, and a
-resume accepts any of their values:
+resume accepts any boot order and may attach no media:
 
 - an install start (`--boot-order dc` + installer media) resumes with `c` and no
   media, booting the disk the installer just wrote. This is the whole point: the
@@ -318,11 +318,28 @@ resume accepts any of their values:
   resume supplies media, still compared exactly as before: a different ISO is
   refused, also after any number of media-less resumes. A media-less resume
   attaches no CD-ROM and **keeps** the recorded entry, so the comparison still
-  has something to compare against; the recorded file need not exist any more,
-  which is what makes a released builder ISO disposable once the install is
-  done.
+  has something to compare against, and the recorded file need not exist for
+  that start to work.
+
+  **Deleting the recorded media is irreversible for that guest.** `rebind-media`
+  can move the record to a new path only while the recorded file is still present
+  and unchanged, and a resume that names a re-downloaded copy is refused as
+  different media (its inode and mtime differ), while a media-less resume keeps
+  the entry — so once the recorded file is gone or replaced, no start of this
+  guest can ever attach media again. Keep the ISO if the installer may ever be
+  booted again in this guest (a rescue boot, a second install pass); abandon the
+  state directory only if the disk may be lost.
 - `--boot-order dc` still needs media on **that** start: `dc` with no CD-ROM
   would boot the disk anyway, so accepting it would silently mean `c`.
+
+What a resume still compares exactly: the guest identity fields of
+`runner_manifest`. Both media and firmware are compared as file identity — path,
+inode, size, mtime and SHA-256 — and media also keeps its recorded device number,
+while for the **source OVMF code and variable template** the device number is
+tolerated (a changed `/dev` entry is not a changed firmware); their bytes and
+metadata must still match. A repackaged or re-extracted OVMF source therefore
+refuses a resume, which is why the refusal names the differing field (see
+`check_runner_manifest`).
 
 Why not a separate "identity" record: the alternative considered was splitting
 `runner.json` into a compared identity and a start record, or a distinct

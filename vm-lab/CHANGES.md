@@ -25,7 +25,7 @@ All notable changes to vm-lab are recorded here.
 - **The resume-identity refusal names the fields that differ.** It keeps its
   prefix ("resume identity differs from the existing guest in <path>") and now
   appends the sorted names of the recorded fields whose values actually differ
-  (``; differing: cpu_shares, firmware_code``), including fields present on one
+  (`; differing: cpu_shares, firmware_code`), including fields present on one
   side only, instead of a fixed list of fields that may all be unchanged.
 - **A root `start` is refused (VML-BL-14).** `start` refuses `os.getuid() == 0`
   first, in cockpit and plain-host mode and for every profile, before the
