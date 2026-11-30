@@ -325,7 +325,7 @@ caller, is the boundary: any caller authenticated as the same group may read
 and cancel every admitted job of that group, and a job state reply carries that
 job's absolute host paths (the event file and each binding's checkout mount),
 its systemd scope unit name, its container ids, names and `run-gate.` labels,
-and the lane declaration copied from `run-gate.toml`. It carries no
+and the requested lane name. It carries no
 `agent.toml` `env_values`, no request `env` and no credentials.
 
 Every connection begins with a four-byte big-endian length and one UTF-8 JSON
