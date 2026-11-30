@@ -95,18 +95,6 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 **Problem.** `cleanup_failed_start` never force-stops after a startup verification failure, including a placement or network identity failure that requires the container to stop immediately. **Wanted.** After a bounded graceful attempt, force-stop the exact managed container while preserving state; tests should cover placement and network-verification failures at the Docker boundary.
 
-## VML-BL-14 — Plain-host root starts the guest container as UID 0
-
-**State:** open · **Severity:** high · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md
-
-**Problem.** In plain-host mode the container user is the invoking host UID. Running vm-lab as root therefore runs QEMU as container UID 0 despite the otherwise hardened container. **Wanted.** Refuse a root invocation or provide an explicit, documented privilege-drop contract with tests at the Docker boundary.
-
-## VML-BL-15 — Boot order is part of the resume identity
-
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py
-
-**Problem.** `boot_order` is recorded in `runner.json`, so an install started with `dc` cannot later be resumed for normal disk boot with `c`; resume refuses although the guest and disks are valid. **Wanted.** Separate installation/bootstrap inputs from steady-state resume identity, or define and document an explicit transition.
-
 ## VML-BL-16 — Validate and verify CPU shares
 
 **State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md
@@ -130,12 +118,6 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 **State:** open · **Severity:** low · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/tests/test_vm_lab_plain_host.py
 
 **Problem.** `inspect_network` must refuse zero, multiple, and malformed records from `docker network inspect --format '{{.Name}} {{.Driver}}'`, but the tests patch `inspect_network` and the fake Docker boundary ignores its argv. Neither the "N records" nor the malformed-output refusal is exercised. **Wanted.** Drive those refusals from representative Docker output at the fake process boundary.
-
-## VML-BL-20 — Resume recipe retains installation boot inputs
-
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, VML-BL-15
-
-**Problem.** The one-guest recipe tells the operator to resume the original command, which keeps both `--boot-order dc` and the builder ISO attached after installation even when a normal disk boot is intended. **Wanted.** Define the installed-disk resume command after VML-BL-15 separates installation inputs from steady-state resume identity; warn explicitly until then.
 
 ## VML-BL-21 — Recipe network is not internal
 
