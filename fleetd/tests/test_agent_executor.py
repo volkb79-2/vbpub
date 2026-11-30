@@ -16098,10 +16098,12 @@ def _completion_publication_fault(tmp_path, monkeypatch, *, failures):
             fault["left"] -= 1
             if not observed:
                 job_dir = Path(path)
+                # The completed state is the one the publication wrote before this
+                # rename; a retry note written over it is the defect this finds.
                 state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
                 observed.update(
                     state=state.get("state"), reason=state.get("reason"),
-                    exit_code=state.get("exit_code"), log=(job_dir / "job.log").read_text(encoding="utf-8"),
+                    exit_code=state.get("exit_code"),
                 )
             raise OSError(errno.EIO, "simulated directory fsync failure after the result rename")
         return real_fsync_dir(path)
@@ -16131,7 +16133,7 @@ def test_a_publication_that_keeps_failing_logs_its_reason_and_keeps_the_complete
         assert observed["exit_code"] == 0, observed["exit_code"]
         assert observed["reason"] in (None, ""), observed["reason"]
         log = (context.job_dir / "job.log").read_text(encoding="utf-8")
-        deferrals = [line for line in log.splitlines() if "publication-deferred" in line]
+        deferrals = [line for line in log.splitlines() if "publication deferred:" in line]
         assert len(deferrals) == 1, (deferrals, _diagnosis(context))
         assert deferrals[0].count("simulated directory fsync failure") == 1, deferrals[0]
         state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
@@ -16187,7 +16189,19 @@ def test_the_pre_lane_retry_does_not_rewrite_a_completed_state(tmp_path):
         assert "post-start retry required: a post-start step failed again" in log, log
         worker._save_post_start_retry("a post-start step failed again")
         assert log.count("post-start retry required") == 1, "the same reason was logged twice"
-    finally:
+        # A log that cannot be written leaves the state alone too: the reason stays
+        # unrecorded rather than the completed record rewritten.
+        real_log = worker._log
+
+        def failing_log(_message):
+            raise OSError(errno.EIO, "simulated job.log failure")
+
+        worker._log = failing_log
+        try:
+            worker._save_post_start_retry("the log itself fails")
+        finally:
+            worker._log = real_log
+        assert (job_dir / "state.json").read_bytes() == before, _state_record(job_dir)    finally:
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
                 os.close(fd)

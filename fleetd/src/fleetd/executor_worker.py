@@ -2079,7 +2079,7 @@ class HostJobWorker:
         """Keep a post-start failure visible without transferring ownership."""
 
         if self.terminal_completed:
-            self._note_publication_deferred(reason)
+            self._note_publication_deferred(f"post-start retry required: {reason}")
             return
         try:
             current = self._state()
@@ -3772,7 +3772,6 @@ class HostJobWorker:
             # The reason stays unrecorded rather than the completed state rewritten.
             return
         self.deferral_reasons_logged.add(detail)
-
     def _note_deferred_finalization(self, reason: str) -> None:
         """Record a deferred finalization unless this admission is already completed.
 
