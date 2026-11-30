@@ -135,10 +135,10 @@ class Guest:
         """Write every byte of text to the non-blocking serial socket.
 
         sendall on a non-blocking socket raises BlockingIOError once the kernel send buffer is full, which a
-        multi-megabyte payload reaches easily. Instead we wait for the socket to become writable and drain what the
-        guest echoes back while we wait: the chardev is a pty pair, so an echod guest line that nobody reads fills
-        the reverse buffer and blocks our write. If the peer closes and _pump reconnects to a new socket with bytes
-        still unsent, the command is half-delivered: continuing on the new socket would splice two streams.
+        multi-megabyte payload reaches easily. Instead we wait for the socket to become writable, and drain what the
+        guest echoes back while we wait: the guest's tty echoes our bytes, and an unread reverse stream backs up
+        until the write side stalls. If the peer closes and _pump reconnects to a new socket with bytes still
+        unsent, the command is half-delivered: continuing on the new socket would splice two streams.
         """
         rest = text.encode()
         sock = self.sock
@@ -151,7 +151,14 @@ class Guest:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"timeout {timeout}s sending to the guest; {len(rest)} bytes unsent")
-            r, w, _ = select.select([self.sock], [self.sock], [], remaining)
+            try:
+                r, w, _ = select.select([self.sock], [self.sock], [], remaining)
+            except (OSError, ValueError) as error:
+                # A closed or invalid descriptor, and _pump's reconnect did not deliver a usable socket: the
+                # command cannot be completed anywhere, so say so instead of spinning to the deadline.
+                raise RuntimeError(
+                    f"serial socket is unusable with {len(rest)} bytes of a command unsent: {error}"
+                ) from error
             if r:
                 self._pump(0)
                 if self.sock is not sock:  # the peer closed and _pump reconnected: see above
