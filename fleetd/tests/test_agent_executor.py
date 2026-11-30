@@ -16091,24 +16091,22 @@ def _completion_publication_fault(tmp_path, monkeypatch, *, failures):
 
     real_fsync_dir = executor_worker_module._fsync_dir
     fault = {"left": failures}
-    observed = {}
+    snapshots = []
 
     def failing_fsync_dir(path):
         if fault["left"] > 0 and _after_the_result_rename(path):
             fault["left"] -= 1
-            if not observed:
-                job_dir = Path(path)
-                state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
-                observed.update(
-                    state=state.get("state"), reason=state.get("reason"),
-                    exit_code=state.get("exit_code"),
-                )
+            job_dir = Path(path)
+            # The record a retry note would overwrite, read at the moment the
+            # publication fails: every retry must see the very same one.
+            state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+            snapshots.append((state.get("state"), state.get("reason"), state.get("exit_code")))
             raise OSError(errno.EIO, "simulated directory fsync failure after the result rename")
         return real_fsync_dir(path)
 
     monkeypatch.setattr(executor_worker_module, "_fsync_dir", failing_fsync_dir)
     context = _admitted_lane_job(tmp_path)
-    return context, fault, observed
+    return context, fault, snapshots
 
 
 def _publication_deferrals():
@@ -16137,15 +16135,15 @@ def test_a_publication_that_keeps_failing_logs_its_reason_and_keeps_the_complete
 
     deferrals, recording_log = _publication_deferrals()
     monkeypatch.setattr(HostJobWorker, "_log", recording_log)
-    context, fault, observed = _completion_publication_fault(tmp_path, monkeypatch, failures=3)
+    context, fault, snapshots = _completion_publication_fault(tmp_path, monkeypatch, failures=3)
     try:
         _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
         assert fault["left"] == 0, "the publication fsync never failed: " + _diagnosis(context)
-        assert observed, "the fault never saw a published result: " + _diagnosis(context)
-        # The state record during the fault is the completed one, not a retry note.
-        assert observed["state"] == "done", observed["state"]
-        assert observed["exit_code"] == 0, observed["exit_code"]
-        assert observed["reason"] in (None, ""), observed["reason"]
+        assert snapshots, "the fault never saw a published result: " + _diagnosis(context)
+        # Every retry reads the same state, reason and exit code: a retry note over
+        # the completed record would change at least one of them.
+        assert len(snapshots) == 3, snapshots
+        assert snapshots.count(snapshots[0]) == 3, snapshots
         reasons = [line for line in deferrals if line.startswith("publication deferred: ")]
         assert len(reasons) == 1, (reasons, _diagnosis(context))
         assert "simulated directory fsync failure" in reasons[0], reasons[0]
