@@ -293,7 +293,8 @@ def module_names(
     to each source root -- prefixed with that root's own directory name when the
     root is itself a package -- and its path relative to the parent of its
     outermost package directory, which is how the import system names it when
-    every directory of the package has an ``__init__.py``. ``__init__.py`` maps to its package.
+    every directory of the package has an ``__init__.py``. ``__init__.py``
+    maps to its package.
 
     Order is meaningful only for the message it feeds; duplicates collapse.
     """
