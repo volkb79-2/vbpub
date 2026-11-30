@@ -184,7 +184,9 @@ case "$target_spec" in
     name=${target_spec#/dev/}
     [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "TARGET_DISK '$target_spec' is not a disk name"
     case "$name" in *..*) refuse "TARGET_DISK '$target_spec' is not a disk name" ;; esac
-    if printf '%s\n' "$candidates" | grep -qx "/dev/$name"; then
+    # no pipeline into grep: grep -q exits at its first match, the producer is still writing on a large list, and pipefail
+    # would report SIGPIPE, the same non-zero status that reads as "not a qualifying disk".
+    if grep -qx "/dev/$name" <<<"$candidates"; then
       echo "DECISION=install"; echo "TARGET=/dev/$name"; emit_settings; exit 0
     fi
     refuse "TARGET_DISK /dev/$name is not a qualifying disk (missing, partition, removable, USB, too small, or the install medium)" ;;
