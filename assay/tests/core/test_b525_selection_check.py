@@ -188,6 +188,15 @@ def test_b_all_mutants_killed_is_a_detail_free_pass_that_saw_the_warning(
 # --- (c) an existing claim detail is kept FIRST, then the join is bounded ---
 
 
+def test_c_an_omission_declares_exactly_one_of_target_and_problem():
+    with pytest.raises(ValueError, match="exactly one of target/problem"):
+        selection_check.Omission(test_file="tests/test_a.py")
+    with pytest.raises(ValueError, match="exactly one of target/problem"):
+        selection_check.Omission(
+            test_file="tests/test_a.py", target="src/mod.py", problem="x"
+        )
+
+
 def test_c_an_existing_detail_stays_first_and_the_join_respects_the_bound():
     from assay.verdict import CLAIM_DETAIL_BYTES
 
