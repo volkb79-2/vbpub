@@ -308,10 +308,13 @@ nobody can log in to on the console is not recoverable.
   attached as a `CIDATA` medium) may set `ROOT_PASSWORD` or
   `ROOT_PASSWORD_HASH`, and that password wins at install time over the image's
   own choice; the document says so and does not pretend otherwise. An **empty**
-  `ROOT_PASSWORD=`/`ROOT_PASSWORD_HASH=` is not a password: `dr-plan` drops the
-  empty value, the install falls back to the image's own source, and the build
-  and the document treat it the same way. A `CIDATA` medium's config **replaces**
-  the embedded one rather than being merged into it, so the embedded config's
+  `ROOT_PASSWORD=` is not a password: `dr-plan` carries a config value through only
+  when it is non-empty, so the install falls back to the image's own source, and
+  the build and the document treat it the same way. An empty
+  `ROOT_PASSWORD_HASH=` is refused by name instead (`dr-plan` applies its crypt-hash
+  rule to the value: `ROOT_PASSWORD_HASH is not a crypt hash`), because an empty
+  hash is not a password but a mistake in the config. A `CIDATA` medium's config
+  **replaces** the embedded one rather than being merged into it, so the embedded config's
   keys and password do not apply to such an install. Passing `--root-password`
   explicitly together with a config that sets a password is therefore refused by
   the build instead of silently losing.

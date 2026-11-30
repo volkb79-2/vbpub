@@ -278,9 +278,12 @@ grep -qF 'Source: first boot' "$WORK/empty-pw.iso.credentials.md" \
   || bad "empty-config-pw: the document names the config's empty password as the source instead of the first boot"
 printf 'HOSTNAME=fixture\nROOT_PASSWORD_HASH=\n' >"$WORK/dr-install-hash-empty.conf"
 build empty-config-hash --out "$WORK/empty-hash.iso" --config "$WORK/dr-install-hash-empty.conf"
-[ "$BUILD_RC" = 0 ] || bad "empty-config-hash: an empty ROOT_PASSWORD_HASH= broke the build ($(tr '\n' ' ' <"$WORK/empty-config-hash.err"))"
-grep -qF 'Source: first boot' "$WORK/empty-hash.iso.credentials.md" \
-  || bad "empty-config-hash: the document names an empty hash as the password source"
+# An empty hash is not silently treated as "no password": dr-plan applies its crypt-hash rule to the value and refuses
+# the config by name, so the build refuses too (loud, before anything is remastered).
+[ "$BUILD_RC" != 0 ] || bad "empty-config-hash: an empty ROOT_PASSWORD_HASH= was accepted as a config password"
+grep -q 'ROOT_PASSWORD_HASH is not a crypt hash' "$WORK/empty-config-hash.err" \
+  || bad "empty-config-hash: the refusal does not name the hash rule: $(tr '\n' ' ' <"$WORK/empty-config-hash.err")"
+[ ! -e "$WORK/empty-hash.iso.credentials.md" ] || bad "empty-config-hash: a refused build wrote a credentials document"
 # the document also says a CIDATA config replaces the embedded one (dr-autoinstall:137-153)
 grep -qF 'REPLACES the config embedded at build time' "$WORK/empty-pw.iso.credentials.md" \
   || bad "the credentials document does not say a CIDATA config replaces the embedded one"
