@@ -973,6 +973,9 @@ class HostJobWorker:
         self.lane_error: str | None = None
         self.permanent_defect: str | None = None
         self.terminal_completed = False
+        self.terminal_record: Mapping[str, object] | None = None
+        self.terminal_final_state: str | None = None
+        self.terminal_reason: str | None = None
         self.interruption_settled = False
         self.memory_lock_fd = -1
         self._lane_log_overflow = threading.Event()
@@ -3747,11 +3750,21 @@ class HostJobWorker:
         return value
 
     def _publish_terminal(self, terminal: Mapping[str, object], *, final_state: str, reason: str | None) -> None:
+        """Publish the terminal result, then the final state, after the charge is released.
+
+        Once `complete` has returned, the terminal result, the final state and the
+        reason are fixed on the worker: a later fault must not recompute them from
+        the job's files or a checkout that is already gone (FD-105 M1).
+        """
+
         if not self.terminal_completed:
             while True:
                 try:
                     self._complete_admission(terminal)
                     self.terminal_completed = True
+                    self.terminal_record = dict(terminal)
+                    self.terminal_final_state = final_state
+                    self.terminal_reason = reason
                     break
                 except AdmissionError as exc:
                     try:
@@ -3762,23 +3775,35 @@ class HostJobWorker:
                     except (AdmissionError, OSError):
                         pass
                     self.waiter(1)
+        recorded = self.terminal_record
+        if recorded is None:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "completed admission kept no terminal result")
+        self._publish_completed_result()
+        self._retry_state_save(
+            state=self.terminal_final_state or final_state,
+            verdict=recorded.get("verdict"), exit_code=recorded.get("exit_code"),
+            result_sha256=recorded.get("result_sha256"), result_size=recorded.get("result_size"),
+            lane=recorded.get("lane"), api=recorded.get("api"), collected_at=recorded.get("collected_at"),
+            reason=self.terminal_reason, ended_utc=self.clock(), retry_required=False,
+        )
+
+    def _publish_completed_result(self) -> None:
+        """Durably publish `result.json` for an admission the book already completed (FD-105 M1)."""
+
         pending = self.job_dir / "result-pending.json"
         result = self.job_dir / "result.json"
         if pending.exists():
             os.replace(pending, result)
-            _fsync_dir(self.job_dir)
-        elif not result.is_file():
+        if not result.is_file():
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "durable terminal record has no result artifact")
+        # Every retry fsyncs the job directory before the final state is saved: the
+        # rename may be the step that failed, and the result.json branch must not
+        # skip durability (FD-105 M1).
+        _fsync_dir(self.job_dir)
         try:
             (self.job_dir / "terminal-pending.json").unlink()
         except FileNotFoundError:
             pass
-        self._retry_state_save(
-            state=final_state, verdict=terminal.get("verdict"), exit_code=terminal.get("exit_code"),
-            result_sha256=terminal.get("result_sha256"), result_size=terminal.get("result_size"),
-            lane=terminal.get("lane"), api=terminal.get("api"), collected_at=terminal.get("collected_at"),
-            reason=reason, ended_utc=self.clock(), retry_required=False,
-        )
 
     def _complete_admission(self, terminal_details: Mapping[str, object]) -> None:
         if not self.group or not self.request_digest or self.lock_fd < 0:
