@@ -112,7 +112,10 @@ to add or replace files in its ISO filesystem:
   `dr-install.conf`; `/dr/target-bootloader` fixes the target bootloader for
   this ISO build.
 - `/live/config-hooks/10-dr-autoinstall` starts the installer service in the
-  Live environment when the selected GRUB entry includes `dr.mode=auto`.
+  Live environment when the selected GRUB entry includes `dr.mode=auto`. That
+  unattended entry also carries `noeject`, so a finished install powers the
+  machine off by itself instead of waiting for a person to press ENTER at the
+  "please remove the live-medium" prompt.
 - `/boot/grub/grub.cfg` gains an unattended-install entry and a Live entry
   that leaves the Live system available for manual use.
 
