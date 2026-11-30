@@ -120,9 +120,6 @@ else
   die "no $BASE.sha256 next to the base ISO; verify the download and add it, or pass --allow-unverified"
 fi
 
-[ -n "$SCRATCH_PARENT" ] || SCRATCH_PARENT=$(dirname "$OUT")
-mkdir -p "$SCRATCH_PARENT"   # MUTATION: the scratch directory is created before the base is checked
-
 # --- the base must not already carry /dr (DR-161) ------------------------------------------------------------------
 # List the ROOT of the base (read-only) and decide from a SUCCESSFUL listing: a base that carries /dr keeps every member
 # the mapped staging tree does not overwrite. Files of an earlier build (root-authorized-keys, dr-install.conf, a root
@@ -146,6 +143,8 @@ if grep -qxF -- /dr <<<"$BASE_ROOT_LISTING"; then
 fi
 
 # the scratch is always a fresh directory created here; only that directory is removed on exit, never --scratch itself
+[ -n "$SCRATCH_PARENT" ] || SCRATCH_PARENT=$(dirname "$OUT")
+mkdir -p "$SCRATCH_PARENT"
 SCRATCH=$(mktemp -d "$SCRATCH_PARENT/dr-build.XXXXXX")
 # The private directory that holds the part ISO (it carries the baked hash and any embedded config password) is
 # removed FIRST, then the scratch, then a half-written credentials document, on every exit, including an interruption
