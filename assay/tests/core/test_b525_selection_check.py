@@ -28,10 +28,10 @@ from conftest import (
     set_key,
 )
 
-from assay import runner, selection_check, verify
+from assay import isolation, runner, selection_check, verify
 from assay.adapters.python import PythonAdapter
 from assay.config import MutationConfig, load_lane_file
-from assay.errors import LaneConfigError, Outcome, ReasonCode
+from assay.errors import AssayError, LaneConfigError, Outcome, ReasonCode
 
 #: One ``compare-swap`` site: the adapter's own closed catalogue turns
 #: ``x > 0`` into exactly one mutant (``>=``).
@@ -90,9 +90,12 @@ def _changed_lines_lane(repo: GitRepo, *, argv=_ARGV, strict=False, subject=SOUR
     return head, make_lane(rigor=("R0", "R2"), judge=judge, argv=tuple(argv))
 
 
-def _run(repo: GitRepo, head: str, lane, process_runner, *, diagnostics=None):
+def _run(
+    repo: GitRepo, head: str, lane, process_runner, *, diagnostics=None, argv_append=()
+):
     return runner.run_lane(
         lane,
+        argv_append=argv_append,
         commit=head,
         repo=repo.path,
         project_root=repo.path,
@@ -305,8 +308,10 @@ def test_f_a_directory_ignore_a_glob_and_a_deselect_still_report(
     [
         ("tests/test_omitted.py",),
         ("tests/test_omitted.py::test_x",),
-        ("tests/test_omitted.py", "tests"),
-        ("tests/test_omitted.py", "tests/"),
+        # The directory alone must select the omitted file: naming that file
+        # beside it would make these two rows unable to fail.
+        ("tests/test_selected.py", "tests"),
+        ("tests/test_selected.py", "tests/"),
     ],
     ids=["file", "node", "directory", "directory-slash"],
 )
@@ -618,6 +623,237 @@ def test_m_inapplicable_or_malformed_strict_keys_refuse_at_load(
 ):
     with pytest.raises(LaneConfigError, match=message):
         load_lane_file(project.write(_lane_text(extra, argv=argv, language=language)))
+
+
+def test_m_strict_refuses_at_load_an_argv_whose_options_cannot_be_read(
+    project: Project,
+):
+    argv = '["pytest", "tests/test_a.py", "--timeout=5"]'
+    path = project.write(_lane_text("strict_test_selection = true\n", argv=argv))
+    with pytest.raises(LaneConfigError, match="cannot read the pytest options"):
+        load_lane_file(path)
+
+
+def test_d_strict_refuses_an_appended_argv_whose_options_cannot_be_read(
+    git_repo: GitRepo,
+):
+    head, lane = _whole_target_lane(git_repo, _files(), strict=True)
+    lane = replace(lane, allow_argv_append=True)
+
+    verdict = _run(
+        git_repo, head, lane, _survivors, argv_append=("--timeout=5",)
+    )
+
+    r2 = verdict.claims[1]
+    assert r2.reason_code is ReasonCode.BAD_LANE_CONFIG
+    assert "cannot read the pytest options" in r2.detail
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+def test_h_unreadable_options_without_strict_change_nothing(git_repo: GitRepo):
+    head, lane = _whole_target_lane(git_repo, _files(), argv=(*_ARGV, "--timeout=5"))
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "test file(s)" not in diagnostics.getvalue()
+    assert verdict.claims[1].reason_code is ReasonCode.MUTANTS_SURVIVED
+
+
+@pytest.mark.parametrize(
+    "launcher",
+    [("python", "-B", "-m", "pytest"), ("/opt/venv/bin/pytest",)],
+    ids=["interpreter-flag", "pytest-path"],
+)
+def test_h_only_the_tokens_after_pytest_are_pytest_options(
+    git_repo: GitRepo, launcher
+):
+    head, lane = _whole_target_lane(
+        git_repo, _files(), argv=(*launcher, "tests/test_selected.py")
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "tests/test_omitted.py -> src/mod.py" in diagnostics.getvalue()
+
+
+def test_g_the_launcher_name_is_not_a_directory_selector(git_repo: GitRepo):
+    files = _files()
+    files["python/test_launcher.py"] = _IMPORTS_TARGET
+    head, lane = _whole_target_lane(git_repo, files)
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert "python/test_launcher.py -> src/mod.py" in diagnostics.getvalue()
+
+
+def test_g_selectors_and_ignores_resolve_from_the_lane_cwd(git_repo: GitRepo):
+    files = {
+        "src/mod.py": SOURCE,
+        "tests/unit/test_selected.py": "\n",
+        "tests/unit/test_ignored.py": _IMPORTS_TARGET,
+        "tests/integration/test_other.py": _IMPORTS_TARGET,
+        "tests/integration/test_omitted.py": _IMPORTS_TARGET,
+    }
+    head, lane = _whole_target_lane(
+        git_repo,
+        files,
+        argv=(
+            "pytest",
+            "test_selected.py",
+            "../integration/test_other.py",
+            "--ignore=test_ignored.py",
+            # Absolute and escaping spellings name no file of the commit.
+            "/nowhere/test_x.py",
+            "../../../test_y.py",
+        ),
+    )
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, replace(lane, cwd="tests/unit"), _survivors, diagnostics=diagnostics)
+
+    text = diagnostics.getvalue()
+    assert "1 test file(s)" in text
+    assert "tests/integration/test_omitted.py -> src/mod.py" in text
+
+
+# --- the warning on a claim R2 could not finish ------------------------------
+
+
+@pytest.mark.parametrize(
+    "message", ["discovery refused", "x" * 3000], ids=["short", "truncated"]
+)
+def test_c_an_r2_fault_claim_keeps_its_detail_and_carries_the_warning(
+    git_repo: GitRepo, monkeypatch, message
+):
+    head, lane = _whole_target_lane(git_repo, _files())
+
+    def refuses(*args, **kwargs):
+        raise AssayError(
+            message,
+            outcome=Outcome.BUDGET_EXCEEDED,
+            reason_code=ReasonCode.LANE_TIMEOUT,
+        )
+
+    monkeypatch.setattr(runner.mutation, "run_mutation", refuses)
+
+    verdict = _run(git_repo, head, lane, _survivors)
+
+    r2 = verdict.claims[1]
+    assert r2.reason_code is ReasonCode.LANE_TIMEOUT
+    warning = selection_check.compose_warning(
+        [selection_check.Omission(test_file="tests/test_omitted.py", target="src/mod.py")]
+    )
+    joined = f"{message}\n{warning}"
+    assert r2.detail == joined[: len(r2.detail)]
+    assert r2.detail.startswith(message[:100])
+    assert len(r2.detail) + r2.detail_dropped_bytes == len(joined)
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+def test_k_a_lane_deadline_during_the_walk_is_a_budget_refusal_not_an_omission(
+    git_repo: GitRepo, monkeypatch
+):
+    head, lane = _whole_target_lane(git_repo, _files(), strict=True)
+    original = isolation.SnapshotRepository.read_regular_file
+
+    def expires(self, path, *, timeout):
+        if path.name == "test_omitted.py":
+            raise AssayError(
+                "the lane-wide deadline expired",
+                outcome=Outcome.BUDGET_EXCEEDED,
+                reason_code=ReasonCode.LANE_TIMEOUT,
+            )
+        return original(self, path, timeout=timeout)
+
+    monkeypatch.setattr(isolation.SnapshotRepository, "read_regular_file", expires)
+    diagnostics = _diagnostics()
+
+    verdict = _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    r2 = verdict.claims[1]
+    assert r2.status is Outcome.BUDGET_EXCEEDED
+    assert r2.reason_code is ReasonCode.LANE_TIMEOUT
+    assert "unreadable test file" not in diagnostics.getvalue()
+    assert verify.verify_document(verdict.to_dict()) == []
+
+
+def test_k_a_tracked_symlink_named_like_a_test_is_reported_unreadable(
+    git_repo: GitRepo,
+):
+    for name, text in _files("\n").items():
+        git_repo.write(name, text)
+    (git_repo.path / "tests" / "test_link.py").symlink_to("test_selected.py")
+    head, lane = _whole_target_lane(git_repo, {})
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert (
+        f"tests/test_link.py -> {selection_check.UNREADABLE_READ}"
+        in diagnostics.getvalue()
+    )
+
+
+def test_k_an_oversized_test_file_is_reported_unreadable(
+    git_repo: GitRepo, monkeypatch
+):
+    monkeypatch.setattr(runner, "MAX_SOURCE_FILE_BYTES", 64)
+    head, lane = _whole_target_lane(git_repo, _files("# padding\n" * 20))
+    diagnostics = _diagnostics()
+
+    _run(git_repo, head, lane, _survivors, diagnostics=diagnostics)
+
+    assert (
+        f"tests/test_omitted.py -> {selection_check.UNREADABLE_READ}"
+        in diagnostics.getvalue()
+    )
+
+
+def test_i_calls_that_are_not_a_literal_import_add_nothing():
+    source = (
+        "f()\nobj.method('m')\nloader.import_module('m')\n"
+        "a.b.import_module('m')\nimportlib.import_module(name)\n"
+        "__import__()\n__import__(1)\ntable[0]('m')\n"
+    )
+    assert selection_check.imported_modules(source) == frozenset()
+
+
+def test_i_a_path_outside_the_project_or_a_root_gets_no_name_from_it():
+    from pathlib import PurePosixPath
+
+    assert (
+        selection_check.module_names(
+            "other/x.py",
+            project_prefix=PurePosixPath("pkg"),
+            source_roots=(PurePosixPath("pkg/src"),),
+            package_dirs=frozenset(),
+        )
+        == ()
+    )
+
+
+def test_e_ignore_spellings_that_name_no_file_are_dropped():
+    from pathlib import PurePosixPath
+
+    argv = (
+        "pytest",
+        "--ignore=",
+        "--ignore=/abs/test_a.py",
+        "--ignore",
+        "../test_b.py",
+        "--ignore=..",
+        "--",
+        "--ignore=test_c.py",
+    )
+    assert selection_check.file_ignores(argv, cwd=PurePosixPath(".")) == ()
+    assert (
+        selection_check.file_ignores(("--ignore",), cwd=PurePosixPath(".")) == ()
+    )
+    assert selection_check.is_test_file("test_a.txt") is False
+    assert selection_check.is_test_file("a_test.py") is True
 
 
 def test_m_a_recognised_pytest_argv_without_file_selectors_is_accepted(
