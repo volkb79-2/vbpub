@@ -345,7 +345,13 @@ lifetime; §2.2 does not require ordinary submits to keep it open while waiting
 for admission.
 
 Every answer also carries the `fleet-host-agent/1` schema and the agent's
-SemVer `agent_version`. The `facts` answer places the validated
+SemVer `agent_version`. Those two envelope keys are always the agent's own: a
+success reply's `schema` is `fleet-host-agent/1` and its `agent_version` is the
+answering agent's version, whatever the reply's other fields hold. A job state
+document answered by `submit`, `status` or `cancel` therefore appears without
+its own `schema` value; at the top level of that reply `schema` is the agent's
+envelope schema, not `fleet-host-job-state/1`, and the client's reply check
+accepts it. The `facts` answer places the validated
 `host-facts/2` document under its `facts` field, preserving that document's
 own schema and facts metadata.
 
