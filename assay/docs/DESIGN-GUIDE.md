@@ -689,11 +689,12 @@ targets already use.
 **Why warn by default, refuse only on request.** A lane may deliberately run
 one file against one target class, and a check that refused would break a
 healthy, intentional lane. The warning names the file, the target it reaches
-and the two remedies, and the run's outcomes are untouched.
+and the two remedies, and changes no outcome by itself (the check does spend
+lane time, so a lane deadline can end inside it).
 `strict_test_selection` exists for the lane author who wants the omission to be
-a hard error, and the loader refuses it where the check cannot run at all so it
-never becomes a switch that does nothing; on an argv with no positional test
-file it is accepted and has nothing to check.
+a hard error. The loader refuses the key where assay cannot run the check at
+all; on a readable pytest argv with no positional test file it accepts the key,
+and there is nothing to check.
 
 **Why static AST imports and only the four documented forms.** A transitive
 walk would need the whole import graph of the repository and would still miss
@@ -2096,10 +2097,10 @@ baseline has passed and mutation discovery has run, so the CLI cannot use the
 early `--rejudge` syntax preflight for this check. The check raises
 `ERROR`/`BAD_LANE_CONFIG` through the existing whole-lane refusal, which puts
 the same pair on every declared rigor level and is accepted by `assay verify`.
-That choice deliberately discards any already-measured R0 or R1 result. `assay
-verify` now ALSO accepts an R2-only `BAD_LANE_CONFIG` beside a passing baseline
-(the shape B525's `strict_test_selection` refusal produces), so this path was
-not changed: the existing verifier contract already admits this refusal. Actual unreadable or corrupt records still report
+That choice deliberately discards any already-measured R0 or R1 result: this is
+an input error. `assay verify` would also accept an R2-only `BAD_LANE_CONFIG`
+beside a passing baseline (the shape B525's `strict_test_selection` refusal
+produces). Actual unreadable or corrupt records still report
 `ERROR`/`UNREADABLE_ARTIFACT`, and a valid id still drops and re-executes
 only its matching record.
 

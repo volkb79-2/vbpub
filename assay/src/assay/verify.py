@@ -3570,10 +3570,9 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
 #:
 #: A-241's own headline example was ``ERROR``/``GIT_FAILED`` against an
 #: ``ERROR``/``EXEC_FAILED`` baseline. That example is WRONG -- it is exactly
-#: the cleanup path above and is legitimate; the gap is real for the five
-#: post-baseline-only terminals. Recorded here because the wrong example is
-#: the more memorable half. The gap is real for the post-baseline-only
-#: terminals below.
+#: the cleanup path above and is legitimate; the gap is real for the
+#: post-baseline-only terminals below. Recorded here because the wrong example
+#: is the more memorable half.
 _POST_BASELINE_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
     {
         ReasonCode.MUTATION_DISCOVERY_FAILED,

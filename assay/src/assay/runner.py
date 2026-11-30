@@ -4612,9 +4612,8 @@ def _test_selection_omissions(
             )
             continue
         except (ValueError, RecursionError, MemoryError):
-            # ``ast.parse`` was handed the bytes, so a decode failure and a
-            # recursion or memory refusal land here too: the file is
-            # unreadable, not the run.
+            # ``ast.parse`` can refuse a file with these too: the file is
+            # reported as unreadable and the run goes on.
             omissions.append(
                 selection_check.Omission(
                     test_file=name,
@@ -6830,14 +6829,14 @@ def _run_prepared_lane(
             ):
                 # (B094/A-458) The current candidate set exists only here,
                 # after the baseline (and any R1 result) has been measured.
-                # Let the existing outer whole-lane refusal render
-                # BAD_LANE_CONFIG identically at every declared level: this is
-                # an INPUT error, so the whole-lane shape deliberately discards
-                # the earlier measurements rather than reporting it beside
-                # them. (`verify` does accept a truthful R2-only terminal
-                # beside a passing baseline where the producer refuses inside
-                # its PASS arm, so this choice is about scope, not verifier
-                # policy.)
+                # Let the existing outer whole-lane refusal render each of
+                # these at every declared level, which discards the earlier
+                # measurements. For the INPUT errors here (``BAD_LANE_CONFIG``)
+                # that is a choice about scope, not verifier policy: `verify`
+                # does accept a truthful R2-only ``BAD_LANE_CONFIG`` beside a
+                # passing baseline where the producer refuses inside its PASS
+                # arm. It does not accept an R2-only baseline timeout or
+                # manifest write failure beside a passing baseline.
                 raise
             except AssayError as exc:
                 # (B053/A-409) Announced once, here. The SAME error also

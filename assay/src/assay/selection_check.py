@@ -292,8 +292,8 @@ def module_names(
     imported by: its path relative to the project directory, its path relative
     to each source root -- prefixed with that root's own directory name when the
     root is itself a package -- and its path relative to the parent of its
-    outermost package directory, which is the name the import system itself
-    gives it. ``__init__.py`` maps to its package.
+    outermost package directory, which is how the import system names it when
+    every directory of the package has an ``__init__.py``. ``__init__.py`` maps to its package.
 
     Order is meaningful only for the message it feeds; duplicates collapse.
     """
@@ -309,8 +309,9 @@ def module_names(
         if root in package_dirs:
             dotted = root.name if not dotted else f"{root.name}.{dotted}"
         names.append(dotted)
-    # The name the import system itself gives the file: relative to the parent
-    # of its outermost package directory, wherever the source root points.
+    # Relative to the parent of the outermost directory of the unbroken chain
+    # of package directories above the file, wherever the source root points.
+    # A namespace package (no ``__init__.py``) ends the chain.
     target = PurePosixPath(path)
     directory = target.parent
     outermost: PurePosixPath | None = None
