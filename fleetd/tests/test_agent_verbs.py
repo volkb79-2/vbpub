@@ -3837,6 +3837,33 @@ _JOB_REPLY_SCALAR_FIELDS = {"exit_code", "result_size", "completed_at", "cancel_
 _JOB_REPLY_TRUNCATION = "\u2026[truncated]"
 
 
+@pytest.mark.parametrize(("name", "budget"), [("lane", 512), ("reason", 1024)])
+def test_job_reply_truncation_keeps_the_longest_prefix_that_fits_the_budget(name, budget):
+    value = agent_verbs.job_reply_fields({name: "a" * 5000})[name]
+
+    # ASCII costs one byte per character, so the cut can fill the budget exactly.
+    kept = budget - len('""') - len(_JOB_REPLY_TRUNCATION.encode("utf-8"))
+    assert value == "a" * kept + _JOB_REPLY_TRUNCATION
+    assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) == budget
+
+
+@pytest.mark.parametrize(
+    "completed_at", [float("nan"), 1e300, -1e300], ids=["nan", "large-float", "large-negative-float"],
+)
+def test_job_reply_omits_a_float_that_is_not_finite_or_exceeds_the_limit(completed_at):
+    assert agent_verbs.job_reply_fields({"completed_at": completed_at}) == {}
+
+
+@pytest.mark.parametrize("limit", [2 ** 53, -(2 ** 53)], ids=["positive", "negative"])
+def test_job_reply_keeps_a_number_exactly_at_the_limit(limit):
+    at_limit = {"exit_code": limit, "result_size": limit, "completed_at": limit}
+    assert agent_verbs.job_reply_fields(at_limit) == at_limit
+
+    as_float = agent_verbs.job_reply_fields({"completed_at": float(limit)})
+    assert as_float == {"completed_at": float(limit)}
+    assert type(as_float["completed_at"]) is float
+
+
 def _worst_case_job_state(job_id):
     """Every allow-listed field at its largest, with the characters that expand most in a frame."""
 
