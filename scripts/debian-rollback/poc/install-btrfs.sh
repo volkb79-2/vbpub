@@ -30,6 +30,128 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "install-btrfs: $*" >&2; exit 1; }
 run() { echo "+ $*" >&2; [ "$DRY" = 1 ] || "$@"; }
+# Ownership of everything this installer creates in the target is asserted here, not inherited from whoever ran the
+# script: a pre-existing /root/.ssh or a drop-in from an earlier attempt must end up root:root, not a leftover uid.
+own_target() { chown 0:0 "$@"; }
+
+# BEGIN ssh and hostkey helpers
+# One OpenSSH public key, in an install config (iso/dr-plan validates that file) or on this script's command line.
+root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
+valid_root_ssh_authorized_key() { # valid_root_ssh_authorized_key VALUE -> nonzero when it is not exactly one public key
+  local re=$root_ssh_authorized_key_re
+  [[ $1 =~ $re ]]
+}
+write_root_authorized_keys() { # write_root_authorized_keys TARGET KEY
+  local target=$1 key=$2
+  run mkdir -p "$target/root/.ssh"
+  printf '%s\n' "$key" | write_file "$target/root/.ssh/authorized_keys"
+  run chmod 700 "$target/root/.ssh"
+  run chmod 600 "$target/root/.ssh/authorized_keys"
+  run own_target "$target/root/.ssh/authorized_keys"
+}
+sshd_no_password_file() { # sshd_no_password_file TARGET -> the drop-in this installer writes
+  printf '%s/etc/ssh/sshd_config.d/00-dr-no-password.conf\n' "$1"
+}
+# sshd keeps the FIRST value it reads for a keyword. So the drop-in is only effective when the target's sshd_config
+# includes sshd_config.d before any active PasswordAuthentication/KbdInteractiveAuthentication line; otherwise the
+# install would report "no password login" while sshd kept reading a `yes` above it. Answer: ok | missing-include |
+# shadowed KEYWORD | unreadable; rc 0 only for ok.
+sshd_include_state() { # sshd_include_state SSHD_CONFIG
+  local file=$1 line keyword value lineno=0
+  [ -f "$file" ] && [ -r "$file" ] || { echo unreadable; return 2; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in ''|'#'*) continue ;; esac
+    keyword=${line%%[[:space:]=]*}
+    value=${line#"$keyword"}
+    value=${value#=}
+    value=${value#"${value%%[![:space:]]*}"}
+    case "$keyword" in
+      Include)
+        # quoted pattern: a literal glob, not "any file whose name matches it"
+        case "$value" in "/etc/ssh/sshd_config.d/*.conf") echo ok; return 0 ;; esac ;;
+      PasswordAuthentication|KbdInteractiveAuthentication) echo "shadowed $keyword"; return 1 ;;
+    esac
+  done <"$file"
+  echo missing-include; return 1
+}
+require_sshd_include() { # require_sshd_include SSHD_CONFIG (named failure, never a silent half-installed state)
+  local state
+  state=$(sshd_include_state "$1")
+  case "$state" in
+    ok) return 0 ;;
+    shadowed*)
+      die "$1 sets ${state#shadowed } before the 'Include /etc/ssh/sshd_config.d/*.conf' line, and sshd keeps the first value it reads: the no-password drop-in would not take effect; refusing instead of installing an SSH password login" ;;
+    *) die "$1 has no active 'Include /etc/ssh/sshd_config.d/*.conf' line ($state): the no-password drop-in would not be read; refusing instead of installing an SSH password login" ;;
+  esac
+}
+write_sshd_no_password() { # write_sshd_no_password TARGET -> the binding rule that no user logs in with a password
+  local target=$1 dropin
+  dropin=$(sshd_no_password_file "$target")
+  run mkdir -p "$target/etc/ssh/sshd_config.d"
+  # The name starts with 00- deliberately: sshd keeps the FIRST value it reads, so a drop-in that sorts later (the one
+  # cloud-init writes, for example) cannot turn password login back on. PermitRootLogin is left at Debian's default.
+  printf '%s\n' \
+    '# written by install-btrfs.sh (debian-rollback): SSH password login is refused for every user.' \
+    '# The name starts with 00- because sshd keeps the FIRST value it reads, so a drop-in that sorts later' \
+    '# (cloud-init writes one) cannot turn password login back on. PermitRootLogin stays at Debian default.' \
+    'PasswordAuthentication no' \
+    'KbdInteractiveAuthentication no' | write_file "$dropin"
+  run chmod 644 "$dropin"
+  run own_target "$dropin"
+}
+install_ssh_files() { # install_ssh_files TARGET KEY (KEY empty = no key was asked for)
+  local target=$1 key=${2:-}
+  if [ -n "$key" ]; then
+    write_root_authorized_keys "$target" "$key"
+  else
+    # No key: the install still succeeds, and says plainly what is (not) possible afterwards.
+    echo "install-btrfs: no root SSH key was given: SSH login is impossible until a key is added to /root/.ssh/authorized_keys"
+  fi
+  # Every install refuses SSH password login for every user, with or without a key.
+  [ "$DRY" = 1 ] || require_sshd_include "$target/etc/ssh/sshd_config"
+  write_sshd_no_password "$target"
+}
+# BEGIN hostkey helpers
+# The same console marker dr-autoinstall uses (its marker() adds the DR-AUTOINSTALL- prefix), written here because the
+# NoCloud seed path runs this script without dr-autoinstall.
+marker() { echo "DR-AUTOINSTALL-$*"; }
+print_target_hostkeys() { # print_target_hostkeys TARGET -> one DR-AUTOINSTALL-HOSTKEY line per host public key on stdout
+  # Every key is checked before the first line is printed: a partially printed set would look like a complete one to
+  # whoever pins it from the console. Nothing is printed unless the whole set is pinnable.
+  local target=$1 pub line type b64 ed25519=0
+  local pub_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:+-]+)?$'
+  local line_re='^DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+=*$'
+  local -a pubs=() lines=()
+  if [ -d "$target/etc/ssh" ]; then
+    while IFS= read -r pub; do pubs+=("$pub"); done \
+      < <(find "$target/etc/ssh" -mindepth 1 -maxdepth 1 -name 'ssh_host_*_key.pub' -print | sort)
+  fi
+  for pub in "${pubs[@]}"; do
+    [ ! -L "$pub" ] || die "the target's host public key $pub is a symbolic link; refusing to read it"
+    [ -f "$pub" ] || die "the target's host public key $pub is not a regular file"
+    line=$(head -n 1 -- "$pub") || die "cannot read the target's host public key $pub"
+    line=${line%$'\r'}
+    case "$line" in *' '*) ;; *) die "the target's host public key $pub does not hold an OpenSSH public key line" ;; esac
+    type=${line%% *}
+    b64=${line#* }
+    b64=${b64%% *}   # the comment field is dropped
+    [[ "$type $b64" =~ $pub_re ]] \
+      || die "the target's host public key $pub is not one OpenSSH public key line (type '$type', no comment); refusing to print a line nobody could pin"
+    line=$(marker "HOSTKEY $type $b64")
+    [[ "$line" =~ $line_re ]] \
+      || die "the marker line built from $pub does not match the host-key line rule: '$line'"
+    lines+=("$line")
+    [ "$type" != ssh-ed25519 ] || ed25519=1
+  done
+  [ "$ed25519" = 1 ] \
+    || die "the target has no ed25519 host public key (expected $target/etc/ssh/ssh_host_ed25519_key.pub): the console cannot print a pinnable host key"
+  for line in "${lines[@]}"; do printf '%s\n' "$line"; done
+}
+# END hostkey helpers
+# END ssh and hostkey helpers
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,12 +173,6 @@ done
 [ -n "$DEVICE" ] || die "--device is required"
 [ "$YES" = 1 ] || die "refusing to wipe $DEVICE without --yes"
 case "$BOOTLOADER" in grub|systemd-boot) ;; *) die "--bootloader must be grub or systemd-boot" ;; esac
-# One OpenSSH public key, in an install config (iso/dr-plan validates that file) or on this script's command line.
-root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
-valid_root_ssh_authorized_key() { # valid_root_ssh_authorized_key VALUE -> nonzero when it is not exactly one public key
-  local re=$root_ssh_authorized_key_re
-  [[ $1 =~ $re ]]
-}
 # the same rule dr-plan applies to ROOT_SSH_AUTHORIZED_KEY: this script can also be run by hand, so it validates itself.
 # The value is never echoed back.
 if [ -n "$ROOT_SSH_KEY" ]; then
@@ -324,120 +440,6 @@ install_files_payload() { # install_files_payload SOURCE TARGET
   PAYLOAD_ARCHIVE=""
 }
 # END payload-copy helpers
-
-# BEGIN ssh and hostkey helpers
-# The target tree is installed as root. Ownership is asserted here instead of inherited from whoever ran the script.
-own_target() { chown 0:0 "$@"; }
-write_root_authorized_keys() { # write_root_authorized_keys TARGET KEY
-  local target=$1 key=$2
-  run mkdir -p "$target/root/.ssh"
-  printf '%s\n' "$key" | write_file "$target/root/.ssh/authorized_keys"
-  run chmod 700 "$target/root/.ssh"
-  run chmod 600 "$target/root/.ssh/authorized_keys"
-  run own_target "$target/root/.ssh/authorized_keys"
-}
-sshd_no_password_file() { # sshd_no_password_file TARGET -> the drop-in this installer writes
-  printf '%s/etc/ssh/sshd_config.d/00-dr-no-password.conf\n' "$1"
-}
-# sshd keeps the FIRST value it reads for a keyword. So the drop-in is only effective when the target's sshd_config
-# includes sshd_config.d before any active PasswordAuthentication/KbdInteractiveAuthentication line; otherwise the
-# install would report "no password login" while sshd kept reading a `yes` above it. Answer: ok | missing-include |
-# shadowed KEYWORD | unreadable; rc 0 only for ok.
-sshd_include_state() { # sshd_include_state SSHD_CONFIG
-  local file=$1 line keyword value lineno=0
-  [ -f "$file" ] && [ -r "$file" ] || { echo unreadable; return 2; }
-  while IFS= read -r line || [ -n "$line" ]; do
-    lineno=$((lineno + 1))
-    line=${line%$'\r'}
-    line=${line#"${line%%[![:space:]]*}"}
-    case "$line" in ''|'#'*) continue ;; esac
-    keyword=${line%%[[:space:]=]*}
-    value=${line#"$keyword"}
-    value=${value#=}
-    value=${value#"${value%%[![:space:]]*}"}
-    case "$keyword" in
-      Include)
-        case "$value" in /etc/ssh/sshd_config.d/*.conf) echo ok; return 0 ;; esac ;;
-      PasswordAuthentication|KbdInteractiveAuthentication) echo "shadowed $keyword"; return 1 ;;
-    esac
-  done <"$file"
-  echo missing-include; return 1
-}
-require_sshd_include() { # require_sshd_include SSHD_CONFIG (named failure, never a silent half-installed state)
-  local state
-  state=$(sshd_include_state "$1")
-  case "$state" in
-    ok) return 0 ;;
-    shadowed*)
-      die "$1 sets ${state#shadowed } before the 'Include /etc/ssh/sshd_config.d/*.conf' line, and sshd keeps the first value it reads: the no-password drop-in would not take effect; refusing instead of installing an SSH password login" ;;
-    *) die "$1 has no active 'Include /etc/ssh/sshd_config.d/*.conf' line ($state): the no-password drop-in would not be read; refusing instead of installing an SSH password login" ;;
-  esac
-}
-write_sshd_no_password() { # write_sshd_no_password TARGET -> the binding rule that no user logs in with a password
-  local target=$1 dropin
-  dropin=$(sshd_no_password_file "$target")
-  run mkdir -p "$target/etc/ssh/sshd_config.d"
-  # The name starts with 00- deliberately: sshd keeps the FIRST value it reads, so a drop-in that sorts later (the one
-  # cloud-init writes, for example) cannot turn password login back on. PermitRootLogin is left at Debian's default.
-  printf '%s\n' \
-    '# written by install-btrfs.sh (debian-rollback): SSH password login is refused for every user.' \
-    '# The name starts with 00- because sshd keeps the FIRST value it reads, so a drop-in that sorts later' \
-    '# (cloud-init writes one) cannot turn password login back on. PermitRootLogin stays at Debian default.' \
-    'PasswordAuthentication no' \
-    'KbdInteractiveAuthentication no' | write_file "$dropin"
-  run chmod 644 "$dropin"
-  run own_target "$dropin"
-}
-install_ssh_files() { # install_ssh_files TARGET KEY (KEY empty = no key was asked for)
-  local target=$1 key=${2:-}
-  if [ -n "$key" ]; then
-    write_root_authorized_keys "$target" "$key"
-  else
-    # No key: the install still succeeds, and says plainly what is (not) possible afterwards.
-    echo "install-btrfs: no root SSH key was given: SSH login is impossible until a key is added to /root/.ssh/authorized_keys"
-  fi
-  # Every install refuses SSH password login for every user, with or without a key.
-  [ "$DRY" = 1 ] || require_sshd_include "$target/etc/ssh/sshd_config"
-  write_sshd_no_password "$target"
-}
-# BEGIN hostkey helpers
-# The same console marker dr-autoinstall uses (its marker() adds the DR-AUTOINSTALL- prefix), written here because the
-# NoCloud seed path runs this script without dr-autoinstall.
-marker() { echo "DR-AUTOINSTALL-$*"; }
-print_target_hostkeys() { # print_target_hostkeys TARGET -> one DR-AUTOINSTALL-HOSTKEY line per host public key on stdout
-  # Every key is checked before the first line is printed: a partially printed set would look like a complete one to
-  # whoever pins it from the console. Nothing is printed unless the whole set is pinnable.
-  local target=$1 pub line type b64 ed25519=0
-  local pub_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:+-]+)?$'
-  local line_re='^DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+=*$'
-  local -a pubs=() lines=()
-  if [ -d "$target/etc/ssh" ]; then
-    while IFS= read -r pub; do pubs+=("$pub"); done \
-      < <(find "$target/etc/ssh" -mindepth 1 -maxdepth 1 -name 'ssh_host_*_key.pub' -print | sort)
-  fi
-  for pub in "${pubs[@]}"; do
-    [ ! -L "$pub" ] || die "the target's host public key $pub is a symbolic link; refusing to read it"
-    [ -f "$pub" ] || die "the target's host public key $pub is not a regular file"
-    line=$(head -n 1 -- "$pub") || die "cannot read the target's host public key $pub"
-    line=${line%$'\r'}
-    case "$line" in *' '*) ;; *) die "the target's host public key $pub does not hold an OpenSSH public key line" ;; esac
-    type=${line%% *}
-    b64=${line#* }
-    b64=${b64%% *}   # the comment field is dropped
-    [[ "$type $b64" =~ $pub_re ]] \
-      || die "the target's host public key $pub is not one OpenSSH public key line (type '$type', no comment); refusing to print a line nobody could pin"
-    line=$(marker "HOSTKEY $type $b64")
-    [[ "$line" =~ $line_re ]] \
-      || die "the marker line built from $pub does not match the host-key line rule: '$line'"
-    lines+=("$line")
-    [ "$type" != ssh-ed25519 ] || ed25519=1
-  done
-  [ "$ed25519" = 1 ] \
-    || die "the target has no ed25519 host public key (expected $target/etc/ssh/ssh_host_ed25519_key.pub): the console cannot print a pinnable host key"
-  for line in "${lines[@]}"; do printf '%s\n' "$line"; done
-}
-# END hostkey helpers
-# END ssh and hostkey helpers
 
 install_files_payload "$FILES_PAYLOAD/usr" "$T/usr"
 run mount --bind /dev "$T/dev"

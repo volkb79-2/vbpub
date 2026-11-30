@@ -197,7 +197,7 @@ ssh_fixture() { # ssh_fixture DIR -> the target's /etc/ssh as openssh-server's p
     '-----END OPENSSH PRIVATE KEY-----' >"$dir/etc/ssh/ssh_host_rsa_key"
   # decoys: a backup next to the real key, a wrong type suffix, a non-key file, and a nested copy
   printf '%s\n' "$ED_PUB" >"$dir/etc/ssh/ssh_host_ed25519_key.pub.bak"
-  printf '%s\n' "$RSA_PUB" >"$dir/etc/ssh/ssh_host_dsa_key.pub"
+  printf '%s\n' "$RSA_PUB" >"$dir/etc/ssh/ssh_host_dsa.pub"
   printf '%s\n' 'not a key at all' >"$dir/etc/ssh/README"
   printf '%s\n' "$ED_PUB" >"$dir/etc/ssh/sub.d/ssh_host_ed25519_key.pub"
 }
@@ -226,7 +226,7 @@ if grep -qF 'root@drpoc' "$WORK/good.out"; then bad "the key comment reached the
 ok_case
 if grep -qF '.bak' "$WORK/good.out"; then bad "a decoy file was printed as a host key"; fi
 ok_case
-if grep -q 'ssh-dss' "$WORK/good.out"; then bad "a decoy file with the wrong suffix was printed"; fi
+if grep -q 'ssh_host_dsa' "$WORK/good.out"; then bad "a decoy file was printed as a host key"; fi
 ok_case
 [ "$(grep -c 'AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdHostKey' "$WORK/good.out")" = 1 ] \
   || bad "the same ed25519 key was printed more than once"
@@ -276,7 +276,7 @@ private_only() { mkdir -p "$1/etc/ssh"; printf '%s\n' '-----BEGIN OPENSSH PRIVAT
   >"$1/etc/ssh/ssh_host_ed25519_key"; }
 fail_case missing-ed25519 no_ed25519 'no ed25519 host public key'
 fail_case malformed-pub malformed_pub 'not one OpenSSH public key'
-fail_case empty-pub empty_pub 'not one OpenSSH public key'
+fail_case empty-pub empty_pub 'does not hold an OpenSSH public key line'
 fail_case symlinked-pub symlinked_pub 'symbolic link'
 fail_case private-key-only private_only 'no ed25519 host public key'
 
