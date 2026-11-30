@@ -4560,13 +4560,24 @@ def _test_selection_omissions(
     )
     omissions: list[selection_check.Omission] = []
     for path in paths:
-        if any(part.startswith(".") for part in path.parts):
+        if any(
+            part.startswith(".")
+            for part in path.relative_to(project_prefix).parts
+        ):
             continue
         if not selection_check.is_test_file(path.name):
             continue
-        if selection_check.names_file(selectors, path.as_posix(), cwd=cwd):
+        name = path.as_posix()
+        if selection_check.names_file(
+            selectors,
+            name,
+            cwd=cwd,
+            excluded=selection_check.excluded_from_directories(
+                plan.argv_effective, name, cwd=cwd
+            ),
+        ):
             continue
-        if path.as_posix() in ignored:
+        if name in ignored:
             continue
         timeout = deadline.remaining()
         try:
@@ -4577,7 +4588,7 @@ def _test_selection_omissions(
                 raise
             omissions.append(
                 selection_check.Omission(
-                    test_file=path.as_posix(),
+                    test_file=name,
                     problem=selection_check.UNREADABLE_READ,
                 )
             )
@@ -4585,28 +4596,29 @@ def _test_selection_omissions(
         if len(raw) > MAX_SOURCE_FILE_BYTES:
             omissions.append(
                 selection_check.Omission(
-                    test_file=path.as_posix(),
+                    test_file=name,
                     problem=selection_check.UNREADABLE_READ,
                 )
             )
             continue
         try:
-            source = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            omissions.append(
-                selection_check.Omission(
-                    test_file=path.as_posix(),
-                    problem=selection_check.UNREADABLE_UTF8,
-                )
-            )
-            continue
-        try:
-            imported = selection_check.imported_modules(source)
+            imported = selection_check.imported_modules(raw)
         except SyntaxError:
             omissions.append(
                 selection_check.Omission(
-                    test_file=path.as_posix(),
+                    test_file=name,
                     problem=selection_check.UNREADABLE_SYNTAX,
+                )
+            )
+            continue
+        except (ValueError, RecursionError, MemoryError):
+            # ``ast.parse`` was handed the bytes, so a decode failure and a
+            # recursion or memory refusal land here too: the file is
+            # unreadable, not the run.
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_PARSE,
                 )
             )
             continue
@@ -4614,7 +4626,7 @@ def _test_selection_omissions(
             if not selection_check.names_mutated_module(imported, modules):
                 continue
             omissions.append(
-                selection_check.Omission(test_file=path.as_posix(), target=target_path)
+                selection_check.Omission(test_file=name, target=target_path)
             )
             break
     return tuple(omissions)

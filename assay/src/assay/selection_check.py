@@ -16,7 +16,8 @@ place because this module owns exactly that contract:
 * A deliberate omission is declared by ``--ignore=<path>`` or the two tokens
   ``--ignore <path>`` naming exactly that file, resolved the way pytest
   resolves it from the command's working directory. A directory ignore,
-  ``--ignore-glob`` and ``--deselect`` do NOT count.
+  ``--ignore-glob`` and ``--deselect`` do not declare an omission; a file one
+  of them keeps out of a selected directory is not selected by that directory.
 * A test file imports a mutated target by static AST only: ``import m``,
   ``from m import x``, ``from p import m`` and a literal-string
   ``importlib.import_module("m")``/``__import__("m")``. Relative and
@@ -33,6 +34,7 @@ there is exactly one pytest-option recogniser in the tree.
 from __future__ import annotations
 
 import ast
+import fnmatch
 import posixpath
 from pathlib import PurePosixPath
 from typing import AbstractSet, Iterable, Sequence
@@ -56,11 +58,11 @@ SELECTION_REMEDY = (
     "--deselect do not count)"
 )
 
-#: The three unreadable/unparseable reasons, fixed strings rather than
-#: exception text so a warning is byte-stable across hosts and versions.
+#: The unreadable/unparseable reasons, fixed strings rather than exception
+#: text so a warning is byte-stable across hosts and versions.
 UNREADABLE_READ = "unreadable test file (the blob could not be read)"
-UNREADABLE_UTF8 = "unreadable test file (not valid UTF-8)"
 UNREADABLE_SYNTAX = "unreadable test file (Python syntax error)"
+UNREADABLE_PARSE = "unreadable test file (Python could not parse it)"
 
 
 @record
@@ -140,17 +142,68 @@ def resolve_from(cwd: PurePosixPath, value: str) -> str | None:
 
 
 def names_file(
-    selectors: Iterable[str], test_file: str, *, cwd: PurePosixPath
+    selectors: Iterable[str], test_file: str, *, cwd: PurePosixPath, excluded: bool
 ) -> bool:
     """Whether any selector names *test_file* (repo-top-relative) by file, by
-    ``::node``, or by a directory containing it."""
+    ``::node``, or by a directory containing it. *excluded* says an argv option
+    keeps pytest from collecting the file out of a directory; naming the file
+    itself still selects it."""
     for selector in selectors:
         path = resolve_from(cwd, selector.split("::", 1)[0])
         if path is None:
             continue
-        if path in (".", test_file) or test_file.startswith(path + "/"):
+        if path == test_file:
+            return True
+        if not excluded and (path == "." or test_file.startswith(path + "/")):
             return True
     return False
+
+
+def excluded_from_directories(
+    argv: Sequence[str], test_file: str, *, cwd: PurePosixPath
+) -> bool:
+    """Whether argv keeps pytest from running *test_file* when only a directory
+    selects it: an ``--ignore`` or a ``--deselect`` without ``::`` naming the
+    file or a directory above it, or an ``--ignore-glob`` matching the file or a
+    directory above it."""
+    named = _option_values(argv, "--ignore") + tuple(
+        value for value in _option_values(argv, "--deselect") if "::" not in value
+    )
+    for value in named:
+        path = resolve_from(cwd, value)
+        if path is not None and (
+            path == "." or test_file == path or test_file.startswith(path + "/")
+        ):
+            return True
+    parts = test_file.split("/")
+    prefixes = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+    for value in _option_values(argv, "--ignore-glob"):
+        pattern = resolve_from(cwd, value)
+        if pattern is not None and any(
+            fnmatch.fnmatchcase(prefix, pattern) for prefix in prefixes
+        ):
+            return True
+    return False
+
+
+def _option_values(argv: Sequence[str], option: str) -> tuple[str, ...]:
+    """Every value given to *option*, as ``option=value`` or as two tokens, up
+    to a ``--`` token."""
+    values: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        index += 1
+        if token == "--":
+            break
+        if token == option:
+            if index < len(argv):
+                values.append(argv[index])
+                index += 1
+            continue
+        if token.startswith(option + "="):
+            values.append(token.split("=", 1)[1])
+    return tuple(values)
 
 
 def file_ignores(argv: Sequence[str], *, cwd: PurePosixPath) -> tuple[str, ...]:
@@ -163,30 +216,18 @@ def file_ignores(argv: Sequence[str], *, cwd: PurePosixPath) -> tuple[str, ...]:
     the repository top is dropped: none of them can name a judged test file,
     and inventing a spelling for one would be a fallback with no source.
     """
-    values: list[str] = []
-    index = 0
-    while index < len(argv):
-        token = argv[index]
-        index += 1
-        if token == "--":
-            break
-        if token == "--ignore":
-            if index < len(argv):
-                values.append(argv[index])
-                index += 1
-            continue
-        if token.startswith("--ignore="):
-            values.append(token.split("=", 1)[1])
-    resolved = (resolve_from(cwd, value) for value in values)
+    resolved = (resolve_from(cwd, value) for value in _option_values(argv, "--ignore"))
     return tuple(path for path in resolved if path is not None)
 
 
-def imported_modules(source: str) -> frozenset[str]:
+def imported_modules(source: str | bytes) -> frozenset[str]:
     """Every dotted module name *source* statically imports, in the four
     documented forms, with literal strings only.
 
-    Raises :class:`SyntaxError` (from :func:`ast.parse`) for a file that is
-    not Python; the caller reports that rather than raising it.
+    *source* may be bytes, which :func:`ast.parse` decodes the way Python itself
+    reads a file: a UTF-8 BOM is stripped and a ``coding`` cookie is honoured. It
+    may raise ``SyntaxError``, ``ValueError``, ``RecursionError`` or
+    ``MemoryError``; the caller reports those rather than raising them.
     """
     tree = ast.parse(source)
     imported: set[str] = set()
@@ -248,10 +289,11 @@ def module_names(
     package_dirs: AbstractSet[PurePosixPath],
 ) -> tuple[str, ...]:
     """Every dotted module name *path* (a repo-top-relative source file) can be
-    imported by: its path relative to the project directory, and its path
-    relative to each source root -- prefixed with that root's own directory
-    name when the root is itself a package. ``__init__.py`` maps to its
-    package.
+    imported by: its path relative to the project directory, its path relative
+    to each source root -- prefixed with that root's own directory name when the
+    root is itself a package -- and its path relative to the parent of its
+    outermost package directory, which is the name the import system itself
+    gives it. ``__init__.py`` maps to its package.
 
     Order is meaningful only for the message it feeds; duplicates collapse.
     """
@@ -267,6 +309,16 @@ def module_names(
         if root in package_dirs:
             dotted = root.name if not dotted else f"{root.name}.{dotted}"
         names.append(dotted)
+    # The name the import system itself gives the file: relative to the parent
+    # of its outermost package directory, wherever the source root points.
+    target = PurePosixPath(path)
+    directory = target.parent
+    outermost: PurePosixPath | None = None
+    while directory.parts and directory in package_dirs:
+        outermost = directory
+        directory = directory.parent
+    if outermost is not None:
+        names.append(_dotted(target.relative_to(outermost.parent)))
     return tuple(dict.fromkeys(names))
 
 
