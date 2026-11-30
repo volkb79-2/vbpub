@@ -639,8 +639,12 @@ BUILD_RC=0
 PATH="$WORK/list-fail-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
   --out "$WORK/list-fail.iso" >"$WORK/list-fail.out" 2>"$WORK/list-fail.err" || BUILD_RC=$?
 [ "$BUILD_RC" != 0 ] || bad "list-fail: a failing base root listing did not fail the build"
+# the exit status itself is the reason here: the `/boot` guard below cannot stand in for it, because a listing that FAILS
+# is not the same fact as a listing that succeeds and parses to nothing
 grep -qF 'could not be listed' "$WORK/list-fail.err" \
   || bad "list-fail: the refusal does not say the base could not be listed: $(tr '\n' ' ' <"$WORK/list-fail.err")"
+grep -qF 'xorriso failed on -indev' "$WORK/list-fail.err" \
+  || bad "list-fail: the refusal does not name the failing listing command: $(tr '\n' ' ' <"$WORK/list-fail.err")"
 [ ! -e "$WORK/list-fail.iso" ] || bad "list-fail: a refused build left an ISO"
 [ ! -e "$WORK/list-fail.iso.credentials.md" ] || bad "list-fail: a refused build wrote a credentials document"
 no_part_left list-fail "$WORK"
@@ -651,6 +655,8 @@ PATH="$WORK/list-empty-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" -
 [ "$BUILD_RC" != 0 ] || bad "list-empty: an empty base root listing was read as a base without /dr"
 grep -qF 'could not be listed' "$WORK/list-empty.err" \
   || bad "list-empty: the refusal does not say the base could not be listed: $(tr '\n' ' ' <"$WORK/list-empty.err")"
+grep -qF 'does not name /boot' "$WORK/list-empty.err" \
+  || bad "list-empty: the refusal is not the parse guard (it does not say the listing names no /boot): $(tr '\n' ' ' <"$WORK/list-empty.err")"
 [ ! -e "$WORK/list-empty.iso" ] || bad "list-empty: a refused build left an ISO"
 no_part_left list-empty "$WORK"
 
