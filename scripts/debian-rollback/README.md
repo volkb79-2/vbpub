@@ -42,7 +42,7 @@ whether **the ISO itself is a credential**.
 image carries the crypt(3) hash of a `fixed` root password and/or the whole
 embedded install config (`--config` is embedded without being inspected and may
 set `ROOT_PASSWORD` in clear text). Every build writes the ISO into a fresh
-Private (`0700`) directory beside `--out`, so the final move stays a rename; only
+private (`0700`) directory beside `--out`, so the final move stays a rename; only
 such a secret-bearing build creates the image mode **0600** (the writer runs under
 `umask 077`, then the mode is set to `0600` and read back), and the build
 refuses to publish when the filesystem does not apply it; the
@@ -55,19 +55,24 @@ that embeds no secret (no `fixed` password, no `--config`) claims
 `ISO is a credential: no (no password hash and no install config embedded)` and
 keeps the caller's umask. Baked root SSH keys are public keys, not a secret.
 
-**A rebuild to the same `--out` replaces the earlier credentials document**, so
-save a `fixed` root password somewhere else before rebuilding: that document is
+**A build to the same `--out` replaces the earlier credentials document**, so
+save a `fixed` root password somewhere else before any rebuild: that document is
 the only record of the password of a machine already installed from the older
-ISO. A rebuild refuses a base ISO that already carries /dr: such a base is not
+ISO. The old document is removed just before the new ISO is moved into place,
+so a build that fails in those two final moves can lose it as well. Every build
+refuses a base ISO that already carries /dr: such a base is not
 a stock Debian live ISO, and the remaster would otherwise keep its earlier keys,
 config or hash while the new document describes only the payload this build
 staged. `iso/build-cidata.sh` creates the `CIDATA` config image owner-only
 (`0600`) the same way, in a fresh `.dr-cidata.*` directory beside `--out`: the
 config it carries may hold a clear-text password.
 
-The 0600 guarantee needs a filesystem with POSIX modes for `--out`.
+The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
+CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`).
 On vfat/exFAT (a stick) `chmod` does not apply: the secret bytes lie under the
-mount's protection while they are written, and the refusal comes only after they
+mount's protection while they are written, the build is refused unless the
+mount itself shows the finished part file as 0600, and that refusal comes only
+after they
 were written; only the finished part file's mode is read back, and `--scratch`
 is not checked at all, neither on the same filesystem nor on another one. A
 build that is killed leaves `.dr-iso.*` and `dr-build.*` directories behind, a

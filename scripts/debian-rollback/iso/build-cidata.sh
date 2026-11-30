@@ -18,8 +18,11 @@
 #     created, never a part file it found,
 #   * the mode is a property of the file on this filesystem: a COPY of the image (a stick written with `dd`, an upload,
 #     another user's job directory) does not keep it, so treat every copy exactly like the config it holds,
-#   * and this needs a filesystem with POSIX modes for --out's directory: on vfat/exFAT, or on a mount whose modes are
-#     decided by the mount, chmod does not apply and the refusal comes only after the bytes were written.
+#   * and this needs a filesystem with POSIX modes for --out's directory and for $TMPDIR: on vfat/exFAT, or on a mount
+#     whose modes are decided by the mount, chmod does not apply; the build is refused unless the mount itself shows the
+#     image as 0600, and that refusal comes only after the bytes were written. The config is copied in clear text into a
+#     cidata.* directory under $TMPDIR first, protected only by that directory's 0700 mode, which a TMPDIR without POSIX
+#     modes does not give and nothing checks.
 # No credentials document is written beside the image (unlike iso/build-iso.sh, whose document records the password hash
 # and the baked keys): the config file the caller passes is its own record, so keep it as carefully as the image.
 # A killed build leaves .dr-cidata.* beside --out and a cidata.* directory in $TMPDIR (default /tmp), both holding a copy

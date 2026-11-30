@@ -354,13 +354,17 @@ boot only a baked SSH key gets in.
   password comes from (the password itself only for `fixed`), the baked public
   key lines or `none`, that SSH password login is refused, that an install
   config can still add a key or set the password, and whether the ISO is itself
-  a credential. The build prints its path. A failed build leaves neither a new
-  ISO nor a document, and a document from an earlier build of the same `--out`
-  never survives beside a newer ISO. **A successful build to the same `--out`
+  a credential. The build prints its path. A failed build writes no new ISO and
+  no document; and because the old document is removed just before the new ISO
+  is moved into place (the credentials document is moved last), a build that
+  fails in those two final moves can lose the earlier one too, while a failure
+  of the document's own move leaves no ISO at `--out`. A document from an earlier
+  build of the same `--out` therefore never survives beside a newer ISO. **A build
+  to the same `--out`
   replaces the earlier credentials document without asking**, and for a `fixed`
   image that document is the only record of the root password of a machine that
   was already installed from the older ISO (and the only place its plaintext
-  exists at all): save the password somewhere else before rebuilding, or build
+  exists at all): save the password somewhere else before any rebuild, or build
   to a different `--out`. There is no refusal, no override flag and no
   automatic copy for this (operator decision 2026-11-30, D40).
 
@@ -410,8 +414,9 @@ the two cannot disagree silently (DR-156).
   or `exFAT` (a stick), or on a mount whose mode is decided by the mount itself,
   `chmod` does not apply: the secret bytes of the part ISO and of the scratch
   (default beside `--out`: the hash and a copy of the config) lie under the
-  mount's protection while they exist, and the refusal comes only after they
-  were written. Read from the code and from how those filesystems behave, not
+  mount's protection while they exist, the build is refused unless the mount
+  itself shows the finished part file as `0600`, and that refusal comes only after
+  they were written. Read from the code and from how those filesystems behave, not
   measured.
 - **Leftovers from a killed build are not cleaned up by a later build.** A
   build that dies without its `EXIT` trap leaves `.dr-iso.*` and `dr-build.*`
@@ -616,9 +621,14 @@ script removes only what it created, never a part file it found. It writes no
 credentials document, and it does not create a missing output directory. A
 **copy** of the medium (a stick written with `dd`, an upload, another user's job
 directory) does not keep the mode, so treat every copy exactly like the
-password the config holds. On `vfat`/`exFAT` (a stick) the same limit applies as
-for the ISO: `chmod` does not apply, and the refusal comes only after the bytes
-were written. A build that is killed can leave `.dr-cidata.*` beside `--out` and
+password the config holds. On `vfat`/`exFAT` (a stick), or on a mount whose modes
+are decided by the mount itself, the same limit applies as for the ISO: `chmod`
+does not apply, the build is refused unless the mount itself shows the finished
+image as `0600`, and that refusal comes only after the bytes were written. The
+config itself is copied in clear text into a `cidata.*` directory under `$TMPDIR`
+before it is imaged, where only that directory's `0700` mode protects it: a
+`$TMPDIR` without POSIX modes does not give it that mode and nothing checks it.
+A build that is killed can leave `.dr-cidata.*` beside `--out` and
 a `cidata.*` directory in `$TMPDIR` (default `/tmp`) holding a copy of the
 config; a later build does not clean them up, so check for them and delete
 them.
