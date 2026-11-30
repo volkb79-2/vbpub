@@ -400,7 +400,8 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    `runner_user`, only after FD-067 is closed (FD-068 blocks only exec mode
    since the 2026-11-29 ruling), the FD-097 live retain and removal run on a
    host has passed, the FD-104 requested-but-unconfirmed case has been checked,
-   and the release
+   and FD-105 is closed (the worker cannot complete an admission, so a lane
+   that finishes keeps its charge), and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
 
