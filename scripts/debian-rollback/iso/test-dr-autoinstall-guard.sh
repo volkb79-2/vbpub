@@ -122,6 +122,15 @@ done
 # shellcheck disable=SC2016  # the searched text is the script's literal source line
 grep -Fq 'ISO payload has no valid build-time root-password selection' "$HERE/dr-autoinstall" \
   || { echo "FAIL root-password-mode-refusal: the runner does not refuse a missing selection"; fail=1; }
+# A `fixed` image whose hash file holds a 4-field hash (yescrypt: $y$param$salt$hash) must be accepted: build-iso.sh and
+# dr-plan both allow {3,} fields, so refusing {3} here would build an image the runner rejects (before the wipe).
+# shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+FOUR_FIELD='$y$j9T$drfirstbootsalt$drfirstbootHashValue'
+dir=$WORK/echo-four-field; mkdir -p "$dir"
+printf 'fixed\n' >"$dir/root-password-mode"; printf '%s\n' "$FOUR_FIELD" >"$dir/root-password-hash"
+"$HERE/dr-autoinstall" _root-password-mode "$dir" >"$WORK/4f.out" 2>"$WORK/4f.err"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$WORK/4f.out")" = fixed ] \
+  || { echo "FAIL root-password-mode-four-field: rc=$rc, out '$(cat "$WORK/4f.out" 2>/dev/null)': a valid 4-field crypt hash was refused"; fail=1; }
 
 # --- the installer argument lists, one precedence case each (extracted from the script under test)
 # shellcheck disable=SC2016  # the single-quoted sed range is a literal source line
