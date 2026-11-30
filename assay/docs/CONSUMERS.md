@@ -2588,6 +2588,69 @@ keeps its coverage and runs the whole suite.
   `-x` and omits the key still gets the fail-fast effect, but pays for coverage in
   every candidate and has no witness.
 
+### An explicit test-file list that omits tests of the mutated code (B525)
+
+```toml
+[lanes.package.judge.mutation]
+jobs = 1
+max_mutants = 500
+operators = ["python:compare-swap"]
+strict_test_selection = true   # optional; absent means only a warning
+```
+
+A native Python R2 lane may name test FILES in its argv
+(`argv = ["pytest", "tests/test_a.py", "tests/test_b.py::test_x", "-q"]`).
+That list is exactly what runs against every mutant, so a test added later
+outside it never runs and the lane reports false survivors -- after hours of
+work, with no warning. Assay now reads the judged commit and, BEFORE the first
+mutant is discovered or executed, writes a warning to its diagnostics stream
+(stderr) naming every omitted file and the target it reaches:
+
+```
+R2 test selection is narrower than the mutated code: 2 test file(s) in the
+judged commit import a mutated target that no explicit file selector in the
+lane argv names
+  tests/test_c.py -> src/pkg/mod.py
+  tests/test_d.py -> unreadable test file (Python syntax error)
+add each file to the lane argv, or declare --ignore=<file> for a test you
+deliberately leave out (a per-file --ignore, resolved from the lane command's
+working directory; a directory --ignore, --ignore-glob and --deselect do not
+count)
+```
+
+The run then proceeds unchanged: outcomes, reason codes and exit codes are
+those of today. The same text (count first) is also appended to the final R2
+claim's `detail` whenever that claim is not a `PASS` -- most useful beside
+`FAIL`/`MUTANTS_SURVIVED`, which is what an omitted test produces. If the claim
+already had a detail it stays first and the warning follows it, under the
+existing 2048-byte bound and its `detail_dropped_bytes` accounting. **A passing
+run warns on the diagnostics stream only**: a `PASS` claim cannot carry a
+detail, and that does not change.
+
+To refuse instead of merely warning, set
+`judge.mutation.strict_test_selection = true`. That turns an omission into
+`ERROR`/`BAD_LANE_CONFIG` with the same text in `detail`, before any mutant is
+discovered or executed. The loader refuses the key where the check cannot run
+(not `judge.language = "python"`, argv that does not literally invoke pytest,
+an ingested R2 lane); on a recognised pytest argv with no positional test file
+it is accepted and has nothing to check.
+
+A test you leave out on purpose is declared by naming exactly that file:
+`--ignore=tests/test_c.py` or `--ignore tests/test_c.py` in the lane argv. The
+value is resolved the way pytest resolves it from the command's own working
+directory (the lane's `cwd`). A directory `--ignore`, `--ignore-glob` and
+`--deselect` do NOT silence the warning. The declaration is already visible on
+the verdict in `argv_declared`, so there is no new key and no new field.
+
+What the check CANNOT see, and does not claim to: indirect (transitive)
+imports, relative imports (`from . import x`), shell- or script-wrapped argv
+(the argv must invoke pytest directly), JavaScript/TypeScript/SQL/Rust/Go,
+ingested R2 lanes, directory-only selections, `-k`/`-m` filters, a passing
+verdict (the warning is on the stream only) and merged shard results (each
+shard's own stream carries its own warning). Test files are `test_*.py` and
+`*_test.py` anywhere under the lane's project directory in the judged commit;
+dot-directories are skipped, and no `tests/` layout is assumed.
+
 ### Native mutation score vocabulary (B098)
 
 For every mutation payload, the score is `killed / (killed + survived)`.
