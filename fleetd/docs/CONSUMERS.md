@@ -216,11 +216,19 @@ neither record nor charge. Keep it false until FD-067 is closed and run-gate 25.
 (revision 78) is released and deployed on the host, with a fleetd that includes
 the FD-s4 slice of FD-067 and the lane mode refusal described here, and until a
 live agent, worker and Run-Gate run on a host has shown a retained lane
-container being removed (FD-097; needed after the Run-Gate release). A submit
+container being removed (FD-097; needed after the Run-Gate release). Check the
+start-requested-but-unconfirmed case first as well (FD-104): a job whose start
+was requested and never confirmed keeps its charge and has no supported release,
+and the worker's behaviour with `start_confirmed` false is not verified.
+
+A submit
 whose `extra_argv` holds the element `--` is refused with exit 2 before any
 durable request record or admission charge, even when the host allow-lists it;
 the worker also refuses a stored request holding it before the lane starts, and
-the job ends `failed` with verdict `ERROR` and its charge released. The worker
+the job ends `failed` with verdict `ERROR` and its charge released. A `--` entry
+in the `extra_argv` allow-list of the policy is accepted when the policy loads,
+but it can never be used: every request carrying it is refused with exit 2
+(FD-101). The worker
 runs `ephemeral` lanes only. Before any lane runner starts it refuses a lane
 that resolves to `exec` or `host` mode, a lane whose mode cannot be determined
 (a `sequence` lane included), and a lane whose `argv` or `assay_command` invokes
@@ -362,11 +370,31 @@ With a configured executor, status and cancel of an admitted job exit 75 when
 the job directory does not exist (the reason says so and that whether the job
 started is unknown), when `state.json` is missing (also the normal result when a
 submit stopped before the executor's first state write, since agent submit had
-already created the directory), or when `state.json` is a symlink, unreadable,
-not a regular file, over 1 MiB, not valid JSON, or has another schema or job id.
-None of these shows that the job never started: agent submit creates the
+already created the directory), when `state.json` is a symlink, unreadable,
+not a regular file, over 1 MiB, not valid JSON, or has another schema or job id,
+or when the opened `state.json` cannot be `fstat`ed or read (the reason is
+`cannot read executor state record: ...`, FD-102). A repeated submit of the same
+admitted job answers 75 too where status and cancel do: a missing `state.json`
+now answers `executor has no state for job '<id>'` (FD-099) instead of the 70 it
+used to answer.
+
+One 75 does show that the start was never requested: the reason "job '<id>'
+admitted, executor start never requested; cancel releases its admission
+charge", answered by status and by a repeated submit before any executor state
+is read, and by cancel after it released the charge ("...; the admission
+charge is released and this job id will not start"). This case needs a durable
+`start_requested` of exactly `false` and no live holder of the job lock, so it
+is the job of a crashed or interrupted submit. A caller may conclude only that
+the job id never started and will not start; cancel is the only agent verb that
+releases the charge, and it is the only way out of this state. After it, the
+job id reads `completed` (from the durable terminal record, without a verdict)
+to status and to a repeated submit, and running the work again needs a new job
+id.
+
+All the other 75 answers above show something else: agent submit creates the
 directory itself, so a missing directory of a job it admitted was removed and
-the job may still be running. Do not treat this 75 as permission to run the work
+the job may still be running, and a missing or unreadable `state.json` does not
+say whether the job started. Do not treat those as permission to run the work
 again.
 Cancel also exits 75 when the state lock cannot be taken or is not a private
 regular file. Both exit 2 when the executor's `jobs` directory is missing, not a
@@ -387,7 +415,10 @@ A missing or refusing local socket returns 3 with no fallback transport.
 C3b-1 conditionally wires the executor when `executor_enabled = true`, while
 C3b-2a wires the legacy-job and Docker providers. Keep the key false until
 FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
-retain and removal run on a host has passed (FD-097). The
+retain and removal run on a host has passed (FD-097), and check FD-104 first:
+a job whose start was requested and never confirmed keeps its charge and has no
+supported release, and the worker's behaviour with `start_confirmed` false is
+not verified. The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With
