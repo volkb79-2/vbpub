@@ -359,11 +359,15 @@ event file, scope unit, containers or `start_error`; `reason` can still quote
 error messages, host paths included.
 
 With a configured executor, status and cancel of an admitted job exit 75 when
-the job directory does not exist (the reason says the executor never started the
-job), when `state.json` is missing (also the normal result when a submit stopped
-before the executor's first state write, since the request record already made
-the directory), or when `state.json` is a symlink, unreadable, not a regular
-file, over 1 MiB, not valid JSON, or has another schema or job id.
+the job directory does not exist (the reason says so and that whether the job
+started is unknown), when `state.json` is missing (also the normal result when a
+submit stopped before the executor's first state write, since agent submit had
+already created the directory), or when `state.json` is a symlink, unreadable,
+not a regular file, over 1 MiB, not valid JSON, or has another schema or job id.
+None of these shows that the job never started: agent submit creates the
+directory itself, so a missing directory of a job it admitted was removed and
+the job may still be running. Do not treat this 75 as permission to run the work
+again.
 Cancel also exits 75 when the state lock cannot be taken or is not a private
 regular file. Both exit 2 when the executor's `jobs` directory is missing, not a
 real directory or accessible by other users, and when the job directory is a

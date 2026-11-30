@@ -352,12 +352,14 @@ class HostJobExecutor:
         try:
             info = path.stat()
         except FileNotFoundError:
-            # Only a non-creating call reaches this: the executor never started the job.
-            # Exit 75 (a withdrawn wait), not the permission refusal an absent path used to
-            # answer; the reason differs from a tampered or unreadable record (FD-094).
+            # Only a non-creating call reaches this. Agent submit creates the directory
+            # itself, so its absence does not show whether the job started (FD-094).
+            # Exit 75, not the permission refusal an absent path used to answer; the
+            # reason differs from a tampered or unreadable record.
             raise AdmissionError(
                 ExitCode.QUEUED_WITHDRAWN,
-                f"executor has no state for job {job_id!r}: the executor never started this job",
+                f"executor has no state for job {job_id!r}: the executor job directory does not exist, "
+                "so whether the job started is unknown",
             ) from None
         except OSError as exc:
             raise AdmissionError(

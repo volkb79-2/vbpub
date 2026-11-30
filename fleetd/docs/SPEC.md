@@ -214,6 +214,9 @@ unknown guard state returns 75. This applies to jobs and leases.
 The closed exit-code table assigns 79 to prerequisite-missing; 73 is reserved
 by fleetd's runner. Code 75 is a missing required fact, a held admission, or a
 wait withdrawn before start; code 2 is a request or static-eligibility refusal.
+The host agent's `status` and `cancel` also answer 75 when the executor state of
+an admitted job is missing or unreadable; that 75 does not show that the job
+never started or was withdrawn (see the executor state table below).
 
 ## Host agent protocol, admission providers and executor (P-fd-05 C3a, C3b-1, C3b-2a)
 
@@ -693,7 +696,7 @@ the executor finds under its state directory (FD-094):
 | Executor state | Status and cancel exit |
 |---|---|
 | `jobs` is missing, a symlink or not a directory, or other users can access it | 2 |
-| `jobs/<job_id>` does not exist | 75; the reason says the executor never started this job |
+| `jobs/<job_id>` does not exist | 75; the reason says the directory does not exist and whether the job started is unknown |
 | `jobs/<job_id>` is a symlink, not a directory, accessible by other users, or cannot be inspected | 2 |
 | `state.json` does not exist | 75, `executor has no state for job` (cancel adds that the durable state record is missing) |
 | `state.json` is a symlink, cannot be opened, is not a regular file, exceeds 1 MiB, is not valid JSON, or has another schema or job id | 75; the reason names the state record |
@@ -702,10 +705,13 @@ the executor finds under its state directory (FD-094):
 Cancel also refuses with exit 2 a state that is already `done`, `failed` or
 `cancelled`, or whose lane process has exited and is being finalized.
 
-Submit writes `request.json` into `jobs/<job_id>` before admission, so a job
-whose submit stopped before the executor wrote its first state normally has a
-job directory and answers the missing-`state.json` row, whose reason does not
-say that the job never started.
+Agent submit creates `jobs/<job_id>` and writes `request.json` there before
+admission, in the state directory the executor reads. A job whose submit stopped
+before the executor wrote its first state therefore normally has a job directory
+and answers the missing-`state.json` row, whose reason does not say whether the
+job started. For a job agent submit admitted, a missing directory means it was
+removed afterwards, and the job may still be running; neither answer is proof
+that a job never started.
 
 ## Contracts
 
