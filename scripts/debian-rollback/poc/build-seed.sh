@@ -19,19 +19,19 @@ ROOT_SSH_KEY_MEMBER=root-ssh-authorized-key   # the staged file name the guest's
 # option prefix, quotes or a private key is refused by name; the refusal never echoes the value.
 root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
 validate_root_ssh_authorized_key_file() { # validate_root_ssh_authorized_key_file FILE -> the key line on stdout
-  # A key file holds exactly one key line. Blank lines (a trailing newline, an editor's extra line) are not key lines;
-  # two key lines, an option prefix, quotes or a private key are refused by name. The value is never echoed.
+  # A key file holds exactly one line and that line is the key. A second line, blank or not, an option prefix, quotes or
+  # a private key are refused by name. The value is never echoed.
   local file=$1 line re=$root_ssh_authorized_key_re name=--root-ssh-authorized-key-file
   local -a lines=()
   [ -f "$file" ] && [ -r "$file" ] || { echo "build-seed: $name $file is not a readable regular file" >&2; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
-    line=${line%$'\r'}
-    [ -n "$line" ] || continue
-    lines+=("$line")
+    lines+=("${line%$'\r'}")
   done <"$file" || { echo "build-seed: cannot read $name $file" >&2; return 1; }
+  # Exactly one line, and it is the key: an extra line, blank or not, makes the file not "exactly one public key".
   [ "${#lines[@]}" -eq 1 ] \
-    || { echo "build-seed: $name $file holds ${#lines[@]} key lines; it must hold exactly one OpenSSH public key" >&2; return 1; }
+    || { echo "build-seed: $name $file holds ${#lines[@]} lines; it must hold exactly one OpenSSH public key line and nothing else" >&2; return 1; }
   line=${lines[0]}
+  [ -n "$line" ] || { echo "build-seed: $name $file holds a blank line, not a public key" >&2; return 1; }
   [[ "$line" =~ $re ]] \
     || { echo "build-seed: $name $file is not exactly one OpenSSH public key (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa, one base64 field, optional comment; no options, no quotes, not a private key)" >&2; return 1; }
   printf '%s\n' "$line"
