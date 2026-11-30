@@ -15890,6 +15890,46 @@ def test_a_second_completion_of_a_finished_job_refuses_and_changes_nothing(tmp_p
         _close_chains(context)
 
 
+def test_an_unexpected_exception_before_the_lane_keeps_its_pre_lane_final_state(tmp_path, monkeypatch):
+    """FD-105 L1: a fault of an unexpected type after the pre-lane completion keeps `failed`."""
+
+    context = _admitted_lane_job(tmp_path, kind="dev")
+    worker = context.worker
+    job_id = context.request["job_id"]
+    real_save_state = worker._save_state
+    faults = []
+
+    def failing_save_state(**updates):
+        terminal = context.book.status(job_id, context.identity.group) or {}
+        if (
+            not faults
+            and terminal.get("schema") == "fleet-admission-terminal/1"
+            and updates.get("state") in {"failed", "cancelled"}
+        ):
+            faults.append(updates)
+            raise RuntimeError("simulated host boundary failure after the pre-lane terminal")
+        return real_save_state(**updates)
+
+    monkeypatch.setattr(worker, "_save_state", failing_save_state)
+    try:
+        context.thread.start()
+        assert context.settled.wait(600), "worker.run() never returned or never reached its wait loop"
+        assert faults, _diagnosis(context)
+        assert isinstance(context.outcome.get("error"), RuntimeError), context.outcome
+        state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
+        assert state["state"] == "failed", _diagnosis(context)
+        assert state["retry_required"] is False, state.get("reason")
+        assert state.get("verdict") == "ERROR"
+        terminal = context.book.status(job_id, context.identity.group)
+        assert terminal["schema"] == "fleet-admission-terminal/1" and terminal["verdict"] == "ERROR"
+        assert not context.book._record_path(job_id).exists()
+        assert context.worker.lock_fd == -1
+        status = context.agent.status(job_id, context.identity, None)
+        assert status["state"] == "completed"
+    finally:
+        _close_chains(context)
+
+
 def _after_the_result_rename(path):
     """True for the job directory once the pending result has become result.json (FD-105)."""
 
