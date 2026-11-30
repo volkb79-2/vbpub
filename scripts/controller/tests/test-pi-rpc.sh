@@ -412,10 +412,18 @@ assert_implementer_extensions() { # $1 prefix
 
 CTL_OUT=''
 ctl_cmd() { # $1 out file, rest: pi-run-ctl.sh arguments
-  CTL_OUT=$1
+  local out=$1 status=0
   shift
+  CTL_OUT=$out
   env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
-    "$CTL" "$@" > "$CTL_OUT" 2>&1
+    "$CTL" "$@" > "$out" 2>&1 || status=$?
+  if (( status != 0 )); then
+    # A failing control command must name its own reason: the caller's `fail`
+    # then reports WHAT failed instead of only the exit status.
+    printf -- '--- %s (exit %s) ---\n' "${out#"$ROOT"/}" "$status" >&2
+    cat -- "$out" >&2 || :
+  fi
+  return "$status"
 }
 done_outcome() { # $1 run: prints the OUTCOME word of its .done marker
   local line
