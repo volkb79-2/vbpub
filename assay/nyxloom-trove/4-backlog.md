@@ -14918,7 +14918,7 @@ Remaining points are in B651.
 
 ## B526 — over-cap mutation runs report `candidate_total` as `max_mutants + 1` instead of the real selected inventory
 
-**Status:** OPEN (filed 2026-11-11); priority major (campaign planning and capacity decisions are made from an understated candidate count); no implementation in this documentation-only filing.
+**Status:** FIXED 2026-11-30 in `4aaa19d6e`; registered gate evidence is recorded in the merge commit (filed 2026-11-11); priority major (campaign planning and capacity decisions are made from an understated candidate count); no implementation in this documentation-only filing.
 
 **Problem.** Bounded mutation discovery stops after retaining `max_mutants + 1` candidate descriptors and writes that sentinel count as the progress `candidate_total`. When a lane has 1165 candidates but `max_mutants = 1000`, the over-cap run reports 1001 rather than 1165. A consumer therefore cannot tell whether the cap missed by one candidate or by hundreds, and cannot use the progress/end event to choose a correct cap or estimate campaign time. The exact `max_mutants + 1` sentinel is a deliberate pre-submission refusal, but that verdict requirement has accidentally become the reported inventory fact.
 
@@ -14933,6 +14933,8 @@ Remaining points are in B651.
 **Priority.** Major. Existing campaign records and operator capacity estimates can understate work by orders of magnitude when the cap is far below the selected inventory.
 
 **Close when.** Over-cap progress reports the real discovered candidate total while descriptor memory and verdict sentinel bounds remain intact, both 1001 and 1165 fixture shapes pass on a clean final commit, and the documentation states which field is the refusal sentinel and which is the measured inventory.
+
+**Done.** The over-cap `end` record carries the measured inventory from `count_mutation_inventory` (`src/assay/mutation.py`) and `candidate_total_exact`; tests in `tests/core/test_b526_over_cap_inventory.py` cover the 1001 and 1165 shapes. `docs/CONSUMERS.md` names the sentinel and the inventory.
 
 ## B527 — a changed judge identity reuses the same candidate-id state filename and overwrites the prior generation's records
 
