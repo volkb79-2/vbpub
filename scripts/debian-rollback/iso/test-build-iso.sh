@@ -267,40 +267,42 @@ grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
 # destroys the only copy of its password. Stubbed mktemp, no signal.
 printf 'older iso bytes\n' >"$OLD_ISO"
 printf 'older document\n' >"$OLD_DOC"
-mkdir -p "$WORK/docfail-bin"
-cat >"$WORK/docfail-bin/mktemp" <<'STUB'
+mkdir -p "$WORK/docmktemp-bin"
+cat >"$WORK/docmktemp-bin/mktemp" <<'STUB'
 #!/bin/sh
 case "$*" in *credentials.md.tmp*) echo 'mktemp: stub failure for the credentials document' >&2; exit 1 ;; esac
 exec /usr/bin/mktemp "$@"
 STUB
-chmod +x "$WORK/docfail-bin/mktemp"
+chmod +x "$WORK/docmktemp-bin/mktemp"
 BUILD_RC=0
-PATH="$WORK/docfail-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
+PATH="$WORK/docmktemp-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
   >"$WORK/doc-fails.out" 2>"$WORK/doc-fails.err" || BUILD_RC=$?
 [ "$BUILD_RC" != 0 ] || bad "doc-fails: a failing credentials-document creation did not fail the build"
-grep -q 'credentials document' "$WORK/doc-fails.err" \
-  || bad "doc-fails: the failure does not name the credentials document: $(tr '\n' ' ' <"$WORK/doc-fails.err")"
+grep -qF 'cannot create the credentials document' "$WORK/doc-fails.err" \
+  || bad "doc-fails: the failure is not the one this case stubs: $(tr '\n' ' ' <"$WORK/doc-fails.err")"
 [ "$(cat "$OLD_ISO")" = 'older iso bytes' ] || bad "doc-fails: the previous ISO was replaced by a failed build"
 [ "$(cat "$OLD_DOC")" = 'older document' ] \
   || bad "doc-fails: the previous document was removed although the new one was never written, so the old ISO lost its only description"
 [ ! -e "$OLD_ISO.part" ] || bad "doc-fails: OUT.part survived a failed build"
 # (e) a failed move of the NEW document leaves no document of the older build beside the new ISO: the old document is
 # removed before the new ISO appears, so it can never sit beside an image it does not describe. Without that removal the
-# older document survives an interrupted build. Stubbed mv, no signal.
+# older document survives an interrupted build. Stubbed mv (in its own bin directory, so case (d)'s mktemp stub cannot
+# mask it), no signal.
 printf 'older iso bytes\n' >"$OLD_ISO"
 printf 'older document\n' >"$OLD_DOC"
-cat >"$WORK/docfail-bin/mv" <<'STUB'
+mkdir -p "$WORK/docmv-bin"
+cat >"$WORK/docmv-bin/mv" <<'STUB'
 #!/bin/sh
 case "$*" in *credentials.md*) echo 'mv: stub failure for the credentials document' >&2; exit 1 ;; esac
 exec /usr/bin/mv "$@"
 STUB
-chmod +x "$WORK/docfail-bin/mv"
+chmod +x "$WORK/docmv-bin/mv"
 BUILD_RC=0
-PATH="$WORK/docfail-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
+PATH="$WORK/docmv-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
   >"$WORK/doc-move-fails.out" 2>"$WORK/doc-move-fails.err" || BUILD_RC=$?
 [ "$BUILD_RC" != 0 ] || bad "doc-move-fails: a failing move of the credentials document did not fail the build"
-grep -q 'credentials document' "$WORK/doc-move-fails.err" \
-  || bad "doc-move-fails: the failure does not name the credentials document: $(tr '\n' ' ' <"$WORK/doc-move-fails.err")"
+grep -qF 'cannot move the credentials document into place' "$WORK/doc-move-fails.err" \
+  || bad "doc-move-fails: the build did not reach the document's move, so this case proves nothing: $(tr '\n' ' ' <"$WORK/doc-move-fails.err")"
 [ ! -e "$OLD_DOC" ] \
   || bad "doc-move-fails: the older document survived a build whose replacement could not be moved into place"
 [ ! -e "$OLD_ISO.part" ] || bad "doc-move-fails: OUT.part survived a failed build"
