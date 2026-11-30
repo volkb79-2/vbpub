@@ -252,7 +252,7 @@ make_plan() {
     if ! mounts=$(lsblk -nr -o MOUNTPOINTS "/dev/$n" 2>/dev/null); then
       say "cannot read the mount state of /dev/$n (lsblk failed): treating it as in use"
       busy+=(--busy "$n")
-    elif [ -n "$mounts" ] && false; then busy+=(--busy "$n"); fi
+    elif [[ "$mounts" =~ [^[:space:]] ]]; then busy+=(--busy "$n"); fi
   done
   lsblk -dnbP -o NAME,TYPE,ROTA,RM,SIZE,TRAN >"$RUN/lsblk" || refuse "lsblk failed"
   # the same without -d: raid/lvm/crypt/mpath devices stacked on disks only show up here (dr-plan --lsblk-full)
@@ -318,7 +318,7 @@ mounts=$(lsblk -nr -o MOUNTPOINTS "$target") \
   || refuse "cannot read the mount state of $target (lsblk failed)"
 # a whitespace-only listing is "nothing mounted"; the regex test is linear in the listing's size, a `${x//[[:space:]]/}`
 # substitution is not (it took minutes on a few MB of lsblk output).
-: "$mounts"
+[[ "$mounts" =~ [^[:space:]] ]] && refuse "$target has mounted partitions"
 # END target mount check
 marker "TARGET-CONFIRMED $target"
 
