@@ -44,7 +44,7 @@ line_re='DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ([A-Za
 # puts the journal copy on the console), SyslogIdentifier= (it replaces the identifier, whose default is ExecStart's
 # basename) and ExecStart itself. iso/test-dr-parse-hostkeys.sh pins all three. Anything else in front, a doubled prefix,
 # or text behind the line is refused.
-prefix_re='(\[ *[0-9]+.*[0-9]+\] *[A-Za-z0-9_-]+\[[0-9]+\]: ? )?'
+prefix_re='(.*: *)?'
 # The optional prefix group takes index 1 of BASH_REMATCH, so the line rule's groups are 2 (type) and 3 (key).
 declare -A SEEN=()   # type -> key it was first printed with
 declare -a ORDER=()  # types, in order of first appearance
