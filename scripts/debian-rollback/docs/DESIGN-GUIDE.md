@@ -431,8 +431,10 @@ they read what the target generated, not what an operator typed.
 constraints collide: the unattended installer must not ask a question, and the
 operator must end up able to log in on the console of a machine that has no key
 baked in. So the mode is fixed by the image and not by the config, and every
-image has a console login (a locked-password image with no documented way in is
-worse than a fixed password in a file only the operator reads). The `fixed`
+image ends up with a working console login (a locked-password image with no
+documented way in is worse than a fixed password in a file only the operator
+reads) — in `first-boot` mode that login exists from the moment the first boot
+has made and shown the password. The `fixed`
 plaintext exists only in `<OUT>.credentials.md`, created `0600` and moved into
 place after the ISO, because every other channel the build has is either
 copied (the ISO, the scratch), printed (stdout, `xorriso` output) or
@@ -481,6 +483,33 @@ interactive root shell and only when the issue file exists. That is checked by
 really sourcing the installer's own written bytes with a stubbed `id` for root
 and non-root, interactive and not, and requiring the sourcing shell to continue
 in every case.
+
+**Why the hook owns no variables (review r1).** A sourced `profile.d` file also
+shares the login shell's variables, so `ROOT`, `ISSUE` and `FLAG` were handed to
+every login shell and to every script that sources `/etc/profile` — an exported
+`ROOT` reached the shell's children too, and a script that sets `ROOT=/mnt/x`
+before sourcing `/etc/profile` found it pointing at `/` afterwards. The file now
+uses only `_dr_`-prefixed names, builds its two paths inline from
+`${DR_FIRSTBOOT_ROOT:-}` (safe under `set -u`) and unsets them before it ends;
+the test sources the installer's file with `ROOT`, `ISSUE` and `FLAG` preset
+(one exported) and requires all three unchanged and no `_dr_` name left.
+
+**Why the docs say nobody may set a password before the interactive login
+(review r4).** The flag is what makes the generator run, so while it exists any
+password set another way — `ssh -t root@host passwd`, `chpasswd`, automation,
+a later cloud-init step — is overwritten at the next boot. That is the price of
+"every boot makes and shows a new password", and it is not obvious from the code,
+so the architecture page, the credentials document and DR-154 (a later step that
+sets the password must remove the flag) state it.
+
+**Why only a key gets in before the first boot (review r5).** In `first-boot`
+mode the installer leaves root's hash at `!`, which every PAM password check
+reads as locked, so the first console prompt accepts nothing typed at it; only a
+baked SSH key works until the generator has run. The texts said the console was
+the way in, which was wrong, and the same pass dropped an unproven claim about
+a `0700` `/run/issue.d` (agetty runs as root, so that was never demonstrated):
+the `755` on that directory is stated as what makes the block readable, not as
+the one thing that could hide it.
 
 **Why the first-boot display is trixie-only (review M2).** agetty reads
 `/run/issue.d` only from util-linux 2.41; from 2.35 to 2.40 it reads that

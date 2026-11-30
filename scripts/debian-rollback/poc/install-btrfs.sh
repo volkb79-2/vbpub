@@ -525,11 +525,12 @@ install_first_boot_password() { # install_first_boot_password TARGET
 # The flag is NOT removed here. Until the first interactive root login (the profile.d hook removes the flag and the issue
 # file) every boot makes and shows a NEW password, so a reboot or a power cut before that login can never leave a
 # machine with no password to read. One consequence: the password above the login prompt belongs to the boot that
-# printed it, and a further boot replaces it.
+# printed it, and a further boot replaces it - including one that was set another way (`ssh -t root@host passwd`,
+# `chpasswd`, automation), which is why an operator logs in interactively first.
 #
 # The flag and the shadow entry both live in the root state, so a rollback to a state from before the first root login
-# makes the next boot generate a new password. Until the first boot has set one, only an SSH key (or the console) is a
-# way in, because root's password is locked.
+# makes the next boot generate a new password. Until the first boot has set one, only a baked SSH key gets in: root's
+# password is locked, so the console prompts but nothing typed there authenticates yet.
 #
 # Offline test hook: DR_FIRSTBOOT_ROOT prefixes every path this script reads or writes (its flag and /run/issue.d), and
 # `chpasswd` is looked up on PATH, so a test runs this file as an unprivileged user against a temporary tree with a
@@ -558,7 +559,8 @@ password=$( (head -c 4096 /dev/urandom || true) | tr -dc 'A-Z0-9' | head -c 12) 
 command -v chpasswd >/dev/null 2>&1 || fail "chpasswd is not installed; root's password stays locked"
 
 mkdir -p -- "$ISSUE_DIR" || fail "cannot create $ISSUE_DIR"
-# agetty reads the directory, so it must be traversable: 755, not the umask's 700 (a 0700 /run/issue.d shows nothing).
+# agetty reads the directory, so it must be traversable: the umask would make it 0700, and a directory agetty cannot
+# enter is one it cannot read.
 chmod 755 -- "$ISSUE_DIR" || fail "cannot set 0755 on $ISSUE_DIR"
 # Written before the password is set: agetty prints it above the login prompt of the next console, and a failure below
 # removes it again. umask 077 makes it 0600 from creation; the chmod states that the mode is intended, not inherited.

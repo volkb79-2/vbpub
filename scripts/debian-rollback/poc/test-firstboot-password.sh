@@ -142,7 +142,7 @@ ok_case
 [ ! -s "$WORK/out" ] || bad "the first boot wrote to stdout: $(cat "$WORK/out")"
 ok_case
 [ "$(stat -c %a "$ROOT/run/issue.d")" = 755 ] \
-  || bad "the issue directory mode is $(stat -c %a "$ROOT/run/issue.d"), want 755 (a 0700 directory does not show the password)"
+  || bad "the issue directory mode is $(stat -c %a "$ROOT/run/issue.d"), want 755, so a console reader can enter and read it"
 ok_case
 # After a successful first boot the issue file and the first-boot flag are the only files under the temporary root: had
 # the password gone into any other file, this count would be higher.
