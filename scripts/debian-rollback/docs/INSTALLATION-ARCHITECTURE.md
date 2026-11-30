@@ -107,8 +107,8 @@ NoCloud builder is different: it uses a one-line
 `iso/build-iso.sh` starts from the official Debian Live ISO and uses `xorriso`
 to add or replace files in its ISO filesystem:
 
-- `/dr/` contains `dr-autoinstall`, `dr-plan`, `dr-parse-hostkeys`,
-  `dr-pick-disk`, `install-btrfs.sh`, `dr-state`, and optionally an embedded
+- `/dr/` contains `dr-autoinstall`, `dr-plan`, `dr-pick-disk`,
+  `install-btrfs.sh`, `dr-state`, and optionally an embedded
   `dr-install.conf`; `/dr/target-bootloader` fixes the target bootloader for
   this ISO build.
 - `/live/config-hooks/10-dr-autoinstall` starts the installer service in the
