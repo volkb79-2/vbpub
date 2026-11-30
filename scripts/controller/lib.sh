@@ -103,7 +103,7 @@ controller_run_record_extensions() {
   # 'implementer'). It is listed here so a forced reuse RETIRES it like the other
   # name-owned records; a run of the same name never silently inherits the
   # previous run's mode.
-  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log'
+  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md'
 }
 
 controller_pid_start_ticks() {

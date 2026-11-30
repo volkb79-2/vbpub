@@ -54,7 +54,7 @@ PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
 for sibling in lib.sh pi-live.py opendesign-accounts.py pi-review-argv \
   continue-empty-completion.md implementer-prompt-rules.md review-prompt-rules.md \
-  pi-pidns-extension.js; do
+  pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
     cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
   else
@@ -601,6 +601,21 @@ check_outcome_tool_call_no_text() {
   [[ $(( after - before )) == 1 ]] || fail 'a tool-call-no-text run was continued'
   grep -qF 'empty-completion-retry' "$CONTROLLER_ROOT/runs/outcome-tool-call.events" 2>/dev/null \
     && fail 'a tool-call-no-text run recorded an empty-completion continuation'
+}
+
+# A run the context guard ended (a blocked result and no assistant message after
+# it) is CONTEXT-BLOCKED even when its last message has text; a block the agent
+# answered with a later message is classified as usual.
+check_outcome_ctx_blocked() {
+  local name fixture expected
+  for name in outcome-ctx-blocked:pi-ctx-blocked:CONTEXT-BLOCKED \
+    outcome-ctx-yield:pi-ctx-blocked-then-yield:SUCCESS; do
+    IFS=: read -r name fixture expected <<< "$name"
+    CONTROLLER_OD_STATE=$ROOT/$name-state.json PI_LIVE=0 \
+      wait_launch "$name" deepseek-pi-volker "$fixture" /dev/null
+    [[ $(head -n 1 "$CONTROLLER_ROOT/runs/$name.done") == "EXIT=0 OUTCOME=$expected" ]] \
+      || fail "a $fixture run is not classified $expected"
+  done
 }
 
 # A settled `stop` whose final message carries TEXT AND a tool call is SUCCESS:
@@ -2210,6 +2225,7 @@ check_implementer_mode_unchanged() {
   PI_LIVE=0 wait_launch_sequence implementer-mode deepseek-pi-volker pi-success
   argv_has --no-extensions 'an implementer launch disables extension discovery for the fixed backend'
   argv_has_pair -e "$TEST_CONTROLLER/pi-pidns-extension.js" 'an implementer launch loads the fixed namespace extension'
+  argv_has_pair -e "$TEST_CONTROLLER/pi-ctx-extension.js" 'an implementer launch loads the context signal extension'
   argv_absent '--no-mcp' 'an implementer launch does not carry the review MCP switch'
   argv_absent 'read,grep,find,ls' 'an implementer launch does not carry the review tool list'
   assert_mode_prompt implementer 'implementer launch'
@@ -2454,7 +2470,7 @@ check_mode_claimed_name_reread() {
   src_dir=$(dirname -- "$SRC")
   for sibling in lib.sh opendesign-accounts.py continue-empty-completion.md \
     implementer-prompt-rules.md review-prompt-rules.md pi-review-argv \
-    pi-pidns-bash pi-pidns-extension.js; do
+    pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
     cp -- "$src_dir/$sibling" "$race_dir/$sibling"
   done
   cp -a -- "$src_dir/pi-shims" "$race_dir/pi-shims"
@@ -3145,6 +3161,18 @@ check_pidns_preflight_refused() {
   [[ ! -e $runs/pidns-extension-missing.mode ]] || fail 'a missing PID namespace extension wrote a run mode'
   [[ ! -e $runs/session-modes/pidns-extension-missing-session ]] \
     || fail 'a missing PID namespace extension wrote a session mode'
+
+  local ctx_file
+  for ctx_file in pi-ctx-extension.js context-policy.json; do
+    mv -- "$TEST_CONTROLLER/$ctx_file" "$TEST_CONTROLLER/$ctx_file.saved"
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      FAKE_PI_SESSION_ID=ctx-missing-session "$SRC" "$WORKTREE" "$PROMPT" ctx-missing
+    mv -- "$TEST_CONTROLLER/$ctx_file.saved" "$TEST_CONTROLLER/$ctx_file"
+    contains "$ROOT/focused-command.out" 'pi context extension or its policy is missing or unreadable' \
+      "an absent $ctx_file refuses before claim"
+    [[ $(pi_invocations) == "$before" ]] || fail "pi started while $ctx_file was missing"
+    [[ ! -e $runs/ctx-missing.lock ]] || fail "a missing $ctx_file claimed a run name"
+  done
 }
 
 check_pidns_extension_args_refused() {
@@ -3596,6 +3624,7 @@ if [[ -n ${PI_TEST_FOCUS:-} ]]; then
     outcome-error) check_outcome_error ;;
     outcome-length) clean_worktree; check_outcome_length ;;
     outcome-tool-call) clean_worktree; check_outcome_tool_call_no_text ;;
+    outcome-ctx-blocked) clean_worktree; check_outcome_ctx_blocked ;;
     outcome-text-and-call) clean_worktree; check_outcome_text_and_tool_call ;;
     outcome-stop-other) clean_worktree; check_outcome_stop_other ;;
     outcome-rc) check_outcome_rc ;;
@@ -3818,6 +3847,10 @@ PY
       expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
         "$SRC" "$WORKTREE" "$PROMPT" focused-collision
       contains "$ROOT/focused-command.out" 'controller run name already has evidence' 'existing run evidence is refused'
+      printf 'previous brief\n' > "$CONTROLLER_ROOT/runs/focused-brief.prime.md"
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
+        "$SRC" "$WORKTREE" "$PROMPT" focused-brief
+      contains "$ROOT/focused-command.out" 'focused-brief.prime.md' 'an earlier priming brief is run evidence'
       ;;
     two-wrappers-one-run) check_run_name_ownership ;;
     refusal-own-record) check_refusal_keeps_owner_record ;;
@@ -4453,6 +4486,7 @@ check_pi_default_thinking_max
 check_outcome_error
 check_outcome_length
 check_outcome_tool_call_no_text
+check_outcome_ctx_blocked
 check_outcome_stop_other
 check_outcome_rc
 
