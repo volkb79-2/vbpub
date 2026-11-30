@@ -66,6 +66,7 @@ OUT_PART=$CIDATA_STAGE/$OUT_NAME.part
 # directory is what covers the write).
 CALLER_UMASK=$(umask)
 umask 077
+rm -f "$OUT.part"   # MUTATION: removes a part file this build did not create
 xorriso -as mkisofs -quiet -V CIDATA -r -J -o "$OUT_PART" "$CIDATA_TREE/tree" >/dev/null 2>"$CIDATA_TREE/err" \
   || { cat "$CIDATA_TREE/err" >&2; die "xorriso failed"; }
 umask "$CALLER_UMASK"
