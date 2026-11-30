@@ -280,6 +280,171 @@ ROOT_PASSWORD=$CFG_PW" \
   grep -q 'no root-password option' "$WORK/argv.out" \
     || { echo "FAIL installer-argv-no-password: the refusal does not say what is missing: $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1; }
 fi
+# --- the final "is the target mounted" check, EXECUTED, and its status read -------------------------------------------------
+# `lsblk ... | grep -q .` under `set -uo pipefail` reads an UNREADABLE mount state as "nothing mounted" (the pipeline is
+# non-zero because lsblk failed) and a HALF-WRITTEN one the same way (grep -q exits at its first match, the producer gets
+# SIGPIPE, and pipefail reports that). Both readings pass the wipe target on to the installer. The check is extracted
+# between its BEGIN/END comments and run in a driver with an lsblk stub on PATH, so the real decision runs.
+# shellcheck disable=SC2016  # the single-quoted sed range is literal source lines, never expansions
+sed -n '/^# BEGIN target mount check/,/^# END target mount check/p' "$HERE/dr-autoinstall" >"$WORK/mount-check.sh"
+if [ ! -s "$WORK/mount-check.sh" ] || ! grep -Fq 'MOUNTPOINTS' "$WORK/mount-check.sh"; then
+  echo "FAIL target-mount-check: the BEGIN/END block is gone from dr-autoinstall"; fail=1
+else
+  mkdir -p "$WORK/mount-bin"
+  cat >"$WORK/mount-bin/lsblk" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_MOUNT_ARGS"
+cat "$STUB_MOUNT_OUT" 2>/dev/null
+exit "${STUB_MOUNT_RC:-0}"
+EOF
+  chmod +x "$WORK/mount-bin/lsblk"
+  cat >"$WORK/mount-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+target=/dev/vda
+say() { :; }
+refuse() { printf 'REFUSED %s\n' "$*"; exit 3; }
+# shellcheck disable=SC1091  # the block is extracted from the script under test
+. "$1"
+printf 'PAST THE CHECK\n'
+DRIVER
+  # run_mount OUT RC : runs the check, sets MOUNT_RC and MOUNT_OUT
+  run_mount() {
+    : >"$WORK/mount-args"
+    STUB_MOUNT_ARGS=$WORK/mount-args STUB_MOUNT_OUT=$1 STUB_MOUNT_RC=$2 \
+      PATH="$WORK/mount-bin:$PATH" bash "$WORK/mount-driver.sh" "$WORK/mount-check.sh" >"$WORK/mount.out" 2>&1
+    MOUNT_RC=$?
+    MOUNT_OUT=$(cat "$WORK/mount.out")
+  }
+  # mount_case LABEL OUT RC WANT_RC WANT_TEXT [FORBIDDEN_TEXT]
+  mount_case() {
+    run_mount "$2" "$3"
+    [ "$MOUNT_RC" = "$4" ] \
+      || { echo "FAIL target-mount-check-$1: want rc $4, got $MOUNT_RC ($MOUNT_OUT)"; fail=1; }
+    printf '%s\n' "$MOUNT_OUT" | grep -Fq -- "$5" \
+      || { echo "FAIL target-mount-check-$1: the outcome does not say '$5': $MOUNT_OUT"; fail=1; }
+    if [ -n "${6:-}" ] && printf '%s\n' "$MOUNT_OUT" | grep -Fq -- "$6"; then
+      echo "FAIL target-mount-check-$1: the outcome also says '$6', so the two states cannot be told apart: $MOUNT_OUT"
+      fail=1
+    fi
+  }
+  : >"$WORK/empty-listing"
+  : >"$WORK/one-mount"
+  printf '/mnt/dr-install\n' >"$WORK/one-mount"
+  printf '\n\n\n/mnt/dr-install\n' >"$WORK/after-blanks"
+  printf '[SWAP]\n' >"$WORK/swap"
+  printf '\n\n\n' >"$WORK/blank-lines"
+  # about 2 MB, far over any pipe buffer: the timing is not a race here
+  { printf '/mnt/dr-install\n'; awk 'BEGIN { for (i = 0; i < 300000; ++i) print "/dev/loop" i }'; } >"$WORK/mount-huge"
+  mount_case lsblk-fails "$WORK/empty-listing" 1 3 'cannot read the mount state' 'has mounted partitions'
+  mount_case lsblk-fails-after-output "$WORK/one-mount" 1 3 'cannot read the mount state' 'has mounted partitions'
+  mount_case listing-huge "$WORK/mount-huge" 0 3 'has mounted partitions' 'cannot read the mount state'
+  mount_case mount-point-after-blank-lines "$WORK/after-blanks" 0 3 'has mounted partitions'
+  mount_case swap "$WORK/swap" 0 3 'has mounted partitions'
+  mount_case nothing-mounted "$WORK/blank-lines" 0 0 'PAST THE CHECK'
+  # the listing must cover the whole disk: `-d` would print the disk alone and a mounted partition could never show
+  [ "$(grep -cvx -F -- '-nr -o MOUNTPOINTS /dev/vda' "$WORK/mount-args")" = 0 ] \
+    || { echo "FAIL target-mount-check-argv: the check ran '$(tr '\n' '|' <"$WORK/mount-args")', want '-nr -o MOUNTPOINTS /dev/vda'"; fail=1; }
+fi
+
+# --- the busy list: an unreadable mount state makes the disk busy, and the disk listing itself is checked ---------------
+# make_plan() is extracted whole and run in a driver where resolve_target, say, marker and refuse are shell functions and
+# findmnt, lsblk and dr-plan are stubs: the wipe decision is computed for real and nothing is read from the machine.
+# shellcheck disable=SC2016  # the single-quoted sed range is literal source lines, never expansions
+sed -n '/^make_plan() {$/,/^}$/p' "$HERE/dr-autoinstall" >"$WORK/make-plan.sh"
+if [ ! -s "$WORK/make-plan.sh" ] || ! grep -Fq 'dr-plan' "$WORK/make-plan.sh"; then
+  echo "FAIL busy-list: make_plan is gone from dr-autoinstall"; fail=1
+else
+  mkdir -p "$WORK/plan-bin" "$WORK/here-dr" "$WORK/run"
+  cat >"$WORK/plan-bin/lsblk" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_ARGS"
+case "$*" in
+  '-dnr -o NAME,TYPE') cat "$STUB_DISK_LIST" 2>/dev/null; exit "${STUB_DISK_RC:-0}" ;;
+  '-nr -o MOUNTPOINTS /dev/vda') cat "$STUB_VDA" 2>/dev/null; exit "${STUB_VDA_RC:-0}" ;;
+  '-nr -o MOUNTPOINTS /dev/vdb') cat "$STUB_VDB" 2>/dev/null; exit "${STUB_VDB_RC:-0}" ;;
+  *) exit 0 ;;
+esac
+EOF
+  chmod +x "$WORK/plan-bin/lsblk"
+  cat >"$WORK/here-dr/dr-plan" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$STUB_PLAN_ARGS"
+printf 'DECISION=install\nTARGET=/dev/vda\n'
+EOF
+  chmod +x "$WORK/here-dr/dr-plan"
+  cat >"$WORK/plan-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+HERE=$1
+RUN=$2
+CONFIG=""
+CONFIG_DISK=""
+findmnt() { return 1; }
+resolve_target() { :; }
+say() { printf 'SAY %s\n' "$*"; }
+marker() { printf 'MARKER %s\n' "$*"; }
+refuse() { printf 'REFUSED %s\n' "$*"; exit 3; }
+# shellcheck disable=SC1091  # the function is extracted from the script under test
+. "$3"
+make_plan
+printf 'PLAN-DONE\n'
+DRIVER
+  # run_plan DISK_RC VDA_RC VDB_RC : runs make_plan, sets PLAN_RC and PLAN_OUT
+  run_plan() {
+    : >"$WORK/plan-args"; : >"$WORK/plan-lsblk-args"
+    STUB_ARGS=$WORK/plan-lsblk-args STUB_PLAN_ARGS=$WORK/plan-args STUB_DISK_LIST=$WORK/disks \
+      STUB_DISK_RC=$1 STUB_VDA=$WORK/mvda STUB_VDA_RC=$2 STUB_VDB=$WORK/mvdb STUB_VDB_RC=$3 \
+      PATH="$WORK/plan-bin:$PATH" bash "$WORK/plan-driver.sh" "$WORK/here-dr" "$WORK/run" "$WORK/make-plan.sh" \
+      >"$WORK/plan.out" 2>&1
+    PLAN_RC=$?
+    PLAN_OUT=$(cat "$WORK/plan.out")
+  }
+  plan_busy() { grep -o -- '--busy [^ ]*' "$WORK/plan-args" | sort | tr '\n' ' '; }
+  # busy_case LABEL DISK_RC VDA_RC VDB_RC WANT_BUSY_ARGS
+  busy_case() {
+    run_plan "$2" "$3" "$4"
+    [ "$PLAN_RC" = 0 ] || { echo "FAIL busy-list-$1: make_plan exited $PLAN_RC: $PLAN_OUT"; fail=1; }
+    [ "$(plan_busy)" = "$5" ] \
+      || { echo "FAIL busy-list-$1: dr-plan was called with busy '$(plan_busy)', want '$5': $PLAN_OUT"; fail=1; }
+  }
+  free_disks() { : >"$WORK/mvda"; : >"$WORK/mvdb"; }
+  printf 'vda disk\nvdb disk\n' >"$WORK/disks"
+  printf '\n/mnt/dr-target\n' >"$WORK/vda-mounted"
+  printf '/mnt/dr-config\n' >"$WORK/vdb-mounted"
+  # vdb's mount state cannot be read: lsblk fails, with no output at all
+  free_disks; : >"$WORK/mvdb"
+  busy_case vdb-mount-state-unreadable 0 0 1 '--busy vdb '
+  printf '%s\n' "$PLAN_OUT" | grep -Fq 'cannot read the mount state of /dev/vdb' \
+    || { echo "FAIL busy-list-vdb-mount-state-unreadable: the say line names neither the disk nor the reason: $PLAN_OUT"; fail=1; }
+  # ... and fails AFTER printing a mount point: the check that matched must not read as "nothing mounted"
+  free_disks; printf '/mnt/dr-config\n' >"$WORK/mvdb"
+  busy_case vdb-mount-state-unreadable-after-output 0 0 1 '--busy vdb '
+  # a mounted listing far larger than a pipe buffer: grep -q exits early, the producer is still writing
+  free_disks; cp "$WORK/mount-huge" "$WORK/mvdb"
+  busy_case vdb-mount-listing-huge 0 0 0 '--busy vdb '
+  # one mounted partition: the reading this test pins ("mounted means busy")
+  free_disks; cp "$WORK/vdb-mounted" "$WORK/mvdb"
+  busy_case vdb-one-mounted-partition 0 0 0 '--busy vdb '
+  # nothing mounted on vdb: the only case where it is not busy, and vda must never be counted either
+  free_disks
+  busy_case vdb-nothing-mounted 0 0 0 ''
+  # both disks mounted: each disk's own listing decides for itself
+  cp "$WORK/vda-mounted" "$WORK/mvda"; cp "$WORK/vdb-mounted" "$WORK/mvdb"
+  busy_case both-disks-mounted 0 0 0 '--busy vda --busy vdb '
+  # the disk listing itself fails: without it the busy list cannot be built at all, so the plan is refused
+  free_disks
+  run_plan 1 0 0
+  if [ "$PLAN_RC" != 3 ]; then
+    echo "FAIL busy-list-disk-listing-unreadable: want rc 3 (refuse), got $PLAN_RC: $PLAN_OUT"; fail=1
+  fi
+  printf '%s\n' "$PLAN_OUT" | grep -Fq 'cannot list the disks' \
+    || { echo "FAIL busy-list-disk-listing-unreadable: the refusal does not say the disks could not be listed: $PLAN_OUT"; fail=1; }
+  if [ -s "$WORK/plan-args" ]; then
+    echo "FAIL busy-list-disk-listing-unreadable: dr-plan was called although no disk could be listed: $(cat "$WORK/plan-args")"; fail=1
+  fi
+fi
+
 # The generated-password plaintext and its marker must not come back (DR-146).
 if grep -q 'ROOT-PASSWORD-GENERATED' "$HERE/dr-autoinstall"; then
   echo "FAIL dr-146: dr-autoinstall still prints the generated root password"; fail=1

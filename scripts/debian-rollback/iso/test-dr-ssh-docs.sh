@@ -174,10 +174,10 @@ DR-155 — vm-lab serial captures should redact the first-boot password block
 DR-157 — Install markers print before the suite refusal
 DR-158 — The host-key parser can pin a damaged key
 DR-159 — The NoCloud serial log may carry host-key lines the parser refuses
-DR-162 — A mounted disk can read as not mounted when `lsblk` is still writing
 DR-163 — A directory at `--out` receives the file, and the build reports success
 DR-164 — A failed base listing hides why it failed
 DR-165 — `INDEX.md` is stale: it lists no entry newer than DR-132
+DR-166 — The target fingerprint compares equal when `lsblk` fails
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -215,6 +215,17 @@ grep -q '^## DR-156 ' "$BACKLOG" && bad "DR-156 is still an open backlog entry a
 cases=$((cases + 1))
 grep -q '^DR-156 | A built ISO is world-readable although it may carry a password hash | 1d6fb12b0 | 2026-11-30$' "$ARCHIVE" \
   || bad "archive/2026-Q4.md has no one-line record for DR-156 (fix commit 1d6fb12b0, closed 2026-11-30)"
+
+# --- DR-162 is closed by this package (the two mount checks and the candidate list refuse/decide without a pipeline over
+# lsblk or the list): its entry left the backlog and the archive carries its one line with the fix commit and the UTC
+# close date.
+# shellcheck disable=SC2016  # the literal backticks in the entry's title, never a command substitution
+ENTRY162='A mounted disk can read as not mounted when `lsblk` is still writing'
+cases=$((cases + 1))
+grep -q '^## DR-162 ' "$BACKLOG" && bad "DR-162 is still an open backlog entry although this package closed it"
+cases=$((cases + 1))
+grep -q "^DR-162 | $ENTRY162 | a34ee300b | 2026-11-30\$" "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no anchored one-line record for DR-162 (fix commit a34ee300b, closed 2026-11-30)"
 
 # --- DR-160 and DR-161 are closed by this package (the CIDATA image is a credential, a /dr-bearing base is refused):
 # both entries left the backlog and the archive carries their one line with the fix commit and the UTC close date.
