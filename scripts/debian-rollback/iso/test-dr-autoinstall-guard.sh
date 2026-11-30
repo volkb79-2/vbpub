@@ -60,5 +60,235 @@ if ! { grep -q -- '-o LABEL' "$WORK/args" && grep -q '/dev/vda' "$WORK/args"; };
 fi
 # no -d: with it lsblk would not list the partition rows that carry the label, and the guard could never fire
 if grep -qE -- '(^| )-[a-zA-Z]*d' "$WORK/args"; then echo "FAIL lsblk-must-not-be-called-with--d"; fail=1; fi
+# The plan's settings block: a public key carries spaces and may end in base64 padding ('='), so the parse must split on
+# the FIRST '=' and keep the value byte for byte. Extracted from the script under test rather than copied.
+# shellcheck disable=SC2016  # the single-quoted sed ranges are literal source lines, never expansions
+sed -n '/^declare -A S=()$/,/^done <<<"$PLAN"$/p' "$HERE/dr-autoinstall" >"$WORK/settings.sh"
+if [ ! -s "$WORK/settings.sh" ] || ! grep -Fq 'ROOT_SSH_AUTHORIZED_KEY' "$WORK/settings.sh"; then
+  echo "FAIL settings-block: the plan parsing block is missing or no longer carries ROOT_SSH_AUTHORIZED_KEY"; fail=1
+else
+  KEY='AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdKeyBase64Pad='
+  # shellcheck disable=SC2034  # read by the sourced block
+  PLAN=$(printf 'DECISION=install\nTARGET=/dev/vda\nHOSTNAME=h1\nROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 %s root@example-host\n' "$KEY")
+  # shellcheck disable=SC1091  # extracted from the script under test
+  source "$WORK/settings.sh"
+  [ "${S[ROOT_SSH_AUTHORIZED_KEY]:-}" = "ssh-ed25519 $KEY root@example-host" ] \
+    || { echo "FAIL settings-key: dr-autoinstall kept '${S[ROOT_SSH_AUTHORIZED_KEY]:-}'"; fail=1; }
+  [ "${S[HOSTNAME]:-}" = h1 ] || { echo "FAIL settings-hostname: dr-autoinstall kept '${S[HOSTNAME]:-}'"; fail=1; }
+  # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+  printf 'DECISION=install\nTARGET=/dev/vda\nROOT_PASSWORD_HASH=$6$salt$hash\n' >"$WORK/plan2"
+  # shellcheck disable=SC2034  # read by the sourced block
+  PLAN=$(cat "$WORK/plan2")
+  # shellcheck disable=SC1091  # extracted from the script under test
+  source "$WORK/settings.sh"
+  # shellcheck disable=SC2016  # the literal crypt-shaped string, never an expansion
+  [ "${S[ROOT_PASSWORD_HASH]:-}" = '$6$salt$hash' ] \
+    || { echo "FAIL settings-hash: a crypt hash lost a field: '${S[ROOT_PASSWORD_HASH]:-}'"; fail=1; }
+fi
+# the value is passed to the installer as one argument, still unquoted-expanded only at the call site
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'args+=(--root-ssh-authorized-key "${S[ROOT_SSH_AUTHORIZED_KEY]}")' "$HERE/dr-autoinstall" \
+  || { echo "FAIL installer-argv: dr-autoinstall does not pass the key to install-btrfs.sh"; fail=1; }
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'args+=(--root-ssh-authorized-key "$baked_key")' "$HERE/dr-autoinstall" \
+  || { echo "FAIL installer-argv-baked-keys: dr-autoinstall does not pass the baked keys to install-btrfs.sh"; fail=1; }
+
+# --- the root-password selection: missing, invalid, or `fixed` without a usable hash must refuse before any disk write
+modecase() { # modecase LABEL WANT_RC [MODE_FILE_CONTENT] [HASH_FILE_CONTENT]
+  local label=$1 want_rc=$2 mode=${3-__absent__} hash=${4-__absent__} dir=$WORK/echo-$1 rc
+  mkdir -p "$dir"
+  [ "$mode" = __absent__ ] || printf '%s\n' "$mode" >"$dir/root-password-mode"
+  [ "$hash" = __absent__ ] || printf '%s\n' "$hash" >"$dir/root-password-hash"
+  "$HERE/dr-autoinstall" _root-password-mode "$dir" >"$WORK/$label.out" 2>"$WORK/$label.err"; rc=$?
+  [ "$rc" = "$want_rc" ] || { echo "FAIL root-password-mode-$label: want rc $want_rc, got $rc ($(cat "$WORK/$label.err"))"; fail=1; }
+}
+# shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+HASH='$6$drfirstboot$0123456789abcdefghijABCDEFGHIJ'
+modecase 1 0 first-boot
+modecase 2 0 fixed "$HASH"
+modecase 3 1
+modecase 4 1 manual
+modecase 5 1 ''
+modecase 6 1 fixed
+modecase 7 1 fixed not-a-hash
+modecase 8 1 fixed ''
+[ "$(cat "$WORK/1.out")" = first-boot ] || { echo "FAIL root-password-mode-first-boot: it did not print 'first-boot'"; fail=1; }
+[ "$(cat "$WORK/2.out")" = fixed ] || { echo "FAIL root-password-mode-fixed-with-hash: it did not print 'fixed'"; fail=1; }
+for n in 3 4 5 6 7 8; do
+  grep -q 'root-password selection' "$WORK/$n.err" \
+    || { echo "FAIL root-password-mode-$n: the refusal does not name the selection: $(cat "$WORK/$n.err")"; fail=1; }
+done
+# The runner must refuse a missing selection by name, not install a system nobody can log in to.
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'ISO payload has no valid build-time root-password selection' "$HERE/dr-autoinstall" \
+  || { echo "FAIL root-password-mode-refusal: the runner does not refuse a missing selection"; fail=1; }
+# A `fixed` image whose hash file holds a 4-field hash (yescrypt: $y$param$salt$hash) must be accepted: build-iso.sh and
+# dr-plan both allow {3,} fields, so refusing {3} here would build an image the runner rejects (before the wipe).
+# shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+FOUR_FIELD='$y$j9T$drfirstbootsalt$drfirstbootHashValue'
+dir=$WORK/echo-four-field; mkdir -p "$dir"
+printf 'fixed\n' >"$dir/root-password-mode"; printf '%s\n' "$FOUR_FIELD" >"$dir/root-password-hash"
+"$HERE/dr-autoinstall" _root-password-mode "$dir" >"$WORK/4f.out" 2>"$WORK/4f.err"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$WORK/4f.out")" = fixed ] \
+  || { echo "FAIL root-password-mode-four-field: rc=$rc, out '$(cat "$WORK/4f.out" 2>/dev/null)': a valid 4-field crypt hash was refused"; fail=1; }
+
+# --- the installer argument lists, one precedence case each (extracted from the script under test)
+# shellcheck disable=SC2016  # the single-quoted sed range is a literal source line
+sed -n '/^# BEGIN root password and key arguments/,/^# END root password and key arguments/p' "$HERE/dr-autoinstall" \
+  >"$WORK/pw-helpers.sh"
+if [ ! -s "$WORK/pw-helpers.sh" ]; then
+  echo "FAIL password-argv: the argument helpers are gone from dr-autoinstall"; fail=1
+else
+  # shellcheck disable=SC1091  # extracted from the script under test
+  source "$WORK/pw-helpers.sh"
+  # shellcheck disable=SC2016  # literal crypt-shaped strings, never expansions
+  CFG_HASH='$6$cfgsalt$cfgHashValue'
+  CFG_PW='config-secret'
+  # shellcheck disable=SC2016  # literal crypt-shaped strings, never expansions
+  ISO_HASH='$6$isosalt$isoHashValue'
+  # a config hash wins over a config password and over the ISO's own hash
+  got=$(password_args fixed "$CFG_HASH" "$CFG_PW" "$ISO_HASH" | tr '\n' ' ')
+  [ "$got" = "--root-password-hash $CFG_HASH " ] && [ "$(password_source fixed "$CFG_HASH" "$CFG_PW")" = config ] \
+    || { echo "FAIL password-argv-config-hash: got '$got'"; fail=1; }
+  got=$(password_args first-boot "" "$CFG_PW" "" | tr '\n' ' ')
+  [ "$got" = "--root-password $CFG_PW " ] && [ "$(password_source first-boot "" "$CFG_PW")" = config ] \
+    || { echo "FAIL password-argv-config-password: got '$got'"; fail=1; }
+  got=$(password_args fixed "" "" "$ISO_HASH" | tr '\n' ' ')
+  [ "$got" = "--root-password-hash $ISO_HASH " ] && [ "$(password_source fixed "" "")" = fixed ] \
+    || { echo "FAIL password-argv-baked-hash: got '$got'"; fail=1; }
+  got=$(password_args first-boot "" "" "" | tr '\n' ' ')
+  [ "$got" = "--root-password-first-boot " ] && [ "$(password_source first-boot "" "")" = first-boot ] \
+    || { echo "FAIL password-argv-first-boot: got '$got'"; fail=1; }
+  # exactly one password option, never two, even when an ISO hash and a config password both exist
+  [ "$(password_args fixed "" "$CFG_PW" "$ISO_HASH" | grep -c '^--root-password')" = 1 ] \
+    || { echo "FAIL password-argv-exactly-one-option"; fail=1; }
+  # the baked keys are read in the order the ISO build wrote them, a trailing CR dropped, empty lines skipped
+  printf 'ssh-ed25519 AAAAexampleBakedKey1 root@a\r\n\nssh-rsa AAAAB3exampleBakedKey2 root@b\n' >"$WORK/baked-keys"
+  got=$(baked_key_lines "$WORK/baked-keys" | tr '\n' '|')
+  [ "$got" = 'ssh-ed25519 AAAAexampleBakedKey1 root@a|ssh-rsa AAAAB3exampleBakedKey2 root@b|' ] \
+    || { echo "FAIL baked-keys: got '$got'"; fail=1; }
+  got=$(baked_key_lines "$WORK/no-such-key-file")
+  [ -z "$got" ] || { echo "FAIL baked-keys-absent: got '$got'"; fail=1; }
+fi
+
+# --- the installer argv: the assembly EXECUTED, not grepped -------------------------------------------------------
+# A grep for one line of source cannot notice a deleted `args+=("${pwargs[@]}")` or a broken baked-hash read: every case
+# would stay green while each install silently got the installer's default. So the script's own assembly and helpers are
+# sourced into a generated driver, run once per precedence case against a payload-directory fixture, with the runner's
+# `refuse` replaced by a recorder. Nothing of the real runner executes and nothing touches a disk.
+# shellcheck disable=SC2016  # the single-quoted sed range is a literal source line, never an expansion
+sed -n '/^# BEGIN installer arguments/,/^# END installer arguments/p' "$HERE/dr-autoinstall" >"$WORK/installer-args.sh"
+if [ ! -s "$WORK/installer-args.sh" ] || ! grep -Fq 'installer_args() {' "$WORK/installer-args.sh"; then
+  echo "FAIL installer-argv: the argument assembly block is gone from dr-autoinstall"; fail=1
+else
+  PAYLOAD=$WORK/payload
+  mkdir -p "$PAYLOAD"
+  printf 'ssh-ed25519 AAAAbakedKeyOne root@a\nssh-rsa AAAAbakedKeyTwo root@b\n' >"$PAYLOAD/root-authorized-keys"
+  # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+  printf '%s\n' '$6$isosalt$isoHashValue' >"$PAYLOAD/root-password-hash"
+  # The driver takes MODE, SETTINGS (one KEY=VALUE per line) and NOPW=empty|broken. `broken` replaces password_args
+  # with a helper that prints no option, the shape a removed or broken helper would have.
+  cat >"$WORK/argv-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+HERE=$1; PW=$2; IA=$3; MODE=$4; SETTINGS=$5; BROKEN=${6:-}
+target=/dev/vda
+TARGET_BOOTLOADER=grub
+ROOT_PASSWORD_MODE=$MODE
+declare -A S=()
+while IFS= read -r line; do
+  [ -z "$line" ] || S[${line%%=*}]=${line#*=}
+done <<<"$SETTINGS"
+refuse() { printf 'REFUSED %s\n' "$*"; exit 1; }
+# shellcheck disable=SC1090  # both paths are given by the test
+. "$PW"
+. "$IA"
+if [ "$BROKEN" = broken ]; then password_args() { return 0; }; fi
+installer_args
+printf 'joined:%s\n' "${args[*]}"
+DRIVER
+  # run_argv MODE SETTINGS [broken] -> $WORK/argv.out; sets ARGV_RC
+  run_argv() {
+    ARGV_RC=0
+    bash "$WORK/argv-driver.sh" "$PAYLOAD" "$WORK/pw-helpers.sh" "$WORK/installer-args.sh" \
+      "$1" "$2" "${3:-}" >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
+  }
+  joined() { sed -n 's/^joined://p' "$WORK/argv.out"; }
+  argv_is() { # argv_is LABEL MODE SETTINGS EXPECT_JOINED
+    run_argv "$2" "$3"
+    if [ "$ARGV_RC" != 0 ]; then
+      echo "FAIL installer-argv-$1: refused (rc=$ARGV_RC): $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1
+      return
+    fi
+    [ "$(joined)" = "$4" ] \
+      || { echo "FAIL installer-argv-$1: got '$(joined)', want '$4'"; fail=1; }
+  }
+  # shellcheck disable=SC2016  # literal crypt-shaped strings, never expansions
+  CFG_HASH='$6$cfgsalt$cfgHashValue'
+  CFG_PW='config-secret'
+  # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
+  ISO_HASH='$6$isosalt$isoHashValue'
+  # the two keys staged in the payload fixture, as the argv words they must produce
+  BAKED_ARGS='--root-ssh-authorized-key ssh-ed25519 AAAAbakedKeyOne root@a --root-ssh-authorized-key ssh-rsa AAAAbakedKeyTwo root@b'
+  # 1. a config hash wins over the config password and over the ISO's baked hash, on a `fixed` image
+  argv_is config-hash fixed "ROOT_PASSWORD_HASH=$CFG_HASH
+ROOT_PASSWORD=$CFG_PW" \
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-hash $CFG_HASH"
+  # 2. a config password is passed through as the config's own value
+  argv_is config-password first-boot "ROOT_PASSWORD=$CFG_PW
+SUITE=trixie" \
+    "--device /dev/vda --yes --bootloader grub --suite trixie $BAKED_ARGS --root-password $CFG_PW"
+  # 3. no config password: the hash baked into a `fixed` image
+  argv_is baked-hash fixed '' \
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-hash $ISO_HASH"
+  # 4. no config password and no baked hash: the first boot
+  argv_is first-boot first-boot '' \
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-first-boot"
+  # 5. keys: every baked key first, then the config's key
+  argv_is keys-then-config first-boot 'ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 AAAAconfigKey root@c' \
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-ssh-authorized-key ssh-ed25519 AAAAconfigKey root@c --root-password-first-boot"
+  # 6. every other setting is carried as its own option, in the declared order
+  argv_is settings first-boot "HOSTNAME=h1
+SUITE=trixie
+MIRROR=https://mirror.example/debian
+SECURITY_MIRROR=https://mirror.example/debian-security" \
+    "--device /dev/vda --yes --bootloader grub --hostname h1 --suite trixie --mirror https://mirror.example/debian --security-mirror https://mirror.example/debian-security $BAKED_ARGS --root-password-first-boot"
+  # 7. a first-boot install for another suite is REFUSED by name, before the installer (the only disk writer) runs
+  run_argv first-boot 'SUITE=bookworm'
+  if [ "$ARGV_RC" = 0 ] || ! grep -q '^REFUSED ' "$WORK/argv.out"; then
+    echo "FAIL installer-argv-first-boot-bookworm: a first-boot install for bookworm was not refused (rc=$ARGV_RC, out '$(tr '\n' ' ' <"$WORK/argv.out")')"
+    fail=1
+  fi
+  grep -q 'SUITE=bookworm' "$WORK/argv.out" \
+    || { echo "FAIL installer-argv-first-boot-bookworm: the refusal does not name the suite: $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1; }
+  # and it refuses before the argv exists: no installer command line was assembled
+  if grep -q '^joined:--device ' "$WORK/argv.out"; then
+    echo "FAIL installer-argv-first-boot-bookworm: the argv was assembled although the install must be refused"; fail=1
+  fi
+  # the other password sources keep working with any suite
+  argv_is fixed-bookworm fixed 'SUITE=bookworm' \
+    "--device /dev/vda --yes --bootloader grub --suite bookworm $BAKED_ARGS --root-password-hash $ISO_HASH"
+  argv_is config-password-bookworm first-boot "SUITE=bookworm
+ROOT_PASSWORD=$CFG_PW" \
+    "--device /dev/vda --yes --bootloader grub --suite bookworm $BAKED_ARGS --root-password $CFG_PW"
+  # 8. an argv with no password option at all must refuse, whatever produced the empty list
+  run_argv first-boot '' broken
+  if [ "$ARGV_RC" = 0 ] || ! grep -q '^REFUSED ' "$WORK/argv.out"; then
+    echo "FAIL installer-argv-no-password: an argv with no root-password option was accepted (rc=$ARGV_RC, out '$(tr '\n' ' ' <"$WORK/argv.out")')"
+    fail=1
+  fi
+  grep -q 'no root-password option' "$WORK/argv.out" \
+    || { echo "FAIL installer-argv-no-password: the refusal does not say what is missing: $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1; }
+fi
+# The generated-password plaintext and its marker must not come back (DR-146).
+if grep -q 'ROOT-PASSWORD-GENERATED' "$HERE/dr-autoinstall"; then
+  echo "FAIL dr-146: dr-autoinstall still prints the generated root password"; fail=1
+fi
+if grep -q 'ROOT-PASSWORD-GENERATED' "$HERE/../poc/install-btrfs.sh" 2>/dev/null; then
+  echo "FAIL dr-146: install-btrfs.sh still prints a generated root password"; fail=1
+fi
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'marker "ROOT-PASSWORD source=$(password_source' "$HERE/dr-autoinstall" \
+  || { echo "FAIL dr-146: the source-only marker is missing"; fail=1; }
 [ "$fail" = 0 ] && echo "test-dr-autoinstall-guard: OK"
 exit "$fail"

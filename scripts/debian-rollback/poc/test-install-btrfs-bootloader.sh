@@ -2,6 +2,10 @@
 # Offline dry-run test of install-btrfs.sh's bootloader selection. No disk is touched and no command from the printed
 # install plan is executed.
 set -uo pipefail
+# The extracted payload's modes are asserted below; tar applies the caller's umask when run as a non-root user, so a
+# lane that starts this with umask 077 would report the archive's 0755/0644 members as 0700/0600. Fix the umask here: a
+# test must not depend on how its caller's shell happens to be configured.
+umask 022
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL="$HERE/install-btrfs.sh"
 WORK=$(mktemp -d)
@@ -421,6 +425,59 @@ cases=$((cases + 1))
 if "$INSTALL" --dry-run --yes --device /dev/dr-not-used --bootloader grub2 >/dev/null 2>&1; then
   bad "invalid bootloader accepted"
 fi
+
+# --- --root-ssh-authorized-key is repeatable: every occurrence reaches the installer's own key list
+run_dry keys-twice \
+  --root-ssh-authorized-key 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleKeyOne root@a' \
+  --root-ssh-authorized-key 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleKeyTwo root@b'
+contains keys-twice-first "$WORK/keys-twice.out" 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleKeyOne'
+contains keys-twice-second "$WORK/keys-twice.out" 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleKeyTwo'
+# one bad occurrence refuses the whole run, by name, without echoing the value
+SCREEN_BAD_KEY='command="x" ssh-rsa AAAA'
+cases=$((cases + 1))
+if "$INSTALL" --dry-run --yes --device /dev/dr-not-used \
+  --root-ssh-authorized-key 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleKeyOne root@a' \
+  --root-ssh-authorized-key "$SCREEN_BAD_KEY" >"$WORK/keys-bad.out" 2>"$WORK/keys-bad.err"; then
+  bad "a bad key among good ones was accepted"
+fi
+contains keys-bad-named "$WORK/keys-bad.err" '--root-ssh-authorized-key is not exactly one OpenSSH public key'
+absent keys-bad-not-echoed "$WORK/keys-bad.err" 'command='
+
+# --- --root-password-first-boot: exclusive with an explicit password, and what it writes when it is the choice
+cases=$((cases + 1))
+if "$INSTALL" --dry-run --yes --device /dev/dr-not-used \
+  --root-password-first-boot --root-password secret >/dev/null 2>"$WORK/firstboot-pw.err"; then
+  bad "--root-password-first-boot was accepted together with --root-password"
+fi
+contains firstboot-with-password-named "$WORK/firstboot-pw.err" '--root-password-first-boot is exclusive with --root-password and --root-password-hash'
+absent firstboot-with-password-not-echoed "$WORK/firstboot-pw.err" '--root-password secret'
+# shellcheck disable=SC2016  # literal crypt-shaped strings, never expansions
+FP_HASH='$6$drsalt$0123456789abcdefghij'
+# a fixed hash install is the other mode that must not install the first-boot pieces
+run_dry hash-mode --root-password-hash "$FP_HASH"
+cases=$((cases + 1))
+if "$INSTALL" --dry-run --yes --device /dev/dr-not-used \
+  --root-password-first-boot --root-password-hash "$FP_HASH" >/dev/null 2>"$WORK/firstboot-hash.err"; then
+  bad "--root-password-first-boot was accepted together with --root-password-hash"
+fi
+contains firstboot-with-hash-named "$WORK/firstboot-hash.err" '--root-password-first-boot is exclusive'
+# shellcheck disable=SC2016  # the literal hash is what the trace must not carry
+absent firstboot-with-hash-not-echoed "$WORK/firstboot-hash.err" "$FP_HASH"
+run_dry firstboot --root-password-first-boot
+contains firstboot-flag "$WORK/firstboot.err" '/mnt/drtarget/etc/dr-firstboot-password.pending'
+contains firstboot-flag-mode "$WORK/firstboot.err" '+ chmod 600 /mnt/drtarget/etc/dr-firstboot-password.pending'
+contains firstboot-script "$WORK/firstboot.err" '+ write the first-boot generator to /mnt/drtarget/usr/local/sbin/dr-firstboot-password'
+contains firstboot-script-mode "$WORK/firstboot.err" '+ chmod 755 /mnt/drtarget/usr/local/sbin/dr-firstboot-password'
+contains firstboot-unit "$WORK/firstboot.err" '/mnt/drtarget/etc/systemd/system/dr-firstboot-password.service'
+contains firstboot-unit-mode "$WORK/firstboot.err" '+ chmod 644 /mnt/drtarget/etc/systemd/system/dr-firstboot-password.service'
+contains firstboot-profile "$WORK/firstboot.err" '/mnt/drtarget/etc/profile.d/dr-firstboot-password.sh'
+contains firstboot-enable "$WORK/firstboot.err" 'systemctl enable dr-firstboot-password.service'
+# no other mode installs the first-boot pieces: the default install keeps setting root's password itself. (The
+# payload dry-run lists every member of files/, which is why the case names the flag and the unit, not the script.)
+absent default-no-firstboot-flag "$WORK/grub-default.err" '/mnt/drtarget/etc/dr-firstboot-password.pending'
+absent default-no-firstboot-unit "$WORK/grub-default.err" 'dr-firstboot-password.service'
+absent hash-mode-no-firstboot-flag "$WORK/hash-mode.err" '/mnt/drtarget/etc/dr-firstboot-password.pending'
+absent hash-mode-no-firstboot-unit "$WORK/hash-mode.err" 'dr-firstboot-password.service'
 
 [ "$fail" = 0 ] && echo "test-install-btrfs-bootloader: OK ($cases cases)"
 exit "$fail"

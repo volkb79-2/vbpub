@@ -5,7 +5,19 @@
 #
 #   install-btrfs.sh --device /dev/vdb --yes [--bootloader grub|systemd-boot]
 #                    [--suite trixie] [--mirror URL] [--security-mirror URL]
-#                    [--hostname NAME] [--root-password PW] [--dry-run]
+#                    [--hostname NAME] [--root-password PW] [--root-password-hash HASH]
+#                    [--root-password-first-boot] [--root-ssh-authorized-key KEY]... [--dry-run]
+#
+# SSH: with --root-ssh-authorized-key (repeatable, one OpenSSH public key per occurrence) the keys are written in the
+# order given to /root/.ssh/authorized_keys (0700 directory, 0600 file, root:root; an identical line only once). Every
+# install writes /etc/ssh/sshd_config.d/00-dr-no-password.conf, so NO user can log in with a password.
+#
+# Root password: --root-password PW, --root-password-hash HASH, --root-password-first-boot, or none of them (root's
+# password stays 'root'). --root-password-first-boot locks root's password and installs the one-shot unit that
+# generates a 12-character password (A-Z0-9) at the first boot and shows it above the console login prompt; it is
+# refused together with an explicit --root-password or --root-password-hash.
+# At the end the target's host public keys are printed on stdout as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` lines, so
+# they can be pinned without first-contact trust (parse them with iso/dr-parse-hostkeys).
 #
 # Layout (flat, default subvolume stays the top level, id 5):
 #   p1 ESP (vfat) at /boot/efi      p2 btrfs "drroot"
@@ -19,11 +31,147 @@ set -euo pipefail
 
 DEVICE="" ; YES=0 ; DRY=0 ; BOOTLOADER=grub
 SUITE=trixie ; MIRROR=http://deb.debian.org/debian ; SECURITY_MIRROR=http://deb.debian.org/debian-security
-HOSTNAME_=drpoc ; ROOTPW=root ; ROOTPW_HASH=""
+HOSTNAME_=drpoc ; ROOTPW=root ; ROOTPW_HASH="" ; ROOTPW_FIRSTBOOT=0 ; ROOTPW_EXPLICIT=0
+ROOT_SSH_KEYS=()   # --root-ssh-authorized-key is repeatable: one validated key per occurrence, written in this order
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "install-btrfs: $*" >&2; exit 1; }
 run() { echo "+ $*" >&2; [ "$DRY" = 1 ] || "$@"; }
+# Ownership of everything this installer creates in the target is asserted here, not inherited from whoever ran the
+# script: a pre-existing /root/.ssh or a drop-in from an earlier attempt must end up root:root, not a leftover uid.
+own_target() { chown 0:0 "$@"; }
+
+# BEGIN ssh and hostkey helpers
+# One OpenSSH public key, in an install config (iso/dr-plan validates that file) or on this script's command line.
+root_ssh_authorized_key_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:-]+)?$'
+valid_root_ssh_authorized_key() { # valid_root_ssh_authorized_key VALUE -> nonzero when it is not exactly one public key
+  local re=$root_ssh_authorized_key_re
+  [[ $1 =~ $re ]]
+}
+write_root_authorized_keys() { # write_root_authorized_keys TARGET KEY... (in the order given, an identical line once)
+  local target=$1 key
+  local -A seen=()
+  shift
+  run mkdir -p "$target/root/.ssh"
+  for key in "$@"; do
+    [ -z "${seen[$key]+x}" ] || continue
+    seen[$key]=1
+    printf '%s\n' "$key"
+  done | write_file "$target/root/.ssh/authorized_keys"
+  run chmod 700 "$target/root/.ssh"
+  run chmod 600 "$target/root/.ssh/authorized_keys"
+  # both the directory and the file, as separate calls: a pre-existing /root/.ssh from an earlier attempt may belong
+  # to another uid, and sshd refuses a .ssh directory its user does not own.
+  run own_target "$target/root/.ssh"
+  run own_target "$target/root/.ssh/authorized_keys"
+}
+sshd_no_password_file() { # sshd_no_password_file TARGET -> the drop-in this installer writes
+  printf '%s/etc/ssh/sshd_config.d/00-dr-no-password.conf\n' "$1"
+}
+# sshd keeps the FIRST value it reads for a keyword. So the drop-in is only effective when the target's sshd_config
+# includes sshd_config.d before any active PasswordAuthentication/KbdInteractiveAuthentication line; otherwise the
+# install would report "no password login" while sshd kept reading a `yes` above it. Answer: ok | missing-include |
+# shadowed KEYWORD | unreadable; rc 0 only for ok.
+sshd_include_state() { # sshd_include_state SSHD_CONFIG
+  local file=$1 line keyword value lineno=0
+  [ -f "$file" ] && [ -r "$file" ] || { echo unreadable; return 2; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in ''|'#'*) continue ;; esac
+    keyword=${line%%[[:space:]=]*}
+    value=${line#"$keyword"}
+    value=${value#=}
+    value=${value#"${value%%[![:space:]]*}"}
+    case "$keyword" in
+      Include)
+        # quoted pattern: a literal glob, not "any file whose name matches it"
+        case "$value" in "/etc/ssh/sshd_config.d/*.conf") echo ok; return 0 ;; esac ;;
+      PasswordAuthentication|KbdInteractiveAuthentication) echo "shadowed $keyword"; return 1 ;;
+    esac
+  done <"$file"
+  echo missing-include; return 1
+}
+require_sshd_include() { # require_sshd_include SSHD_CONFIG (named failure, never a silent half-installed state)
+  local state
+  state=$(sshd_include_state "$1")
+  case "$state" in
+    ok) return 0 ;;
+    shadowed*)
+      die "$1 sets ${state#shadowed } before the 'Include /etc/ssh/sshd_config.d/*.conf' line, and sshd keeps the first value it reads: the no-password drop-in would not take effect; refusing instead of installing an SSH password login" ;;
+    *) die "$1 has no active 'Include /etc/ssh/sshd_config.d/*.conf' line ($state): the no-password drop-in would not be read; refusing instead of installing an SSH password login" ;;
+  esac
+}
+write_sshd_no_password() { # write_sshd_no_password TARGET -> the binding rule that no user logs in with a password
+  local target=$1 dropin
+  dropin=$(sshd_no_password_file "$target")
+  run mkdir -p "$target/etc/ssh/sshd_config.d"
+  # The name starts with 00- deliberately: sshd keeps the FIRST value it reads, so a drop-in that sorts later (the one
+  # cloud-init writes, for example) cannot turn password login back on. PermitRootLogin is left at Debian's default.
+  printf '%s\n' \
+    '# written by install-btrfs.sh (debian-rollback): SSH password login is refused for every user.' \
+    '# The name starts with 00- because sshd keeps the FIRST value it reads, so a drop-in that sorts later' \
+    '# (cloud-init writes one) cannot turn password login back on. PermitRootLogin stays at Debian default.' \
+    'PasswordAuthentication no' \
+    'KbdInteractiveAuthentication no' | write_file "$dropin"
+  run chmod 644 "$dropin"
+  run own_target "$dropin"
+}
+install_ssh_files() { # install_ssh_files TARGET KEY... (no key, or only empty keys, = no key was asked for)
+  local target=$1 key
+  local -a keys=()
+  shift
+  # An empty value is what a caller's unset variable expands to; it is not a key, and it must not create /root/.ssh.
+  for key in "$@"; do [ -z "$key" ] || keys+=("$key"); done
+  if [ ${#keys[@]} -gt 0 ]; then
+    write_root_authorized_keys "$target" "${keys[@]}"
+  else
+    # No key: the install still succeeds, and says plainly what is (not) possible afterwards.
+    echo "install-btrfs: no root SSH key was given: SSH login is impossible until a key is added to /root/.ssh/authorized_keys"
+  fi
+  # Every install refuses SSH password login for every user, with or without a key.
+  [ "$DRY" = 1 ] || require_sshd_include "$target/etc/ssh/sshd_config"
+  write_sshd_no_password "$target"
+}
+# BEGIN hostkey helpers
+# The same console marker dr-autoinstall uses (its marker() adds the DR-AUTOINSTALL- prefix), written here because the
+# NoCloud seed path runs this script without dr-autoinstall.
+marker() { echo "DR-AUTOINSTALL-$*"; }
+print_target_hostkeys() { # print_target_hostkeys TARGET -> one DR-AUTOINSTALL-HOSTKEY line per host public key on stdout
+  # Every key is checked before the first line is printed: a partially printed set would look like a complete one to
+  # whoever pins it from the console. Nothing is printed unless the whole set is pinnable.
+  local target=$1 pub line type b64 ed25519=0
+  local pub_re='^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9_.@:+-]+)?$'
+  local line_re='^DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/]+=*$'
+  local -a pubs=() lines=()
+  if [ -d "$target/etc/ssh" ]; then
+    while IFS= read -r pub; do pubs+=("$pub"); done \
+      < <(find "$target/etc/ssh" -mindepth 1 -maxdepth 1 -name 'ssh_host_*_key.pub' -print | sort)
+  fi
+  for pub in "${pubs[@]}"; do
+    [ ! -L "$pub" ] || die "the target's host public key $pub is a symbolic link; refusing to read it"
+    [ -f "$pub" ] || die "the target's host public key $pub is not a regular file"
+    line=$(head -n 1 -- "$pub") || die "cannot read the target's host public key $pub"
+    line=${line%$'\r'}
+    case "$line" in *' '*) ;; *) die "the target's host public key $pub does not hold an OpenSSH public key line" ;; esac
+    type=${line%% *}
+    b64=${line#* }
+    b64=${b64%% *}   # the comment field is dropped
+    [[ "$type $b64" =~ $pub_re ]] \
+      || die "the target's host public key $pub is not one OpenSSH public key line (type '$type', no comment); refusing to print a line nobody could pin"
+    line=$(marker "HOSTKEY $type $b64")
+    [[ "$line" =~ $line_re ]] \
+      || die "the marker line built from $pub does not match the host-key line rule: '$line'"
+    lines+=("$line")
+    [ "$type" != ssh-ed25519 ] || ed25519=1
+  done
+  [ "$ed25519" = 1 ] \
+    || die "the target has no ed25519 host public key (expected $target/etc/ssh/ssh_host_ed25519_key.pub): the console cannot print a pinnable host key"
+  for line in "${lines[@]}"; do printf '%s\n' "$line"; done
+}
+# END hostkey helpers
+# END ssh and hostkey helpers
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,8 +181,10 @@ while [ $# -gt 0 ]; do
     --mirror) MIRROR=${2:?}; shift 2 ;;
     --security-mirror) SECURITY_MIRROR=${2:?}; shift 2 ;;
     --hostname) HOSTNAME_=${2:?}; shift 2 ;;
-    --root-password) ROOTPW=${2:?}; shift 2 ;;
-    --root-password-hash) ROOTPW_HASH=${2:?}; shift 2 ;;   # crypt(3) hash; replaces --root-password
+    --root-password) ROOTPW=${2:?}; ROOTPW_EXPLICIT=1; shift 2 ;;
+    --root-password-hash) ROOTPW_HASH=${2:?}; ROOTPW_EXPLICIT=1; shift 2 ;;   # crypt(3) hash; replaces --root-password
+    --root-password-first-boot) ROOTPW_FIRSTBOOT=1; shift ;;
+    --root-ssh-authorized-key) ROOT_SSH_KEYS+=("${2:?}"); shift 2 ;;   # one OpenSSH public key for root; repeatable
     --bootloader) BOOTLOADER=${2:?}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     *) die "unknown argument: $1" ;;
@@ -44,6 +194,23 @@ done
 [ -n "$DEVICE" ] || die "--device is required"
 [ "$YES" = 1 ] || die "refusing to wipe $DEVICE without --yes"
 case "$BOOTLOADER" in grub|systemd-boot) ;; *) die "--bootloader must be grub or systemd-boot" ;; esac
+# the same rule dr-plan applies to ROOT_SSH_AUTHORIZED_KEY: this script can also be run by hand, so it validates itself.
+# Each occurrence is validated on its own and the value is never echoed back (a key is credential-shaped).
+  for key in "${ROOT_SSH_KEYS[@]}"; do
+  valid_root_ssh_authorized_key "$key" \
+    || die "--root-ssh-authorized-key is not exactly one OpenSSH public key (ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa, one base64 field, optional comment; no options, no quotes, not a private key)"
+done
+# --root-password-first-boot gives up control of root's password to the first boot, so an explicit password or hash in
+# the same command would be silently overridden (or vice versa); refuse instead of choosing for the caller.
+[ "$ROOTPW_FIRSTBOOT" = 0 ] \
+  || [ "$ROOTPW_EXPLICIT" = 0 ] \
+  || die "--root-password-first-boot is exclusive with --root-password and --root-password-hash: give one of them"
+# The first-boot password is shown through /run/issue.d above the console login prompt, which agetty reads only from
+# util-linux 2.41 (Debian trixie). On any other suite nothing would ever display the password the first boot sets, so the
+# mode is refused here, before anything touches a disk, by name. A config password or --root-password(-hash) carries the
+# password elsewhere and is allowed with any suite.
+[ "$ROOTPW_FIRSTBOOT" = 0 ] || [ "$SUITE" = trixie ] \
+  || die "--root-password-first-boot is only supported with --suite trixie: the first-boot password is shown through /run/issue.d above the console login prompt, and agetty reads that directory only from util-linux 2.41 (Debian trixie); SUITE=$SUITE would set a password nothing ever displays. Give --root-password or --root-password-hash instead"
 if [ -d "$HERE/files" ]; then
   FILES_PAYLOAD=$HERE/files
 elif [ -d "$HERE/../files" ]; then
@@ -313,10 +480,149 @@ run mount --bind /sys "$T/sys"
 run mount --bind /sys/firmware/efi/efivars "$T/sys/firmware/efi/efivars" || true
 
 chroot_run() { run chroot "$T" "$@"; }
+# BEGIN first-boot password helpers
+# Only --root-password-first-boot installs these; in every other mode root's password is set here as before.
+FIRSTBOOT_FLAG=etc/dr-firstboot-password.pending
+FIRSTBOOT_SCRIPT=usr/local/sbin/dr-firstboot-password
+FIRSTBOOT_UNIT=etc/systemd/system/dr-firstboot-password.service
+FIRSTBOOT_PROFILE=etc/profile.d/dr-firstboot-password.sh
+# root's password hash for "no password at all": nothing can be typed, the first boot sets it. `!` is what shadow
+# reads as "locked" for every PAM password check, so no console or SSH login can authenticate until then.
+FIRSTBOOT_LOCKED_HASH='!'
+install_first_boot_password() { # install_first_boot_password TARGET
+  local target=$1
+  # The flag, the generated password's only output channel and the shadow entry all live in the installed state (or in
+  # /run), so a rollback to a state from before the first boot makes the next boot generate a new password. The flag is
+  # removed by the first interactive root login (see the profile.d hook below), not by the generator: until that login
+  # every boot makes and shows a new password, so a reboot before the login cannot leave a machine with no way in.
+  run mkdir -p "$target/$(dirname "$FIRSTBOOT_FLAG")" "$target/$(dirname "$FIRSTBOOT_SCRIPT")" \
+    "$target/$(dirname "$FIRSTBOOT_UNIT")" "$target/$(dirname "$FIRSTBOOT_PROFILE")"
+  printf '%s\n' "# written by install-btrfs.sh (debian-rollback): the first boot sets the root password and shows it." \
+    '# The flag is removed by the first INTERACTIVE ROOT login (/etc/profile.d/dr-firstboot-password.sh), not by the' \
+    '# generator, so until that login every boot makes and shows a new password. The flag lives in the root state, so' \
+    '# a rollback to a state from before the first root login generates a new password on the next boot.' \
+    'Set by install-btrfs.sh --root-password-first-boot.' | write_file "$target/$FIRSTBOOT_FLAG"
+  run chmod 600 "$target/$FIRSTBOOT_FLAG"
+  # The generator ships INSIDE this installer rather than as a files/ payload member: the files/ tree is the installed
+  # runtime payload whose every member the acceptance driver (poc/dr-serial.py) verifies, and a console-side helper
+  # does not belong in it. One place holds the bytes, and this function writes them verbatim.
+  if [ "$DRY" = 1 ]; then
+    echo "+ write the first-boot generator to $target/$FIRSTBOOT_SCRIPT (embedded in install-btrfs.sh)" >&2
+    echo "+ chmod 755 $target/$FIRSTBOOT_SCRIPT" >&2
+  else
+    cat >"$target/$FIRSTBOOT_SCRIPT" <<'DR_FIRSTBOOT_SCRIPT_HEREDOC'
+#!/bin/sh
+# dr-firstboot-password: give root a password on the first boot of a system installed with
+# `install-btrfs.sh --root-password-first-boot`, and show it once above the console login prompt.
+#
+# The installer leaves root's password locked ('!') and writes the flag /etc/dr-firstboot-password.pending. Its unit
+# dr-firstboot-password.service (oneshot, before getty-pre.target) runs this script, which generates 12 characters from
+# A-Z0-9, writes them to /run/issue.d/50-dr-root-password.issue (0600; agetty prints every *.issue file there above the
+# login prompt), and sets the password with chpasswd on STDIN. Any failure removes the issue file, KEEPS the flag and
+# exits non-zero, so the next boot tries again. The password never reaches stdout, stderr, the journal, an argument list
+# or another file; this script does not use `set -x`.
+#
+# The flag is NOT removed here. Until the first interactive root login (the profile.d hook removes the flag and the issue
+# file) every boot makes and shows a NEW password, so a reboot or a power cut before that login can never leave a
+# machine with no password to read. One consequence: the password above the login prompt belongs to the boot that
+# printed it, and a further boot replaces it.
+#
+# The flag and the shadow entry both live in the root state, so a rollback to a state from before the first root login
+# makes the next boot generate a new password. Until the first boot has set one, only an SSH key (or the console) is a
+# way in, because root's password is locked.
+#
+# Offline test hook: DR_FIRSTBOOT_ROOT prefixes every path this script reads or writes (its flag and /run/issue.d), and
+# `chpasswd` is looked up on PATH, so a test runs this file as an unprivileged user against a temporary tree with a
+# stubbed chpasswd and never touches this machine's /etc, shadow or /run. Unset (the default) means the running system.
+set -u   # not -e: every step is checked, because a failure must undo what was already written
+umask 077
+
+ROOT=${DR_FIRSTBOOT_ROOT:-}
+FLAG=$ROOT/etc/dr-firstboot-password.pending
+ISSUE_DIR=$ROOT/run/issue.d
+ISSUE=$ISSUE_DIR/50-dr-root-password.issue
+
+fail() { # fail MESSAGE: show nothing on the console, leave the flag for the next boot, exit non-zero
+  rm -f -- "$ISSUE" 2>/dev/null || true
+  echo "dr-firstboot-password: $*" >&2
+  exit 1
+}
+
+[ -f "$FLAG" ] || fail "the first-boot flag $FLAG is missing; nothing to do (root's password stays locked)"
+
+# 12 characters from A-Z0-9 out of /dev/urandom. `head` closes the pipe early, which ends the generator with SIGPIPE;
+# the length is verified instead of trusting that.
+password=$( (head -c 4096 /dev/urandom || true) | tr -dc 'A-Z0-9' | head -c 12) || true
+[ "${#password}" = 12 ] || fail "cannot generate a 12-character password from /dev/urandom (got ${#password} characters)"
+
+command -v chpasswd >/dev/null 2>&1 || fail "chpasswd is not installed; root's password stays locked"
+
+mkdir -p -- "$ISSUE_DIR" || fail "cannot create $ISSUE_DIR"
+# agetty reads the directory, so it must be traversable: 755, not the umask's 700 (a 0700 /run/issue.d shows nothing).
+chmod 755 -- "$ISSUE_DIR" || fail "cannot set 0755 on $ISSUE_DIR"
+# Written before the password is set: agetty prints it above the login prompt of the next console, and a failure below
+# removes it again. umask 077 makes it 0600 from creation; the chmod states that the mode is intended, not inherited.
+printf '%s\n%s\n' \
+  'This is the root password of the installed system (generated on the first boot):' \
+  "$password" >"$ISSUE" || fail "cannot write $ISSUE"
+chmod 600 -- "$ISSUE" || fail "cannot set 0600 on $ISSUE"
+
+# The password travels on STDIN only: chpasswd is the one consumer, and it is never an argument, a log line or a file.
+printf 'root:%s\n' "$password" | chpasswd || fail "chpasswd failed; the password was not set"
+
+# The issue file and the flag stay: agetty shows the password until the first interactive root login (the profile.d
+# hook removes both), and the flag keeps the generator repeating on every boot until that login.
+exit 0
+DR_FIRSTBOOT_SCRIPT_HEREDOC
+    chmod 755 "$target/$FIRSTBOOT_SCRIPT" || return 1
+  fi
+  printf '%s\n' \
+    '[Unit]' \
+    'Description=debian-rollback: generate the root password on the first boot and show it on the console' \
+    'ConditionPathExists=/'"$FIRSTBOOT_FLAG" \
+    'Wants=getty-pre.target' \
+    'Before=getty-pre.target' \
+    '' \
+    '[Service]' \
+    'Type=oneshot' \
+    'ExecStart=/'"$FIRSTBOOT_SCRIPT" \
+    '' \
+    '[Install]' \
+    'WantedBy=multi-user.target' | write_file "$target/$FIRSTBOOT_UNIT"
+  run chmod 644 "$target/$FIRSTBOOT_UNIT"
+  # POSIX sh and SOURCED: /etc/profile runs `. $i` for every /etc/profile.d/*.sh, so this file must never call `exit`
+  # (nor `return`) at top level: that would end the login shell of every user, root's and everyone else's. It acts only
+  # in an INTERACTIVE ROOT shell and only when the issue file exists, and then removes the issue file and the flag, so
+  # the password stops being advertised and the next boot keeps the password it already set.
+  # DR_FIRSTBOOT_ROOT is the same offline test hook the generator carries: a test sources this file against a temporary
+  # tree instead of this machine's /etc and /run. Unset (the default, every installed system) means the real paths.
+  # shellcheck disable=SC2016  # the single-quoted lines are the profile.d file's literal text, never expansions here
+  printf '%s\n' \
+    '#!/bin/sh' \
+    '# written by install-btrfs.sh (debian-rollback): the first interactive root login removes the shown root password.' \
+    '# This file is SOURCED by /etc/profile, so it must never exit or return: it would end every user'\''s login shell.' \
+    'ROOT=${DR_FIRSTBOOT_ROOT:-}' \
+    'ISSUE=$ROOT/run/issue.d/50-dr-root-password.issue' \
+    'FLAG=$ROOT/etc/dr-firstboot-password.pending' \
+    'if [ "$(id -u)" = 0 ] && [ -f "$ISSUE" ]; then' \
+    '  case $- in *i*) rm -f -- "$ISSUE" "$FLAG" 2>/dev/null || true ;; esac' \
+    'fi' | write_file "$target/$FIRSTBOOT_PROFILE"
+  run chmod 644 "$target/$FIRSTBOOT_PROFILE"
+  run chroot "$target" systemctl enable dr-firstboot-password.service
+}
+# END first-boot password helpers
+# One code path for a real run and a dry run: `run`/`write_file` print instead of acting when DRY=1, so the dry run
+# still shows what an install would write and the test sees the same trace as a real one.
+[ "$ROOTPW_FIRSTBOOT" = 0 ] || install_first_boot_password "$T"
 if [ "$DRY" != 1 ]; then
-  if [ -n "$ROOTPW_HASH" ]; then echo "root:$ROOTPW_HASH" | chroot "$T" chpasswd -e; else echo "root:$ROOTPW" | chroot "$T" chpasswd; fi
+  if [ "$ROOTPW_FIRSTBOOT" = 1 ]; then
+    echo "root:$FIRSTBOOT_LOCKED_HASH" | chroot "$T" chpasswd -e   # locked until the first boot
+  elif [ -n "$ROOTPW_HASH" ]; then echo "root:$ROOTPW_HASH" | chroot "$T" chpasswd -e; else echo "root:$ROOTPW" | chroot "$T" chpasswd; fi
 fi
 run chmod 700 "$T/root"
+# The root SSH keys (when any were given) and the no-password drop-in, in the data subvolume mounted at the target's
+# /root. Both are installed before any chroot work, so they travel with a completed install.
+install_ssh_files "$T" "${ROOT_SSH_KEYS[@]}"
 chroot_run update-initramfs -u -k all
 if [ "$BOOTLOADER" = grub ]; then
   chroot_run /usr/local/sbin/dr-state install-grub
@@ -357,6 +663,9 @@ fi
 install_files_payload "$FILES_PAYLOAD/etc" "$T/etc"
 
 run rm -f "$T/run/dr-state.lock"   # the lock file must not be carried into the state (and its snapshots)
+# The target's host public keys are read from the mounted target, so this comes after every install step succeeded and
+# before the final unmount. A dry run has no target and prints no key line.
+if [ "$DRY" != 1 ]; then print_target_hostkeys "$T"; fi
 if [ "$DRY" = 1 ]; then
   run umount -R "$T"
   run umount "$TOP"
