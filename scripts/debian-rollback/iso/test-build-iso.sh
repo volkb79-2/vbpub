@@ -619,6 +619,28 @@ xorriso -as mkisofs -R -J -o "$WORK/base-drivers.iso" "$TREE" >/dev/null 2>&1
 base_build drivers "$WORK/base-drivers.iso" --allow-unverified
 [ "$BUILD_RC" = 0 ] || bad "drivers: a base whose root holds a directory 'drivers' (no 'dr') was refused ($(tr '\n' ' ' <"$WORK/drivers.err"))"
 iso_member "$WORK/drivers.iso" /dr/target-bootloader "$WORK/drivers-marker" || bad "drivers: the build produced no /dr/target-bootloader"
+# The name matches whatever the entry IS, not only a directory: a regular file /dr is a leftover of an earlier build
+# just like the directory, xorriso keeps it (the mapped tree has no /dr file to overwrite it with), and a listing
+# restricted to directories (`-find ... -type d`) would accept such a base.
+new_base_tree dr-file
+printf 'a leftover regular file\n' >"$TREE/dr"
+xorriso -as mkisofs -R -J -o "$WORK/base-dr-file.iso" "$TREE" >/dev/null 2>&1
+base_build dr-file "$WORK/base-dr-file.iso" --allow-unverified
+[ "$BUILD_RC" != 0 ] || bad "dr-file: a base ISO whose root entry 'dr' is a regular file was accepted"
+grep -qF 'already carries /dr' "$WORK/dr-file.err" \
+  || bad "dr-file: the refusal does not say the base already carries /dr: $(tr '\n' ' ' <"$WORK/dr-file.err")"
+[ ! -e "$WORK/dr-file.iso" ] || bad "dr-file: a refused build left an ISO"
+[ ! -e "$WORK/dr-file.iso.credentials.md" ] || bad "dr-file: a refused build wrote a credentials document"
+no_part_left dr-file "$WORK"
+# A refused base creates NOTHING: the decision is made before the first mkdir, so a --scratch directory that does not
+# exist yet is still absent afterwards. A base check moved below `mkdir -p "$SCRATCH_PARENT"` leaves that directory
+# behind and this assertion catches it.
+base_build no-create "$WORK/base-dr-hash.iso" --allow-unverified --scratch "$WORK/scratch-never-made"
+[ "$BUILD_RC" != 0 ] || bad "no-create: a base ISO carrying /dr was accepted"
+[ ! -e "$WORK/no-create.iso" ] || bad "no-create: a refused build left an ISO"
+[ ! -e "$WORK/scratch-never-made" ] \
+  || bad "no-create: a refused base created the --scratch directory $WORK/scratch-never-made, although it refuses before it creates anything"
+no_part_left no-create "$WORK"
 # The listing fails closed, in both directions: a listing command that fails refuses, and so does one that succeeds with
 # EMPTY output. A parse that matched nothing must never be read as "the base has no /dr".
 listing_stub() { # listing_stub NAME BODY: a xorriso stub that handles only the base root listing (args carry -find)
