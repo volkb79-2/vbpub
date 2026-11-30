@@ -147,7 +147,10 @@ BOOT_PACKAGES=grub-efi-amd64
 # bootctl is Debian's `systemd-boot-tools` package, not `systemd`: the booted system needs it for `set-default`/
 # `boot-once`/`gen-menu`, and this install needs it for `install-systemd-boot`.
 [ "$BOOTLOADER" = systemd-boot ] && BOOT_PACKAGES=systemd-boot,systemd-boot-efi,systemd-boot-tools
-run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+# dbus, dbus-user-session and libpam-systemd are named explicitly: an installed system without them leaves
+# systemd-logind inactive ("skipped, no trigger condition checks were met"), so an ACPI power-button press does
+# nothing. debootstrap does not reliably choose among alternative dependencies, so the D-Bus side is spelled out.
 
 # BEGIN target tool helpers
 target_has() { # target_has PROGRAM -> 0 when the target installs it in one of PATH's directories
