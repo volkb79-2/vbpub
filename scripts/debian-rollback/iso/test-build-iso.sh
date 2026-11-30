@@ -660,5 +660,31 @@ grep -qF 'does not name /boot' "$WORK/list-empty.err" \
 [ ! -e "$WORK/list-empty.iso" ] || bad "list-empty: a refused build left an ISO"
 no_part_left list-empty "$WORK"
 
+# --- a listing LARGER than the pipe buffer: the decision must not depend on printf's write timing -------------------
+# `grep -q` exits at its first match. Under `set -o pipefail` a `printf` that is still writing the rest of a large listing
+# then gets SIGPIPE, the pipeline reports that (non-zero) status although grep matched, and the `if` reads it as "no
+# match". That is one shape and two outcomes: a base carrying /dr would be ACCEPTED, and a stock base whose /boot is the
+# last line would be REFUSED. Both listings below are about 1 MB, far over any pipe buffer, so the timing is not a race
+# here: /dr first with /boot last must be refused for /dr, /boot first with the filler behind it must be built.
+listing_stub list-big-dr "echo /dr; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'; echo /boot"
+BUILD_RC=0
+PATH="$WORK/list-big-dr-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
+  --out "$WORK/list-big-dr.iso" >"$WORK/list-big-dr.out" 2>"$WORK/list-big-dr.err" || BUILD_RC=$?
+[ "$BUILD_RC" != 0 ] || bad "list-big-dr: a base ISO whose root listing names /dr (first, in a listing larger than the pipe buffer) was accepted"
+grep -qF 'already carries /dr' "$WORK/list-big-dr.err" \
+  || bad "list-big-dr: the refusal does not say the base already carries /dr: $(tr '\n' ' ' <"$WORK/list-big-dr.err")"
+[ ! -e "$WORK/list-big-dr.iso" ] || bad "list-big-dr: a refused build left an ISO"
+[ ! -e "$WORK/list-big-dr.iso.credentials.md" ] || bad "list-big-dr: a refused build wrote a credentials document"
+no_part_left list-big-dr "$WORK"
+listing_stub list-big-good "echo /boot; awk 'BEGIN { s = \"\"; while (length(s) < 100) s = s \"x\"; for (i = 0; i < 10000; ++i) print s }'"
+BUILD_RC=0
+PATH="$WORK/list-big-good-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub \
+  --out "$WORK/list-big-good.iso" >"$WORK/list-big-good.out" 2>"$WORK/list-big-good.err" || BUILD_RC=$?
+[ "$BUILD_RC" = 0 ] || bad "list-big-good: a stock base whose root listing is larger than the pipe buffer (/boot first) was refused ($(tr '\n' ' ' <"$WORK/list-big-good.err"))"
+[ -e "$WORK/list-big-good.iso" ] || bad "list-big-good: the build left no ISO"
+iso_member "$WORK/list-big-good.iso" /dr/target-bootloader "$WORK/list-big-good-marker" \
+  || bad "list-big-good: the build produced no /dr/target-bootloader"
+no_part_left list-big-good "$WORK"
+
 [ "$BAD" = 0 ] || exit 1
 echo "test-build-iso: OK"
