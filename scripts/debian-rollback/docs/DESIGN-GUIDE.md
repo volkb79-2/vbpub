@@ -61,7 +61,7 @@ not transfer (section 6).
 | D34 | No automatic retention yet (operator 2026-11-24); `prune` stays manual with a `check` warning; revisit after the P-rollback-40 ESP-exhaustion evidence; source DESIGN-CORE-SPLIT D34. |
 | D35 | Operator 2026-11-30: no user may log in over SSH with a password, on every install, with or without a key. The installer writes `/etc/ssh/sshd_config.d/00-dr-no-password.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`) and leaves `PermitRootLogin` at Debian's default, which admits key login. Console and serial logins are unchanged. The rule holds for global settings only: a `Match` block added later in any `sshd` config file, or a drop-in whose name sorts before `00-`, can turn SSH password login back on for what it matches; `sshd -T` shows the result (DR-150 files the hardened reader). |
 | D36 | The install authorises **one** OpenSSH public key for root, from the install config (`ROOT_SSH_AUTHORIZED_KEY`) or `install-btrfs.sh --root-ssh-authorized-key` (NoCloud seed: `build-seed.sh --root-ssh-authorized-key-file`), written to the data subvolume mounted at `/root`. Without one, nothing is created and the install says SSH login is impossible. |
-| D37 | The installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` console markers, and `iso/dr-parse-hostkeys` turns them into pins. Only the parsed pins are stored with a base; the raw install/serial log is not a base's record, and no root password or hash is written to it any more (D38, DR-146). |
+| D37 | The installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` console markers, and `iso/dr-parse-hostkeys` turns them into pins. A serial log of an unattended ISO install prefixes every line with the journal console prefix `[ <seconds>] dr-autoinstall[<pid>]: `, which the parser accepts (exactly one, in front of the bare line); any other text in front of or behind the line is refused. Only the parsed pins are stored with a base; the raw install/serial log is not a base's record, and no root password or hash is written to it any more (D38, DR-146). |
 | D38 | Operator 2026-11-30 (refined after the series review): the ISO build chooses what the image ships for root access, and the build writes a document saying what it chose. `build-iso.sh --root-ssh-keys FILE` bakes `authorized_keys`-style root keys in (or none), staged as `/dr/root-authorized-keys`; `--root-password first-boot|fixed` (default `first-boot`) stages `/dr/root-password-mode`, and a `fixed` build generates a 12-character `A-Z0-9` password, hashes it with `openssl passwd -6 -stdin`, and stages only the hash as `/dr/root-password-hash` while the plaintext goes to `<OUT>.credentials.md` (`0600`, atomic, path printed) and nowhere else. `install-btrfs.sh --root-ssh-authorized-key` is repeatable and gains `--root-password-first-boot`; `dr-autoinstall` reports `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` instead of logging a generated password. There is no "no password" image. The accepted key types gain `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`. **A `first-boot` image makes and shows a new password on every boot until the first interactive root login**, which removes the shown password and the first-boot flag, so a rollback to a state from before that login makes a new password. The password is printed on **both** consoles (`console=tty0 console=ttyS0,115200`): a serial capture of the first boot holds it, and the operator runs `passwd` after the first login. The display is only supported on **trixie** (util-linux 2.41 reads `/run/issue.d`), so a first-boot install for any other suite is refused by name. |
 
 ## 3. What "the operating system" means here
@@ -415,6 +415,27 @@ at all. The whole set is validated before the first line so a partial set cannot
 read as a complete one, and the parser (`iso/dr-parse-hostkeys`) is the single
 place that decides what a line means; the base rebuild consumes parsed pins, not
 log text.
+
+**Why the parser accepts the journal console prefix (D37).** The documented step
+`iso/dr-parse-hostkeys serial.log > base.hostkeys` runs on a log the install itself
+wrote, and that log does not hold bare marker lines: `iso/config-hook` starts
+`/opt/dr/dr-autoinstall` with `StandardOutput=journal+console`
+(`StandardError=journal+console` too), so journald puts
+`[ <seconds>] dr-autoinstall[<pid>]: ` in front of every line it copies to the
+console and the serial port. Five VM installs of 2026-11-30 each wrote three such
+lines, and the parser, which anchored the bare line at the first character, refused
+all of them — the pinning step of the product was unusable on a real install.
+The unit was not changed to print bare lines for two reasons: the journal copy is
+what an operator reads afterwards, and the console is the installer's only record
+(a machine recovered from a broken boot has no other transcript). So the prefix is
+what the product promises to read, and it is one named pattern in front of the
+unchanged line rule: exactly one prefix, its dictionary form (`[`, spaces, seconds,
+`.` and a fraction, `]`, one space, `dr-autoinstall[`, the pid, `]:`, one space),
+and nothing else — a doubled prefix, another identifier, a missing stamp or pid,
+or text in front of or behind the line is still refused, because accepting a
+wider line would pin a key out of text nothing wrote. The two unit settings that
+change that shape (`StandardOutput=` and a `SyslogIdentifier=`) are pinned by the
+parser's own test, so the contract cannot drift silently.
 
 **Why the key rule gained two types (D38).** The rule has always been "one of
 the OpenSSH types an operator actually holds", and the operator's own key is
