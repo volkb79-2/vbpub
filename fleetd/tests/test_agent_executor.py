@@ -7113,28 +7113,35 @@ def test_executor_remaining_directory_identity_and_state_open_refusals(tmp_path,
         executor.read_state(request["job_id"])
 
 
-def test_executor_absent_job_directory_answers_seventy_five_as_never_started(tmp_path, monkeypatch):
+def test_executor_absent_job_directory_answers_seventy_five_with_start_unknown(tmp_path, monkeypatch):
     executor, _policy_value, state_dir = _executor(tmp_path)
     request = _submit()
     job_id = request["job_id"]
+    reason = (
+        f"executor has no state for job {job_id!r}: the executor job directory does not exist, "
+        "so whether the job started is unknown"
+    )
 
-    with pytest.raises(AdmissionError, match="never started") as refused:
+    with pytest.raises(AdmissionError, match="does not exist") as refused:
         executor._job_dir(job_id, create=False)
     assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
-    assert "is not private" not in refused.value.reason
+    assert refused.value.reason == reason
 
-    with pytest.raises(AdmissionError, match="never started") as read:
+    with pytest.raises(AdmissionError, match="does not exist") as read:
         executor.read_state(job_id)
     assert read.value.exit_code == ExitCode.QUEUED_WITHDRAWN
+    assert read.value.reason == reason
 
-    with pytest.raises(AdmissionError, match="never started") as stopped:
+    with pytest.raises(AdmissionError, match="does not exist") as stopped:
         executor.request_stop(job_id, "stop")
     assert stopped.value.exit_code == ExitCode.QUEUED_WITHDRAWN
-    assert "is not private" not in stopped.value.reason
+    assert stopped.value.reason == reason
 
     jobs_dir = executor.jobs_dir
     regular = jobs_dir / "file-job"
     regular.write_text("{}", encoding="utf-8")
+    # Private permission bits, so only the file type can refuse this entry.
+    regular.chmod(0o600)
     with pytest.raises(AdmissionError, match="is not private") as not_a_directory:
         executor._job_dir("file-job", create=False)
     assert not_a_directory.value.exit_code == ExitCode.REFUSAL
@@ -7163,9 +7170,9 @@ def test_executor_absent_state_record_answers_seventy_five_with_its_own_reason(t
     with pytest.raises(AdmissionError, match="has no state") as missing:
         executor.request_stop(request["job_id"], "stop")
     assert missing.value.exit_code == ExitCode.QUEUED_WITHDRAWN
-    assert "never started" not in missing.value.reason
+    assert "does not exist" not in missing.value.reason
 
-    with pytest.raises(AdmissionError, match="never started") as absent:
+    with pytest.raises(AdmissionError, match="does not exist") as absent:
         executor.read_state(request["job_id"].replace("controller-run-1", "another-run"))
     assert absent.value.reason != missing.value.reason
 

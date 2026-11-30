@@ -1074,7 +1074,7 @@ def _absent_executor(tmp_path, policy):
     return HostJobExecutor(state_dir, policy, policy_path=tmp_path / "agent.toml")
 
 
-def test_status_and_cancel_answer_seventy_five_when_the_executor_never_started(tmp_path):
+def test_status_and_cancel_answer_seventy_five_when_the_executor_job_directory_is_absent(tmp_path):
     identities = (
         '[[identities]]\n'
         'transport = "peer"\n'
@@ -1100,13 +1100,15 @@ def test_status_and_cancel_answer_seventy_five_when_the_executor_never_started(t
         with pytest.raises(AdmissionError, match="executor has no state") as absent:
             agent.status("ops-job-1", identity, executor)
         assert absent.value.exit_code == ExitCode.QUEUED_WITHDRAWN
-        assert "never started" in absent.value.reason
-        assert "not private" not in absent.value.reason
+        assert absent.value.reason == (
+            "executor has no state for job 'ops-job-1': the executor job directory does not exist, "
+            "so whether the job started is unknown"
+        )
 
         with pytest.raises(AdmissionError, match="executor has no state") as cancelled:
             agent.cancel("ops-job-1", "operator request", identity, executor)
         assert cancelled.value.exit_code == ExitCode.QUEUED_WITHDRAWN
-        assert "never started" in cancelled.value.reason
+        assert cancelled.value.reason == absent.value.reason
     finally:
         result.handle.close()
 
