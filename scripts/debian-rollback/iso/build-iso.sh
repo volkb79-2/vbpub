@@ -131,8 +131,9 @@ fi
 # /boot/grub/grub.cfg, so a parse that matched nothing cannot pass), are both refusals - never "the base has no /dr".
 # The listing is a variable, not a pipe: `grep -q` exits at its first match, and under `pipefail` a printf still writing
 # a large listing then fails the PIPELINE although grep matched, which reads as "no match" (one line accepted a base
+# MUTATION: the root listing sees directories only
 # carrying /dr, the next refused a stock one).
-if ! BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -- 2>/dev/null); then
+if ! BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -type d -- 2>/dev/null); then
   die "the base ISO $BASE could not be listed (xorriso failed on -indev), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
 fi
 if ! grep -qxF -- /boot <<<"$BASE_ROOT_LISTING"; then
