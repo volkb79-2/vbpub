@@ -14841,7 +14841,7 @@ rather than in its own registered lane until that image ships `pip`.
 
 ## B525 — R2 lane explicit test-file selections silently omit newly added tests that cover the mutated target
 
-**Status: OPEN, partly fixed 2026-11-30 in `4f0b5e536` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
+**Status: OPEN, partly fixed 2026-11-30 on branch `assay-20261130_011644-b646` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`, lane inventories `aee3f8dc7`, record contract `f1840e397`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
 
 **Problem.** An R2 lane may select tests with an explicit file list in `assay.toml` `[lanes.<x>_r2] argv`. A test file added later to kill surviving mutants can pass in the unit lane but remain outside that list, so its mutants are reported as `survived` and the lane ends `FAIL/MUTANTS_SURVIVED`. Lane validation gives no warning that a test importing a mutated target is outside the declared selection. B144 changes per-candidate test order while preserving full suite membership; this item is the distinct selection-completeness problem.
 
