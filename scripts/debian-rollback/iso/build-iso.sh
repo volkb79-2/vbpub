@@ -122,17 +122,24 @@ fi
 
 # --- the base must not already carry /dr (DR-161) ------------------------------------------------------------------
 # List the ROOT of the base (read-only) and decide from a SUCCESSFUL listing: a base that carries /dr keeps every member
-# the mapped staging tree does not overwrite, and dr-autoinstall would read those leftovers as this image's payload.
+# the mapped staging tree does not overwrite. Files of an earlier build (root-authorized-keys, dr-install.conf, a root
+# password hash) would stay in the new image, and a leftover key file and a leftover config would be USED - dr-autoinstall
+# passes those keys to the installer and reads that config as the ISO-embedded one - although this build's credentials
+# document does not mention them. (The hash is not used: dr-autoinstall reads it for `fixed` only, and a `fixed` build
+# overwrites it.)
 # Fail closed both ways: a listing that fails, and a listing that does not name /boot (every usable base has
 # /boot/grub/grub.cfg, so a parse that matched nothing cannot pass), are both refusals - never "the base has no /dr".
+# The listing is a variable, not a pipe: `grep -q` exits at its first match, and under `pipefail` a printf still writing
+# a large listing then fails the PIPELINE although grep matched, which reads as "no match" (one line accepted a base
+# carrying /dr, the next refused a stock one).
 if ! BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -- 2>/dev/null); then
   die "the base ISO $BASE could not be listed (xorriso failed on -indev), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
 fi
-if ! printf '%s\n' "$BASE_ROOT_LISTING" | grep -qxF -- /boot; then
-  die "the root listing of the base ISO $BASE could not be listed as a Debian live ISO (it does not name /boot), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
+if ! grep -qxF -- /boot <<<"$BASE_ROOT_LISTING"; then
+  die "the base ISO $BASE could not be listed as a Debian live ISO (its root listing does not name /boot), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
 fi
-if printf '%s\n' "$BASE_ROOT_LISTING" | grep -qxF -- /dr; then
-  die "the base ISO $BASE already carries /dr: an earlier build's payload (root-authorized-keys, dr-install.conf, a root password hash, ...) would survive the remaster and be installed while this build's document describes only what it staged; the base must be a stock Debian live ISO, not an earlier output of this script"
+if grep -qxF -- /dr <<<"$BASE_ROOT_LISTING"; then
+  die "the base ISO $BASE already carries /dr: files of an earlier build (root-authorized-keys, dr-install.conf, a root password hash) would stay in the new image, and a leftover key file and a leftover config would be used although this build's document does not mention them; the base must be a stock Debian live ISO, not an earlier output of this script"
 fi
 
 # the scratch is always a fresh directory created here; only that directory is removed on exit, never --scratch itself
