@@ -272,6 +272,9 @@ handle_line() {
           ;;
         compact-hold)
           emit_steer_delivery "$rid"
+          # The run that the held resume restarted settles through this steer:
+          # the check needs a run that ends by itself once the cycle is closed.
+          emit_success_end
           ;;
         steer)
           emit_steer_delivery "$rid"
@@ -901,7 +904,7 @@ contains "$RUNS/$run.ctl/results/$base-000000000005.json" '"status":"rejected"' 
 contains "$RUNS/$run.ctl/results/$base-000000000005.json" 'abort requested' \
   'one-pass: the rejection does not say an abort was requested'
 absent "$ROOT/$run.stdin" 'drv-resume' 'one-pass: a resume prompt was sent after an abort'
-contains "$ROOT/$run.stdin" '"type":"compact"' 'one-pass: the fake never received the compact command it was to reject'
+absent "$ROOT/$run.stdin" '"type":"compact"' 'one-pass: the rejected compact reached pi'
 [[ $(done_outcome "$run") == INCOMPLETE ]] || fail "one-pass: outcome is $(done_outcome "$run"), expected INCOMPLETE"
 
 # An abort that arrives while the compaction's resume prompt is sent and NOT
@@ -1031,24 +1034,39 @@ contains "$CTL_OUT" 'driver' 'send-refusals: the refusal does not name the missi
 
 # A command nobody answers keeps `send` polling until its budget. L6: the
 # message says what is TRUE -- the file is still in the inbox, so it is still
-# queued; a command that was already sent says so instead.
+# queued; a command that was already sent says so instead (the next case).
+#
+# A `steer` queued while a compaction cycle is open is HELD in the inbox (it may
+# only act on a run that is active again), which is exactly a file that is still
+# queued when its sender's --wait runs out.
 stdin_mark
 run=ctl-timeout
-start_bg "$run" ignore
+base=20260101T000000Z
+HOLD_RESUME_MARKER=$ROOT/$run.resume-go
+start_bg "$run" compact-hold
 wait_open "$run"
+queue_command "$run" "$base-000000000009" \
+  "{\"id\":\"$base-000000000009\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
+wait_for_path "$ROOT/$run.compact-replied" 'the compaction response of the fake pi'
 rc=0
-ctl_cmd "$ROOT/$run.steer.out" --wait 1 --from tester "$run" steer 'ignored note' || rc=$?
+ctl_cmd "$ROOT/$run.steer.out" --wait 1 --from tester "$run" steer 'held note' || rc=$?
 [[ $rc == 4 ]] || fail "timeout: send exited $rc, expected 4"
 contains "$CTL_OUT" 'still queued in the inbox' 'timeout: the message does not say the command stays queued'
+# The file IS still there: that is why the message may say so.
+grep -lF -- 'held note' "$RUNS/$run.ctl/inbox"/*.json > /dev/null \
+  || fail 'timeout: no command file was left queued to justify the message'
 # A result nobody wrote cannot appear: the run must still be open here, so the
 # timeout did not come from a dead driver.
 [[ -e $RUNS/$run.ctl/open ]] || fail 'timeout: the run was not live when the command timed out'
-ctl_cmd "$ROOT/$run.abort.out" --from tester "$run" abort || fail 'timeout: the closing abort failed'
+# Release the held resume, then close the cycle's run with the steer it takes.
+: > "$HOLD_RESUME_MARKER"
+HOLD_RESUME_MARKER=''
 wait_bg "$run" 0
 
 # L6: a command the driver TOOK (it is gone from the inbox) but pi never answered
 # is NOT still queued: the timeout must say it was sent to pi and has no result
-# yet. `slow-state` holds a `state` answer that never arrives.
+# yet. `slow-state` never answers a `state`, so the driver takes the file and the
+# timeout reads the real file state.
 stdin_mark
 run=ctl-timeout-sent
 start_bg "$run" slow-state

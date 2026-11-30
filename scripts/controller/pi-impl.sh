@@ -102,8 +102,11 @@
 #                            runs. This argv is unchanged byte for byte.
 #   rpc                      `python3 -I <this dir>/pi-rpc-driver.py run ... --
 #                            pi --mode rpc ...`: the driver owns the pi child,
-#                            writes the same event stream, and accepts one command
-#                            at a time from <runs-dir>/<name>.ctl/ through
+#                            writes the same event stream, and takes every
+#                            command file in <runs-dir>/<name>.ctl/inbox/ each
+#                            pass (only `steer`/`compact` are held during a
+#                            compaction cycle, and `abort` while its resume
+#                            prompt is unanswered) through
 #                            `pi-run-ctl.sh <name> state|steer|abort|compact`
 #                            (P-plat-3B(a), CTL-95). Only the start of the argv
 #                            changes; the model, thinking, session dir, the
@@ -244,8 +247,6 @@ caller_pi_run_mode=${PI_RUN_MODE-}
 caller_pi_run_mode_set=0
 [[ -v PI_RUN_MODE ]] && caller_pi_run_mode_set=1
 caller_pi_transport=${PI_TRANSPORT-}
-caller_pi_transport_set=0
-[[ -v PI_TRANSPORT ]] && caller_pi_transport_set=1
 # shellcheck source=lib.sh
 # shellcheck disable=SC1091 # lib.sh is linted separately; the source path is resolved at runtime.
 . "$SCRIPT_DIR/lib.sh"
@@ -278,11 +279,11 @@ if (( caller_pi_extra_args_set == 1 )); then PI_EXTRA_ARGS=$caller_pi_extra_args
 # file with `set -a`). A caller that sets nothing keeps whatever the file says;
 # an explicit empty value stays empty and is refused below.
 if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi
-# The transport is restored the same way, and for the same reason: a stale
-# `PI_TRANSPORT=rpc` in a host's controller.local.env must not decide how a
-# caller's launch speaks to pi. An explicitly empty value is "the default",
-# which is print.
-if (( caller_pi_transport_set == 1 )); then PI_TRANSPORT=$caller_pi_transport; fi
+# The transport is restored like PI_THINKING: only a NON-EMPTY caller value
+# beats controller.local.env. A stale `PI_TRANSPORT=rpc` in a host's file must
+# not decide how a caller's launch speaks to pi, and a caller that exported the
+# variable as EMPTY has said nothing -- the file's value still decides (L8).
+[[ -z $caller_pi_transport ]] || PI_TRANSPORT=$caller_pi_transport
 
 usage() {
   echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]" >&2
@@ -1469,7 +1470,9 @@ fi
 # reachable for `state`, `steer`, `abort` and `compact` through
 # `pi-run-ctl.sh`. In `rpc` the prompt is NOT an argv element (RPC mode rejects
 # `@file` prompt arguments and takes prompts as a command), so it travels
-# through `--prompt`/`--resume-prompt`.
+# through `--prompt`; after a compaction the driver sends its OWN resume prompt
+# (a compaction is not an empty completion, so the wrapper's empty-completion
+# text would be false there).
 invoke_pi() {
   local prompt_text=$1 stream=$2 first_run=$3
   local -a argv=("${base_pi_args[@]}")
@@ -1487,14 +1490,14 @@ invoke_pi() {
       (cd -- "$worktree" && controller_close_ownership_fds \
         && PATH=$pi_shims_dir${PATH:+:$PATH} exec /usr/bin/env -u SHELLOPTS -u BASHOPTS nice \
         python3 -I "$rpc_driver" run --run="$name" --runs-dir="$out" \
-        --prompt="$prompt_text" --resume-prompt="$continue_prompt" \
+        --prompt="$prompt_text" \
         -- pi "${argv[@]}" \
         < /dev/null > "$stream" 2> "$out/$name.err")
     else
       (cd -- "$worktree" && controller_close_ownership_fds \
         && PATH=$pi_shims_dir${PATH:+:$PATH} exec /usr/bin/env -u SHELLOPTS -u BASHOPTS nice \
         python3 -I "$rpc_driver" run --run="$name" --runs-dir="$out" \
-        --prompt="$prompt_text" --resume-prompt="$continue_prompt" \
+        --prompt="$prompt_text" \
         -- pi "${argv[@]}" \
         < /dev/null >> "$stream" 2>> "$out/$name.err")
     fi

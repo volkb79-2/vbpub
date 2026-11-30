@@ -7,7 +7,7 @@ cannot send a running implementer or reviewer a note, abort it or compact it.
 This driver is the OTHER transport. `pi-impl.sh` runs
 
     python3 -I pi-rpc-driver.py run --run=R --runs-dir=D --prompt=P \
-        --resume-prompt=C -- pi --mode rpc ...
+        -- pi --mode rpc ...
 
 for the whole life of one pi invocation, and writes every pi record it does not
 consume itself to its own stdout - the run's stream - so the wrapper's
@@ -30,9 +30,11 @@ Boundaries this driver keeps, and why:
   a model object can carry HTTP headers. Those two are reduced to a whitelist
   before anything of them reaches the stream, a result file or the journal.
 * A compaction cycle does not end the run: `compact` aborts the running agent
-  first, so the `agent_settled` it produces is not the end of the controller's
-  run. A cycle lasts from the `compact` command until the resume prompt below is
-  accepted.
+  first, so the `agent_settled` it produces arrives INSIDE the cycle. A cycle
+  lasts from the `compact` command until the resume prompt (below) is accepted
+  or an `abort` ends it. An abort during a cycle produces no further settle, so
+  the driver ends the run itself from the settle it saw in the cycle -- and
+  waits for the next settle when the cycle carried none.
 
 The run has one control directory, `<runs>/<run>.ctl/`, holding `inbox/`,
 `results/`, `lock` and (while pi is working) `open`. `pi-run-ctl.sh` writes one
@@ -41,7 +43,17 @@ same user identity who can write the runs directory can queue a command, the
 agent included: BY DESIGN, the same boundary as `<run>.done` and the pi-ctl
 inbox. It is an audit trail, not a tamper boundary.
 
-Usage: pi-rpc-driver.py run  --run R --runs-dir D --prompt P [--resume-prompt C] -- CMD...
+Every pass takes every command file in `inbox/`; only `steer` and `compact` are
+held while a compaction cycle is open, and `abort` is held while such a cycle's
+resume prompt is still unanswered. Every taken command ends in
+`results/<id>.json` and one `<run>.control.journal` line. On every end path a
+command file still queued is answered `rejected`/`stale` and removed, a command
+taken but never answered gets `failed`, and a dot-prefixed file is left to the
+sender that is still writing it. The journal is `<run>.control.journal` (JSON
+lines with `ts`, `phase`, `id`, `from`, `action`, `ok`, `detail`, `text`), never
+a `*.jsonl`, so no reader mistakes it for a second run stream.
+
+Usage: pi-rpc-driver.py run  --run R --runs-dir D --prompt P -- CMD...
        pi-rpc-driver.py send --runs-dir D --run R --action A --from F --wait S
 """
 from __future__ import annotations
@@ -78,10 +90,14 @@ UI_FIRE_AND_FORGET = ("notify", "setStatus", "setWidget", "setTitle",
                       "set_editor_text")
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# The ISO UTC form `send` writes into `created`; it goes into the controller-note
+# label the agent reads, so nothing else is accepted.
+CREATED_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 ACTIONS = ("state", "steer", "abort", "compact")
 INBOX_FILE_LIMIT = 32768   # bytes, the whole command file
 TEXT_BYTE_LIMIT = 16384    # bytes, the note text itself
 POLL_SECONDS = 0.5         # how long one stdout wait may block
+DRAIN_POLLS = 20           # idle polls `finish` waits for a late response (10s)
 SEND_POLL_SECONDS = 0.5    # how often `send` looks for its result
 TEMP_PREFIX = "."
 
@@ -95,6 +111,17 @@ EXIT_SEND_TIMEOUT = 4
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def is_created(value: object) -> bool:
+    """`created` must be the ISO UTC time `send` writes, not just any string."""
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.strptime(value, CREATED_FORMAT)
+    except ValueError:
+        return False
+    return True
 
 
 def now_compact() -> str:
@@ -172,7 +199,7 @@ def message_text(message: object) -> str:
 
 
 class Journal:
-    """One JSON object per line at `<runs>/<run>.control.jsonl`, appended."""
+    """One JSON object per line at `<runs>/<run>.control.journal`, appended."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -241,20 +268,12 @@ class Control:
         except OSError as error:
             say("cannot remove %s: %s" % (self.open_path, error))
 
-    def stale_commands(self) -> list:
-        try:
-            names = sorted(os.listdir(self.inbox))
-        except OSError:
-            return []
-        return [name[:-len(".json")] for name in names if name.endswith(".json")]
-
 
 class Driver:
     def __init__(self, args: argparse.Namespace, command: list, control: Control,
                  journal: Journal) -> None:
         self.run = args.run
         self.prompt = args.prompt
-        self.resume_prompt = args.resume_prompt or ""
         self.command = command
         self.control = control
         self.journal = journal
@@ -277,7 +296,9 @@ class Driver:
         self.exit_code = 0
         self.compact_cycle = False
         self.abort_requested = False
-        self.abort_inside_cycle = False
+        self.settle_seen_in_cycle = False
+        self.cycle_abort_answer = False
+        self.cycle_compact_answer = False
         self.resume_requests = {}    # request id -> command id
         self.steer_labels = {}       # command id -> note label
         self.steer_accepted = set()  # command ids whose steer response was ok
@@ -465,7 +486,13 @@ class Driver:
             action = record["action"]
             if self.settled:
                 self.remove(path)
-                self.reject(identifier, "run settled", sender, action)
+                self.reject(identifier, "run settled", sender, action,
+                            record.get("text", ""))
+                continue
+            if action == "abort" and self.resume_requests:
+                # Held: an abort may only act on an active run, and this cycle's
+                # resume prompt is still unanswered. The file stays; the abort
+                # is taken once the resume answer is in.
                 continue
             if self.compact_cycle and action in ("steer", "compact"):
                 # Held: a command that would restart or steer the aborted agent
@@ -508,11 +535,11 @@ class Driver:
         if not isinstance(action, str) or action not in ACTIONS:
             return "unknown action %r" % (action,)
         sender = payload.get("from")
-        if not isinstance(sender, str) or not NAME_PATTERN.match(sender):
+        if not isinstance(sender, str) or not NAME_PATTERN.fullmatch(sender):
             return "invalid sender %r" % (sender,)
         created = payload.get("created")
-        if not isinstance(created, str) or not created:
-            return "created is missing"
+        if not is_created(created):
+            return "created is not the ISO UTC time send writes (YYYY-MM-DDTHH:MM:SSZ)"
         text = payload.get("text")
         if action == "steer":
             if not isinstance(text, str) or not text.strip():
@@ -526,17 +553,29 @@ class Driver:
             return "text is longer than %d bytes" % TEXT_BYTE_LIMIT
         return payload
 
-    def discard_command(self, identifier: str) -> None:
-        """Refuse a command that was never taken: rejected, with the run's state."""
-        self.journal.write("rejected", id=identifier, ok=False, **{"from": "-"},
-                           action="-", detail="run settled")
+    def discard_command(self, identifier: str, detail: str = "run settled",
+                        record: dict | None = None) -> None:
+        """Refuse a command that was never taken: rejected, with the run's state.
+
+        A file that was still queued when the run ended gets `rejected` with the
+        `stale` detail, and its journal line carries the sender, action and text
+        when the file could be parsed -- an audit trail of what was thrown away,
+        not a bare id.
+        """
+        source = record or {}
+        self.journal.write("rejected", id=identifier, ok=False,
+                           **{"from": source.get("from", "-")},
+                           action=source.get("action", "-"), detail=detail,
+                           text=source.get("text", ""))
         self.write_result(identifier, {"id": identifier, "ok": False,
                                        "status": "rejected",
-                                       "detail": "run settled", "data": {}})
+                                       "detail": detail, "data": {}})
 
-    def reject(self, identifier: str, reason: str, sender: str, action: str) -> None:
+    def reject(self, identifier: str, reason: str, sender: str, action: str,
+               text: str = "") -> None:
         self.journal.write("rejected", id=identifier, ok=False,
-                           **{"from": sender}, action=action, detail=reason)
+                           **{"from": sender}, action=action, detail=reason,
+                           text=text)
         self.write_result(identifier, {"id": identifier, "ok": False,
                                        "status": "rejected", "detail": reason,
                                        "data": {}})
@@ -556,6 +595,11 @@ class Driver:
 
     def handle(self, identifier: str, record: dict) -> None:
         action = record["action"]
+        if action in ("steer", "compact") and self.abort_requested:
+            # An abort was taken and is not answered yet: a command that would
+            # steer or restart the agent now has nothing to act on.
+            self.reject(identifier, "abort requested", record["from"], action)
+            return
         if action == "state":
             for stage, command in (("state", "get_state"),
                                    ("stats", "get_session_stats")):
@@ -579,7 +623,7 @@ class Driver:
         if action == "abort":
             self.abort_requested = True
             if self.compact_cycle:
-                self.abort_inside_cycle = True
+                self.cycle_abort_answer = False
             clear = "ctl-%s-clear" % identifier
             self.owner[clear] = identifier
             self.pending[clear] = {"action": "abort", "stage": "clear"}
@@ -597,6 +641,9 @@ class Driver:
                             record["from"], action)
                 return
             self.compact_cycle = True
+            self.settle_seen_in_cycle = False
+            self.cycle_compact_answer = False
+            self.cycle_abort_answer = False
             request = "ctl-%s" % identifier
             self.owner[request] = identifier
             self.pending[request] = {"action": "compact"}
@@ -685,10 +732,13 @@ class Driver:
         command = self.commands.get(identifier, {})
         ok = bool(record.get("success"))
         detail = "" if ok else str(record.get("error", "abort refused"))
+        if not ok:
+            # pi refused the abort, so the agent was not stopped: a later steer
+            # or compact is legitimate again.
+            self.abort_requested = False
         if self.compact_cycle:
-            # The abort ends the compaction cycle: no resume prompt follows, and
-            # the run ends as settled (pi emits that settle for the abort).
-            self.compact_cycle = False
+            self.cycle_abort_answer = True
+            self.end_aborted_cycle()
         self.journal.write("result", id=identifier, ok=ok,
                            **{"from": command.get("from", "-")}, action="abort",
                            detail=detail)
@@ -709,8 +759,11 @@ class Driver:
                                        "data": whitelist(record.get("data"),
                                                          ("tokensBefore",))})
         if self.abort_requested:
-            # An abort was asked for during the cycle: it ends without a resume.
-            self.compact_cycle = False
+            # An abort was asked for during the cycle: it ends without a resume
+            # prompt. The abort answer may arrive before or after this one.
+            self.cycle_compact_answer = True
+            if self.compact_cycle:
+                self.end_aborted_cycle()
             return
         request = "drv-resume-%d" % (len(self.resume_requests) + 1)
         label = "[controller note | from controller | %s | id %s]" % (
@@ -718,14 +771,31 @@ class Driver:
         message = "\n".join((
             label,
             "The controller interrupted this run to compact your context (%s). "
-            "Continue the task." % detail,
-            self.resume_prompt,
+            "Continue the task. If a context notice asks you to yield, do "
+            "that." % detail,
         ))
         self.resume_requests[request] = identifier
         self.journal.write("sent", id=identifier, ok=True,
                            **{"from": command.get("from", "-")},
                            action="resume", detail=request)
         self.send({"id": request, "type": "prompt", "message": message})
+
+    def end_aborted_cycle(self) -> None:
+        """End a compaction cycle an abort stopped, once BOTH answers are in.
+
+        pi emits no further `agent_settled` after an abort during a compaction,
+        so the settle this cycle already saw is the run's end and the driver has
+        to act on it itself. A cycle that carried NO settle belongs to an idle
+        agent: nothing has ended then, so the driver waits for the next settle
+        exactly as it does after a normal cycle.
+        """
+        if not (self.cycle_abort_answer and self.cycle_compact_answer):
+            return
+        if self.resume_requests:
+            return       # a resume prompt is out; the run continues
+        self.compact_cycle = False
+        if self.settle_seen_in_cycle:
+            self.settled = True
 
     def note_clear(self, record: dict) -> None:
         data = record.get("data") if isinstance(record.get("data"), dict) else {}
@@ -773,6 +843,11 @@ class Driver:
         self.compact_cycle = False
         self.journal.write("result", id=identifier, ok=True, **{"from": "-"},
                            action="resume", detail="accepted")
+        if self.cycle_abort_answer and self.cycle_compact_answer:
+            # Every answer of the aborted cycle is in: the run ends if that cycle
+            # carried the run's own settle. (An abort held during the cycle is
+            # taken by the next inbox pass.)
+            self.end_aborted_cycle()
 
     # ---- the loop ------------------------------------------------------------
     def wait_for(self, request: str) -> bool:
@@ -795,7 +870,12 @@ class Driver:
             return
         if record is not None and record.get("type") == "agent_settled":
             self.publish(line, record)
-            if not self.compact_cycle:
+            if self.compact_cycle:
+                # `compact` aborts the running agent, so this settle is the run's
+                # own; it is END-of-run only together with an abort answer (see
+                # end_aborted_cycle).
+                self.settle_seen_in_cycle = True
+            else:
                 self.settled = True
             return
         self.publish(line, record)
@@ -811,48 +891,139 @@ class Driver:
             self.take_inbox()
 
     # ---- end ----------------------------------------------------------------
-    def fail_open_commands(self, reason: str) -> None:
-        for identifier in sorted(self.commands):
-            if self.commands[identifier].get("action") in ("state", "steer",
-                                                          "abort", "compact"):
-                if (self.control.results / (identifier + ".json")).exists():
-                    continue
-                self.write_result(identifier, {"id": identifier, "ok": False,
-                                               "status": "failed",
-                                               "detail": reason, "data": {}})
-                self.journal.write("result", id=identifier, ok=False,
-                                   action=self.commands[identifier].get("action"),
-                                   detail=reason)
+    def fail_taken(self, reason: str) -> int:
+        """Answer every command already taken and unanswered: `failed`.
 
-    def child_gone(self) -> None:
-        """pi's stdout closed before the run settled."""
-        self.fail_open_commands("pi exited")
-        self.control.mark_closed()
-        status = self.child_status()
-        self.exit_code = status if status != 0 else EXIT_DRIVER_FAILURE
-
-    def finish(self) -> int:
-        self.control.mark_closed()
-        # A command file still in the inbox belongs to a run that has settled.
-        for name in self.control.stale_commands():
-            self.remove(self.control.inbox / (name + ".json"))
-            self.discard_command(name)
-        # Commands already sent get their response before the queue is cleared.
-        drain = 0
-        while self.pending and drain < 1200:
-            kind, line = self.next_record(POLL_SECONDS)
-            if kind == "eof":
-                self.fail_open_commands("pi exited")
-                break
-            if kind == "line":
-                self.consume(line)
-            drain += 1
+        Returns how many were answered this way: a command the child never
+        answered is a lost command, and the caller reports it.
+        """
+        lost = 0
         for identifier in sorted(self.commands):
             if (self.control.results / (identifier + ".json")).exists():
                 continue
             command = self.commands[identifier]
-            self.reject(identifier, "run settled", command.get("from", "-"),
-                        command.get("action", "-"))
+            lost += 1
+            self.journal.write("result", id=identifier, ok=False,
+                               **{"from": command.get("from", "-")},
+                               action=command.get("action", "-"), detail=reason,
+                               text=command.get("text", ""))
+            self.write_result(identifier, {"id": identifier, "ok": False,
+                                           "status": "failed",
+                                           "detail": reason, "data": {}})
+        return lost
+
+    def sweep_inbox(self, detail: str) -> None:
+        """Answer and remove every command file still queued, and nothing else.
+
+        Used on EVERY end path (settled run, dead child, error exit, refused
+        resume, start failure): a queued command is never executed later by the
+        next child of a continued run, or at all -- it is answered here with a
+        journal line carrying its sender, action and text when the file could be
+        parsed. A dot-prefixed file belongs to a sender that is still writing it
+        (L5) and is left alone.
+        """
+        try:
+            names = sorted(os.listdir(self.control.inbox))
+        except OSError:
+            return
+        for name in names:
+            if name.startswith(TEMP_PREFIX):
+                continue
+            path = self.control.inbox / name
+            if not name.endswith(".json"):
+                self.remove(path)      # never a command: nothing can answer it
+                continue
+            identifier = name[:-len(".json")]
+            if is_symlink(path) or not is_regular(path):
+                self.remove(path)
+                self.reject(identifier, "the command file is not a regular file",
+                            "-", "-")
+                continue
+            parsed = self.read_command(path, identifier)
+            self.remove(path)
+            if isinstance(parsed, str):
+                self.reject(identifier, parsed, "-", "-")
+                continue
+            self.discard_command(identifier, detail, parsed)
+
+    def flush_buffer(self) -> None:
+        """Write every held record without waiting for a session header.
+
+        A run that fails before `get_state` answers never produces one, and
+        dropping what pi already wrote is worse than a stream without a header.
+        """
+        self.header_written = True
+        held = self.buffer
+        self.buffer = []
+        for raw in held:
+            self.publish(raw, self.parse(raw))
+
+    def stop_child(self) -> int:
+        """End pi the documented way and keep every record it wrote.
+
+        stdin is closed (never a signal), then pi's stdout is read to EOF BEFORE
+        the child is waited for: a record written just before an exit must still
+        reach the stream, and the caller must see the child's own status.
+        """
+        self.close_stdin()
+        while True:
+            kind, line = self.next_record(POLL_SECONDS)
+            if kind == "eof":
+                break
+            if kind == "line":
+                self.consume(line)
+        return self.child_status()
+
+    def fail_start(self, reason: str) -> int:
+        """End a run that never got under way, keeping what pi wrote."""
+        self.flush_buffer()
+        status = self.stop_child()
+        code = status if status != 0 else EXIT_DRIVER_FAILURE
+        say("%s; pi exited (status %d), giving up" % (reason, status))
+        self.fail_taken("pi exited")
+        # Last thing before the lock is released: nothing stays queued.
+        self.sweep_inbox("stale")
+        return code
+
+    def fail_run(self) -> int:
+        """End a run that stopped on an error, keeping what pi wrote."""
+        status = self.stop_child()
+        self.control.mark_closed()
+        say("pi exited (status %d) before the run settled; giving up" % status)
+        self.fail_taken("pi exited")
+        # Last thing before the lock is released: nothing stays queued.
+        self.sweep_inbox("stale")
+        return self.exit_code if self.exit_code != 0 else EXIT_DRIVER_FAILURE
+
+    def child_gone(self) -> None:
+        """pi's stdout closed before the run settled; the caller ends the run."""
+        self.control.mark_closed()
+        status = self.child_status()
+        say("pi exited (status %d) before the run settled; giving up" % status)
+        self.exit_code = status if status != 0 else EXIT_DRIVER_FAILURE
+
+    def finish(self) -> int:
+        self.control.mark_closed()
+        # A response for a command sent just before the settle arrives just
+        # after it (an abort answer, for one), so the driver keeps reading for
+        # them -- bounded, because a command pi never answers must not hold the
+        # end of a run for minutes.
+        idle = 0
+        while self.pending and idle < DRAIN_POLLS:
+            kind, line = self.next_record(POLL_SECONDS)
+            if kind == "eof":
+                break
+            if kind == "line":
+                idle = 0
+                self.consume(line)
+                continue
+            idle += 1
+        lost = self.fail_taken("pi exited" if self.seen_eof
+                               else "no response before the run ended")
+        if lost and self.seen_eof:
+            # pi died while it still owed an answer: the run did not end
+            # cleanly, and the driver says so instead of exiting 0.
+            self.exit_code = EXIT_DRIVER_FAILURE
         self.send({"id": "drv-clear", "type": "clear_queue"})
         kind, line = self.next_record(POLL_SECONDS)
         if kind == "line":
@@ -865,41 +1036,36 @@ class Driver:
                                **{"from": command.get("from", "-")},
                                action="steer", detail="accepted, never delivered",
                                text=command.get("text", ""))
-        self.close_stdin()
-        while True:
-            kind, line = self.next_record(POLL_SECONDS)
-            if kind == "eof":
-                break
-            if kind == "line":
-                self.consume(line)
-        status = self.child_status()
+        status = self.stop_child()
+        # The inbox is swept LAST, before the lock is released, so even a command
+        # queued while the child was winding down is answered and removed.
+        self.sweep_inbox("stale")
         if self.exit_code != 0:
             return self.exit_code
         return status
 
     # ---- entry --------------------------------------------------------------
     def start(self) -> int:
+        # Every file already in the inbox belongs to an earlier child of the same
+        # run name (an empty-completion continuation or a `resume` launch reuses
+        # the SAME `<run>.ctl`): it is answered `rejected`/`stale` and removed
+        # here, so it is NEVER executed by this child.
+        self.sweep_inbox("stale")
         self.spawn()
         self.send({"id": "drv-state", "type": "get_state"})
         if not self.wait_for("drv-state") or self.session_id is None:
-            self.close_stdin()
-            self.child_status()
-            return EXIT_DRIVER_FAILURE
+            return self.fail_start("pi did not answer get_state with a session id")
         self.send({"id": "drv-prompt", "type": "prompt", "message": self.prompt})
         if not self.wait_for("drv-prompt") or not self.prompt_accepted:
-            self.close_stdin()
-            self.child_status()
-            return EXIT_DRIVER_FAILURE
+            return self.fail_start("the first prompt was not accepted")
         self.loop()
         if self.exit_code != 0:
-            self.close_stdin()
-            self.child_status()
-            return self.exit_code
+            return self.fail_run()
         return self.finish()
 
 
 def command_run(args: argparse.Namespace, command: list) -> int:
-    if not NAME_PATTERN.match(args.run):
+    if not NAME_PATTERN.fullmatch(args.run):
         say("invalid run name: %s" % args.run)
         return EXIT_BAD_CONFIG
     runs_dir = Path(args.runs_dir)
@@ -911,7 +1077,7 @@ def command_run(args: argparse.Namespace, command: list) -> int:
     if error is not None:
         say(error)
         return EXIT_BAD_CONFIG
-    journal = Journal(runs_dir / ("%s.control.jsonl" % args.run))
+    journal = Journal(runs_dir / ("%s.control.journal" % args.run))
     driver = Driver(args, command, control, journal)
     # The journal is a run RECORD: create it with the control directory, so a
     # run that accepts no command still has the (empty) audit trail beside its
@@ -922,18 +1088,19 @@ def command_run(args: argparse.Namespace, command: list) -> int:
     except OSError as error:
         say("cannot create the control journal %s: %s" % (journal.path, error))
         return EXIT_BAD_CONFIG
-    for identifier in control.stale_commands():
-        journal.write("rejected", id=identifier, ok=False, **{"from": "-"},
-                      action="-", detail="stale")
+    # Files already queued belong to a run that is over: they are journalled,
+    # answered `rejected`/`stale` and removed by the driver's own first sweep
+    # (fail_start or finish), so they are never executed. Nothing is answered
+    # here, before the driver owns the lock.
     control.mark_closed()
     return driver.start()
 
 
 def command_send(args: argparse.Namespace) -> int:
-    if not NAME_PATTERN.match(args.run):
+    if not NAME_PATTERN.fullmatch(args.run):
         say("invalid run name: %s" % args.run)
         return EXIT_SEND_REFUSED
-    if not NAME_PATTERN.match(args.sender):
+    if not NAME_PATTERN.fullmatch(args.sender):
         say("invalid sender name: %s" % args.sender)
         return EXIT_SEND_REFUSED
     if args.action not in ACTIONS:
@@ -1018,6 +1185,7 @@ def command_send(args: argparse.Namespace) -> int:
             pass
         return EXIT_SEND_REFUSED
     result_path = control.results / (identifier + ".json")
+    decl_id = identifier
     deadline = time.monotonic() + args.wait
     while True:
         if is_regular(result_path):
@@ -1028,18 +1196,15 @@ def command_send(args: argparse.Namespace) -> int:
                 return EXIT_SEND_BAD_RESULT
             print(json.dumps(result, sort_keys=True, separators=(",", ":")))
             return EXIT_SEND_OK if result.get("ok") else EXIT_SEND_BAD_RESULT
-        if not is_regular(control.lock_path) or not control.open_path.exists():
-            # The driver is gone and left no result: the command was never run.
-            if is_regular(result_path):
-                continue
-            say("the driver for run %s ended without a result for %s"
-                % (args.run, identifier))
-            return EXIT_SEND_BAD_RESULT
+        # A free lock is the ONE symptom that says the driver is gone: it is
+        # released last, after the driver has answered everything it held, so
+        # neither `<run>.ctl/open` nor an absent result may be read as "lost".
+        if not is_regular(control.lock_path):
+            return send_lost(args.run, decl_id, final, "the driver's control lock is gone")
         try:
             lock_fd = os.open(control.lock_path, os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError:
-            say("the control lock disappeared; the driver for run %s is gone"
-                % args.run)
+        except OSError as error:
+            say("cannot open %s: %s" % (control.lock_path, error))
             return EXIT_SEND_BAD_RESULT
         try:
             try:
@@ -1048,16 +1213,42 @@ def command_send(args: argparse.Namespace) -> int:
                 pass
             else:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                say("the driver for run %s is gone; command %s was not run"
-                    % (args.run, identifier))
-                return EXIT_SEND_BAD_RESULT
+                return send_lost(args.run, decl_id, final,
+                                 "no driver holds the control lock")
         finally:
             os.close(lock_fd)
         if time.monotonic() >= deadline:
-            say("no result for %s after %ss; the command stays queued in %s"
-                % (identifier, args.wait, control.inbox))
+            # L6: what is TRUE now. A file the driver already took was sent to
+            # pi; one still in the inbox is only queued.
+            if final.exists():
+                say("no result for %s after %ss; the command is still queued in "
+                    "the inbox (%s)" % (decl_id, args.wait, control.inbox))
+            else:
+                say("no result for %s after %ss; it was sent to pi, no result yet"
+                    % (decl_id, args.wait))
             return EXIT_SEND_TIMEOUT
         time.sleep(SEND_POLL_SECONDS)
+
+
+def send_lost(run: str, identifier: str, final: Path, reason: str) -> int:
+    """The driver is gone and left no result: that command was never executed.
+
+    Our own inbox file is removed if it is still there (otherwise it would be
+    executed by the next child of a continued run), and the message says the
+    command was not executed instead of only naming an id.
+    """
+    removed = False
+    try:
+        os.unlink(final)
+        removed = True
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        say("cannot remove %s: %s" % (final, error))
+    say("the driver for run %s is gone (%s); command %s was not executed%s"
+        % (run, reason, identifier,
+           " (its inbox file was removed)" if removed else ""))
+    return EXIT_SEND_BAD_RESULT
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1068,7 +1259,6 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--run", required=True)
     run.add_argument("--runs-dir", required=True)
     run.add_argument("--prompt", required=True)
-    run.add_argument("--resume-prompt", default="")
     run.add_argument("child", nargs=argparse.REMAINDER)
     send = subparsers.add_parser("send", help="queue one command and read its result")
     send.add_argument("--runs-dir", required=True)
