@@ -96,7 +96,7 @@
 | FD-093 | A job state reply larger than the 64 KiB frame cap answers exit 3 with no job data | P2 | OPEN | 2026-11-30 |
 | FD-094 | A missing executor job directory reads as a permission refusal (exit 2, not 75), and 75 does not distinguish "never started" from tampered state | P3 | OPEN | 2026-11-30 |
 | FD-095 | The success envelope refuses only `error`; a state key `length` would be read as a body length and the state's own `schema` is dropped | P3 | OPEN | 2026-11-30 |
-| FD-096 | Test gaps on the state-reply path: only starting/running/stopping shapes, no disabled-executor exit 70 for `fleet-admission/1`, a fixed six-connection server | P3 | OPEN | 2026-11-30 |
+| FD-096 | Test gaps on the state-reply path: only running/stopping shapes, no disabled-executor exit 70 for `fleet-admission/1`, a fixed six-connection server | P3 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1903,10 +1903,11 @@ questions" 1 and 8).
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-089,
 FD-092, FD-093, FD-094.
 
-- Only three state shapes ever reach a reply in the suite: `starting`/`running`
-(the hand copy `_EXECUTOR_STATE`, `tests/test_agent_verbs.py:3750-3762`) and
-`stopping` (the end-to-end cancel). No test drives a `lane-starting`,
-`collecting`, `done` or observation-bearing document through `status` or
+- Only two state shapes ever reach a reply in the suite: `running` (the hand
+copy `_EXECUTOR_STATE`, `tests/test_agent_verbs.py:3750-3762`) and `stopping`
+(the end-to-end cancel). No reply test uses `starting`; it appears only in
+executor and recovery tests that read `state.json` directly. No test drives a
+`lane-starting`, `collecting`, `done` or observation-bearing document through `status` or
 `submit` (review M-3), so a writer that adds a colliding top-level key
 (`error`, `length`) or a size over the frame cap (FD-093) later in the
 lifecycle would not be caught. Smallest addition: one case reading a document
