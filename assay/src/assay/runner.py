@@ -6831,11 +6831,13 @@ def _run_prepared_lane(
                 # (B094/A-458) The current candidate set exists only here,
                 # after the baseline (and any R1 result) has been measured.
                 # Let the existing outer whole-lane refusal render
-                # BAD_LANE_CONFIG identically at every declared level; an
-                # R2-only claim beside a passing baseline is not verifiable
-                # for this input error. The whole-lane shape deliberately
-                # discards the earlier measurements rather than widening
-                # verify.py's accepted terminals.
+                # BAD_LANE_CONFIG identically at every declared level: this is
+                # an INPUT error, so the whole-lane shape deliberately discards
+                # the earlier measurements rather than reporting it beside
+                # them. (`verify` does accept a truthful R2-only terminal
+                # beside a passing baseline where the producer refuses inside
+                # its PASS arm, so this choice is about scope, not verifier
+                # policy.)
                 raise
             except AssayError as exc:
                 # (B053/A-409) Announced once, here. The SAME error also
@@ -7195,8 +7197,13 @@ def _cargo_workspace_root(
     package manifest of its own, when a manifest is not a regular tracked file
     (a symlink), is larger than :data:`_MAX_CARGO_MANIFEST_BYTES` or cannot be
     parsed. :func:`_run_prepared_lane` calls this BEFORE the lane's command
-    runs: a refusal found after R0 passed would leave a verdict whose R2
-    ``BAD_LANE_CONFIG`` beside a passing R0 is not one ``verify`` accepts."""
+    runs, so an unusable manifest is a whole-lane input refusal rather than an
+    R2-only claim beside a measured baseline: this is a lane-configuration
+    error, and the whole-lane spelling deliberately discards the earlier
+    measurements. (`verify` does accept a truthful R2-only
+    ``BAD_LANE_CONFIG`` beside a passing R0 -- B525's ``strict_test_selection``
+    refusal renders one -- so the choice here is about scope, not verifier
+    policy.)"""
     start = PurePosixPath(run_cwd.relative_to(repo_top).as_posix())
     own_package = False
     for directory in (start, *start.parents):
