@@ -9,7 +9,11 @@ host-satellite Run-Gate queue. Runtime files and local machine facts live under
 Every implementer brief carries the house rules in [`rules.md`](rules.md)
 (CTL-50): remote dev container before each commit, no direct `hx.sh`/`ssh`/
 `docker`, no tests in the devcontainer, contract plus size, at most 2 review
-rounds, explicit effort, unique run names, DONE/PARTIAL/BLOCKED.
+rounds, explicit effort, unique run names, DONE/PARTIAL/BLOCKED. A `deepseek-pi`
+brief instead carries
+[`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md)
+(`BRIEF-TEMPLATE.md` 9h): registered lanes through `remote-gate.sh`, red first,
+green on the final head, DONE only with a PASS bound to that sha.
 
 **Remote dev tool.** `dev -p <project> <verb>` compiles, tests and lints a project in
 its run-gate environment's capped, network-less container on a gate host, before
