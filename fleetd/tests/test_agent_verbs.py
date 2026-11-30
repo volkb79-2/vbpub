@@ -3962,7 +3962,7 @@ def test_job_state_reply_omits_a_value_of_another_type_or_an_oversized_number(tm
     # Each further case needs its own service: one job id is admitted once per book.
     oversized = {
         "job_id": "controller-run-1", "lane": "r0-r1", "api": "fleet-host-agent/1",
-        "exit_code": 2 ** 31 + 1, "result_size": -(2 ** 31) - 1,
+        "exit_code": 2 ** 53 + 1, "result_size": -(2 ** 53) - 1,
         "completed_at": float("inf"),
     }
     reply, _job_id = _job_reply(*_fresh_service(tmp_path, "oversized"), verb, oversized)
