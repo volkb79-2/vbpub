@@ -45,7 +45,7 @@ command -v xorriso >/dev/null || die "xorriso missing"
 # removes the private output directory FIRST, then the temp tree, and nothing else.
 CIDATA_TREE=""
 CIDATA_STAGE=""
-trap ':' EXIT
+trap 'if [ -n "${CIDATA_STAGE:-}" ]; then rm -rf -- "$CIDATA_STAGE"; fi; if [ -n "${CIDATA_TREE:-}" ]; then rm -rf -- "$CIDATA_TREE"; fi' EXIT
 
 CIDATA_TREE=$(mktemp -d "${TMPDIR:-/tmp}/cidata.XXXXXX") || die "cannot create the temporary tree"
 mkdir "$CIDATA_TREE/tree"   # only this directory is imaged; the error log lives next to it, never inside
