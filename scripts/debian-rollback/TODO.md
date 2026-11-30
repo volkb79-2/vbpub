@@ -12,6 +12,14 @@ guide; work packages are tracked below.
   [M2 results](docs/RESULTS-SDBOOT-M2-2026-11-22.md) and [NoCloud builder results](docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md).
 - **M2 target ISO variants:** GRUB-target and systemd-boot-target are done;
   both are covered by the [M2 results](docs/RESULTS-SDBOOT-M2-2026-11-22.md).
+- **Install key, host-key console lines, no SSH password login (P-rollback-31b):**
+  `ROOT_SSH_AUTHORIZED_KEY` (or `install-btrfs.sh --root-ssh-authorized-key`,
+  `build-seed.sh --root-ssh-authorized-key-file` on the NoCloud path), the
+  `DR-AUTOINSTALL-HOSTKEY` markers with `iso/dr-parse-hostkeys`, and the
+  `00-dr-no-password.conf` drop-in every install writes. Offline lane covered;
+  the installed-target behaviour still needs a VM or real host (see
+  [INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) "SSH on the
+  installed target").
 
 2026-11-24: `poc/dr-qemu.sh` retired in favour of `vm-lab start --plain-host` (vm-lab VML-BL-07); source at `a5802b837:scripts/debian-rollback/poc/dr-qemu.sh`
 
