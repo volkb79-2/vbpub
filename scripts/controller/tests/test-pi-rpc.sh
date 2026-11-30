@@ -844,13 +844,17 @@ for kind in plain rpc; do
     --out "$ROOT/live-$kind.json" --run "live-$kind" --wrapper-pid $$ --interval 1 --once \
     || fail "live: pi-live.py failed on the $kind stream"
 done
-plain_turns=$(sed -n 's/.*"turns":\([0-9]*\).*/\1/p' "$ROOT/live-plain.json")
-rpc_turns=$(sed -n 's/.*"turns":\([0-9]*\).*/\1/p' "$ROOT/live-rpc.json")
+# The snapshot field is `assistant_turns` (pi-live.py:650), so read that name
+# and assert the VALUE too: two empty snapshots also agree on nothing.
+plain_turns=$(sed -n 's/.*"assistant_turns":\([0-9]*\).*/\1/p' "$ROOT/live-plain.json")
+rpc_turns=$(sed -n 's/.*"assistant_turns":\([0-9]*\).*/\1/p' "$ROOT/live-rpc.json")
 plain_calls=$(sed -n 's/.*"tool_calls":\([0-9]*\).*/\1/p' "$ROOT/live-plain.json")
 rpc_calls=$(sed -n 's/.*"tool_calls":\([0-9]*\).*/\1/p' "$ROOT/live-rpc.json")
-[[ -n $plain_turns && $plain_turns == "$rpc_turns" ]] \
+[[ $plain_turns == 1 && $plain_calls == 1 ]] \
+  || fail "live: the plain stream was not counted as 1 turn and 1 call (turns=$plain_turns calls=$plain_calls)"
+[[ $plain_turns == "$rpc_turns" ]] \
   || fail "live: turns differ (plain=$plain_turns rpc=$rpc_turns)"
-[[ -n $plain_calls && $plain_calls == "$rpc_calls" ]] \
+[[ $plain_calls == "$rpc_calls" ]] \
   || fail "live: tool calls differ (plain=$plain_calls rpc=$rpc_calls)"
 
 echo 'PASS pi rpc transport'
