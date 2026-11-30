@@ -270,10 +270,17 @@ set can never look complete to whoever pins it. `--dry-run` prints no key line.
 
 `iso/dr-parse-hostkeys FILE` turns those lines (rendered serial output or an
 install log; one trailing CR per line is ignored) into `<type> <base64>` pins,
-unique, in order of first appearance. It exits non-zero with nothing printed when
-a line containing the marker does not match the line rule from its first to its
-last character (cut short, or kernel text appended), when one type appears with
-two different keys, or when no `ssh-ed25519` line exists.
+unique, in order of first appearance. In a serial log recorded from the unattended
+ISO, every line carries the journal console prefix
+`[ <seconds>] dr-autoinstall[<pid>]: `, which the parser accepts in front of the
+bare marker line; any other text in front of it (another identifier, a second
+prefix), or anything after the base64 (kernel text, a comment), is refused. It
+exits non-zero with nothing printed when a line containing the marker is
+therefore not a pin (cut short, prefixed twice, or carrying other text), when one
+type appears with two different keys, or when no `ssh-ed25519` line exists. The
+prefix is accepted rather than removed from the installer's output because the
+unit's console copy is the install's only record: `iso/config-hook` keeps
+`StandardOutput=journal+console` and the parser matches what it writes.
 
 **What is stored with a base:** only the parsed pins. The raw install log or
 serial log is not a base's record: it is not advertised as one, a `.pub` file
