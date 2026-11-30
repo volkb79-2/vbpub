@@ -15,6 +15,8 @@ GUIDE=$ROOT/docs/DESIGN-GUIDE.md
 BACKLOG=$ROOT/KNOWN_ISSUES_TODO_BACKLOG.md
 ARCHIVE=$ROOT/archive/2026-Q4.md
 DOCS=("$README" "$TODO" "$ARCH" "$GUIDE" "$BACKLOG")
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
 fail=0
 cases=0
 bad() { echo "FAIL $*"; fail=1; }
