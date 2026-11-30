@@ -58,6 +58,7 @@ files=(
   "$SCRIPT_DIR/test-job-check.sh"
   "$SCRIPT_DIR/test-wrappers.sh"
   "$SCRIPT_DIR/test-pi-impl.sh"
+  "$SCRIPT_DIR/test-pi-rpc.sh"
   "$SCRIPT_DIR/test-pi-ctl.sh"
   "$SCRIPT_DIR/test-pi-ctl-send.sh"
   "$SCRIPT_DIR/test-pi-pidns.sh"
@@ -95,6 +96,9 @@ fi
 # the generic remote dev tool: fakes only (no host, docker or ssh); first so a break shows in a minute, not after the long suites
 : "${TESTER_VENV:?run-suite.sh runs in the tester-unified gate container, which sets TESTER_VENV}"
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test_dev.py" || exit $?
+# The RPC transport runs right after the generic dev tool: it is the newest pi
+# start path, and a broken driver would otherwise show up only after the long
+bash "$SCRIPT_DIR/test-pi-rpc.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
