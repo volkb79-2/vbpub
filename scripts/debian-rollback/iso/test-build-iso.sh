@@ -223,8 +223,9 @@ case "$*" in *sum-new.iso.part*) exit 1 ;; esac
 exec /usr/bin/sha256sum "$@"
 STUB
 chmod +x "$WORK/sum-bin/sha256sum"
+BUILD_RC=0
 PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$WORK/sum-new.iso" \
-  >"$WORK/sum-fails.out" 2>"$WORK/sum-fails.err"; BUILD_RC=$?
+  >"$WORK/sum-fails.out" 2>"$WORK/sum-fails.err" || BUILD_RC=$?
 [ "$BUILD_RC" != 0 ] || bad "sum-fails: a failing sha256sum did not fail the build"
 grep -q 'sha256' "$WORK/sum-fails.err" || bad "sum-fails: the failure does not name the checksum: $(tr '\n' ' ' <"$WORK/sum-fails.err")"
 [ ! -e "$WORK/sum-new.iso" ] || bad "sum-fails: a refused build left an ISO"
@@ -242,8 +243,9 @@ case "$*" in *older.iso.part*) exit 1 ;; esac
 exec /usr/bin/sha256sum "$@"
 STUB
 chmod +x "$WORK/sum-bin/sha256sum"
+BUILD_RC=0
 PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$OLD_ISO" \
-  >"$WORK/sum-fails-old.out" 2>"$WORK/sum-fails-old.err"; BUILD_RC=$?
+  >"$WORK/sum-fails-old.out" 2>"$WORK/sum-fails-old.err" || BUILD_RC=$?
 [ "$BUILD_RC" != 0 ] || bad "sum-fails-old: a failing sha256sum did not fail the build"
 [ "$(cat "$OLD_ISO")" = 'older iso bytes' ] || bad "sum-fails-old: the previous ISO was replaced by a failed build"
 [ "$(cat "$OLD_DOC")" = 'older document' ] || bad "sum-fails-old: the previous document was disturbed by a failed build"
