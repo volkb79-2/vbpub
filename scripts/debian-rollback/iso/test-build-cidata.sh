@@ -69,6 +69,12 @@ cdbuild success --out "$SUCCESS/cidata.img"
   || bad "success: the image mode is $(stat -c %a "$SUCCESS/cidata.img" 2>/dev/null), want 600 under a caller's umask 022"
 cd_member "$SUCCESS/cidata.img" /dr-install.conf "$WORK/success.conf" || bad "success: no /dr-install.conf in the image"
 cmp -s "$CONF" "$WORK/success.conf" || bad "success: /dr-install.conf differs from the input config"
+# dr-autoinstall finds the config medium by the CIDATA label and by nothing else, so one wrong -V on the writer makes
+the whole image useless on the physical host while every other assertion here still passes.
+VOLID=$(xorriso -indev "$SUCCESS/cidata.img" -pvd_info 2>/dev/null \
+  | awk '/^Volume Id[[:space:]]*:/ { sub(/^Volume Id[[:space:]]*:[[:space:]]*/, ""); print }')
+[ "$VOLID" = CIDATA ] \
+  || bad "success: the image's volume label is '$VOLID', want exactly CIDATA (dr-autoinstall finds the medium by that label only)"
 no_part_left success "$SUCCESS"
 no_tmp_left success
 
@@ -201,6 +207,33 @@ grep -qF 'xorriso failed' "$WORK/wfail.err" || bad "wfail: the failure does not 
 [ "$(cat "$WFAIL/cidata.img")" = 'older image bytes' ] || bad "wfail: the previous image was replaced by a failed build"
 no_part_left wfail "$WFAIL"
 no_tmp_left wfail
+
+# --- a file that was already at <out>.part is not this build's to remove, after a success and after a failure (m1) ---
+# The build creates its part image inside its own private directory, so a file at <--out>.part belongs to somebody else.
+# A case for the success path alone would pass a `rm -f "$OUT.part"` in the build; a failing build reaches that line
+# too, so both are covered here.
+PARTKEEP=$WORK/partkeep
+mkdir -p "$PARTKEEP"
+printf 'a foreign part file\n' >"$WORK/partkeep.want"
+cp "$WORK/partkeep.want" "$PARTKEEP/cidata.img.part"
+cdbuild partkeep --out "$PARTKEEP/cidata.img"
+[ "$CDBUILD_RC" = 0 ] || bad "partkeep: build failed ($(tr '\n' ' ' <"$WORK/partkeep.err"))"
+cmp -s "$WORK/partkeep.want" "$PARTKEEP/cidata.img.part" \
+  || bad "partkeep: a successful build changed a file it did not create at <out>.part"
+no_tmp_left partkeep
+PARTFAIL=$WORK/partfail
+mkdir -p "$PARTFAIL"
+cp "$WORK/partkeep.want" "$PARTFAIL/cidata.img.part"
+printf 'an older image\n' >"$PARTFAIL/cidata.img"
+CDBUILD_RC=0
+PATH="$WORK/wfail-bin:$PATH" TMPDIR="$TMPDIR_TREE" \
+  "$HERE/build-cidata.sh" --config "$CONF" --out "$PARTFAIL/cidata.img" \
+  >"$WORK/partfail.out" 2>"$WORK/partfail.err" || CDBUILD_RC=$?
+[ "$CDBUILD_RC" != 0 ] || bad "partfail: a failing writer did not fail the build"
+cmp -s "$WORK/partkeep.want" "$PARTFAIL/cidata.img.part" \
+  || bad "partfail: a failed build changed a file it did not create at <out>.part"
+[ "$(cat "$PARTFAIL/cidata.img")" = 'an older image' ] || bad "partfail: the previous image was replaced by a failed build"
+no_tmp_left partfail
 
 # --- a failure after the writer (the move into place) leaves no part file and an older image untouched ---------------
 mkdir -p "$WORK/mv-bin"
