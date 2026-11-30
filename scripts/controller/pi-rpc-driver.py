@@ -982,6 +982,8 @@ def command_send(args: argparse.Namespace) -> int:
     if args.action in ("state", "abort") and text.strip():
         say("%s takes no text" % args.action)
         return EXIT_SEND_REFUSED
+    if args.action == "compact" and not text.strip():
+        text = ""      # an empty stdin is "no custom instruction", not one
     if len(text.encode("utf-8")) > TEXT_BYTE_LIMIT:
         say("the note text is longer than %d bytes" % TEXT_BYTE_LIMIT)
         return EXIT_SEND_REFUSED
