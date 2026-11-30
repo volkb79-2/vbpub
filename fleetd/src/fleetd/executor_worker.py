@@ -3749,6 +3749,24 @@ class HostJobWorker:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "pending terminal result has an invalid closed shape")
         return value
 
+    def _note_deferred_finalization(self, reason: str) -> None:
+        """Record a deferred finalization unless this admission is already completed.
+
+        A failure after `complete` returned must leave the recorded terminal and the
+        final state alone: the retry publishes them, and a retry note here would
+        overwrite the job's real outcome (FD-105 M1).
+        """
+
+        if self.terminal_completed:
+            return
+        try:
+            self._save_state(
+                state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
+                reason=reason, retry_required=True,
+            )
+        except (AdmissionError, OSError):
+            pass
+
     def _terminal_completed_exit_code(self) -> int | None:
         """Publish the recorded terminal of an admission this worker already completed.
 
@@ -4007,30 +4025,12 @@ class HostJobWorker:
                     ExitCode.PREREQUISITE_MISSING, ExitCode.CHECKOUT_FAILURE, ExitCode.MISSING_BASE,
                 } and self.lane_error is None:
                     self.lane_error = exc.reason
-                # A failure after the admission was completed leaves the
-                # publication to the recorded-terminal branch above: the final
-                # state and reason are never overwritten with a retry note
-                # (FD-105 M1).
-                if not self.terminal_completed:
-                    try:
-                        self._save_state(
-                            state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                            reason=f"lane finalization deferred: {exc.reason}", retry_required=True,
-                        )
-                    except (AdmissionError, OSError):
-                        pass
+                self._note_deferred_finalization(f"lane finalization deferred: {exc.reason}")
                 self.waiter(1)
             except (OSError, ValueError, UnicodeError) as exc:
                 if self.lane_error is None:
                     self.lane_error = f"lane finalization failed: {exc}"
-                if not self.terminal_completed:
-                    try:
-                        self._save_state(
-                            state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                            reason=f"lane finalization deferred: {exc}", retry_required=True,
-                        )
-                    except (AdmissionError, OSError):
-                        pass
+                self._note_deferred_finalization(f"lane finalization deferred: {exc}")
                 self.waiter(1)
 
     def _finish_unstarted(self, exit_code: int, reason: str) -> int:
@@ -4061,6 +4061,9 @@ class HostJobWorker:
         final_state = "cancelled" if verdict == "CANCELLED" else "failed"
         while True:
             try:
+                completed = self._terminal_completed_exit_code()
+                if completed is not None:
+                    return completed
                 pending_path = self.job_dir / "terminal-pending.json"
                 if pending_path.is_file():
                     terminal = self._read_pending_terminal()
@@ -4080,13 +4083,7 @@ class HostJobWorker:
                 return int(terminal["exit_code"])
             except (AdmissionError, OSError, ValueError, UnicodeError) as exc:
                 detail = exc.reason if isinstance(exc, AdmissionError) else str(exc)
-                try:
-                    self._save_state(
-                        state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                        reason=f"pre-lane finalization deferred: {detail}", retry_required=True,
-                    )
-                except (AdmissionError, OSError):
-                    pass
+                self._note_deferred_finalization(f"pre-lane finalization deferred: {detail}")
                 self.waiter(1)
 
     def run(self) -> int:
