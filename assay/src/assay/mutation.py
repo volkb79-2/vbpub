@@ -284,6 +284,9 @@ __all__ = [
     "build_mutation_claim",
     "byte_offset",
     "collect_mutation_sites",
+    #: (B526) The measured candidate inventory, for an over-cap progress
+    #: record's ``candidate_total`` -- never the sentinel the verdict keeps.
+    "count_mutation_inventory",
     "candidate_id",
     "candidate_identity_fields",
     "plan_sha256",
@@ -773,59 +776,32 @@ def _validate_sites(
         )
 
 
-def collect_mutation_sites(
-    targets: Iterable[MutationTarget],
+def _discovered_sites(
+    ordered_targets: Sequence[MutationTarget],
     *,
     adapter: LanguageAdapter,
     operators: tuple[str, ...],
-    limit: int,
-    context_sources: Iterable[str | tuple[str, str]] | None = None,
-    deadline_check: Callable[[], float] | None = None,
-) -> tuple[MutantJob, ...] | Literal["UNSUPPORTED"]:
-    """Aggregate bounded candidate sites across possibly many changed files
-    into ONE deterministic job list, or report adapter-wide capability
-    absence (P21/A-180/A-183).
+    context_sources: Iterable[str | tuple[str, str]] | None,
+    deadline_check: Callable[[], float] | None,
+    capacity: Callable[[], int],
+) -> Iterator[tuple[MutationTarget, tuple[MutationSite, ...] | str]]:
+    """Visit *ordered_targets* in order, yielding ``(target, sites)`` per file.
 
-    Targets are visited in ``path`` order, and each per-file discovery call
-    receives only the REMAINING capacity — so the total number of candidate
-    descriptors this function ever holds is bounded by *limit* regardless of
-    how many candidates the files actually contain. An adapter with
-    cross-file rules may do one metadata pre-scan over *context_sources*;
-    when omitted, selected target texts remain the context. That scan may
-    not materialize candidate descriptors. Once capacity is exhausted, later files are not
-    sent to per-file site discovery, which keeps candidate generation bounded
-    rather than merely truncating the report.
+    This is the ONE per-file discovery loop: :func:`collect_mutation_sites`
+    bounds work with ``capacity=lambda: limit - len(jobs)``, while
+    :func:`count_mutation_inventory` asks for ``MAX_CANDIDATE_CEILING`` per
+    target so it measures the INVENTORY rather than the run's bounded job
+    list. The generator stops when *capacity* answers ``<= 0`` (later files
+    are then never sent to discovery at all, which is the work bound), keeps
+    every ``deadline_check`` call at its historical position, and applies
+    :func:`_validate_sites` before yielding.
 
-    Three results, deliberately distinguishable (A-183):
-
-    * ``"UNSUPPORTED"`` — the FIRST adapter answer was the capability
-      marker, so no language analysis happened anywhere. Returned
-      immediately, with no jobs.
-    * a tuple of :class:`MutantJob` — possibly empty, meaning a supported
-      analysis genuinely observed that many candidates (zero included).
-    * :class:`MutationDiscoveryError` — including the inconsistent case
-      where an adapter first claims supported discovery (even an empty
-      tuple) and then returns the marker. That adapter is contradicting
-      itself about its own capability, and no partial job list from it can
-      be trusted.
-
-    With no targets at all the result is the supported empty tuple: no
-    language analysis was required, so nothing can be said about capability.
+    The ``UNSUPPORTED`` capability marker is yielded as the SECOND element in
+    place of a site batch, so a caller can tell the three results apart
+    exactly as :func:`collect_mutation_sites` documents (A-183): the first
+    answer's marker is a real capability absence, a later one is the adapter
+    contradicting itself.
     """
-    if not is_strict_int(limit):
-        raise ValueError(f"collect_mutation_sites limit must be an integer, got {limit!r}")
-    if not 1 <= limit <= MAX_CANDIDATE_CEILING:
-        raise ValueError(
-            f"collect_mutation_sites limit must be in 1..{MAX_CANDIDATE_CEILING}, "
-            f"got {limit}"
-        )
-    _check_operator_policy(operators)
-
-    ordered_targets = sorted(targets, key=lambda item: item.path)
-    if not ordered_targets:
-        if deadline_check is not None:
-            deadline_check()
-        return ()
     source_context_preparer = getattr(
         adapter, "prepare_mutation_context_with_sources", None
     )
@@ -942,12 +918,11 @@ def collect_mutation_sites(
             mutation_context = None
     contextual_generator = getattr(adapter, "generate_mutation_sites_with_context", None)
 
-    jobs: list[MutantJob] = []
-    remaining = limit
     saw_supported = False
     for target in ordered_targets:
         if deadline_check is not None:
             deadline_check()
+        remaining = capacity()
         if remaining <= 0:
             break
         if (
@@ -1002,20 +977,133 @@ def collect_mutation_sites(
                     f"{UNSUPPORTED!r} for {target.path!r}; capability is a "
                     f"property of the adapter, not of one file"
                 )
-            return UNSUPPORTED
+            yield target, UNSUPPORTED
+            return
         saw_supported = True
         sites = tuple(result)
         _validate_sites(
             sites, target=target, operators=operators, remaining=remaining
         )
+        yield target, sites
+    if deadline_check is not None:
+        deadline_check()
+
+
+def collect_mutation_sites(
+    targets: Iterable[MutationTarget],
+    *,
+    adapter: LanguageAdapter,
+    operators: tuple[str, ...],
+    limit: int,
+    context_sources: Iterable[str | tuple[str, str]] | None = None,
+    deadline_check: Callable[[], float] | None = None,
+) -> tuple[MutantJob, ...] | Literal["UNSUPPORTED"]:
+    """Aggregate bounded candidate sites across possibly many changed files
+    into ONE deterministic job list, or report adapter-wide capability
+    absence (P21/A-180/A-183).
+
+    Targets are visited in ``path`` order, and each per-file discovery call
+    receives only the REMAINING capacity — so the total number of candidate
+    descriptors this function ever holds is bounded by *limit* regardless of
+    how many candidates the files actually contain. An adapter with
+    cross-file rules may do one metadata pre-scan over *context_sources*;
+    when omitted, selected target texts remain the context. That scan may
+    not materialize candidate descriptors. Once capacity is exhausted, later files are not
+    sent to per-file site discovery, which keeps candidate generation bounded
+    rather than merely truncating the report.
+
+    Three results, deliberately distinguishable (A-183):
+
+    * ``"UNSUPPORTED"`` — the FIRST adapter answer was the capability
+      marker, so no language analysis happened anywhere. Returned
+      immediately, with no jobs.
+    * a tuple of :class:`MutantJob` — possibly empty, meaning a supported
+      analysis genuinely observed that many candidates (zero included).
+    * :class:`MutationDiscoveryError` — including the inconsistent case
+      where an adapter first claims supported discovery (even an empty
+      tuple) and then returns the marker. That adapter is contradicting
+      itself about its own capability, and no partial job list from it can
+      be trusted.
+
+    With no targets at all the result is the supported empty tuple: no
+    language analysis was required, so nothing can be said about capability.
+    """
+    if not is_strict_int(limit):
+        raise ValueError(f"collect_mutation_sites limit must be an integer, got {limit!r}")
+    if not 1 <= limit <= MAX_CANDIDATE_CEILING:
+        raise ValueError(
+            f"collect_mutation_sites limit must be in 1..{MAX_CANDIDATE_CEILING}, "
+            f"got {limit}"
+        )
+    _check_operator_policy(operators)
+
+    ordered_targets = sorted(targets, key=lambda item: item.path)
+    if not ordered_targets:
+        if deadline_check is not None:
+            deadline_check()
+        return ()
+
+    jobs: list[MutantJob] = []
+    for target, sites in _discovered_sites(
+        ordered_targets,
+        adapter=adapter,
+        operators=operators,
+        context_sources=context_sources,
+        deadline_check=deadline_check,
+        capacity=lambda: limit - len(jobs),
+    ):
+        if sites == UNSUPPORTED:
+            return UNSUPPORTED
         for site in sites:
             jobs.append(
                 MutantJob(path=target.path, original_text=target.text, site=site)
             )
-        remaining -= len(sites)
-    if deadline_check is not None:
-        deadline_check()
     return tuple(jobs)
+
+
+def count_mutation_inventory(
+    targets: Iterable[MutationTarget],
+    *,
+    adapter: LanguageAdapter,
+    operators: tuple[str, ...],
+    context_sources: Iterable[str | tuple[str, str]] | None = None,
+    deadline_check: Callable[[], float] | None = None,
+) -> tuple[int, bool]:
+    """Count the candidate sites across *targets* for diagnostics (B526).
+
+    Returns ``(count, exact)``. Each target's discovery is asked for up to
+    ``MAX_CANDIDATE_CEILING`` sites and its descriptors are dropped before
+    the next target, so memory stays bounded. ``exact`` is false, and
+    ``count`` is then only a lower bound, when a target reaches that ceiling
+    or counting is refused (a discovery fault or the lane deadline). Never
+    raises :class:`AssayError`: counting must not change a run's outcome.
+    """
+    if not operators:
+        raise ValueError(
+            f"count_mutation_inventory operators must be a non-empty tuple, "
+            f"got {operators!r}"
+        )
+    _check_operator_policy(operators)
+    ordered_targets = sorted(targets, key=lambda item: item.path)
+    total = 0
+    exact = True
+    try:
+        for _target, sites in _discovered_sites(
+            ordered_targets,
+            adapter=adapter,
+            operators=operators,
+            context_sources=context_sources,
+            deadline_check=deadline_check,
+            capacity=lambda: MAX_CANDIDATE_CEILING,
+        ):
+            if sites == UNSUPPORTED:
+                return total, False
+            total += len(sites)
+            if len(sites) >= MAX_CANDIDATE_CEILING:
+                exact = False
+    except AssayError:
+        return total, False
+    return total, exact
 
 
 #: The injectable executor boundary (A-082/A-119/A-122): the entry point
@@ -3157,6 +3245,17 @@ def run_mutation(
         # hand-rederivation of `project_root / lane.cwd` (A-367).
         from .runner import execute_plan, resolve_run_cwd
 
+        # (B526) ``targets`` and ``context_sources`` are now read TWICE -- the
+        # bounded collection below and the diagnostic count in the over-cap
+        # branch. A caller may hand in a one-shot iterator, so both are
+        # materialized here, BEFORE the first consumer, and every later use
+        # reads the same tuple. `None` stays `None`: "no context sources" and
+        # "an empty source list" are the same fact to every consumer.
+        if not isinstance(targets, tuple):
+            targets = tuple(targets)
+        if context_sources is not None and not isinstance(context_sources, tuple):
+            context_sources = tuple(context_sources)
+
         collected = collect_mutation_sites(
             targets,
             adapter=adapter,
@@ -3252,7 +3351,24 @@ def run_mutation(
         job_list = collected
         candidate_count = len(job_list)
         if candidate_count > max_mutants:
-            _end(_no_buckets, reason="over_candidate_cap", total=candidate_count)
+            if write_progress is not None:
+                measured, exact = count_mutation_inventory(
+                    targets,
+                    adapter=adapter,
+                    operators=operators,
+                    context_sources=context_sources,
+                    deadline_check=(
+                        deadline.remaining if deadline is not None else None
+                    ),
+                )
+                _end(
+                    _no_buckets,
+                    reason="over_candidate_cap",
+                    # (B526) The measured inventory; never below the
+                    # candidates already held.
+                    total=max(measured, candidate_count),
+                    extra={"candidate_total_exact": exact},
+                )
             return Mutation(candidate_count=candidate_count, total=0)
         total = candidate_count
         if total == 0:
