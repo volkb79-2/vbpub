@@ -320,7 +320,13 @@ the configured supplementary socket group only grants connect permission. The
 forced-command group is supplied by its trusted command line. Request fields
 never set identity or group. Unknown peer/group and transport failures use
 exit 3. Policy loading rejects overlapping authenticated group prefixes so a
-group cannot claim another group's `job_id` namespace.
+group cannot claim another group's `job_id` namespace. The group, not the
+caller, is the boundary: any caller authenticated as the same group may read
+and cancel every admitted job of that group, and a job state reply carries that
+job's absolute host paths (the event file and each binding's checkout mount),
+its systemd scope unit name, its container ids, names and `run-gate.` labels,
+and the lane declaration copied from `run-gate.toml`. It carries no
+`agent.toml` `env_values`, no request `env` and no credentials.
 
 Every connection begins with a four-byte big-endian length and one UTF-8 JSON
 object, capped at 64 KiB. Requests are read completely before dispatch; response
@@ -328,7 +334,14 @@ frames use the same cap. `put` streams its declared body after the request and
 `fetch`/`progress` may stream a body after the response frame. The idle
 connection deadline applies while the first request is being read, not while a
 submit waits for admission or after a lease is granted. The same framing is
-used on the socket and forced-command stdin/stdout. A server error response
+used on the socket and forced-command stdin/stdout. A reply to `submit`,
+`status` or `cancel` carries the whole job state document, which is bounded at 1
+MiB (`MAX_STATE_RECORD_BYTES`, `len(payload)` in `_atomic_json`) rather than at
+the frame cap; a state document above 64 KiB is readable by the executor but
+cannot be answered, so the write raises `FrameError` and the connection answers
+the exit-3 error frame with no job data (FD-093). For `submit` that refusal can
+arrive after the job has already started, because the state document is composed
+after `executor.start`. A server error response
 carries `error: {exit_code, reason}` inside the normal envelope; `error` has
 exactly those fields, with an integer exit code and string reason. Error
 responses omit top-level `exit_code` and `reason`. Success responses omit
@@ -648,7 +661,10 @@ when present. C2 terminal records remain readable without those fields, which
 are unknown. Cancel of a finished job refuses with exit 2.
 
 Status and cancel also accept the charged job record the admission book writes
-(schema `fleet-admission/1`); a lease record is refused with exit 2. Without a
+(schema `fleet-admission/1`); a lease record is refused with exit 2. They also
+accept `fleet-admission-job/1`, a name no production code writes and whose only
+producers are the agent and recovery tests (FD-091); that acceptance is a
+legacy of those tests, not an input a caller should use. Without a
 configured executor both exit 70 for an admitted job. Cancel records stop intent
 through the executor (`request_stop` writes the `stopping` state) and releases no
 charge itself; the worker releases the charge only at terminal completion.
