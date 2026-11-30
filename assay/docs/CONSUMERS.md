@@ -5410,6 +5410,16 @@ why none did: `"unsupported"` (the adapter has no mutation implementation),
 of a direct-library run — which has no `verdict_written` — can still tell a
 finished run from a dead process.
 
+On `"over_candidate_cap"` the two counts differ on purpose. The progress `end`
+record's `candidate_total` is the **measured inventory**: the candidate sites
+assay discovered in the selected targets. The verdict's `candidate_count` stays
+the **refusal sentinel**, exactly `max_mutants + 1`, which says only that the
+cap was exceeded. `candidate_total_exact` is `true` when the count is complete;
+`false` means it is a lower bound (one file reached the per-call ceiling of 10001
+sites, or counting stopped on a discovery fault or the lane deadline). Counting
+spends lane time and never changes the outcome by itself; it runs only when a
+progress stream is written.
+
 Two `null`s are meaningful rather than missing. `budget_s` is `null` exactly
 when the lane declares `budget = "unbounded"`, in which case
 `budget_per_candidate_s` is the only bound there is. `candidate_total` is
