@@ -232,7 +232,7 @@ resolve_target() {
 # (FP = size/serial/wwn/model of the planned disk). It runs twice: now, and again after the slow tool installation,
 # and the install only goes ahead when both runs name the same disk with the same identity.
 make_plan() {
-  local med d n rc
+  local med d n rc disks mounts
   local -a busy=()
   resolve_target
   excl=()
@@ -241,9 +241,18 @@ make_plan() {
   if [ -n "$med" ]; then d=$(lsblk -no PKNAME "$med" 2>/dev/null | head -n1); [ -n "$d" ] || d=${med#/dev/}; excl+=(--exclude "$d"); fi
   [ -z "$CONFIG_DISK" ] || excl+=(--exclude "$CONFIG_DISK")
   # busy (never a target, but still COUNTED as an internal disk, so a mounted second disk cannot make the first look
-  # like the only one): every other disk with something mounted or used as swap
-  for n in $(lsblk -dnr -o NAME,TYPE | awk '$2=="disk" {print $1}'); do
-    if lsblk -nr -o MOUNTPOINTS "/dev/$n" 2>/dev/null | grep -q . ; then busy+=(--busy "$n"); fi
+  # like the only one): every other disk with something mounted or used as swap. An UNREADABLE mount state is counted as
+  # in use: it must never read as "nothing mounted", because this list decides which disk the installer may wipe.
+  disks=$(lsblk -dnr -o NAME,TYPE) \
+    || refuse "cannot list the disks (lsblk failed): a mounted disk could not be marked as in use"
+  # shellcheck disable=SC2013  # awk prints one disk name per line, never a word to split
+  for n in $(awk '$2=="disk" {print $1}' <<<"$disks"); do
+    # no pipeline into the test: grep -q would exit at its first match, lsblk would still be writing on a large listing,
+    # and pipefail would report SIGPIPE, the same non-zero status a failed lsblk gives.
+    if ! mounts=$(lsblk -nr -o MOUNTPOINTS "/dev/$n" 2>/dev/null); then
+      say "cannot read the mount state of /dev/$n (lsblk failed): treating it as in use"
+      busy+=(--busy "$n")
+    elif [[ "$mounts" =~ [^[:space:]] ]]; then busy+=(--busy "$n"); fi
   done
   lsblk -dnbP -o NAME,TYPE,ROTA,RM,SIZE,TRAN >"$RUN/lsblk" || refuse "lsblk failed"
   # the same without -d: raid/lvm/crypt/mpath devices stacked on disks only show up here (dr-plan --lsblk-full)
@@ -301,7 +310,16 @@ guard_reinstall   # again: the first check is minutes old
   || say "WARNING: $target has no serial or WWN here (virtual disk?): the identity check between the two plans is only size and model"
 [ -b "$target" ] || refuse "$target is not a block device"
 [ "$(lsblk -dno TYPE "$target" 2>/dev/null)" = disk ] || refuse "$target is not a whole disk"
-! lsblk -nr -o MOUNTPOINTS "$target" | grep -q . || refuse "$target has mounted partitions"
+# BEGIN target mount check
+# An unreadable mount state must not read as free: this line decides whether the installer may wipe the target, so a
+# FAILING lsblk refuses, and the listing is matched without a pipeline (grep -q under pipefail reads a listing still being
+# written as "nothing mounted", and so does an lsblk that failed).
+mounts=$(lsblk -nr -o MOUNTPOINTS "$target") \
+  || refuse "cannot read the mount state of $target (lsblk failed)"
+# a whitespace-only listing is "nothing mounted"; the regex test is linear in the listing's size, a `${x//[[:space:]]/}`
+# substitution is not (it took minutes on a few MB of lsblk output).
+[[ "$mounts" =~ [^[:space:]] ]] && refuse "$target has mounted partitions"
+# END target mount check
 marker "TARGET-CONFIRMED $target"
 
 # The argv is assembled and validated (suite, and one password option) before the installer runs.

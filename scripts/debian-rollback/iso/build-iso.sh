@@ -34,9 +34,11 @@
 # next to the output), no docker, no write to any device (output is a file), scratch removed on exit. The base ISO is
 # read-only and its sha256 is checked against BASE.iso.sha256 when that file exists.
 #
-# The 0600 guarantee needs a filesystem with POSIX modes for --out's directory and for --scratch. On vfat/exFAT, or on a
-# mount whose modes are decided by the mount, chmod does not apply: the build is refused unless the mount itself shows the
-# finished part file as 0600, and that refusal comes only after the bytes were written.
+# The 0600 guarantee needs a filesystem with POSIX modes for --out's directory. --scratch holds the staged payload (the
+# baked hash and any embedded config password included), and its mode, and the mode of the part file while it is being
+# written, is never checked. On vfat/exFAT, or on a mount whose modes are decided by the mount, chmod does not apply:
+# a build that EMBEDS A SECRET is refused unless the mount itself shows the finished part file as 0600, and that refusal
+# comes only after the bytes were written. A build that embeds no secret never chmods the image and keeps the caller's umask.
 #
 # The base must be a stock Debian live ISO: its root is listed read-only before anything is created, and a base whose
 # root already carries /dr is refused. xorriso merges the mapped payload tree into the base's tree, so a base that is an
