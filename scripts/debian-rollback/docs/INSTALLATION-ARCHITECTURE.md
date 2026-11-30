@@ -356,7 +356,13 @@ boot only a baked SSH key gets in.
   config can still add a key or set the password, and whether the ISO is itself
   a credential. The build prints its path. A failed build leaves neither a new
   ISO nor a document, and a document from an earlier build of the same `--out`
-  never survives beside a newer ISO.
+  never survives beside a newer ISO. **A successful build to the same `--out`
+  replaces the earlier credentials document without asking**, and for a `fixed`
+  image that document is the only record of the root password of a machine that
+  was already installed from the older ISO (and the only place its plaintext
+  exists at all): save the password somewhere else before rebuilding, or build
+  to a different `--out`. There is no refusal, no override flag and no
+  automatic copy for this (operator decision 2026-11-30, D40).
 
 #### The ISO is a credential when it embeds a secret
 
@@ -383,22 +389,39 @@ the two cannot disagree silently (DR-156).
 - **A build without a secret keeps the caller's umask**: the image is written
   into the same private directory, but it is not `chmod`ed (a plain `first-boot`
   image with no `--config` is `0644` under `umask 022`, `0640` under `umask 027`).
+- **The base must be a stock Debian live ISO.** The build lists the base's
+  root read-only before anything is created, and a base ISO that already
+  carries /dr is refused by name: xorriso merges the mapped payload tree into
+  the base's tree, so an earlier build's `/dr/root-authorized-keys` (the
+  installer passes those keys to the target while this build's document says
+  `none`), `/dr/dr-install.conf` or `/dr/root-password-hash` would survive into
+  an image whose new document describes only what this build staged. A listing
+  that fails, or one that does not name `/boot`, refuses the same way: absence
+  of `/dr` is decided from a successful root listing, never from a failed lookup
+  of `/dr` (DR-161).
+- **Only the finished part file's mode is read back.** The private directory's
+  mode, the part file's mode while it is being written and the mode of
+  `--scratch` **is not checked at all**, on the same filesystem or on another
+  one: the read-back reads the `0600` of the finished file and nothing else, and
+  `--scratch` is used as it is given, whatever its own mode is and whatever a
+  mount does to it.
 - **The guarantee needs a filesystem with POSIX modes.** With `--out` on `vfat`
   or `exFAT` (a stick), or on a mount whose mode is decided by the mount itself,
   `chmod` does not apply: the secret bytes of the part ISO and of the scratch
   (default beside `--out`: the hash and a copy of the config) lie under the
   mount's protection while they exist, and the refusal comes only after they
-  were written. The directory whose mode the build checks is `--out`'s
-  filesystem; a separate `--scratch` on another filesystem is not checked at all.
-  Read from the code and from how those filesystems behave, not measured.
+  were written. Read from the code and from how those filesystems behave, not
+  measured.
 - **Leftovers from a killed build are not cleaned up by a later build.** A
   build that dies without its `EXIT` trap leaves `.dr-iso.*` and `dr-build.*`
-  directories beside `--out` (or in `--scratch`), and a `*.iso.part` file left
-  by an older version of this script is no longer removed by a later build. They
-  may hold the password hash or the embedded config, so check for them and
-  delete them.
+  directories beside `--out` (or in `--scratch`) and a
+  `<out>.credentials.md.tmp.*` file (mode `0600`, which a killed `fixed` build
+  can leave holding the clear password); a `*.iso.part` file from an older
+  version of this script is no longer removed by a later build either. They may
+  hold the password hash, the clear password or the embedded config, so check
+  for them and delete them.
 - **The document states the claim**, right after the sha256 line, in one of
-  three forms: `ISO is a credential: yes (<reasons>), file mode 0600`, where
+  two forms: `ISO is a credential: yes (<reasons>), file mode 0600`, where
   `<reasons>` is `root password hash`, `embedded install config`, or both
   joined with `, `; or `ISO is a credential: no (no password hash and no install
   config embedded)`. A config-only build therefore writes `yes (embedded install
@@ -580,10 +603,24 @@ The target bootloader changes how each OS state is made bootable:
 The optional M2 `CIDATA` medium is a **configuration medium**, not a NoCloud
 cloud-init seed. It supplies `dr-install.conf` directly to `dr-autoinstall`.
 Without it, settings may come from the ISO, URL, or guarded console-confirm
-path. `iso/build-cidata.sh` builds it, and it does **not** yet have the `0600`
-mechanism described above: it writes the image under the caller's umask through
-a predictable `$OUT.part` (DR-160), so until that lands build it under `umask 077`
-and treat the medium exactly like the credentials document.
+path. `iso/build-cidata.sh` builds it, and because the config it carries may set
+`ROOT_PASSWORD` in clear text, **every CIDATA image is a credential**: the
+script applies the same mechanism the ISO build uses, with no secret test in
+front of it. The image is written under `umask 077` inside a fresh `0700`
+directory `.dr-cidata.*` beside `--out` (so the final move into place is a
+rename on one filesystem), the finished file is set to `0600` and its mode is
+read back, and a filesystem that does not apply that mode is refused instead of
+published. An older file at `--out` survives a failed build untouched: the
+script removes only what it created, never a part file it found. It writes no
+credentials document, and it does not create a missing output directory. A
+**copy** of the medium (a stick written with `dd`, an upload, another user's job
+directory) does not keep the mode, so treat every copy exactly like the
+password the config holds. On `vfat`/`exFAT` (a stick) the same limit applies as
+for the ISO: `chmod` does not apply, and the refusal comes only after the bytes
+were written. A build that is killed can leave `.dr-cidata.*` beside `--out` and
+a `cidata.*` directory in `$TMPDIR` (default `/tmp`) holding a copy of the
+config; a later build does not clean them up, so check for them and delete
+them.
 
 ### Automated PoC installation: cloud image plus NoCloud seed
 
