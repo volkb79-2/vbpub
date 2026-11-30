@@ -68,7 +68,7 @@ config it carries may hold a clear-text password.
 The 0600 guarantee needs a filesystem with POSIX modes for `--out`.
 On vfat/exFAT (a stick) `chmod` does not apply: the secret bytes lie under the
 mount's protection while they are written, and the refusal comes only after they
-were written; only the part file's mode is read back, and `--scratch`
+were written; only the finished part file's mode is read back, and `--scratch`
 is not checked at all, neither on the same filesystem nor on another one. A
 build that is killed leaves `.dr-iso.*` and `dr-build.*` directories behind, a
 `<out>.credentials.md.tmp.*` file (mode `0600`, which a killed `fixed` build can
