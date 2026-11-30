@@ -70,10 +70,11 @@ config it carries may hold a clear-text password.
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
 `chmod` does not apply: the secret bytes lie under the mount's protection while
-they are written, the build is refused unless the mount itself shows the finished
-part file as 0600, and that refusal comes only after they were written; only the
-finished part file's mode is read back, and `--scratch` is not checked at all,
-neither on the same filesystem nor on another one. A
+they are written, the build is refused unless the mount itself shows the
+finished file as 0600, and that refusal comes only after they were written. Only
+the finished part file's mode is read back, so the mode of the file while it is
+being written, of the private directory and of `--scratch` is not checked at
+all, neither on the same filesystem nor on another one. A
 build that is killed leaves `.dr-iso.*` and `dr-build.*` directories behind, a
 `<out>.credentials.md.tmp.*` file (mode `0600`, which a killed `fixed` build can
 leave holding the clear password), and a `*.iso.part` file from an older version
