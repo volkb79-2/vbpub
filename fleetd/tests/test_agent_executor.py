@@ -16201,7 +16201,8 @@ def test_the_pre_lane_retry_does_not_rewrite_a_completed_state(tmp_path):
             worker._save_post_start_retry("the log itself fails")
         finally:
             worker._log = real_log
-        assert (job_dir / "state.json").read_bytes() == before, _state_record(job_dir)    finally:
+        assert (job_dir / "state.json").read_bytes() == before, _state_record(job_dir)
+    finally:
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
                 os.close(fd)
