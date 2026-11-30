@@ -142,7 +142,6 @@ grep -qF 'PasswordAuthentication no' "$WORK/default.iso.credentials.md" 2>/dev/n
   || grep -qi 'password login is refused' "$WORK/default.iso.credentials.md" \
   || bad "default-mode: the document does not say SSH password login is refused"
 grep -qF 'credentials: ' "$WORK/default-mode.out" || bad "default-mode: the build did not print the document's path"
-[ ! -e "$WORK/default.iso.part" ] || bad "default-mode: a .part file was left behind"
 no_part_left default-mode "$WORK"
 
 # the key file: comments, a blank line and CRLF are skipped; both accepted types are staged in the given order
@@ -170,6 +169,25 @@ printf '%s\n' '# only comments' '' >"$WORK/keys.empty"
 build empty-keys --out "$WORK/empty-keys.iso" --root-ssh-keys "$WORK/keys.empty"
 [ "$BUILD_RC" != 0 ] || bad "empty-keys: a key file with no key line was accepted"
 if iso_member "$WORK/empty-keys.iso" /dr/root-authorized-keys "$WORK/empty-staged"; then bad "empty-keys: a refused build still staged a key file"; fi
+
+# The EXIT trap removes only what this run created. A caller with an exported ISO_STAGE (the private ISO directory) must
+# never lose that directory to a failing build: the build fails after the trap is armed and before it creates a private
+# directory of its own, and the caller's directory and its file survive. Every path the trap removes is initialised
+# empty in build-iso.sh before the trap is armed.
+export ISO_STAGE="$WORK/sentinel-iso-stage"
+mkdir -p "$ISO_STAGE"
+printf 'caller data\n' >"$ISO_STAGE/keep-me"
+printf 'BOGUS_KEY=x\n' >"$WORK/dr-install-bogus.conf"
+build trap-sentinel --out "$WORK/trap-sentinel.iso" --config "$WORK/dr-install-bogus.conf"
+[ "$BUILD_RC" != 0 ] || bad "trap-sentinel: a config with an unknown key was accepted"
+grep -q 'unknown key' "$WORK/trap-sentinel.err" \
+  || bad "trap-sentinel: the build did not fail for the config reason this case needs: $(tr '\n' ' ' <"$WORK/trap-sentinel.err")"
+[ -d "$ISO_STAGE" ] \
+  || bad "trap-sentinel: the failing build removed the caller's ISO_STAGE directory $ISO_STAGE, which it never created"
+[ -f "$ISO_STAGE/keep-me" ] \
+  || bad "trap-sentinel: the caller's file inside ISO_STAGE was removed by a build that never wrote there"
+no_part_left trap-sentinel "$WORK"
+unset ISO_STAGE
 
 # fixed mode: 12 characters from A-Z0-9, the staged hash verifies against them, the plaintext is nowhere but the document
 build fixed-mode --out "$WORK/fixed.iso" --root-password fixed
@@ -239,6 +257,9 @@ credential_case() { # credential_case LABEL OUT CLAIM MODE [BUILD_ARGS...]
   local doc=$out.credentials.md
   [ -f "$doc" ] || { bad "$label: no credentials document beside the ISO"; return; }
   grep -qxF "ISO is a credential: $claim" "$doc" || bad "$label: the document does not carry 'ISO is a credential: $claim'"
+  # the claim must be the line directly after the ISO sha256 line: it is a fact about that image, not a loose remark
+  [ "$(grep -A1 '^ISO sha256: ' "$doc" | sed -n 2p)" = "ISO is a credential: $claim" ] \
+    || bad "$label: the claim line does not directly follow the ISO sha256 line"
   [ "$(claim_count "$doc")" = 1 ] || bad "$label: the document carries $(claim_count "$doc") claim lines, want exactly 1"
   [ "$(stat -c %a "$out")" = "$mode" ] || bad "$label: the ISO mode is $(stat -c %a "$out"), want $mode"
   no_part_left "$label" "$(dirname "$out")"
@@ -252,6 +273,22 @@ credential_case cred-config "$WORK/cred-config.iso" 'yes (embedded install confi
   --config "$WORK/dr-install-plain.conf"
 credential_case cred-both "$WORK/cred-both.iso" 'yes (root password hash, embedded install config), file mode 0600' 600 \
   --root-password fixed --config "$WORK/dr-install-plain.conf"
+# a non-secret build keeps the caller's umask, proven under a umask that is neither 022 nor 077: forcing 0644 (or
+# fixing the mode to 022) on non-secret images would widen an operator's umask 077 and must fail here
+umask 027
+nonsecret_umask027() { # nonsecret_umask027 LABEL OUT
+  local label=$1 out=$2
+  build "$label" --out "$out"
+  [ "$BUILD_RC" = 0 ] || { bad "$label: build failed ($(tr '\n' ' ' <"$WORK/$label.err"))"; return; }
+  [ "$(stat -c %a "$out")" = 640 ] \
+    || bad "$label: the ISO mode under umask 027 is $(stat -c %a "$out"), want 640 (the build did not keep the caller's umask)"
+  no_part_left "$label" "$(dirname "$out")"
+}
+nonsecret_umask027 umask027-plain "$WORK/umask027-plain.iso"
+no_part_left umask027-plain "$WORK"
+umask "$SAVED_UMASK"
+[ "$(umask)" = "$SAVED_UMASK" ] || bad "the test did not restore the umask it saved"
+umask 022
 # after a yes line the document states the limit of the mode: a copy does not keep it
 for label in cred-fixed cred-config cred-both; do
   grep -qF 'a copy does not keep the file mode' "$WORK/$label.iso.credentials.md" \
@@ -265,15 +302,19 @@ printf 'older iso bytes\n' >"$WORK/cred-over.iso"
 chmod 644 "$WORK/cred-over.iso"
 credential_case cred-over "$WORK/cred-over.iso" 'yes (root password hash), file mode 0600' 600 --root-password fixed
 
-# The mode must exist at the FIRST BYTE, not after the writer returned. A stub in front of the ISO writer runs the real
-# writer and records the mode of the file it produced and of that file's parent directory BEFORE returning to the build:
-# a build that only chmods the finished file would record 644 and fail here.
+# The mode must exist at the FIRST BYTE, not after the writer returned, and the image must lie in the build's OWN
+# private directory beside --out. A stub in front of the ISO writer runs the real writer and records, BEFORE returning to
+# the build: the mode of the file it produced, the mode of that file's directory, and both paths. Each case builds into
+# a subdirectory of the work directory that is explicitly chmod 755, so a build that writes $OUT.part straight beside
+# --out (or chmods a file it inherited) cannot pass the directory-mode and directory-path assertions by inheriting the
+# test's own 0700 mktemp directory.
 REAL_XORRISO=$(command -v xorriso)
 REAL_STAT=$(command -v stat)
 mkdir -p "$WORK/writer-bin"
 cat >"$WORK/writer-bin/xorriso" <<STUB
 #!/bin/sh
-# runs the real writer, then records what the WRITER created (the ISO and its directory) before the build continues
+# runs the real writer, then records what the WRITER created (the ISO, its directory and both paths) before the build
+# continues: line 1 file mode, line 2 directory mode, line 3 file path, line 4 directory path
 "$REAL_XORRISO" "\$@"
 rc=\$?
 outdev=""
@@ -285,21 +326,46 @@ done
 if [ "\$rc" = 0 ] && [ -n "\$outdev" ] && [ -e "\$outdev" ]; then
   "$REAL_STAT" -c %a "\$outdev" >"\$WRITER_RECORD"
   "$REAL_STAT" -c %a "\$(dirname "\$outdev")" >>"\$WRITER_RECORD"
+  printf '%s\\n' "\$outdev" >>"\$WRITER_RECORD"
+  printf '%s\\n' "\$(dirname "\$outdev")" >>"\$WRITER_RECORD"
 fi
 exit \$rc
 STUB
 chmod +x "$WORK/writer-bin/xorriso"
-BUILD_RC=0
-PATH="$WORK/writer-bin:$PATH" WRITER_RECORD="$WORK/first-byte.record" \
-  "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$WORK/first-byte.iso" --root-password fixed \
-  >"$WORK/first-byte.out" 2>"$WORK/first-byte.err" || BUILD_RC=$?
-[ "$BUILD_RC" = 0 ] || bad "first-byte: build failed ($(tr '\n' ' ' <"$WORK/first-byte.err"))"
-[ -f "$WORK/first-byte.record" ] || bad "first-byte: the writer stub never recorded a mode (no part ISO was written)"
-[ "$(sed -n 1p "$WORK/first-byte.record" 2>/dev/null)" = 600 ] \
-  || bad "first-byte: the writer created the ISO mode $(sed -n 1p "$WORK/first-byte.record" 2>/dev/null), want 600 (a mode set only after the writer returned must fail this case)"
-[ "$(sed -n 2p "$WORK/first-byte.record" 2>/dev/null)" = 700 ] \
-  || bad "first-byte: the writer's directory is mode $(sed -n 2p "$WORK/first-byte.record" 2>/dev/null), want 700"
-no_part_left first-byte "$WORK"
+OUT_BASENAME=part-owner.iso
+first_byte_case() { # first_byte_case LABEL BUILD_ARGS... -> the writer's own record is checked against the build
+  local label=$1; shift
+  local outdir=$WORK/first-byte-$label record=$WORK/first-byte.record-$label
+  local file_mode dir_mode part_path part_dir rc=0
+  mkdir -p "$outdir"
+  chmod 755 "$outdir" || { bad "first-byte-$label: cannot set 755 on the case's output directory"; return; }
+  [ "$(stat -c %a "$outdir")" = 755 ] \
+    || { bad "first-byte-$label: the case's output directory is $(stat -c %a "$outdir"), not 755, so this case could not prove that the build made its own private directory"; return; }
+PATH="$WORK/writer-bin:$PATH" WRITER_RECORD="$record" \
+    "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootloader grub --out "$outdir/$OUT_BASENAME" "$@" \
+    >"$WORK/first-byte-$label.out" 2>"$WORK/first-byte-$label.err" || rc=$?
+  [ "$rc" = 0 ] || { bad "first-byte-$label: build failed ($(tr '\n' ' ' <"$WORK/first-byte-$label.err"))"; return; }
+  [ -f "$record" ] || { bad "first-byte-$label: the writer stub never recorded anything (no part ISO was written)"; return; }
+  file_mode=$(sed -n 1p "$record")
+  dir_mode=$(sed -n 2p "$record")
+  part_path=$(sed -n 3p "$record")
+  part_dir=$(sed -n 4p "$record")
+  [ "$file_mode" = 600 ] \
+    || bad "first-byte-$label: the writer created the ISO mode $file_mode, want 600 (a mode set only after the writer returned must fail this case)"
+  [ "$dir_mode" = 700 ] \
+    || bad "first-byte-$label: the writer's directory is mode $dir_mode, want 700 (a build with no private directory, or one that inherits its directory's mode, must fail this case)"
+  [ "$part_dir" != "$outdir" ] \
+    || bad "first-byte-$label: the writer wrote the part ISO straight into the --out directory $outdir instead of a private directory inside it"
+  [ "$(dirname "$part_dir")" = "$outdir" ] \
+    || bad "first-byte-$label: the writer's private directory $part_dir is not inside the --out directory $outdir (a directory elsewhere makes the final move a copy)"
+  [ "$(basename "$part_path")" = "$OUT_BASENAME.part" ] \
+    || bad "first-byte-$label: the part ISO is named $(basename "$part_path"), want $OUT_BASENAME.part"
+  no_part_left "first-byte-$label" "$outdir"
+}
+# a secret build of each kind: the hash of a `fixed` password, and a --config-only build whose first-boot password comes
+# from the config. A build that narrows the umask only for `fixed` must fail the --config case.
+first_byte_case fixed --root-password fixed
+first_byte_case config --config "$WORK/dr-install-plain.conf"
 
 # The mode is READ BACK: a filesystem that answers a wider mode for the part ISO must fail the build, must leave the
 # part ISO nowhere, and must leave the older ISO and its document exactly as they were (they describe the older image).
@@ -324,6 +390,9 @@ PATH="$WORK/mode-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootl
 [ "$BUILD_RC" != 0 ] || bad "readback: a wider mode for the secret part ISO did not fail the build"
 grep -qF 'not 0600' "$WORK/readback.err" \
   || bad "readback: the refusal does not name the part file's mode: $(tr '\n' ' ' <"$WORK/readback.err")"
+# the refusal must name the mode it actually read, not only the mode it wanted
+grep -qF 'is mode 644' "$WORK/readback.err" \
+  || bad "readback: the refusal does not name the mode it read (644): $(tr '\n' ' ' <"$WORK/readback.err")"
 grep -qF 'although it embeds a secret' "$WORK/readback.err" \
   || bad "readback: the refusal does not say the ISO embeds a secret: $(tr '\n' ' ' <"$WORK/readback.err")"
 grep -qF 'perm.iso' "$WORK/readback.err" || bad "readback: the refusal does not name the part file"
@@ -354,7 +423,6 @@ PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootlo
 grep -q 'sha256' "$WORK/sum-fails.err" || bad "sum-fails: the failure does not name the checksum: $(tr '\n' ' ' <"$WORK/sum-fails.err")"
 [ ! -e "$WORK/sum-new.iso" ] || bad "sum-fails: a refused build left an ISO"
 [ ! -e "$WORK/sum-new.iso.credentials.md" ] || bad "sum-fails: a document exists although the ISO checksum could not be computed"
-[ ! -e "$WORK/sum-new.iso.part" ] || bad "sum-fails: OUT.part survived a failed build"
 no_part_left sum-fails "$WORK"
 # (b) a previous ISO and its document exist. A checksum failure must leave that pair exactly as it was (both describe
 # the older image) and must not leave a temp document behind.
@@ -374,7 +442,6 @@ PATH="$WORK/sum-bin:$PATH" "$HERE/build-iso.sh" --base "$WORK/base.iso" --bootlo
 [ "$BUILD_RC" != 0 ] || bad "sum-fails-old: a failing sha256sum did not fail the build"
 [ "$(cat "$OLD_ISO")" = 'older iso bytes' ] || bad "sum-fails-old: the previous ISO was replaced by a failed build"
 [ "$(cat "$OLD_DOC")" = 'older document' ] || bad "sum-fails-old: the previous document was disturbed by a failed build"
-[ ! -e "$OLD_ISO.part" ] || bad "sum-fails-old: OUT.part survived a failed build"
 no_part_left sum-fails-old "$WORK"
 for stray in "$WORK"/*.credentials.md.tmp.*; do
   [ ! -e "$stray" ] || bad "a temporary credentials document survived: $(basename "$stray")"
@@ -386,7 +453,6 @@ if grep -qx 'older document' "$OLD_DOC"; then bad "replaces-old: the older docum
 grep -qF "ISO sha256: $(sha256sum "$OLD_ISO" | cut -d' ' -f1)" "$OLD_DOC" \
   || bad "replaces-old: the document beside the ISO does not carry that ISO's sha256"
 [ "$(stat -c %a "$OLD_DOC")" = 600 ] || bad "replaces-old: the new document mode is $(stat -c %a "$OLD_DOC"), want 600"
-[ ! -e "$OLD_ISO.part" ] || bad "replaces-old: OUT.part survived a successful build"
 no_part_left replaces-old "$WORK"
 # (d) a failure while the NEW document is produced leaves the older ISO AND its document exactly as they were: the old
 # document may only go once its replacement is completely written, immediately before the new ISO takes its place. A
@@ -410,7 +476,6 @@ grep -qF 'cannot create the credentials document' "$WORK/doc-fails.err" \
 [ "$(cat "$OLD_ISO")" = 'older iso bytes' ] || bad "doc-fails: the previous ISO was replaced by a failed build"
 [ "$(cat "$OLD_DOC")" = 'older document' ] \
   || bad "doc-fails: the previous document was removed although the new one was never written, so the old ISO lost its only description"
-[ ! -e "$OLD_ISO.part" ] || bad "doc-fails: OUT.part survived a failed build"
 no_part_left doc-fails "$WORK"
 # (e) a failed move of the NEW document leaves no document of the older build beside the new ISO: the old document is
 # removed before the new ISO appears, so it can never sit beside an image it does not describe. Without that removal the
@@ -433,7 +498,6 @@ grep -qF 'cannot move the credentials document into place' "$WORK/doc-move-fails
   || bad "doc-move-fails: the build did not reach the document's move, so this case proves nothing: $(tr '\n' ' ' <"$WORK/doc-move-fails.err")"
 [ ! -e "$OLD_DOC" ] \
   || bad "doc-move-fails: the older document survived a build whose replacement could not be moved into place"
-[ ! -e "$OLD_ISO.part" ] || bad "doc-move-fails: OUT.part survived a failed build"
 no_part_left doc-move-fails "$WORK"
 for stray in "$WORK"/*.credentials.md.tmp.*; do
   [ ! -e "$stray" ] || bad "doc-move-fails: a temporary credentials document survived: $(basename "$stray")"
