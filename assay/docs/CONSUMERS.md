@@ -2638,6 +2638,12 @@ working directory; a directory --ignore, --ignore-glob and --deselect do not
 count)
 ```
 
+A test file that cannot be inspected is reported with one of three fixed
+reasons: `unreadable test file (the blob could not be read)`, `unreadable test
+file (Python syntax error)`, or `unreadable test file (Python could not parse
+it)`. The bytes are parsed the way Python itself reads a file, so a UTF-8 BOM
+and a `coding` cookie are honoured.
+
 The run then proceeds unchanged: outcomes, reason codes and exit codes are
 those of today. The same text (count first) is also appended to the final R2
 claim's `detail` whenever that claim is not a `PASS` -- most useful beside
@@ -2664,8 +2670,11 @@ A test you leave out on purpose is declared by naming exactly that file:
 `--ignore=tests/test_c.py` or `--ignore tests/test_c.py` in the lane argv. The
 value is resolved the way pytest resolves it from the command's own working
 directory (the lane's `cwd`). A directory `--ignore`, `--ignore-glob` and
-`--deselect` do NOT silence the warning. The declaration is already visible on
-the verdict in `argv_declared`, so there is no new key and no new field.
+`--deselect` do NOT silence the warning. A test file that one of them keeps out
+of a selected directory is reported like any other omitted file (a `--deselect`
+counts only without `::`); a file the argv names itself stays selected. The
+declaration is already visible on the verdict in `argv_declared`, so there is no
+new key and no new field.
 
 What the check CANNOT see, and does not claim to: indirect (transitive)
 imports, relative imports (`from . import x`), shell- or script-wrapped argv
@@ -2673,9 +2682,15 @@ imports, relative imports (`from . import x`), shell- or script-wrapped argv
 not know, a test file named by an absolute path (it is reported as omitted),
 JavaScript/TypeScript/SQL/Rust/Go, ingested R2 lanes, directory-only selections, `-k`/`-m` filters, a passing
 verdict (the warning is on the stream only) and merged shard results (each
-shard's own stream carries its own warning). Test files are `test_*.py` and
+shard's own stream carries its own warning). It also cannot see file lists and
+ignores in `addopts`, `PYTEST_ADDOPTS`, `testpaths` and `collect_ignore`;
+`pytest.importorskip` and imports through an aliased or bare `import_module`; the
+other tests of a file selected by `::node` (the whole file counts as selected); a
+symlinked directory; and an absolute `--ignore`, `--ignore-glob` or `--deselect`
+value. Test files are `test_*.py` and
 `*_test.py` anywhere under the lane's project directory in the judged commit;
-dot-directories are skipped, and no `tests/` layout is assumed.
+dot-directories are skipped below the project directory, and no `tests/` layout
+is assumed.
 
 ### Native mutation score vocabulary (B098)
 
