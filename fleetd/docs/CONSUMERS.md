@@ -219,7 +219,7 @@ live agent, worker and Run-Gate run on a host has shown a retained lane
 container being removed (FD-097; needed after the Run-Gate release). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
-and the worker's behaviour with `start_confirmed` false is not verified.
+and the whole path with `start_confirmed` false is not verified.
 
 A submit
 whose `extra_argv` holds the element `--` is refused with exit 2 before any
@@ -417,8 +417,8 @@ C3b-2a wires the legacy-job and Docker providers. Keep the key false until
 FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
 retain and removal run on a host has passed (FD-097), and check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
-supported release, and the worker's behaviour with `start_confirmed` false is
-not verified. The
+supported release, and the whole path with `start_confirmed` false is not
+verified. The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With

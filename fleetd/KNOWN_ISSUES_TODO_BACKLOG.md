@@ -2131,10 +2131,16 @@ Two ways a start is requested and never confirmed:
 
 Recovery retains such a job unless `start_confirmed` is true: `_recover_one`
 (`recovery.py`) reasons "worker start was not confirmed" and leaves the charge
-held. What the worker does when `start_confirmed` is false is NOT verified:
-`_await_scope_confirmation` (`executor_worker.py`) returns false and `run`
-returns `RUNNER_FAILURE`, but no test proves the whole path (worker outcome,
-charge, terminal record) for this case.
+held (`tests/test_recovery.py` covers that reason). The worker's own
+unconfirmed-start path is tested in isolation
+(`tests/test_agent_executor.py`:
+`test_worker_does_not_consume_or_complete_an_unconfirmed_start` returns 70,
+writes no `result.json` and leaves the state at `starting`), and the executor
+keeps its admission handle in that case
+(`test_executor_keeps_the_admission_handle_when_scope_start_is_unconfirmed`).
+What is NOT verified is the whole path: no test proves, for a job whose start
+was requested and never confirmed, that the charge stays held to the end and
+what terminal record, if any, the caller then sees.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097.
 
