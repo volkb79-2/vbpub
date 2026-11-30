@@ -15545,19 +15545,25 @@ def _admitted_lane_job(
             self.start_env = dict(env)
             event_path = Path(argv[argv.index("--event-file") + 1])
             code = 0 if verdict == "PASS" else 2
+            documents = []
             if lane_started is not None:
-                event_path.write_text(json.dumps({
+                documents.append({
                     "api": "fleet-host-agent/1", "job_id": request["job_id"],
                     "event": "lane-started", "lane": request["lane"],
                     "container_id": lane_started, "image_id": None,
                     "adopted": False, "retain": True,
-                }) + "\n", encoding="utf-8")
+                })
             if events:
-                event_path.write_text(json.dumps({
+                documents.append({
                     "api": "fleet-host-agent/1", "job_id": request["job_id"],
                     "event": "lane-verdict", "lane": request["lane"],
                     "verdict": verdict, "exit_code": code, "lane_exit_code": code,
-                }) + "\n", encoding="utf-8")
+                })
+            if documents:
+                event_path.write_text(
+                    "".join(json.dumps(document) + "\n" for document in documents),
+                    encoding="utf-8",
+                )
             os.write(output_fd, f"run-gate: lane '{request['lane']}' verdict {verdict}; exit_code {code}; log lane.log\n".encode())
             return _Process(code)
 
