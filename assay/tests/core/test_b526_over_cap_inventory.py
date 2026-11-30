@@ -201,14 +201,18 @@ def _digit_text(count: int, tag: str) -> str:
     return "".join(f"v{index}_{tag} = 1\n" for index in range(count))
 
 
-def _digit_target(path: str, count: int) -> MutationTarget:
-    """*count* digit sites in a file at *path*; the path is also the text's
-    tag, which is how the fake adapters identify their caller."""
+def _digit_target(path: str, count: int, tag: str) -> MutationTarget:
     return MutationTarget(
         path=path,
-        text=_digit_text(count, path),
+        text=_digit_text(count, tag),
         lines=frozenset(range(1, count + 1)),
     )
+
+
+def _plain_target(path: str, count: int) -> MutationTarget:
+    """*count* digit sites at *path*, tagged by the path itself: how the
+    context-aware fake adapters identify their caller."""
+    return _digit_target(path, count, path)
 
 
 def _digit_sites(text: str, count: int, tag: str) -> tuple[MutationSite, ...]:
@@ -280,9 +284,9 @@ def test_every_target_is_asked_for_the_full_ceiling_and_the_count_is_exact():
 
     counted, exact = mutation.count_mutation_inventory(
         (
-            _digit_target("c.py", 9),
-            _digit_target("a.py", 3),
-            _digit_target("b.py", 9),
+            _digit_target("c.py", 9, "c"),
+            _digit_target("a.py", 3, "a"),
+            _digit_target("b.py", 9, "b"),
         ),
         adapter=adapter,
         operators=("python:compare-swap",),
@@ -309,7 +313,7 @@ def test_a_discovery_fault_keeps_the_lower_bound_from_earlier_targets():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3), _digit_target("b.py", 9)),
+        (_digit_target("a.py", 3, "a"), _plain_target("b.py", 9)),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -344,7 +348,7 @@ def test_a_lane_deadline_stops_counting_with_a_lower_bound():
             )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3), _digit_target("b.py", 9)),
+        (_plain_target("a.py", 3), _plain_target("b.py", 9)),
         adapter=adapter,
         operators=("python:compare-swap",),
         deadline_check=deadline_check,
@@ -363,7 +367,7 @@ def test_a_target_at_the_per_call_ceiling_is_only_a_lower_bound(monkeypatch):
     adapter = _RecordingAdapter({"a.py": _digit_sites(texts["a.py"], 5, "a")}, texts)
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 5),),
+        (_digit_target("a.py", 5, "a"),),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -540,7 +544,7 @@ class _CountingContextAdapter:
 
 
 def _sql_target(path: str, count: int) -> MutationTarget:
-    return _digit_target(path, count)
+    return _plain_target(path, count)
 
 
 def test_g_the_count_reads_the_callers_own_replayable_context(tmp_path):
@@ -739,7 +743,7 @@ def test_k_a_non_assay_fault_in_the_count_is_a_lower_bound():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3), _digit_target("b.py", 9)),
+        (_plain_target("a.py", 3), _plain_target("b.py", 9)),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -757,7 +761,7 @@ def test_k2_unsupported_mid_stream_is_a_lower_bound():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3),),
+        (_plain_target("a.py", 3),),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -780,7 +784,7 @@ def test_k3_a_later_unsupported_answer_is_a_lower_bound_too():
     )
 
     counted, exact = mutation.count_mutation_inventory(
-        (_digit_target("a.py", 3), _digit_target("b.py", 9)),
+        (_plain_target("a.py", 3), _plain_target("b.py", 9)),
         adapter=adapter,
         operators=("python:compare-swap",),
     )
@@ -824,7 +828,7 @@ def test_l_the_count_is_bounded_to_a_tenth_of_the_lane_time(tmp_path, monkeypatc
         honors_termination=False,
     )
     captured = _captured_count(monkeypatch)
-    target = _digit_target("pkg/a.py", 1001)
+    target = _plain_target("pkg/a.py", 1001)
 
     result, _events = _run_over_cap(
         tmp_path,
@@ -860,7 +864,7 @@ def test_l2_an_unbounded_lane_still_caps_the_count_at_sixty_seconds(
         honors_termination=False,
     )
     captured = _captured_count(monkeypatch)
-    target = _digit_target("pkg/a.py", 1001)
+    target = _plain_target("pkg/a.py", 1001)
 
     result, _events = _run_over_cap(
         tmp_path,
