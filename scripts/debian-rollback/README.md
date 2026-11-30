@@ -17,8 +17,8 @@ lines and ships `iso/dr-parse-hostkeys` to turn them into the pins stored with
 a base. The key is the install-config setting `ROOT_SSH_AUTHORIZED_KEY`
 (`install-btrfs.sh --root-ssh-authorized-key`, or on the builder seed path
 `build-seed.sh --root-ssh-authorized-key-file`). See
-[INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md) "SSH on the
-installed target" for the rules and the reasons.
+[INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md), section
+"SSH on the installed target", for the rules and the reasons.
 
 ## Status
 
