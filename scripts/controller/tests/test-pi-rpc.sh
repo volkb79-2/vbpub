@@ -567,8 +567,11 @@ assert_implementer_extensions() { # $1 prefix
 
 CTL_OUT=''
 ctl_cmd() { # $1 out file, rest: pi-run-ctl.sh arguments
-  local out=$1 status=0
+  local out=$1 status=0 candidate='' failing_run=''
   shift
+  for candidate in "$@"; do
+    [[ -d $RUNS/$candidate.ctl ]] && failing_run=$candidate
+  done
   CTL_OUT=$out
   env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
     "$CTL" "$@" > "$out" 2>&1 || status=$?
@@ -577,6 +580,7 @@ ctl_cmd() { # $1 out file, rest: pi-run-ctl.sh arguments
     # then reports WHAT failed instead of only the exit status.
     printf -- '--- %s (exit %s) ---\n' "${out#"$ROOT"/}" "$status" >&2
     cat -- "$out" >&2 || :
+    [[ -z $failing_run ]] || dump_run_control "$failing_run"
   fi
   return "$status"
 }
