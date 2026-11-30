@@ -166,6 +166,34 @@ if [ "$rc" != 0 ] || ! grep -qx 'CONFIG=ok' <<<"$out" || grep -q s3cret <<<"$out
 "$PLAN" --check-config --config "$(conf 'NOPE=1')" >/dev/null 2>&1; rc=$?
 [ "$rc" = 3 ] || { echo "FAIL check-config-unknown-key: rc=$rc"; fail=1; }
 
+# --- an explicit TARGET_DISK in a candidate list LARGER than the pipe buffer (DR-162) ----------------------------
+# dr-plan matched the list with `printf '%s\n' "$candidates" | grep -qx "/dev/$name"` under `set -uo pipefail`: grep -q
+# exits at its FIRST match, the producer is still writing the rest of a large listing, gets SIGPIPE, and pipefail reports
+# that non-zero status although grep matched, so the `if` reads "not a qualifying disk" and a valid TARGET_DISK is
+# refused. The stub picker reads the whole lsblk listing first (so the pipe INTO it is never the one that breaks) and then
+# prints the target first, followed by about 2 MB of other names: the window is not a race there.
+PICKBIG=$WORK/big-pick; mkdir -p "$PICKBIG"
+cat >"$PICKBIG/dr-pick-disk" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '/dev/vda\n'
+awk 'BEGIN { for (i = 0; i < 150000; ++i) printf "/dev/z%d\n", i }'
+EOF
+chmod +x "$PICKBIG/dr-pick-disk"
+pickcase() { # pickcase LABEL TARGET_DISK WANT_DECISION WANT_TARGET
+  local label=$1 spec=$2 want=$3 want_target=$4 out rc dec tgt
+  out=$(DR_PICK_DISK="$PICKBIG/dr-pick-disk" "$PLAN" --lsblk "$ONE" --config "$(conf "TARGET_DISK=$spec")" 2>"$WORK/pick.err"); rc=$?
+  dec=$(sed -n 's/^DECISION=//p' <<<"$out" | head -n1)
+  tgt=$(sed -n 's/^TARGET=//p' <<<"$out" | head -n1)
+  local want_rc=0; [ "$want" = refuse ] && want_rc=3
+  if [ "$dec" != "$want" ] || [ "$rc" != "$want_rc" ] || [ "$tgt" != "$want_target" ]; then
+    echo "FAIL $label: want decision=$want target='$want_target' rc=$want_rc; got decision='$dec' target='$tgt' rc=$rc ($(head -c 200 "$WORK/pick.err" | tr '\n' ' '))"
+    fail=1
+  fi
+}
+pickcase big-candidate-list-explicit-target     /dev/vda install /dev/vda
+pickcase big-candidate-list-target-absent-REFUSES /dev/vdz refuse ""
+
 # --- root SSH authorised key (contract 1 of P-rollback-31b) ------------------------------------------------------
 # It has its OWN rule: one OpenSSH public key, not the generic value charset (which has no space). Optional and at
 # most once. The refusals never echo the value: a public key is a credential-shaped string that must not land in a log.
