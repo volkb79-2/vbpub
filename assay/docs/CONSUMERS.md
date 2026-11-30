@@ -2652,8 +2652,13 @@ To refuse instead of merely warning, set
 `ERROR`/`BAD_LANE_CONFIG` with the same text in `detail`, before any mutant is
 discovered or executed. The loader refuses the key where the check cannot run
 (not `judge.language = "python"`, argv that does not literally invoke pytest,
-an ingested R2 lane); on a recognised pytest argv with no positional test file
-it is accepted and has nothing to check.
+an ingested R2 lane, or an option after `pytest` that assay does not know, such
+as `--timeout=5`, or `--rootdir`, `--confcutdir`, `--pyargs`: without knowing
+whether an option takes a value it cannot tell which tokens are test files). An
+appended (`--` command line) argument that makes the options unreadable refuses
+the strict lane the same way at run time. On a readable pytest argv with no
+positional test file the key is accepted and has nothing to check. Without the
+key, an unreadable argv is not checked and prints no warning.
 
 A test you leave out on purpose is declared by naming exactly that file:
 `--ignore=tests/test_c.py` or `--ignore tests/test_c.py` in the lane argv. The
@@ -2664,8 +2669,9 @@ the verdict in `argv_declared`, so there is no new key and no new field.
 
 What the check CANNOT see, and does not claim to: indirect (transitive)
 imports, relative imports (`from . import x`), shell- or script-wrapped argv
-(the argv must invoke pytest directly), JavaScript/TypeScript/SQL/Rust/Go,
-ingested R2 lanes, directory-only selections, `-k`/`-m` filters, a passing
+(the argv must invoke pytest directly), an argv with a pytest option assay does
+not know, a test file named by an absolute path (it is reported as omitted),
+JavaScript/TypeScript/SQL/Rust/Go, ingested R2 lanes, directory-only selections, `-k`/`-m` filters, a passing
 verdict (the warning is on the stream only) and merged shard results (each
 shard's own stream carries its own warning). Test files are `test_*.py` and
 `*_test.py` anywhere under the lane's project directory in the judged commit;
