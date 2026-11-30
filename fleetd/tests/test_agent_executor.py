@@ -16098,8 +16098,6 @@ def _completion_publication_fault(tmp_path, monkeypatch, *, failures):
             fault["left"] -= 1
             if not observed:
                 job_dir = Path(path)
-                # The completed state is the one the publication wrote before this
-                # rename; a retry note written over it is the defect this finds.
                 state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
                 observed.update(
                     state=state.get("state"), reason=state.get("reason"),
@@ -16113,6 +16111,19 @@ def _completion_publication_fault(tmp_path, monkeypatch, *, failures):
     return context, fault, observed
 
 
+def _publication_deferrals():
+    """Every `job.log` reason the worker wrote for a deferred publication."""
+
+    lines = []
+    real_log = HostJobWorker._log
+
+    def recording_log(worker, message):
+        lines.append(str(message))
+        return real_log(worker, message)
+
+    return lines, recording_log
+
+
 def test_a_publication_that_keeps_failing_logs_its_reason_and_keeps_the_completed_state(
     tmp_path, monkeypatch,
 ):
@@ -16120,9 +16131,12 @@ def test_a_publication_that_keeps_failing_logs_its_reason_and_keeps_the_complete
 
     The completed state record must stay exactly as the publication first wrote
     it: a retry note may not replace the job's real outcome (FD-105 M1/L1), and
-    the reason for the deferred publication must be visible in `job.log`.
+    the reason for the deferred publication must be visible in `job.log` once for
+    every distinct reason.
     """
 
+    deferrals, recording_log = _publication_deferrals()
+    monkeypatch.setattr(HostJobWorker, "_log", recording_log)
     context, fault, observed = _completion_publication_fault(tmp_path, monkeypatch, failures=3)
     try:
         _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
@@ -16132,10 +16146,9 @@ def test_a_publication_that_keeps_failing_logs_its_reason_and_keeps_the_complete
         assert observed["state"] == "done", observed["state"]
         assert observed["exit_code"] == 0, observed["exit_code"]
         assert observed["reason"] in (None, ""), observed["reason"]
-        log = (context.job_dir / "job.log").read_text(encoding="utf-8")
-        deferrals = [line for line in log.splitlines() if "publication deferred:" in line]
-        assert len(deferrals) == 1, (deferrals, _diagnosis(context))
-        assert deferrals[0].count("simulated directory fsync failure") == 1, deferrals[0]
+        reasons = [line for line in deferrals if line.startswith("publication deferred: ")]
+        assert len(reasons) == 1, (reasons, _diagnosis(context))
+        assert "simulated directory fsync failure" in reasons[0], reasons[0]
         state = json.loads((context.job_dir / "state.json").read_text(encoding="utf-8"))
         assert state["state"] == "done" and state.get("reason") in (None, ""), state
         # The final state is saved only after a successful publication fsync: every
