@@ -171,9 +171,9 @@ git status --short
   gets ONE final review before its hand-over to the main controller -- a fresh
   Sonnet agent, read-only, bound to a head, with blocking findings re-checked
   by the same reviewer. That reviewer changes nothing: the fixes in the next
-  bullet describe other reviews, not this series review. The pre-release Opus
-  review of the bullet above still applies to controller packages. Stated in
-  `scripts/controller/BRIEF-TEMPLATE.md` 9h-9i.
+  bullet describe other reviews, not this series review. It does not change the
+  pre-release review in the bullet above, which concerns releases, not
+  hand-overs. Stated in `scripts/controller/BRIEF-TEMPLATE.md` 9h-9i.
 - **A review is more than a defect list.** The reviewer may fix low-hanging
   fruit and obvious improvements directly (on the tool's branch, never on
   `main`), AND must critique the chosen design: say plainly when a simpler or

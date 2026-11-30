@@ -298,9 +298,11 @@ carry their own scope and not only the preamble of
 [`rules.md`](rules.md):
 
 ```text
-For this pi brief, the 'Running things' block replaces every rule above, in rules.md (house rules and standing
-rules) and in the brief template that says to compile or test through `dev`, to run a lane through `gate-run.sh`,
-or to take the shared gate lock. Every other rule stands.
+For this pi brief, the 'Running things' block replaces only the statements, in the rules above, in rules.md (house
+rules and standing rules) and in the brief template, that say to compile or test through `dev`, to run a lane through
+`gate-run.sh`, or to take the shared gate lock. Everything else in those rules stays in force, including every safety
+line of house rule 2: no `hx.sh`, `ssh` or `docker` by hand, no `pytest`, `cargo` or project test script in the
+devcontainer, and code that sends signals to processes runs only in a registered lane's container.
 ```
 
 Two things have no pi-brief tool yet: a single ad-hoc command in a capped
