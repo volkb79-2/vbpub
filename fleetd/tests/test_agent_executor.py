@@ -15888,3 +15888,58 @@ def test_a_second_completion_of_a_finished_job_refuses_and_changes_nothing(tmp_p
         assert [path.name for path in context.book.completed_dir.iterdir()] == [f"{job_id}.json"]
     finally:
         _close_chains(context)
+
+
+def _after_the_result_rename(path):
+    """True for the job directory once the pending result has become result.json (FD-105)."""
+
+    directory = Path(path)
+    return (directory / "result.json").is_file() and not (directory / "result-pending.json").exists()
+
+
+def test_a_finished_lane_job_completes_when_the_directory_fsync_after_the_rename_fails_once(
+    tmp_path, monkeypatch,
+):
+    """FD-105 M1: a completed admission finishes even if a step after the result rename fails once."""
+
+    real_fsync_dir = executor_worker_module._fsync_dir
+    faults = []
+
+    def failing_fsync_dir(path):
+        if not faults and _after_the_result_rename(path):
+            faults.append(path)
+            raise OSError(errno.EIO, "simulated directory fsync failure after the result rename")
+        return real_fsync_dir(path)
+
+    monkeypatch.setattr(executor_worker_module, "_fsync_dir", failing_fsync_dir)
+    context = _admitted_lane_job(tmp_path)
+    try:
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        assert faults, "the directory fsync after the result rename never ran: " + _diagnosis(context)
+        assert not (context.job_dir / "terminal-pending.json").exists(), _diagnosis(context)
+        assert context.worker.lock_fd == -1
+    finally:
+        _close_chains(context)
+
+
+def test_a_finished_lane_job_completes_when_the_terminal_pending_unlink_fails_once(tmp_path, monkeypatch):
+    """FD-105 M1: the same completion also finishes when the terminal-pending unlink fails once."""
+
+    real_unlink = Path.unlink
+    faults = []
+
+    def failing_unlink(self, *args, **kwargs):
+        if not faults and self.name == "terminal-pending.json":
+            faults.append(self)
+            raise OSError(errno.EIO, "simulated terminal-pending unlink failure")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    context = _admitted_lane_job(tmp_path)
+    try:
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        assert faults, "the terminal-pending unlink never ran: " + _diagnosis(context)
+        assert not (context.job_dir / "terminal-pending.json").exists(), _diagnosis(context)
+        assert context.worker.lock_fd == -1
+    finally:
+        _close_chains(context)
