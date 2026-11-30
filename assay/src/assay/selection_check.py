@@ -34,13 +34,13 @@ from __future__ import annotations
 
 import ast
 import posixpath
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import AbstractSet, Iterable, Sequence
 
 from . import verdict
 from .liveness import argv_invokes_pytest
 from .mutation_witness import _pytest_selectors_and_config
+from .records import record
 
 #: The pinned warning text. Tests assert these exact phrases and the consumer
 #: documentation quotes them, so a wording change is a documented change.
@@ -62,7 +62,7 @@ UNREADABLE_READ = "unreadable test file (the blob could not be read)"
 UNREADABLE_UTF8 = "unreadable test file (not valid UTF-8)"
 UNREADABLE_SYNTAX = "unreadable test file (Python syntax error)"
 
-@dataclass(frozen=True)
+@record
 class Omission:
     """One unselected, un-ignored test file that matters to this R2 run.
 
@@ -74,6 +74,16 @@ class Omission:
     test_file: str
     target: str | None = None
     problem: str | None = None
+
+    def __post_init__(self) -> None:
+        # A property of the value, not a config diagnostic: the message
+        # composer prints whichever one is set, so a value with both (or
+        # neither) would print a claim the walk did not make.
+        if (self.target is None) == (self.problem is None):
+            raise ValueError(
+                f"Omission declares exactly one of target/problem, got "
+                f"target={self.target!r}, problem={self.problem!r}"
+            )
 
 
 def is_test_file(name: str) -> bool:

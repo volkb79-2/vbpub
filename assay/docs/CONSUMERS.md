@@ -2591,6 +2591,26 @@ keeps its coverage and runs the whole suite.
 ### An explicit test-file list that omits tests of the mutated code (B525)
 
 ```toml
+schema_version = 2
+
+[lanes.package]
+scope = "S1"
+rigor = ["R0", "R2"]
+enforcement = "gate"
+argv = ["pytest", "tests/test_a.py", "tests/test_b.py::test_x", "-q"]
+env = {}
+env_passthrough = ["PATH"]
+budget = "30m"
+allow_argv_append = false
+
+[lanes.package.isolation]
+snapshot_selection = "repository"
+
+[lanes.package.judge]
+language = "python"
+source_roots = ["src"]
+base = "main"
+
 [lanes.package.judge.mutation]
 jobs = 1
 max_mutants = 500
