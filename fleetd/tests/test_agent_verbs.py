@@ -3981,6 +3981,22 @@ def test_job_state_reply_omits_a_value_of_another_type_or_an_oversized_number(tm
     assert set(reply.document) == {"schema", "agent_version", "job_id", "lane", "api"}
 
 
+@pytest.mark.parametrize("verb", ["status", "cancel"])
+def test_disabled_executor_answers_seventy_for_an_admitted_job_record(tmp_path, verb):
+    service, identity, _checkout = _service(tmp_path)
+    held = _admit_real_controller_job(service, identity)
+    request = {"verb": verb, "job_id": _submit()["job_id"]}
+    if verb == "cancel":
+        request["reason"] = "operator request"
+    try:
+        assert service.executor is None
+        with pytest.raises(AdmissionError, match="executor unavailable") as refused:
+            service.handle(request, identity)
+    finally:
+        held.handle.close()
+    assert refused.value.exit_code == 70
+
+
 def test_submit_with_a_double_dash_is_refused_before_a_request_record_or_admission_charge(tmp_path):
     service, identity, _checkout = _service(tmp_path, extra_argv='[["--"]]')
     job_id = _submit()["job_id"]

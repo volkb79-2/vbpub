@@ -16,7 +16,7 @@ import pytest
 import fleetd.executor_worker as executor_worker_module
 import fleetd.executor as executor_module
 
-from fleetd.admission import AdmissionError, ExitCode
+from fleetd.admission import AdmissionError, AdmissionResult, ExitCode
 from fleetd.agent_providers import DockerInspectionError
 from fleetd.agent_admission import AgentAdmission
 from fleetd.agent_protocol import validate_request
@@ -14485,6 +14485,54 @@ def _close_worker_fds(worker):
     for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
         if fd >= 0:
             os.close(fd)
+
+
+@pytest.mark.parametrize("verb", ["submit", "status"])
+def test_job_reply_projects_the_state_document_a_real_worker_finished(tmp_path, verb):
+    from test_agent_verbs import _admit_real_controller_job, _fresh_service
+
+    worker_root = tmp_path / "worker"
+    worker_root.mkdir()
+    worker, job_dir, _checkout, _docker, _log = _finalize_scenario(worker_root, retain=True)
+    try:
+        assert worker._finalize_lane(0) == 0
+    finally:
+        _close_worker_fds(worker)
+    written = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    assert written["state"] == "done"
+    assert written["lane_event_observations"] and written["container_bindings"] and written["collection"]
+
+    (worker.state_dir / "jobs").chmod(0o700)
+    job_dir.chmod(0o700)
+    service, identity = _fresh_service(tmp_path, "service")
+    service.executor = HostJobExecutor(worker.state_dir, service.policy, policy_path=tmp_path / "agent.toml")
+    held = None
+    if verb == "submit":
+        # The idempotent path, so the reply comes from the real executor state reader.
+        service.admission.book.submit = lambda *_args, **_kwargs: AdmissionResult(
+            {"schema": "fleet-admission/1", "job_id": worker.job_id}, None, True,
+        )
+        request = _submit()
+    else:
+        held = _admit_real_controller_job(service, identity)
+        request = {"verb": verb, "job_id": worker.job_id}
+    try:
+        reply = service.handle(request, identity)
+    finally:
+        if held is not None:
+            held.handle.close()
+
+    copied = (
+        "job_id", "state", "cancel_requested", "exit_code", "verdict", "result_sha256", "result_size",
+        "lane", "api", "collected_at", "ended_utc",
+    )
+    assert reply.document == {
+        "schema": "fleet-host-agent/1", "agent_version": "1.0.0",
+        **{name: written[name] for name in copied},
+    }
+    assert {"scope", "guard", "checkout", "lane_event_observations", "container_bindings", "collection"} <= (
+        set(written) - set(reply.document)
+    )
 
 
 def test_live_worker_removes_a_retained_container_before_releasing_admission(tmp_path):
