@@ -2998,6 +2998,18 @@ check_yield_block_prompt() {
   argv_reset
   PI_RUN_MODE=review PI_LIVE=0 wait_launch_sequence yield-block-review deepseek-pi-volker pi-success
   assert_no_yield_block review 'review launch'
+  # The log carries two facts so this case cannot pass on a missing or empty log:
+  # the mode this launch really ran under, and the absence of the post-claim
+  # narrowing notice. The wrapper prints that notice only when the pre-claim mode
+  # put `yield_block_enabled=1` and the mode was narrowed to review after the
+  # claim; a review launch named by the caller never sets it, so dropping the
+  # `[[ $run_mode == implementer ]]` guard around the block makes it appear here.
+  contains "$ROOT/yield-block-review.launch.log" \
+    'pi-impl: run mode review (caller) for yield-block-review' \
+    'the review launch announces the mode it ran under'
+  not_contains 'not appending the implementer yield block' \
+    'a review launch named by the caller never narrows after the claim' \
+    "$ROOT/yield-block-review.launch.log"
   clean_worktree
   argv_reset
   PI_RUN_MODE=review PI_LIVE=0 \
