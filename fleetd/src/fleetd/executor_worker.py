@@ -1868,6 +1868,13 @@ class HostJobWorker:
     def _refuse_resolution(reason: str) -> None:
         raise AdmissionError(ExitCode.REFUSAL, f"lane-mode-not-enabled: {reason} (FD-068)")
 
+    def _require_no_argument_separator(self) -> None:
+        """Refuse a ``--`` that would turn the options appended after extra_argv into lane arguments (FD-088)."""
+
+        extra_argv = self.request.get("extra_argv")
+        if isinstance(extra_argv, list) and "--" in extra_argv:
+            raise AdmissionError(ExitCode.REFUSAL, "request extra_argv may not contain '--'")
+
     def _prerequisites(self) -> tuple[str, str, Mapping[str, object]]:
         assert self.runner is not None and self.checkout_fd >= 0
         binary, version = self.run_gate_selection or self._select_run_gate()
@@ -1879,6 +1886,7 @@ class HostJobWorker:
         mode = str(environment["mode"])
         self._require_enabled_lane_mode(lane_name, lane, mode)
         self._require_checkout_resolution(project, lane_name, lane)
+        self._require_no_argument_separator()
         if mode == "ephemeral":
             self._require_gate_tier()
         project_rel = "" if project == "." else project
