@@ -105,6 +105,10 @@
 | FD-102 | A failed read of an opened `state.json` answered 70 through status, not 75 | P3 | FIXED | 2026-11-30 |
 | FD-103 | The job reply has no field for deferred finalization (`retry_required` is not copied) | P3 | OPEN | 2026-11-30 |
 | FD-104 | A start requested and never confirmed keeps its charge with no supported release; check before executor enable | P2 | OPEN | 2026-11-30 |
+| FD-105 | The worker could not complete any admission (it built `AdmissionBook` without its required `clock` and `waiter`) | P1 | FIXED | 2026-11-30 |
+| FD-106 | Recovery does not retain a carried-over job when `state.json` exists but the marker is `false` | P3 | OPEN | 2026-11-30 |
+| FD-107 | A job a cancel released reads `completed` with no verdict and a success exit | P3 | OPEN | 2026-11-30 |
+| FD-108 | Recovery spends one job per tick on never-requested records | P3 | OPEN | 2026-11-30 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2165,4 +2169,84 @@ Must be checked before `executor_enabled = true`, in addition to FD-097.
 Close when: worker and recovery behaviour for this case is confirmed by tests
 and there is either a stated, ruled way to release the charge or a ruling that
 accepts the retention.
+
+## FD-105 — The worker could not complete any admission
+
+**State:** FIXED. **Priority:** P1. **Filed:** 2026-11-30. **Links:** FD-100,
+FD-104.
+
+The real worker could not complete any admission: `_complete_admission`
+(`executor_worker.py:3783-3798`) built `AdmissionBook(self.state_dir)`, but the
+constructor takes keyword-only `clock` and `waiter` (`admission.py:971-977`), so
+every completion raised `TypeError` before a charge could be released. The
+`TypeError` escaped the `AdmissionError` retry in `_publish_terminal` and the
+finalization handlers, so the worker died with the charge held. The tests hid it
+behind a one-argument fake of the class (`tests/test_agent_executor.py:9459-9494`)
+and stubs of `_complete_admission`.
+
+Fixed by giving the book the same time base its other writers use:
+`AdmissionBook(self.state_dir, clock=time.time, waiter=time.sleep)`, which is
+what `AgentAdmission` defaults and what `agent_verbs.py:433` passes. The ruled
+fake edit records both arguments and asserts `clock is time.time` and
+`waiter is time.sleep`. One test drives the completion through the real book
+with the real job lock, and the re-check cases drive double completion,
+completion racing `cancel` and a release attempt, and a worker restart
+(`tests/test_agent_executor.py`, `tests/test_agent_admission.py`).
+
+Close when: a completion through the real book with the real job lock is green.
+It is (both lanes PASS on the fix).
+
+Source: FD-100 series review (2026-11-30, finding B1).
+
+## FD-106 — Recovery does not retain when `state.json` exists but the marker is `false`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-100,
+FD-104.
+
+The series review's cheap extra safeguard (its B3): recovery could retain a
+carried-over job also when `jobs/<id>/state.json` exists, not only when the
+state is unreadable. A restored, copied or otherwise inconsistent state
+directory can show `start_requested` as `false` while a child of the same state
+directory exists; the release then frees a job that may be running, because a
+restored copy gets a new job-lock inode and the flock therefore does not show
+the holder.
+
+This only adds retention, so the smaller risk is the delay of a release that
+would have been correct.
+
+Close when: either recovery retains an admitted job whose state directory holds
+any `state.json`, or a test proves why the marker `false` alone is enough
+even for a restored state directory.
+
+## FD-107 — A job a cancel released reads `completed` with no verdict
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-100.
+
+The never-requested release leaves a `fleet-admission-terminal/1` record whose
+`state` is `completed`, with no `verdict` and a success
+`exit_code` (`agent_admission.py:518-527`). A poller that reads only `state`
+and `exit_code` can take a released job for a passing run, although no work
+ran.
+
+Close when: a released job answers a state or verdict that cannot be read as a
+successful run, or `docs/SPEC.md` and `docs/CONSUMERS.md` state the exact
+terminal shape of a released job and warn pollers off `state` alone.
+
+## FD-108 — Recovery spends one job per tick on never-requested records
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-100.
+
+Recovery handles one job per tick and keeps retrying records it must retain
+(`recovery.py:126-157`). A never-requested record is retained on every pass, so
+a few of them delay real recoveries. A job that died between the marker and the
+first `state.json` write is retained with "cannot open state.json" from the
+state read that precedes the `start_confirmed` check
+(`recovery.py:177-183`), not with "worker start was not confirmed"; the reason
+that names the real cause is the one a caller sees.
+
+Close when: never-requested records are skipped or released without costing a
+tick, and a missing `state.json` is reported with the reason that names the true
+condition.
+
+Source: FD-100 series review (2026-11-30, findings B4 and B5, and L4).
 
