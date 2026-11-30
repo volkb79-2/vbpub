@@ -9468,8 +9468,10 @@ def test_worker_complete_admission_checks_and_transfers_the_inherited_lock(tmp_p
     captured = {}
 
     class _Book:
-        def __init__(self, state_dir):
+        def __init__(self, state_dir, *, clock, waiter):
             captured["state_dir"] = state_dir
+            captured["clock"] = clock
+            captured["waiter"] = waiter
 
         def complete(self, handle, *, terminal_details):
             captured["handle"] = handle
@@ -9485,6 +9487,8 @@ def test_worker_complete_admission_checks_and_transfers_the_inherited_lock(tmp_p
         worker.request_digest = "digest-value"
         worker._complete_admission({"verdict": "PASS"})
         assert captured["state_dir"] == worker.state_dir
+        assert captured["clock"] is time.time
+        assert captured["waiter"] is time.sleep
         assert captured["handle"][1] == {
             "job_id": worker.job_id, "group": "controller", "digest": "digest-value",
         }
