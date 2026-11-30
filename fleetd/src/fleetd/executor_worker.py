@@ -3795,8 +3795,12 @@ class HostJobWorker:
         }, self.lock_fd)
         # The book's terminal record carries exactly its seven result fields; the
         # binding reasons stay in result.json and the job state where they are
-        # already durable (FD-105).
-        book.complete(handle, terminal_details={field: terminal_details[field] for field in _TERMINAL_RESULT_FIELDS})
+        # already durable, and the book refuses any shape that is not complete
+        # (FD-105).
+        book.complete(handle, terminal_details={
+            field: terminal_details[field]
+            for field in TERMINAL_RESULT_FIELDS if field in terminal_details
+        })
         self.lock_fd = -1
 
     def _validate_run_gate_after_run(self) -> None:
