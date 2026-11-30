@@ -3461,7 +3461,7 @@ _BASELINE_NEVER_READ = object()
 #: ``judge_mutation``'s ``mutation is None`` branch propagates the baseline's
 #: own ``(outcome, reason_code)`` verbatim, which is correct for exactly one
 #: cause: mutation testing never began because the lane's command did not
-#: PASS (A-116). But ``run_lane`` renders TEN other payload-free R2 claims
+#: PASS (A-116). But ``run_lane`` renders ELEVEN other payload-free R2 claims
 #: from a caught :class:`~assay.errors.AssayError` while R0 passed, and each
 #: must be distinguished from that passing baseline -- otherwise ``assay run``
 #: emits artifacts its own ``assay verify`` refuses. The independent
@@ -3485,6 +3485,8 @@ _BASELINE_NEVER_READ = object()
 #:   ``load_mutation_directory`` and rendered as a payload-free R2 claim.
 #: * ``BAD_LANE_CONFIG`` -- (B525) the ``strict_test_selection`` refusal,
 #:   raised inside the ``result.outcome is Outcome.PASS`` arm.
+#: * ``LANE_TIMEOUT`` -- (B649) the lane-wide deadline ending in an R2 step
+#:   after a passing R0, before a mutation payload exists.
 #:
 #: This is NOT a licence to accept any pairing: the STATUS is re-derived from
 #: the closed vocabulary below rather than taken from the artifact, so a
@@ -3526,6 +3528,9 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
         ReasonCode.FORMAT_MISMATCH,
         # (B525) `strict_test_selection`, refused inside the PASS arm.
         ReasonCode.BAD_LANE_CONFIG,
+        # (B649) The lane deadline ending in an R2 step, before a mutation
+        # payload exists.
+        ReasonCode.LANE_TIMEOUT,
     }
 )
 
@@ -3533,13 +3538,13 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
 #: baseline's REASON but not of whether the baseline PASSED at all.
 #:
 #: ``_INDEPENDENT_R2_TERMINALS`` stopped after re-deriving the OUTCOME, so a
-#: payload-free R2 claim could name any of the ten beside any baseline -- and
-#: seven of them are producible only on a branch ``run_lane`` reaches after
+#: payload-free R2 claim could name any of the eleven beside any baseline -- and
+#: eight of them are producible only on a branch ``run_lane`` reaches after
 #: the command PASSED, because target resolution and mutation discovery are
 #: both inside ``if r2_declared and result.outcome is Outcome.PASS``
 #: (``runner.py``); the not-PASS arm renders
 #: ``build_mutation_claim(result, None)``, which propagates the baseline's own
-#: pair verbatim (A-116). So one of these seven beside a non-passing baseline
+#: pair verbatim (A-116). So one of these eight beside a non-passing baseline
 #: is a misreported reason code, and that was accepted.
 #:
 #: The other three are deliberately NOT here, each with a producer path that
@@ -3568,6 +3573,12 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
 #: never renders this terminal. Beside a non-passing R0 the propagated
 #: baseline pair is the only honest claim, exactly as for the natives above.
 #:
+#: ``LANE_TIMEOUT`` joins this subset under B649: an R2-only timeout claim is
+#: accepted after a passing R0. Beside a non-passing R0 only the identical
+#: pair (a whole-lane refusal) is accepted. The cleanup replacement
+#: (``_replace_highest_higher_rigor_claim_with_git_failed``) can also render
+#: it beside a failed R0; that shape stays refused (B652).
+#:
 #: A-241's own headline example was ``ERROR``/``GIT_FAILED`` against an
 #: ``ERROR``/``EXEC_FAILED`` baseline. That example is WRONG -- it is exactly
 #: the cleanup path above and is legitimate; the gap is real for the
@@ -3586,6 +3597,8 @@ _POST_BASELINE_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
         # after a passing baseline. The whole-lane spelling is the exception,
         # and the equal-pair escape below keeps it accepted.
         ReasonCode.BAD_LANE_CONFIG,
+        # (B649) See the paragraph above this set.
+        ReasonCode.LANE_TIMEOUT,
     }
 )
 
@@ -3741,7 +3754,7 @@ def _check_r2_rederivation(verdict: Verdict, failures: list[str]) -> None:
             )
         # (A-245, closing A-241; B145) "Independent of the baseline's REASON"
         # is not "independent of whether the baseline ran". A non-passing R0
-        # sibling cannot accompany these seven post-baseline-only terminals,
+        # sibling cannot accompany these eight post-baseline-only terminals,
         # the producer would have propagated ITS pair verbatim instead
         # (A-116) -- so the recorded reason code is a misreport, and only the
         # OUTCOME agreeing was hiding it.
