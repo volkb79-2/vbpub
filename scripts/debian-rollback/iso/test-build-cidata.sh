@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# The CIDATA config image is a credential: it carries dr-install.conf, a config that may set ROOT_PASSWORD in clear
+# text. This test proves what iso/build-cidata.sh guarantees about it, the same guarantee iso/build-iso.sh gives its
+# ISO (DR-156 applied to the physical-host path): the image is created 0600 from its first byte, inside a fresh 0700
+# directory beside --out, its finished mode is read back and anything but 0600 refuses, a failed build leaves an older
+# file at --out untouched and no part file, and the exit trap removes only what the build created itself.
+#
+# Failures are collected instead of stopping the file, so one run names every broken guarantee. Every case runs under an
+# explicit `umask 022`: a build that merely inherits a narrow umask from whoever started the test cannot pass here. The
+# whole test works inside its own mktemp -d, and every build gets its own TMPDIR subdirectory so a leftover temp tree is
+# visible.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+BAD=0
+bad() { echo "FAIL $*" >&2; BAD=1; }
+
+CONF=$WORK/dr-install.conf
+printf 'HOSTNAME=fixture\nROOT_PASSWORD=s3cret\n' >"$CONF"
+TMPDIR_TREE=$WORK/tmp
+mkdir -p "$TMPDIR_TREE"
+REAL_XORRISO=$(command -v xorriso)
+REAL_STAT=$(command -v stat)
+REAL_MV=$(command -v mv)
+REAL_MKTEMP=$(command -v mktemp)
+
+SAVED_UMASK=$(umask)
+umask 022
+
+no_part_left() { # no_part_left LABEL DIR: no part image and no private build directory survives beside the output
+  local label=$1 dir=$2 stray
+  for stray in "$dir"/*.part; do
+    [ -e "$stray" ] || continue
+    bad "$label: a part image survived beside the output: $(basename "$stray")"
+  done
+  for stray in "$dir"/.dr-cidata.*; do
+    [ -e "$stray" ] || continue
+    bad "$label: a private build directory survived beside the output: $(basename "$stray")"
+  done
+}
+no_tmp_left() { # no_tmp_left LABEL: the TMPDIR subdirectory the build was given holds nothing afterwards
+  local label=$1 left
+  left=$(find "$TMPDIR_TREE" -mindepth 1 -print 2>/dev/null | head -n 5 | tr '\n' ' ')
+  [ -z "$left" ] || bad "$label: the build left something in its TMPDIR: $left"
+}
+cdbuild() { # cdbuild LABEL [ARGS...] -> $WORK/LABEL.out/.err; sets CDBUILD_RC
+  local label=$1; shift
+  # called from a condition, so a refused build reports its status instead of ending the test under set -e
+  CDBUILD_RC=0
+  TMPDIR="$TMPDIR_TREE" "$HERE/build-cidata.sh" --config "$CONF" "$@" \
+    >"$WORK/$label.out" 2>"$WORK/$label.err" || CDBUILD_RC=$?
+}
+cd_member() { # cd_member IMAGE MEMBER OUT -> exit 0 when the member was extracted
+  xorriso -osirrox on -indev "$1" -extract "$2" "$3" >/dev/null 2>&1
+}
+older_at() { # older_at LABEL PATH TEXT: an older file at --out a failed build must not touch
+  printf '%s\n' "$3" >"$2"
+  chmod 644 "$2"
+}
+
+# --- the success case: the image is 0600, carries the config byte for byte, and leaves nothing behind ----------------
+SUCCESS=$WORK/success
+mkdir -p "$SUCCESS"
+cdbuild success --out "$SUCCESS/cidata.img"
+[ "$CDBUILD_RC" = 0 ] || bad "success: build failed ($(tr '\n' ' ' <"$WORK/success.err"))"
+[ -f "$SUCCESS/cidata.img" ] || bad "success: the build wrote no image"
+[ "$(stat -c %a "$SUCCESS/cidata.img")" = 600 ] \
+  || bad "success: the image mode is $(stat -c %a "$SUCCESS/cidata.img" 2>/dev/null), want 600 under a caller's umask 022"
+cd_member "$SUCCESS/cidata.img" /dr-install.conf "$WORK/success.conf" || bad "success: no /dr-install.conf in the image"
+cmp -s "$CONF" "$WORK/success.conf" || bad "success: /dr-install.conf differs from the input config"
+# dr-autoinstall finds the config medium by the CIDATA label and by nothing else, so one wrong -V on the writer makes
+# the whole image useless on the physical host while every other assertion here still passes.
+VOLID=$(xorriso -indev "$SUCCESS/cidata.img" -pvd_info 2>/dev/null \
+  | awk '/^Volume Id[[:space:]]*:/ { sub(/^Volume Id[[:space:]]*:[[:space:]]*/, ""); print }')
+[ "$VOLID" = CIDATA ] \
+  || bad "success: the image's volume label is '$VOLID', want exactly CIDATA (dr-autoinstall finds the medium by that label only)"
+no_part_left success "$SUCCESS"
+no_tmp_left success
+
+# --- an older, wider file at --out is replaced by the new image, which is 0600 -------------------------------------
+OVER=$WORK/over
+mkdir -p "$OVER"
+older_at over "$OVER/cidata.img" 'older image bytes'
+cdbuild over --out "$OVER/cidata.img"
+[ "$CDBUILD_RC" = 0 ] || bad "over: build failed ($(tr '\n' ' ' <"$WORK/over.err"))"
+[ "$(stat -c %a "$OVER/cidata.img")" = 600 ] \
+  || bad "over: the replaced image mode is $(stat -c %a "$OVER/cidata.img" 2>/dev/null), want 600 (a rename carries the new file's mode)"
+no_part_left over "$OVER"
+no_tmp_left over
+
+# --- the mode exists at the FIRST BYTE and inside a private directory beside --out ---------------------------------
+# A stub in front of the writer runs the real xorriso and records, BEFORE the build continues, the mode of the file it
+# produced, the mode of that file's directory and both paths. The output directory is explicitly 755: a build that writes
+# <--out>.part straight beside --out, or in a directory that only inherits the test's own mode, cannot pass both the
+# directory-mode and the directory-path assertion.
+mkdir -p "$WORK/writer-bin"
+cat >"$WORK/writer-bin/xorriso" <<STUB
+#!/bin/sh
+# runs the real writer, then records what the WRITER created (the image, its directory and both paths) before the build
+# continues: line 1 file mode, line 2 directory mode, line 3 file path, line 4 directory path
+"$REAL_XORRISO" "\$@"
+rc=\$?
+outfile=""
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = -o ]; then outfile=\$a; fi
+  prev=\$a
+done
+if [ "\$rc" = 0 ] && [ -n "\$outfile" ] && [ -e "\$outfile" ]; then
+  "$REAL_STAT" -c %a "\$outfile" >"\$WRITER_RECORD"
+  "$REAL_STAT" -c %a "\$(dirname "\$outfile")" >>"\$WRITER_RECORD"
+  printf '%s\n' "\$outfile" >>"\$WRITER_RECORD"
+  printf '%s\n' "\$(dirname "\$outfile")" >>"\$WRITER_RECORD"
+fi
+exit \$rc
+STUB
+chmod +x "$WORK/writer-bin/xorriso"
+FIRST_DIR=$WORK/first-byte
+mkdir -p "$FIRST_DIR"
+chmod 755 "$FIRST_DIR" || bad "first-byte: cannot set 755 on the case's output directory"
+[ "$(stat -c %a "$FIRST_DIR")" = 755 ] \
+  || bad "first-byte: the case's output directory is $(stat -c %a "$FIRST_DIR"), not 755, so this case could not prove the build made its own private directory"
+FIRST_NAME=cidata-owner.img
+FIRST_RECORD=$WORK/first-byte.record
+CDBUILD_RC=0
+PATH="$WORK/writer-bin:$PATH" WRITER_RECORD="$FIRST_RECORD" TMPDIR="$TMPDIR_TREE" \
+  "$HERE/build-cidata.sh" --config "$CONF" --out "$FIRST_DIR/$FIRST_NAME" \
+  >"$WORK/first-byte.out" 2>"$WORK/first-byte.err" || CDBUILD_RC=$?
+[ "$CDBUILD_RC" = 0 ] || bad "first-byte: build failed ($(tr '\n' ' ' <"$WORK/first-byte.err"))"
+if [ -f "$FIRST_RECORD" ]; then
+  file_mode=$(sed -n 1p "$FIRST_RECORD")
+  dir_mode=$(sed -n 2p "$FIRST_RECORD")
+  part_path=$(sed -n 3p "$FIRST_RECORD")
+  part_dir=$(sed -n 4p "$FIRST_RECORD")
+  [ "$file_mode" = 600 ] \
+    || bad "first-byte: the writer created the image mode $file_mode, want 600 (a mode set only after the writer returned must fail this case)"
+  [ "$dir_mode" = 700 ] \
+    || bad "first-byte: the writer's directory is mode $dir_mode, want 700 (a build with no private directory, or one that inherits its directory's mode, must fail this case)"
+  [ "$part_dir" != "$FIRST_DIR" ] \
+    || bad "first-byte: the writer wrote the part image straight into the --out directory $FIRST_DIR instead of a private directory inside it"
+  [ "$(dirname "$part_dir")" = "$FIRST_DIR" ] \
+    || bad "first-byte: the writer's private directory $part_dir is not inside the --out directory $FIRST_DIR (a directory elsewhere makes the final move a copy)"
+  [ "$(basename "$part_path")" = "$FIRST_NAME.part" ] \
+    || bad "first-byte: the part image is named $(basename "$part_path"), want $FIRST_NAME.part"
+else
+  bad "first-byte: the writer stub never recorded anything (no part image was written)"
+fi
+no_part_left first-byte "$FIRST_DIR"
+no_tmp_left first-byte
+
+# --- the mode is READ BACK: a filesystem that answers a wider mode must fail the build -----------------------------
+# The stat stub answers 644 for the part image only, so the base/config checks and the final size line are unaffected. The
+# older image and document at --out belong to an older build and must stay exactly as they are; nothing may be left beside
+# them and the temp tree must be gone.
+mkdir -p "$WORK/mode-bin"
+cat >"$WORK/mode-bin/stat" <<STUB
+#!/bin/sh
+# a mode read that yields a wider mode for the part image than the file has
+part=0
+for a in "\$@"; do
+  case \$a in *.part) part=1 ;; esac
+done
+if [ \$part = 1 ]; then echo 644; exit 0; fi
+exec "$REAL_STAT" "\$@"
+STUB
+chmod +x "$WORK/mode-bin/stat"
+READ=$WORK/readback
+mkdir -p "$READ"
+older_at readback "$READ/cidata.img" 'older image bytes'
+printf 'older document\n' >"$READ/keep-me"
+CDBUILD_RC=0
+PATH="$WORK/mode-bin:$PATH" TMPDIR="$TMPDIR_TREE" \
+  "$HERE/build-cidata.sh" --config "$CONF" --out "$READ/cidata.img" \
+  >"$WORK/readback.out" 2>"$WORK/readback.err" || CDBUILD_RC=$?
+[ "$CDBUILD_RC" != 0 ] || bad "readback: a wider mode for the credential image did not fail the build"
+grep -qF 'is mode 644' "$WORK/readback.err" \
+  || bad "readback: the refusal does not name the mode it read (644): $(tr '\n' ' ' <"$WORK/readback.err")"
+grep -qF 'not 0600' "$WORK/readback.err" \
+  || bad "readback: the refusal does not name the mode it wanted (0600): $(tr '\n' ' ' <"$WORK/readback.err")"
+[ "$(cat "$READ/cidata.img")" = 'older image bytes' ] || bad "readback: the previous image was replaced by a refused build"
+no_part_left readback "$READ"
+no_tmp_left readback
+
+# --- a writer that fails leaves no part file and does not touch an older image at --out ------------------------------
+mkdir -p "$WORK/wfail-bin"
+cat >"$WORK/wfail-bin/xorriso" <<'STUB'
+#!/bin/sh
+# a writer that writes some bytes and then fails
+for a in "$@"; do
+  case $prev in -o) printf 'half an image\n' >"$a" ;; esac
+  prev=$a
+done
+echo 'xorriso: stub failure' >&2
+exit 1
+STUB
+chmod +x "$WORK/wfail-bin/xorriso"
+WFAIL=$WORK/wfail
+mkdir -p "$WFAIL"
+older_at wfail "$WFAIL/cidata.img" 'older image bytes'
+CDBUILD_RC=0
+PATH="$WORK/wfail-bin:$PATH" TMPDIR="$TMPDIR_TREE" \
+  "$HERE/build-cidata.sh" --config "$CONF" --out "$WFAIL/cidata.img" \
+  >"$WORK/wfail.out" 2>"$WORK/wfail.err" || CDBUILD_RC=$?
+[ "$CDBUILD_RC" != 0 ] || bad "wfail: a failing writer did not fail the build"
+grep -qF 'xorriso failed' "$WORK/wfail.err" || bad "wfail: the failure does not say the writer failed: $(tr '\n' ' ' <"$WORK/wfail.err")"
+[ "$(cat "$WFAIL/cidata.img")" = 'older image bytes' ] || bad "wfail: the previous image was replaced by a failed build"
+no_part_left wfail "$WFAIL"
+no_tmp_left wfail
+
+# --- a file that was already at <out>.part is not this build's to remove, after a success and after a failure (m1) ---
+# The build creates its part image inside its own private directory, so a file at <--out>.part belongs to somebody else.
+# A case for the success path alone would pass a `rm -f "$OUT.part"` in the build; a failing build reaches that line
+# too, so both are covered here.
+PARTKEEP=$WORK/partkeep
+mkdir -p "$PARTKEEP"
+printf 'a foreign part file\n' >"$WORK/partkeep.want"
+cp "$WORK/partkeep.want" "$PARTKEEP/cidata.img.part"
+cdbuild partkeep --out "$PARTKEEP/cidata.img"
+[ "$CDBUILD_RC" = 0 ] || bad "partkeep: build failed ($(tr '\n' ' ' <"$WORK/partkeep.err"))"
+cmp -s "$WORK/partkeep.want" "$PARTKEEP/cidata.img.part" \
+  || bad "partkeep: a successful build changed a file it did not create at <out>.part"
+no_tmp_left partkeep
+PARTFAIL=$WORK/partfail
+mkdir -p "$PARTFAIL"
+cp "$WORK/partkeep.want" "$PARTFAIL/cidata.img.part"
+printf 'an older image\n' >"$PARTFAIL/cidata.img"
+CDBUILD_RC=0
+PATH="$WORK/wfail-bin:$PATH" TMPDIR="$TMPDIR_TREE" \
+  "$HERE/build-cidata.sh" --config "$CONF" --out "$PARTFAIL/cidata.img" \
+  >"$WORK/partfail.out" 2>"$WORK/partfail.err" || CDBUILD_RC=$?
+[ "$CDBUILD_RC" != 0 ] || bad "partfail: a failing writer did not fail the build"
+cmp -s "$WORK/partkeep.want" "$PARTFAIL/cidata.img.part" \
+  || bad "partfail: a failed build changed a file it did not create at <out>.part"
+[ "$(cat "$PARTFAIL/cidata.img")" = 'an older image' ] || bad "partfail: the previous image was replaced by a failed build"
+no_tmp_left partfail
+
+# --- a failure after the writer (the move into place) leaves no part file and an older image untouched ---------------
+mkdir -p "$WORK/mv-bin"
+cat >"$WORK/mv-bin/mv" <<STUB
+#!/bin/sh
+case "\$*" in *part*) echo 'mv: stub failure for the image' >&2; exit 1 ;; esac
+exec "$REAL_MV" "\$@"
+STUB
+chmod +x "$WORK/mv-bin/mv"
+MVFAIL=$WORK/mvfail
+mkdir -p "$MVFAIL"
+older_at mvfail "$MVFAIL/cidata.img" 'older image bytes'
+CDBUILD_RC=0
+PATH="$WORK/mv-bin:$PATH" TMPDIR="$TMPDIR_TREE" \
+  "$HERE/build-cidata.sh" --config "$CONF" --out "$MVFAIL/cidata.img" \
+  >"$WORK/mvfail.out" 2>"$WORK/mvfail.err" || CDBUILD_RC=$?
+[ "$CDBUILD_RC" != 0 ] || bad "mvfail: a failing move into place did not fail the build"
+[ "$(cat "$MVFAIL/cidata.img")" = 'older image bytes' ] || bad "mvfail: the previous image was replaced by a failed build"
+no_part_left mvfail "$MVFAIL"
+no_tmp_left mvfail
+
+# --- the exit trap removes only what this run created ---------------------------------------------------------------
+# A caller with an exported CIDATA_STAGE (the private image directory) must never lose that directory to a failing build.
+# The mktemp stub fails only for the temp-tree template (`<TMPDIR>/cidata.XXXXXX`); a build that reads its own directory
+# out of the caller's environment would remove the sentinel instead of dying at the temp tree.
+mkdir -p "$WORK/trap-bin"
+cat >"$WORK/trap-bin/mktemp" <<STUB
+#!/bin/sh
+for a in "\$@"; do
+  case \$a in
+    */cidata.XXXXXX) echo 'mktemp: stub failure for the temp tree' >&2; exit 1 ;;
+  esac
+done
+exec "$REAL_MKTEMP" "\$@"
+STUB
+chmod +x "$WORK/trap-bin/mktemp"
+export CIDATA_STAGE="$WORK/sentinel-cidata-stage"
+mkdir -p "$CIDATA_STAGE"
+printf 'caller data\n' >"$CIDATA_STAGE/keep-me"
+TRAPDIR=$WORK/trap
+mkdir -p "$TRAPDIR"
+CDBUILD_RC=0
+PATH="$WORK/trap-bin:$PATH" TMPDIR="$TMPDIR_TREE" \
+  "$HERE/build-cidata.sh" --config "$CONF" --out "$TRAPDIR/cidata.img" \
+  >"$WORK/trap.out" 2>"$WORK/trap.err" || CDBUILD_RC=$?
+[ "$CDBUILD_RC" != 0 ] || bad "trap-sentinel: a failing mktemp for the temp tree did not fail the build"
+grep -qF 'stub failure for the temp tree' "$WORK/trap.err" \
+  || bad "trap-sentinel: the build did not fail at the temp tree, so this case proves nothing: $(tr '\n' ' ' <"$WORK/trap.err")"
+[ -d "$CIDATA_STAGE" ] \
+  || bad "trap-sentinel: the failing build removed the caller's CIDATA_STAGE directory $CIDATA_STAGE, which it never created"
+[ -f "$CIDATA_STAGE/keep-me" ] \
+  || bad "trap-sentinel: the caller's file inside CIDATA_STAGE was removed by a build that never wrote there"
+unset CIDATA_STAGE
+no_part_left trap-sentinel "$TRAPDIR"
+no_tmp_left trap-sentinel
+
+umask "$SAVED_UMASK"
+[ "$BAD" = 0 ] || exit 1
+echo "test-build-cidata: OK"

@@ -174,8 +174,10 @@ DR-155 — vm-lab serial captures should redact the first-boot password block
 DR-157 — Install markers print before the suite refusal
 DR-158 — The host-key parser can pin a damaged key
 DR-159 — The NoCloud serial log may carry host-key lines the parser refuses
-DR-160 — The CIDATA image holds the install config under the caller's umask
-DR-161 — A base ISO that already carries /dr keeps old secrets
+DR-162 — A mounted disk can read as not mounted when `lsblk` is still writing
+DR-163 — A directory at `--out` receives the file, and the build reports success
+DR-164 — A failed base listing hides why it failed
+DR-165 — `INDEX.md` is stale: it lists no entry newer than DR-132
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -214,19 +216,33 @@ cases=$((cases + 1))
 grep -q '^DR-156 | A built ISO is world-readable although it may carry a password hash | 1d6fb12b0 | 2026-11-30$' "$ARCHIVE" \
   || bad "archive/2026-Q4.md has no one-line record for DR-156 (fix commit 1d6fb12b0, closed 2026-11-30)"
 
+# --- DR-160 and DR-161 are closed by this package (the CIDATA image is a credential, a /dr-bearing base is refused):
+# both entries left the backlog and the archive carries their one line with the fix commit and the UTC close date.
+cases=$((cases + 1))
+grep -q '^## DR-160 ' "$BACKLOG" && bad "DR-160 is still an open backlog entry although this package closed it"
+cases=$((cases + 1))
+grep -q '^## DR-161 ' "$BACKLOG" && bad "DR-161 is still an open backlog entry although this package closed it"
+cases=$((cases + 1))
+grep -q '^DR-160 | The CIDATA image holds the install config under the caller'"'"'s umask | e8a024d74 | 2026-11-30$' "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no anchored one-line record for DR-160 (fix commit e8a024d74, closed 2026-11-30)"
+cases=$((cases + 1))
+grep -q '^DR-161 | A base ISO that already carries /dr keeps old secrets | a93289d05 | 2026-11-30$' "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no anchored one-line record for DR-161 (fix commit a93289d05, closed 2026-11-30)"
+
 # --- the credentials document describes an ISO build, so the build options and their staged payload are documented
 for term in 'first-boot' 'fixed' '0600'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the password modes and the document's mode)"
 done
 
-# --- the limits of the guarantee are stated, not implied (review m5/B4): a filesystem without POSIX modes, a separate
-# --scratch that is never checked, and the leftovers of a killed build or an older version of the script.
-for term in 'POSIX modes' 'is not checked at all' '.dr-iso.*' 'a later build'; do
+# --- the limits of the guarantee are stated, not implied (review m5/B4, r1): a filesystem without POSIX modes, a separate
+# --scratch that is never checked, the read-back being about the FINISHED part file only, and the leftovers of a killed
+# build or an older version of the script.
+for term in 'POSIX modes' 'is not checked at all' '.dr-iso.*' 'a later build' 'the finished part file'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the limits of the 0600 guarantee)"
 done
-for term in 'POSIX modes' '.dr-iso.*'; do
+for term in 'POSIX modes' '.dr-iso.*' 'the finished part file'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" || bad "README.md lacks '$term' (the limits of the 0600 guarantee)"
 done
@@ -238,22 +254,57 @@ done
 cases=$((cases + 1))
 grep -Fq 'ignores the umask' "$GUIDE" \
   || bad "docs/DESIGN-GUIDE.md does not say that a writer that ignores the umask is not turned into a refusal"
-# the CIDATA medium is built by another script that has not got the mechanism yet (DR-160)
+
+# --- the CIDATA config medium carries a config that may hold a password, so it is a credential too (DR-160) -------------
+# The operator no longer has to build it under a narrower umask by hand: the script does it, in the same way the ISO build
+# does. The document names that file, its private directory and the exact claim, and the README names the script an
+# adopter runs.
 cases=$((cases + 1))
-# shellcheck disable=SC2016  # the backticks are literal text of the document, not a substitution
-grep -Fq 'build it under `umask 077`' "$ARCH" \
-  || bad "the architecture page does not tell the operator to build the CIDATA medium under umask 077 until DR-160 lands"
+grep -Fq 'every CIDATA image is a credential' "$ARCH" \
+  || bad "the architecture page does not say that every CIDATA image is a credential (DR-160)"
+cases=$((cases + 1))
+grep -Fq '.dr-cidata.' "$ARCH" \
+  || bad "the architecture page does not name the CIDATA image's private build directory .dr-cidata.* (DR-160)"
+cases=$((cases + 1))
+grep -Fq 'build-cidata.sh' "$README" \
+  || bad "README.md does not name iso/build-cidata.sh (the CIDATA config image)"
+# the leftovers of a killed build hold the clear password of a `fixed` build too, so both documents say what a rebuilt
+# --out and a /dr-bearing base mean for it (D40)
+for doc in "$ARCH" "$README"; do
+  for term in '.credentials.md.tmp.' 'replaces the earlier credentials document' 'a base ISO that already carries /dr'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") lacks '$term' (the credentials document override and the base /dr refusal, D40)"
+  done
+done
+
+# --- the override of the credentials document happens in the LAST moves of a build, so the documents must send the
+# reader to save a `fixed` password before ANY rebuild, not only before a successful one. build-iso.sh removes the old
+# document just before it moves the new ISO into place: a build that fails in those two moves loses it as well, and if
+# the document move fails no ISO is left at --out.
+for doc in "$ARCH" "$README"; do
+  cases=$((cases + 1))
+  grep -Fq -- 'before any rebuild' "$doc" \
+    || bad "$(basename "$doc") does not say to save a fixed root password before any rebuild (the old credentials document is removed before the new ISO is moved into place, so a failed build can lose it too)"
+done
 
 # --- the ISO is a credential when it embeds a secret (DR-156): the architecture page states the claim, the mode it
 # creates, and that a copy loses it; the README says the same thing where an adopter chooses the build options.
 for term in 'ISO is a credential' 'ISO is a credential: yes' 'ISO is a credential: no' 'a copy does not keep the file mode' \
-            "keeps the caller's umask"; do
+            "keeps the caller's umask" 'two forms'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" || bad "docs/INSTALLATION-ARCHITECTURE.md lacks '$term' (the ISO's credential status)"
 done
 for term in 'ISO is a credential' "keeps the caller's umask"; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" || bad "README.md lacks '$term' (the ISO's credential status)"
+done
+
+# --- the decision D40 itself is written down, both halves: the document override that is kept simple on purpose, and
+# the base /dr refusal that is a refusal instead of a cleanup.
+for term in 'kept simple on purpose' 'REFUSED instead of cleaned'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$GUIDE" || bad "docs/DESIGN-GUIDE.md lacks '$term' (D40, the override and the base /dr refusal)"
 done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
