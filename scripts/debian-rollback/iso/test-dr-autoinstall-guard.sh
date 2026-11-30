@@ -471,7 +471,7 @@ EOF
 printf 'mount %s\n' "$*" >>"$STUB_ARGS"
 [ "${STUB_MOUNT_RC:-0}" = 0 ] || exit "$STUB_MOUNT_RC"
 dest=""; for a in "$@"; do dest=$a; done
-cp -r "$STUB_MEDIUM" "$dest"
+cp -R "$STUB_MEDIUM/." "$dest/"
 EOF
   cat >"$WORK/cm-bin/umount" <<'EOF'
 #!/bin/sh
