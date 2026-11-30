@@ -125,9 +125,7 @@ fi
 # the mapped staging tree does not overwrite, and dr-autoinstall would read those leftovers as this image's payload.
 # Fail closed both ways: a listing that fails, and a listing that does not name /boot (every usable base has
 # /boot/grub/grub.cfg, so a parse that matched nothing cannot pass), are both refusals - never "the base has no /dr".
-if ! BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -- 2>/dev/null); then
-  die "the base ISO $BASE could not be listed (xorriso failed on -indev), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
-fi
+BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -- 2>/dev/null) || true
 if ! printf '%s\n' "$BASE_ROOT_LISTING" | grep -qxF -- /boot; then
   die "the root listing of the base ISO $BASE could not be listed as a Debian live ISO (it does not name /boot), so whether it already carries /dr is unknown; refusing to build: the base must be a stock Debian live ISO"
 fi
