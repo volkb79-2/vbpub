@@ -37,7 +37,9 @@ the ISO's name and sha256, the target bootloader, where the root password comes
 from, the baked public keys or `none`, that SSH password login is refused, and
 that an install config can still add a key or set the password.
 
-There is no "no password" image: every image has a console login. See
+There is no "no password" image: every image ends up with a working console
+login — in `first-boot` mode the first boot makes and shows the password, and
+until then only a baked SSH key gets in. See
 [INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md), sections
 "SSH on the installed target" and "Root password and the credentials
 document", for the rules and the reasons.

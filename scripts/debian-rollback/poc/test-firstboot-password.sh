@@ -142,7 +142,7 @@ ok_case
 [ ! -s "$WORK/out" ] || bad "the first boot wrote to stdout: $(cat "$WORK/out")"
 ok_case
 [ "$(stat -c %a "$ROOT/run/issue.d")" = 755 ] \
-  || bad "the issue directory mode is $(stat -c %a "$ROOT/run/issue.d"), want 755 (a 0700 directory does not show the password)"
+  || bad "the issue directory mode is $(stat -c %a "$ROOT/run/issue.d"), want 755, so a console reader can enter and read it"
 ok_case
 # After a successful first boot the issue file and the first-boot flag are the only files under the temporary root: had
 # the password gone into any other file, this count would be higher.
@@ -232,12 +232,16 @@ grep -Fq 'This is the root password' "$SCRIPT" \
   || bad "the issue file's sentence (which the unit's prompt must state) is gone from the script"
 
 # --- the profile.d hook: the REAL file the installer writes, sourced as /etc/profile sources every profile.d/*.sh
-# /etc/profile runs `. $i` for each /etc/profile.d/*.sh, so the hook is SOURCED by every login shell. A top-level `exit`
-# or `return` in it would end the login shell of every user, not only root's. So the file is taken out of the installer's
-# own dry-run output (the written bytes), syntax-checked, linted, and then really sourced with `id` stubbed for uid 0 and
-# uid 1000, interactive and not: the sourcing shell must always continue, and only one case may remove anything.
-PROFILE=$WORK/profile.d-dr-firstboot-password.sh
-sed -n '/^#!\/bin\/sh$/,$p' "$UNIT" >"$PROFILE"
+# /etc/profile runs `. $i` for each /etc/profile.d/*.sh, so the hook is SOURCED by every login shell and shares that
+# shell's variables. A top-level `exit` or `return` in it would end the login shell of every user, not only root's, and
+# a name it assigns is left behind in the caller (an exported one even reaches its children). So the file sourced here
+# is the one the installer WROTE under $TARGET/$FIRSTBOOT_PROFILE - not a tail of the dry-run trace, which also carries
+# the installer's own messages - and it is sourced with ROOT, ISSUE and FLAG already set (ISSUE exported) and `id`
+# stubbed, for uid 0 and uid 1000, interactive and not: the sourcing shell must continue, the caller's three names must
+# come out unchanged, and no `_dr_` name of the hook may survive.
+PROFILE=$TARGET/$FIRSTBOOT_PROFILE
+ok_case
+[ -f "$PROFILE" ] || bad "the installer wrote no profile.d hook at /$FIRSTBOOT_PROFILE for the test to source"
 ok_case
 grep -Fq 'run/issue.d/50-dr-root-password.issue' "$PROFILE" \
   || bad "the profile.d hook the installer writes does not name the issue file"
@@ -254,6 +258,21 @@ cat >"$WORK/hook-bin/id" <<'EOF'
 printf '%s\n' "${STUB_UID:?}"
 EOF
 chmod +x "$WORK/hook-bin/id"
+# What a login shell does with the hook: the caller already holds ROOT, ISSUE (exported) and FLAG, sources the hook, and
+# reports what survived - in this shell and in a child process (an exported name the hook overwrote would show there).
+# The hook's path travels in PROFILE_TO_SOURCE so that the shell that sources it is still the `-c` one below.
+cat >"$WORK/hook-run.sh" <<'EOF'
+#!/bin/sh
+ROOT=/mnt/notreal/root
+ISSUE=/mnt/notreal/area-marker
+FLAG=/mnt/notreal/flag
+export ISSUE
+. "$PROFILE_TO_SOURCE"
+printf 'AFTER ROOT=[%s] ISSUE=[%s] FLAG=[%s]\n' "$ROOT" "$ISSUE" "$FLAG"
+printf 'DR_NAMES=%s\n' "$(set | grep -c '^_dr_' || true)"
+sh -c 'printf "CHILD ISSUE=[%s] ROOT=[%s]\n" "$ISSUE" "${ROOT:-}"'
+echo STILL_HERE
+EOF
 # hook_case NAME UID yes|no EXPECT_ISSUE EXPECT_FLAG [NO_ISSUE_FILE]
 hook_case() {
   local label=$1 uid=$2 interactive=$3 want_issue=$4 want_flag=$5 absent=${6:-} root out flag issue
@@ -264,15 +283,24 @@ hook_case() {
   printf 'flag\n' >"$flag"
   [ -n "$absent" ] || printf 'password\n' >"$issue"
   if [ "$interactive" = yes ]; then
-    out=$(PATH="$WORK/hook-bin:$PATH" STUB_UID=$uid DR_FIRSTBOOT_ROOT=$root \
-      sh -i -c '. "$1"; echo STILL_HERE' sh "$PROFILE" 2>/dev/null)
+    out=$(PATH="$WORK/hook-bin:$PATH" STUB_UID=$uid DR_FIRSTBOOT_ROOT=$root PROFILE_TO_SOURCE=$PROFILE \
+      sh -i -c '. "$1"' sh "$WORK/hook-run.sh" 2>/dev/null)
   else
-    out=$(PATH="$WORK/hook-bin:$PATH" STUB_UID=$uid DR_FIRSTBOOT_ROOT=$root \
-      sh -c '. "$1"; echo STILL_HERE' sh "$PROFILE" 2>/dev/null)
+    out=$(PATH="$WORK/hook-bin:$PATH" STUB_UID=$uid DR_FIRSTBOOT_ROOT=$root PROFILE_TO_SOURCE=$PROFILE \
+      sh -c '. "$1"' sh "$WORK/hook-run.sh" 2>/dev/null)
   fi
   ok_case
-  [ "$out" = STILL_HERE ] \
-    || bad "profile-hook-$label: the sourcing shell did not continue (output '$out'); a sourced file must not exit or return"
+  [ "$(printf '%s\n' "$out" | tail -n 1)" = STILL_HERE ] \
+    || bad "profile-hook-$label: the sourcing shell did not continue (last line '$(printf '%s\n' "$out" | tail -n 1)'); a sourced file must not exit or return"
+  ok_case
+  printf '%s\n' "$out" | grep -Fqx 'AFTER ROOT=[/mnt/notreal/root] ISSUE=[/mnt/notreal/area-marker] FLAG=[/mnt/notreal/flag]' \
+    || bad "profile-hook-$label: sourcing the hook changed the caller's own ROOT/ISSUE/FLAG ('$(printf '%s\n' "$out" | grep -F 'AFTER ' | head -n 1)')"
+  ok_case
+  printf '%s\n' "$out" | grep -Fqx 'DR_NAMES=0' \
+    || bad "profile-hook-$label: the hook left its own _dr_ variables behind ('$(printf '%s\n' "$out" | grep -F 'DR_NAMES=' | head -n 1)')"
+  ok_case
+  printf '%s\n' "$out" | grep -Fqx 'CHILD ISSUE=[/mnt/notreal/area-marker] ROOT=[]' \
+    || bad "profile-hook-$label: the hook changed what a child process inherits ('$(printf '%s\n' "$out" | grep -F 'CHILD ' | head -n 1)')"
   ok_case
   [ "$([ -e "$issue" ] && echo present || echo gone)" = "$want_issue" ] \
     || bad "profile-hook-$label: the issue file is $( [ -e "$issue" ] && echo present || echo gone), want $want_issue"
