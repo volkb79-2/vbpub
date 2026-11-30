@@ -267,15 +267,15 @@ What that block binds, in one line each:
 - registered lanes, through `remote-gate.sh` on v1001 (fallback r1002 when
   v1001 refuses or is unreachable), never a test run in the devcontainer;
 - red first: a new or changed behaviour test is committed before its fix (or
-  with the fix reverted in that commit) and the lane fails for the reason the
-  test names;
+  with the fix reverted in that commit) and the lane fails for the reason it
+  names;
 - green on the FINAL head: the lane PASSES on the exact final sha;
 - DONE only with a PASS bound to that sha; otherwise PARTIAL, naming the run id
   and the sha a PASS is still owed on.
 
 This block REPLACES, for a pi brief, every older line that conflicts with it:
-"git/grep/cat/sed only", "no tests, no gates" (including the same statements
-in this file), and the parts of the six house rules of section 6 that say to
+"git/grep/cat/sed only", "no tests, no gates" (including the same statements in
+this file), and the parts of the six house rules of section 6 that say to
 compile and test through `dev` before each commit or that allow a local
 `gate-run.sh` lane. Every other safety line stays: no docker or ssh by hand, no
 kill/pkill/signal or trap commands, no `git remote`/`git config`, no writes
@@ -283,10 +283,10 @@ outside the worktree, no `/tmp`, no python3 in the devcontainer.
 
 Two things have no pi-brief tool yet. A single ad-hoc command in a capped
 container (one diagnostic, not a lane) is not expressible today: the platform
-builds that command tool after the RPC driver, so a brief that needs one names
-it as a limitation instead of sending the agent to the devcontainer. A VM guest
-needs a lease from the main controller: a pi implementer does not start, stop
-or enter a VM on its own.
+builds that command tool after the RPC driver, so such a brief names it as a
+limitation instead of sending the agent to the devcontainer. A VM guest needs a
+lease from the main controller: a pi implementer does not start, stop or enter a
+VM on its own.
 
 ### 9i. Review briefs: ONE final review per series
 
