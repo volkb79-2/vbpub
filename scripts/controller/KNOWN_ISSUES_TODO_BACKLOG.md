@@ -90,6 +90,9 @@ together.
 | CTL-91 | remainders of the review of P-plat-CTX items 1+2 (L2, L3, L5, L7, L9, L10, L11) | Low | OPEN 2026-11-29 |
 | CTL-92 | a caller's non-empty launch variable loses to `controller.local.env` (`set -a`, only two restored), so the stated precedence (caller, then local file, then `start_job` effort) is false for `PI_THINKING`, `E021_SOFT`/`E021_HARD` and `CONTROLLER_LOGS_DIR` | Medium | OPEN 2026-11-30 |
 | CTL-93 | remainders of the 2026-11-30 Sonnet review of `59006efce..c9f459ae6` (L1-L7 and the "Beyond the questions" bullets) | Low | OPEN 2026-11-30 |
+| CTL-94 | open Lows of the guidance review (L2, N2, N3, N4) and the unchanged 9e `return 1` guard | Low | OPEN 2026-11-30 |
+| CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 (RPC transport shipped; the live proof is owed) |
+| CTL-98 | pi RPC run control: remaining gaps (L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle) | Low | OPEN 2026-12-01 |
 
 ---
 
@@ -2427,3 +2430,74 @@ the 9b sentence this package fixed is not repeated.
 
 **Where:** `scripts/controller/{BRIEF-TEMPLATE.md,CHANGES.md,README.md,pi-impl.sh,pi-review.sh}`,
 `scripts/controller/docs/{CONSUMERS.md,CONFIGURATION.md}`, `scripts/controller/tests/test-pi-impl.sh`.
+
+## CTL-94 — open Lows of the 2026-11-30 guidance review
+
+**Status:** OPEN 2026-11-30 (re-check of `3ce2e7fd7`); severity: Low. Line numbers are as of `835fc895d`.
+
+- **L2** — `BRIEF-TEMPLATE.md:95` "anything short of that is PARTIAL" turns a BLOCKED run (house rule 6) into
+  PARTIAL, contradicts a yield (no outcome line) and sits in the generic section 7. Fix: end the sentence after "(9h)".
+- **N2** — `BRIEF-TEMPLATE.md:287` "which are otherwise pasted with house rules 1-2" is false (nothing pastes the
+  standing rules); 9h puts both the rendered block and the exception paragraph "directly after the house rules"
+  without saying in which order.
+- **N3** — the render command (`BRIEF-TEMPLATE.md:265-270`) leaves `LANES=<lanes>` unquoted and unchecked: with two
+  lanes typed bare the variable stays unset and every guard passes. Use `LANES='<lanes>'` and
+  `: "${PROJECT_DIR:?}" "${LANES:?}"`. Its `exit 1` also closes an interactive shell.
+- **N4** — CTL-92 ends with a leftover instruction ("Also cite ...") that should be a statement of one more false
+  text; CTL-93 L1 limits the second failure case to both variables exported, while a bad `step_tokens` or text
+  passes the preflight in every case.
+- **9e** — `BRIEF-TEMPLATE.md:210` keeps the `|| { ...; return 1; }` guard that 9h argues against; align the two.
+
+**Where:** `scripts/controller/{BRIEF-TEMPLATE.md,KNOWN_ISSUES_TODO_BACKLOG.md}`.
+
+## CTL-95 — no input channel to a running pi agent
+
+**Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium; the RPC transport shipped, the live proof is owed.
+Operator decision 2026-11-29: use pi RPC mode.
+Wanted: the controller and the harness can send a running pi implementer or reviewer a note, abort it or compact it.
+
+**Done by P-plat-3B(a) and fix 1 (2026-12-01):** `PI_TRANSPORT=rpc` starts `pi-rpc-driver.py` instead of
+`pi -p --mode json -- <prompt>` (`print` stays the default with a byte-identical argv); the driver owns the pi child,
+writes the same `<run>.jsonl` stream and the same `.done` classes, and takes every command file from
+`<runs-dir>/<run>.ctl/` through `pi-run-ctl.sh <run> state|steer|abort|compact` (exit 0/2/3/4). Answers are
+whitelisted before they reach the stream; a `steer` result carries pi's own answer (`disposition`) and the journal
+records `delivered` when the text is seen as a user message; `abort` is `clear_queue` then `abort` and ends
+`INCOMPLETE`; `compact` interrupts the current tool call (pi aborts first) and the driver resumes the run with the
+compaction's own prompt (the note label, `compaction succeeded|failed: error`, then "Continue the task"), so the
+false empty-completion text is never used there. An abort during a cycle ends it without a resume prompt once both
+answers are in (either order, also when both files are taken in one inbox pass); a later `steer`/`compact` is
+rejected `abort requested` until pi answers the abort, and a `success:false` abort clears that flag again. Every pass
+takes every command file (only `steer`/`compact` are held during a cycle, and `abort` while its resume prompt is
+unanswered); on every end path a queued file is answered `rejected`/`stale` and removed and a taken-but-unanswered
+command gets `failed`, a dot-prefixed file is left to its sender, and `send` removes its own file when the driver is
+gone (exit 3, "was not executed"). The run gains `<run>.control.journal` (append-only JSON lines carrying `ts`) and
+the `<run>.ctl/` directory, both retired with the rest of the run records; the journal is deliberately not a
+`*.jsonl`, so the `runs/*.jsonl` readers are unaffected. The trust boundary is the runs directory: a same-user writer
+can queue a command, the running agent included, by design — an audit trail, not a tamper boundary.
+`tests/test-pi-rpc.sh` proves argv, stream, journal, answer, refusal, end-path and abort/compaction behaviour against
+a fake pi; lane `suite` passes on the final head.
+
+**Still open:** the default transport stays `print` until real packages have run on `rpc`. Every abort and compaction
+result above is shown against a FAKE pi only; a live proof is owed (a real compaction, a real abort during one, real
+steer delivery, a real dialog). No automatic notes exist yet: no start check, no ~50-call digest, no review "write the
+report now", and no successor started on a yield. The remaining smaller gaps are CTL-98.
+
+**Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,tests/test-pi-rpc.sh,README.md,CHANGES.md}`.
+
+## CTL-98 — pi RPC run control: remaining gaps
+
+**Status:** OPEN 2026-12-01; severity: Low. The Lows that the series review and fix 1 left out of scope; none blocks a
+release, and none is fixed here.
+
+- **L1** — a run name over 64 characters passes `pi-impl.sh` and fails in the driver's `NAME_PATTERN` *after* the run
+  name was claimed, so the launch refuses late.
+- **L2** — non-UTF-8 stdin to a command gives a Python traceback and exit 1 instead of a refusal.
+- **L3** — JSON escaping can push an allowed text over the 32 KiB file limit (the limit is measured before escaping),
+  so a legal note becomes an unwritable command file.
+- **L7** — the `get_session_stats` whitelist is wider than the documented contract, so extra keys reach a result.
+- **L9** — `pi-run-ctl.sh … --help` queues nothing and exits 0, so a caller cannot tell it did nothing.
+- A possible `LC_CTYPE` question for pi under `python3 -I` in a C locale (unverified).
+- `job-check.sh` shows the aborted settle of a compaction as the latest turn state, so a compacted run reads as
+  aborted.
+
+**Where:** `scripts/controller/{pi-rpc-driver.py,pi-impl.sh,pi-run-ctl.sh,job-check.sh}`.

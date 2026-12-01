@@ -830,6 +830,99 @@ backlog burn-down package a per-project wrapper brief points at). Read the [desi
 for the reasons behind the boundaries, and the [consumer guide](docs/CONSUMERS.md)
 for copyable setup and run examples.
 
+### Pi RPC transport and run control
+
+`PI_TRANSPORT=rpc` starts `pi-impl.sh` in pi's RPC mode instead of the default
+`print` transport. Print mode stays the default and its argv is unchanged byte
+for byte (`pi -p --mode json ... -- <prompt>`, no input channel). RPC mode
+replaces only the start of that argv with `--mode rpc` and puts
+`pi-rpc-driver.py` between the wrapper and pi: the driver owns the pi child,
+writes the same `<run>.jsonl` stream, and appends the same `.done` classes, so
+`job-check.sh`, the classifier and the empty-completion continuation of
+`pi-impl.sh` all read a run the same way in both transports. Model, thinking,
+session dir, the namespace and context extensions, the review argv,
+`PI_EXTRA_ARGS` and the `--session` resume suffix are the same in both.
+
+With a live RPC run, one command sends it one of four actions:
+
+```bash
+scripts/controller/pi-run-ctl.sh <run> state
+scripts/controller/pi-run-ctl.sh --from main --wait 120 <run> steer - <<'EOF'
+The gate came back red on the retire case; read the lane log first.
+EOF
+scripts/controller/pi-run-ctl.sh <run> abort
+scripts/controller/pi-run-ctl.sh <run> compact
+```
+
+`pi-run-ctl.sh [--from <name>] [--wait <seconds>] <run>
+state|steer|abort|compact [text|-]` defaults the sender to
+`$PI_RUN_CTL_FROM` (or `controller`) and the wait to 120 seconds, and reads `-`
+as a text from stdin. Exit status: `0` the command ran and its result says
+`ok`; `2` refused before queueing (a finished run, an unknown run, no live
+driver, an invalid name, action or text); `3` the driver answered `rejected` or
+`failed`, or it disappeared before an answer appeared; `4` no answer within
+`--wait` seconds, and the command STAYS QUEUED, so a later `state` observes its
+effect.
+
+The run's records are `<runs-dir>/<run>.control.journal` (one JSON object per
+line, keys sorted: `ts`, `phase`, `id`, `from`, `action`, `ok`, `detail`, and the
+`text` of a `steer` or `compact`, where the phase is `received`, `sent`,
+`result`, `delivered`, `undelivered`, `rejected` or `ui-cancelled`) and the
+directory `<runs-dir>/<run>.ctl/` with `inbox/` (command files), `results/<id>.json`
+(the answer: `id, ok, status` = `done|queued|rejected|failed`, `detail`, `data`),
+`lock` (the driver's exclusive `flock`) and `open` (present while the driver is
+inside a run). The journal is deliberately NOT a `*.jsonl`: `ctl-status.sh`,
+`resume-usage-limited.sh` and `pi-impl.sh`'s session scan glob `runs/*.jsonl`
+for run streams, and a second match per run would list it twice and take one of
+`ctl-status.sh`'s 20 slots. Both records retire with the rest of the set on a
+forced name reuse. Each pass takes EVERY command file in `inbox/`; only
+`steer` and `compact` are held while a compaction cycle is open, and `abort` is
+held while such a cycle's resume prompt is still unanswered. `state` answers
+are a filtered read of pi's own state (the session id, the streaming and
+compacting flags, message, tool-call, token and context counts, the thinking
+level and the model provider/id) and never the raw `get_state` or
+`get_session_stats` response, which can carry headers. A `steer` answers
+`queued`, which is not delivery: the result carries pi's own steer answer
+(`disposition`), and the log records `delivered` when the text is seen as a user
+message.
+
+`abort` sends `clear_queue` and then `abort`, so queued notes are dropped with
+the same answer, and the run ends `INCOMPLETE`. `compact` is different: pi aborts
+the running agent first, so the current tool call is interrupted and
+`agent_settled` with `aborted` is emitted before the compact response; the
+driver then sends the compaction's own resume prompt (the controller-note label,
+then one sentence naming whether the compaction succeeded or failed, then
+"Continue the task"), so a compaction does not end the run. An abort that arrives
+during a cycle ends it without a resume prompt: the driver waits for BOTH the
+abort and the compact answer (in either order, also when both commands are taken
+in one inbox pass), and then ends the run itself at the settle that cycle saw —
+or waits for the next settle when the cycle carried none. Once an abort was
+taken, a later `steer` or `compact` is rejected with detail `abort requested`
+until pi answers the abort (`success:false` clears the flag again).
+
+In implementer runs the context extension reacts to the compaction
+(`pi-ctx-extension.js`): its `session_compact` handler puts the agent into the
+forced-yield state, whose note the next tool result carries. From then on
+`hard_grace_calls` calls pass, afterwards only a write, edit or read of the
+run's priming brief and a read-only `git status|log|diff|rev-parse` or
+`wc -c` still pass; every other call is blocked with a note, and once more than
+`hard_max_blocked` calls were blocked the batch is terminated. `pi-impl.sh`'s
+`classify_run` reports `CONTEXT-BLOCKED` only for a run that ENDED on such a
+blocked tool call (`guard_ended`), not for every compacted run: a run that
+compacted and then finished normally keeps its normal class. A FAILED compaction
+forces nothing — the extension reacts to `session_compact`, which a failed
+compaction does not emit — so the run simply continues with its resume prompt.
+
+The trust boundary is the runs directory, not a credential. Anyone with the same
+user identity who can write it can queue a command, the running agent included:
+that is BY DESIGN, the same boundary as `<run>.done` and the pi-ctl inbox. The
+control journal is an audit trail, not a tamper boundary.
+
+Everything above is proven against a FAKE pi in `tests/test-pi-rpc.sh`: argv,
+stream, journal, answer and refusal behaviour, including the abort and
+compaction rules. A real compaction, a real abort during one, real steer
+delivery and a real dialog are owed to the live proof (CTL-95 stays open).
+
 ### Pi sub-controllers (`pi-ctl-launch.sh`)
 
 `scripts/controller/pi-ctl-launch.sh <role>` starts a persistent pi session in

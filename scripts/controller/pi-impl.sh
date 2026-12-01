@@ -94,6 +94,30 @@
 # definition (pi-review-argv) shared with pi-review.sh, which sets the mode
 # instead of carrying a second copy of the literal list.
 #
+# PI_TRANSPORT selects how pi is spoken to:
+#
+#   print (the default; also when the variable is empty or unset)
+#                            `pi -p --mode json ... -- <prompt>`: pi runs the
+#                            prompt and exits, and nothing can reach it while it
+#                            runs. This argv is unchanged byte for byte.
+#   rpc                      `python3 -I <this dir>/pi-rpc-driver.py run ... --
+#                            pi --mode rpc ...`: the driver owns the pi child,
+#                            writes the same event stream, and takes every
+#                            command file in <runs-dir>/<name>.ctl/inbox/ each
+#                            pass (only `steer`/`compact` are held during a
+#                            compaction cycle, and `abort` while its resume
+#                            prompt is unanswered) through
+#                            `pi-run-ctl.sh <name> state|steer|abort|compact`
+#                            (P-plat-3B(a), CTL-95). Only the start of the argv
+#                            changes; the model, thinking, session dir, the
+#                            extensions, the review argv, PI_EXTRA_ARGS and the
+#                            `--session` resume suffix are the same in both.
+#
+# Any other PI_TRANSPORT value is refused with exit 2 before the run name is
+# claimed, and in `rpc` a missing or unreadable driver beside this script is
+# refused the same way. A caller's non-empty value wins over
+# controller.local.env, restored like PI_THINKING and PI_RUN_MODE.
+#
 # The mode is STICKY per run name and per pi session. Every accepted launch
 # records it beside the other run records as <runs-dir>/<name>.mode
 # ('review' or 'implementer'); a resume records the session mode before pi is
@@ -222,6 +246,7 @@ caller_pi_extra_args_set=0
 caller_pi_run_mode=${PI_RUN_MODE-}
 caller_pi_run_mode_set=0
 [[ -v PI_RUN_MODE ]] && caller_pi_run_mode_set=1
+caller_pi_transport=${PI_TRANSPORT-}
 # shellcheck source=lib.sh
 # shellcheck disable=SC1091 # lib.sh is linted separately; the source path is resolved at runtime.
 . "$SCRIPT_DIR/lib.sh"
@@ -254,6 +279,11 @@ if (( caller_pi_extra_args_set == 1 )); then PI_EXTRA_ARGS=$caller_pi_extra_args
 # file with `set -a`). A caller that sets nothing keeps whatever the file says;
 # an explicit empty value stays empty and is refused below.
 if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi
+# The transport is restored like PI_THINKING: only a NON-EMPTY caller value
+# beats controller.local.env. A stale `PI_TRANSPORT=rpc` in a host's file must
+# not decide how a caller's launch speaks to pi, and a caller that exported the
+# variable as EMPTY has said nothing -- the file's value still decides (L8).
+[[ -z $caller_pi_transport ]] || PI_TRANSPORT=$caller_pi_transport
 
 usage() {
   echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]" >&2
@@ -990,6 +1020,23 @@ parse_extra_pi_args() {
   return 0
 }
 parse_extra_pi_args || exit 2
+# The transport is a launch contract like the mode: an unusable value is refused
+# HERE, before the run name is claimed, so a bad value retires and overwrites
+# nothing. An empty or unset value is the default, print.
+case ${PI_TRANSPORT:-} in
+  '' | print) pi_transport=print ;;
+  rpc) pi_transport=rpc ;;
+  *)
+    printf 'unknown PI_TRANSPORT=%s: use print (the default) or rpc\n' "${PI_TRANSPORT:-}" >&2
+    exit 2
+    ;;
+esac
+rpc_driver=$SCRIPT_DIR/pi-rpc-driver.py
+if [[ $pi_transport == rpc && ! -r $rpc_driver ]]; then
+  printf 'PI_TRANSPORT=rpc needs the RPC driver beside this script, and %s is missing or unreadable\n' \
+    "$rpc_driver" >&2
+  exit 2
+fi
 if [[ $run_mode == review ]] && (( ${#extra_pi_args[@]} > 0 )); then
   # Review mode has no legitimate use for the seam: the review argv already
   # names exactly what the reviewer gets, so ANY extra argument is refused here
@@ -1337,7 +1384,15 @@ if (( yield_block_enabled == 1 )); then
   printf 'pi-impl: implementer prompt carries the E-021 yield block for %s (soft %s, hard %s)\n' \
     "$name" "$e021_soft" "$e021_hard" >&2
 fi
-base_pi_args=(-p --mode json --model "$provider/$model" --thinking "$thinking" --session-dir "$session_dir")
+if [[ $pi_transport == rpc ]]; then
+  # `--mode rpc` replaces `-p --mode json` and NOTHING else: every element after
+  # these two is built exactly as the print transport builds it, so a review
+  # argv, the extensions, PI_EXTRA_ARGS and the `--session` suffix are identical
+  # in both transports.
+  base_pi_args=(--mode rpc --model "$provider/$model" --thinking "$thinking" --session-dir "$session_dir")
+else
+  base_pi_args=(-p --mode json --model "$provider/$model" --thinking "$thinking" --session-dir "$session_dir")
+fi
 # Every implementer invocation carries the protected shell extension, including
 # the first launch, a resume and each automatic continuation. `--no-extensions`
 # excludes project/user extension discovery but keeps the explicit `-e` path.
@@ -1358,6 +1413,10 @@ fi
 (( ${#extra_pi_args[@]} == 0 )) || base_pi_args+=("${extra_pi_args[@]}")
 resume_target=''
 [[ $mode != resume ]] || resume_target=$session_id
+if [[ $pi_transport == rpc ]]; then
+  printf 'pi-impl: transport rpc for %s; pi-run-ctl.sh %s sends state, steer, abort or compact to this run\n' \
+    "$name" "$name" >&2
+fi
 
 # Every refusal is behind us (a bad route, blocked accounts, a missing local
 # credential file or key): the launch is real. Only now does this invocation write
@@ -1404,6 +1463,16 @@ fi
 # 0 for a continuation that APPENDS to the run's stream and stderr directly, so
 # the liveness sidecar and every stream reader see the continuation's events as
 # they happen (a continuation continues the whole task and can run for hours).
+#
+# The transport decides only HOW the same argv is started. In `rpc` the RPC
+# driver is the process this wrapper waits on: it owns the pi child, writes the
+# run stream itself (it emits the `session` record RPC mode does not), and is
+# reachable for `state`, `steer`, `abort` and `compact` through
+# `pi-run-ctl.sh`. In `rpc` the prompt is NOT an argv element (RPC mode rejects
+# `@file` prompt arguments and takes prompts as a command), so it travels
+# through `--prompt`; after a compaction the driver sends its OWN resume prompt
+# (a compaction is not an empty completion, so the wrapper's empty-completion
+# text would be false there).
 invoke_pi() {
   local prompt_text=$1 stream=$2 first_run=$3
   local -a argv=("${base_pi_args[@]}")
@@ -1416,7 +1485,23 @@ invoke_pi() {
   # hand the child a trailing empty field, and an empty PATH field means the
   # CURRENT DIRECTORY (the worktree) both to the shim's own lookup and to every
   # command the agent runs.
-  if [[ $first_run == 1 ]]; then
+  if [[ $pi_transport == rpc ]]; then
+    if [[ $first_run == 1 ]]; then
+      (cd -- "$worktree" && controller_close_ownership_fds \
+        && PATH=$pi_shims_dir${PATH:+:$PATH} exec /usr/bin/env -u SHELLOPTS -u BASHOPTS nice \
+        python3 -I "$rpc_driver" run --run="$name" --runs-dir="$out" \
+        --prompt="$prompt_text" \
+        -- pi "${argv[@]}" \
+        < /dev/null > "$stream" 2> "$out/$name.err")
+    else
+      (cd -- "$worktree" && controller_close_ownership_fds \
+        && PATH=$pi_shims_dir${PATH:+:$PATH} exec /usr/bin/env -u SHELLOPTS -u BASHOPTS nice \
+        python3 -I "$rpc_driver" run --run="$name" --runs-dir="$out" \
+        --prompt="$prompt_text" \
+        -- pi "${argv[@]}" \
+        < /dev/null >> "$stream" 2>> "$out/$name.err")
+    fi
+  elif [[ $first_run == 1 ]]; then
     (cd -- "$worktree" && controller_close_ownership_fds \
       && PATH=$pi_shims_dir${PATH:+:$PATH} exec /usr/bin/env -u SHELLOPTS -u BASHOPTS nice pi "${argv[@]}" -- "$prompt_text" \
       < /dev/null > "$stream" 2> "$out/$name.err")
