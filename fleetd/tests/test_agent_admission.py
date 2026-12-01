@@ -2167,19 +2167,30 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
         def remove_stopped(self, _container_id):
             raise AssertionError("no container was started for this job")
 
+    class _NoRunGate:
+        """The host-executable boundary: this host has no usable Run-Gate."""
+
+        answered: list = []
+
+        def run(self, argv, **_kwargs):
+            self.answered.append(list(argv))
+            raise OSError("no run-gate on this host")
+
     worker = HostJobWorker(
         scenario.state_dir, scenario.policy, job_id, worker_lock_fd,
         user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
-        runner_factory=lambda _identity: SimpleNamespace(),
+        runner_factory=lambda _identity: _NoRunGate(),
         docker=_NoContainers(),
         # The procfs/cgroup boundary of proof: the fake scope holds this process.
         scope_process_reader=lambda _unit: (os.getpid(),),
         run_gate_finder=lambda _name: None, waiter=lambda _seconds: None,
     )
     try:
-        # The start is confirmed, so the worker proceeds past the start gate and
-        # finishes the recorded cancellation itself: the charge is released.
-        assert worker.run() == int(ExitCode.CANCELLED)
+        # The start is confirmed, so the worker proceeds past the start gate: it
+        # consumes the request, records the cancellation, and only this host's
+        # missing Run-Gate stops the lane. That refusal is a real completion, so
+        # the book takes the job and releases the charge.
+        assert worker.run() == int(ExitCode.PREREQUISITE_MISSING)
     finally:
         try:
             os.close(worker_lock_fd)
@@ -2188,16 +2199,16 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     terminal = scenario.agent.book.status(job_id, scenario.identity.group)
     assert terminal is not None and terminal["schema"] == "fleet-admission-terminal/1"
     assert terminal["state"] == "completed"
-    assert terminal["verdict"] == "CANCELLED"
-    assert terminal["exit_code"] == int(ExitCode.CANCELLED)
+    assert terminal["verdict"] == "NOT_RUN"
+    assert terminal["exit_code"] == int(ExitCode.PREREQUISITE_MISSING)
     assert not scenario.agent.book._record_path(job_id).exists()
     assert (job_dir / "result.json").is_file()
     result_bytes = (job_dir / "result.json").read_bytes()
     assert terminal["result_size"] == len(result_bytes)
     assert terminal["result_sha256"] == hashlib.sha256(result_bytes).hexdigest()
     final = _durable_state(job_dir)
-    assert final["state"] == "cancelled"
-    assert final["verdict"] == "CANCELLED"
+    assert final["state"] == "failed"
+    assert final["verdict"] == "NOT_RUN"
 
     # The agent still holds its own copy of the lock, and the job's charge is
     # gone: the handle is a stale view of a job the worker finished.
