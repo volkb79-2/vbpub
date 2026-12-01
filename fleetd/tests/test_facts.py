@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -971,6 +972,150 @@ def test_missing_guard_main_and_unconfigured_state_are_reasoned(tmp_path):
     assert guard["guard_state"]["reason"] == "guard runtime state source is not configured"
     assert guard["frozen_units"]["reason"] == "thrashguard-absent"
 
+
+def _fail_path_operations(monkeypatch, path, exc, *, stat_only=False):
+    """Make every stat-like call on one path raise ``exc``.
+
+    The fault is injected because a test may not rely on file permissions: the
+    lane runs as the container user, which may be root and may ignore them.
+    """
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def dispatch(real):
+        def wrapped(target, *args, **kwargs):
+            if str(target) == str(path):
+                raise exc
+            return real(target, *args, **kwargs)
+        return wrapped
+
+    if not stat_only:
+        monkeypatch.setattr(os, "lstat", dispatch(real_lstat))
+    monkeypatch.setattr(os, "stat", dispatch(real_stat))
+
+
+def test_guard_stat_permission_denied_records_unknown_not_absent(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    _fail_path_operations(monkeypatch, path, PermissionError(13, "Permission denied"))
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Permission denied" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+    assert "Permission denied" in guard["frozen_units"]["reason"]
+
+
+def test_guard_stat_other_oserror_records_unknown_not_absent(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    _fail_path_operations(monkeypatch, path, OSError(5, "Input/output error"))
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Input/output error" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_below_a_non_directory_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    (root / "etc/cgprofile").write_text("not a directory", encoding="utf-8")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Not a directory" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_that_is_a_directory_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    path.unlink()
+    path.mkdir()
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "not a regular file" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_dangling_symlink_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    path.unlink()
+    os.symlink("/nonexistent/guard.toml", path)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_symlink_whose_target_cannot_be_checked_records_unknown_not_absent(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    target = root / "etc/cgprofile/guard-target.toml"
+    path.rename(target)
+    os.symlink("guard-target.toml", path)
+    _fail_path_operations(monkeypatch, path, PermissionError(13, "Permission denied"), stat_only=True)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Permission denied" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_below_a_dangling_parent_symlink_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    os.symlink("/nonexistent/cgprofile", root / "etc/cgprofile")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_below_a_parent_symlink_to_existing_directory_stays_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    target = root / "alt/cgprofile"
+    target.mkdir(parents=True)
+    os.symlink(target, root / "etc/cgprofile")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is False
+    assert "reason" not in guard["guard_present"]
+    assert guard["frozen_units"]["reason"] == "thrashguard-absent"
+
+
+def test_guard_symlink_to_regular_file_records_present(tmp_path):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    target = root / "etc/cgprofile/guard-real.toml"
+    path.rename(target)
+    os.symlink("guard-real.toml", path)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is True
+    assert "reason" not in guard["guard_present"]
+
+
+def test_guard_regular_file_with_unreadable_content_is_still_present(tmp_path, monkeypatch):
+    from fleetd import facts as facts_module
+
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    real_read_bytes = facts_module._read_bytes
+
+    def unreadable(candidate, description):
+        if candidate == path:
+            return None, "simulated unreadable guard configuration"
+        return real_read_bytes(candidate, description)
+
+    monkeypatch.setattr(facts_module, "_read_bytes", unreadable)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is True
+    assert _value(guard["config_digest"]) is None
+    assert guard["config_digest"]["reason"] == "simulated unreadable guard configuration"
 
 def test_policy_map_helpers_validate_tables_and_preserve_configured_values():
     from fleetd import facts as facts_module
