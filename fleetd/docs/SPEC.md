@@ -529,9 +529,12 @@ stated beside the completion tests below. No live host run shows it (FD-097).
 The enable lists also require FD-104, FD-097 and FD-109; they do not keep those
 checks only, and FD-067 and the run-gate release are required too. FD-109 is the
 guard-presence case: with presence true or unknown, a cancel, the log ceiling and
-the checkout ceiling cannot stop a running lane, the charge stays held, and the
+the checkout ceiling cannot stop a running lane, and the
 executor must not be enabled there — first enablement is allowed only on a host
-whose recorded `guard_present` is false (main controller ruling 2026-12-01). FD-110 (a
+whose recorded `guard_present` is false (main controller ruling 2026-12-01): after
+a cancel the charge stays held while that worker lives, after a ceiling stop alone
+the job finalizes as ERROR and releases it, a cancel before the lane starts
+releases it, and a deferred worker that dies releases it through recovery. FD-110 (a
 completion refusal with no attempt limit), FD-112 (a `completed` job whose
 `result.json` never gets published, with no repair available: FD-081 is OPEN and
 unmerged), FD-120 (exit 70 "charge retained" although the job runs) and FD-121
