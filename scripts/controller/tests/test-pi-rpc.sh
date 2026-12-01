@@ -1260,9 +1260,16 @@ run=ctl-exit-held
 base=20260101T000000Z
 tmp_id=$base-000000000033
 held_id=$base-000000000032
-EXIT_MARKER=$ROOT/$run.die
 HOLD_RESUME_MARKER=$ROOT/$run.resume-go
-start_bg "$run" compact-hold
+# A child that dies on its own is signalled by a marker FILE, never by a shell
+# variable: `start_bg`/`while_launch` read the `EXIT_MARKER` set at the moment
+# it runs, so a variable set here is empty by the time the fake starts. An empty
+# `FAKE_RPC_EXIT_MARKER` disables the branch, and the run then simply never
+# opens -- the check waits out its budget for a driver that had nothing to do
+# with the case. `start_bg "$run" compact-hold EXIT_MARKER=$EXIT_MARKER`
+# passes it per launch, where it is read.
+EXIT_MARKER=$ROOT/$run.die
+start_bg "$run" compact-hold EXIT_MARKER="$EXIT_MARKER"
 wait_open "$run"
 queue_command "$run" "$base-000000000031" \
   "{\"id\":\"$base-000000000031\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
@@ -1284,6 +1291,10 @@ absent "$RUNS/$run.control.journal" "$tmp_id" 'L5: a dot-prefixed temporary reac
 absent_from_window "ctl-$held_id" 'exit-held: a file the driver never took was executed'
 contains "$RUNS/$run.err" 'pi exited' 'exit-held: the driver does not say the child exited'
 [[ $(done_outcome "$run") == ERROR ]] || fail "exit-held: outcome is $(done_outcome "$run"), expected ERROR"
+# Never leave a marker variable behind: `while_launch` forwards the CURRENT
+# value of `EXIT_MARKER` to every later launch, and its file still exists, so the
+# next case's fake would die at once and its run would never open.
+EXIT_MARKER=''
 
 # The child-gone path also answers a command it TOOK and never got an answer
 # for: `failed`, with a journal line (the abort answer is held by the fake, and
@@ -1293,6 +1304,9 @@ run=ctl-child-open
 abort_marker=$ROOT/$run.die
 settle_marker=$ROOT/$run.settled-notice
 abort_id=$base-000000000036
+# The marker that makes the fake die must reach the FAKE (not only the check),
+# so it is a per-launch assignment: `EXIT_MARKER=` is read by `start_bg`'s
+# `while_launch` when it starts the child.
 start_bg "$run" abort-hold EXIT_MARKER="$abort_marker"
 wait_open "$run"
 queue_command "$run" "$abort_id" \
