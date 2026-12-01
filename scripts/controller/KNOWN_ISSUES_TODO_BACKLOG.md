@@ -2562,15 +2562,16 @@ controller state: `reviews/followups-guard.md`, `reviews/plat-guard-sonnet.md`.
 ## CTL-98 — pi RPC run control: remaining gaps
 
 **Status:** OPEN 2026-12-01; severity: Low. The Lows that the series review and fix 1 left out of scope, the five
-follow-ups (R1-R5) that the re-check of `6843db395` filed, and two observations from the live proof. None blocks a
-release, and none is fixed here; every file:line below was re-checked by reading this head (`d6e1354fa`), except where a
-bullet says otherwise.
+follow-ups (R1-R5) and the undocumented `finish` exit-1 rule from the re-check of `6843db395`, and one observation
+from the live proof (`ps`); the `handle_abort` note below comes from that same re-check, its "Beyond the questions"
+paragraph. None blocks a release, and none is fixed here; every file:line below was re-checked by reading this head
+(`d6e1354fa`), except where a bullet says otherwise.
 
 - **L1** — a run name over 64 characters passes `pi-impl.sh` and fails in the driver's `NAME_PATTERN` *after* the run
   name was claimed, so the launch refuses late.
 - **L2** — non-UTF-8 stdin to a command gives a Python traceback and exit 1 instead of a refusal.
 - **L3** — JSON escaping can push an allowed text over the 32 KiB file limit (the limit is measured before escaping),
-  so a legal note becomes an unwritable command file.
+  so a legal note is written and then rejected as a command file.
 - **L7** — the `get_session_stats` whitelist is wider than the documented contract, so extra keys reach a result.
 - **L9** — `pi-run-ctl.sh … --help` queues nothing and exits 0, so a caller cannot tell it did nothing.
 - A possible `LC_CTYPE` question for pi under `python3 -I` in a C locale (unverified).
@@ -2583,8 +2584,9 @@ by reading the code and tests on this head:
 - **R1** — two false sentences. `CHANGES.md:11` says exit `2` also means "a command the driver never executed", while
   `send_lost` returns 3 (`pi-rpc-driver.py:1251`, `EXIT_SEND_BAD_RESULT` at `:108`). `pi-run-ctl.sh:17-18`, its usage
   text (`:40-41`) and `README.md:864` still say a timed-out command STAYS QUEUED, although it may already be at pi and
-  every end path removes a queued file (`pi-rpc-driver.py:1042,1053`); the driver's own message already says which of the
-  two is true (`:1224-1228`). Filed, not fixed: correcting them is not this package's work.
+  every end path removes a queued file (`pi-rpc-driver.py:985,995,1042` — `fail_start`, `fail_run`, `finish`; `:1053`
+  is the sweep in `start()` and is not an end path); the driver's own message already says which of the two is true
+  (`:1224-1228`). Filed, not fixed: correcting them is not this package's work.
 - **R2** — weak tests (`tests/test-pi-rpc.sh`). The M3 case (`:862-881`) releases the abort answer one line after the
   `open` marker vanishes (`:873`), so nothing forces a `send` poll inside that window and the pre-fix driver would
   usually pass; the comment "a fact, not a race" (`:860`) is false, and holding the answer for a few seconds then
@@ -2595,16 +2597,21 @@ by reading the code and tests on this head:
   behaviour. `wait_bg` (`:482-487`) is unbounded, so an H1 regression appears as a lane timeout rather than a named
   failure.
 - **R3** — `send` reads the result at `pi-rpc-driver.py:1191` and only then asks for the lock (`:1202`); a driver that
-  writes the result and exits between them is reported "was not executed" with exit 3 (`:1204`, `:1233-1251`) for a
-  command that was answered. Re-read `result_path` before calling `send_lost`, and say "no result" rather than "not
-  executed" when the inbox file was already taken.
+  writes the result and exits between them is reported "was not executed" with exit 3 (`:1203`, `:1216`, `:1233-1251`)
+  for a command that was answered. The same sentence is also printed for a command already sent to pi when the driver
+  crashed. Re-read `result_path` before calling `send_lost`, and say "no result" rather than "not executed" when the
+  inbox file was already taken.
 - **R4** — audit gaps. A command file renamed in after `finish`'s last sweep (`pi-rpc-driver.py:1042`) and before the
   process exits gets no result and no journal line, and its sender is told only by the removal. The two `handle()`
   rejections (`:601`, `:640`) pass sender and action but no text, because `reject` defaults `text` to `""`
-  (`:574-578`), and a parsed but invalid file is journalled with `from -`, `action -` (`:476,482` and `:940,945`).
+  (`:574-578`), and a parsed but invalid file is journalled with `from -`, `action -` (`:482` and `:945`; `:475-476` and
+  `:939-940` are the "not a regular file" rejection).
 - **R5** — after `finish` has answered a taken command `failed` (`pi-rpc-driver.py:1021`), `stop_child` (`:1039`) keeps
   reading, and the `consume` inside it (`:974`) can rewrite the same result file as ok, although the sender may already
   have exited 3.
+- **`handle_abort`** (`pi-rpc-driver.py:735-741`, check the range): an abort that pi refuses after the compaction
+  answer arrived ends the run without a resume, although pi says the agent was not stopped. Noted in the same
+  re-check under "Beyond the questions"; no real path on which pi refuses an abort is known.
 - **The `finish` exit-1 rule is in no doc** (same re-check, the paragraph after R5, "The kept rule"): `finish` exits 1
   when pi closed stdout with a taken command still unanswered (`pi-rpc-driver.py:1021-1026`), and that also replaces a
   non-zero child status with 1. With these extensions no ordinary path reaches it (there is no `ctx.shutdown`), so it
@@ -2613,7 +2620,6 @@ by reading the code and tests on this head:
 - **`ps` fails inside the implementer's PID namespace** (`reports/plat-rpc-smoke.md`, "Observations"): `ps` dies with
   "fatal library error, lookup self" because `/proc` is not remounted in that namespace. Seen in the live proof of
   2026-12-01, and older than the RPC branch (the worker script has an empty diff against `835fc895d`, so print runs
-  behave the same). NOT re-confirmed here: that is a live observation in the report, which I read; I did not run `ps`
-  in a namespace.
+  behave the same). The failure was observed once, in that live proof, and has not been reproduced since.
 
 **Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,README.md,CHANGES.md,pi-impl.sh,job-check.sh,tests/test-pi-rpc.sh,pi-pidns-bash-worker.sh}`.
