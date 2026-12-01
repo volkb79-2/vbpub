@@ -426,7 +426,6 @@ class AgentAdmission:
                 and not self.book.is_live(model.job_id)
             ):
                 raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, _retained_start_never_requested(model.job_id))
-            MUTATIONB = executor.start(request, self.book.resume_job(model.job_id, identity.group).handle)
             state = executor.read_state(model.job_id)
             if state is None:
                 # The same condition `status` answers, and the same code: the
