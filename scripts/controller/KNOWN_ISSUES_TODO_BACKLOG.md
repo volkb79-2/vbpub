@@ -2493,9 +2493,10 @@ into the forced yield and it ended `SUCCESS` with a YIELD line; review mode call
 and left the worktree unchanged; one `*.jsonl` per run. NOT shown live: a dialog request (`ui-cancelled`), and an abort
 and a compaction taken in one inbox pass.
 
-**Still open:** the default transport stays `print` until real packages have run on `rpc`. The tested/documented rules
-for the two unproven cases (a dialog is answered `cancelled` at once; both commands in one pass end the cycle) rest on
-the fake pi in `tests/test-pi-rpc.sh` only, and the tests still prove behaviour against a fake pi, not against real pi.
+**Still open:** the default transport stays `print` until real packages have run on `rpc`. For the two unproven cases
+(a dialog is answered `cancelled` at once; both commands in one pass end the cycle) the evidence is at most the fake
+pi in `tests/test-pi-rpc.sh` (in one pass only the abort-first order is tested, CTL-98 R2), and the tests prove
+behaviour against a fake pi, not against real pi.
 No automatic notes exist yet: no start check, no ~50-call digest, no review "write the report now", and no successor
 started on a yield. The remaining smaller gaps are CTL-98, and CTL-96 records the parked command guard.
 
