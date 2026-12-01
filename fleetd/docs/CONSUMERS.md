@@ -341,10 +341,10 @@ document:
   ```sh
   test -f /etc/fleetd/facts.toml && echo facts-config-present
   ```
-  (nothing here loads `agent.toml`; its first load is the launch after c, and
-  that launch refusing with `PREREQUISITE_MISSING` is a policy-load failure).
-  Pass: the file is there. Failure: stop; if the launch after c refuses, go to
-  step g.
+  (nothing here loads `agent.toml`; its first load is the launch at the end of
+  c, and that launch refusing with `PREREQUISITE_MISSING` is a policy-load
+  failure). Pass: the file is there. Failure: stop; if that launch refuses, go
+  to step f and then step g.
 
 **b. One host, named in the record.** The record states the test host by name
 and says it is the only host enabled. No second host enters this procedure.
@@ -462,9 +462,12 @@ non-boolean ceiling or an out-of-range value refuses policy loading. Record the
 old and the new key set (a diff), not the secret-bearing parts of the file.
 That same change also sets `upload_collection_enabled = true`
 (`agent_policy.py:251-253`, default false at `:49`), which e.2 needs and g
-restores; record its old value with the diff. Pass: nothing here proves the
+restores; record its old value with the diff, and keep a copy of the file as it
+was before this edit, outside the agent state, for the failure path in g.4.
+Pass: nothing here proves the
 edit loads; the launch below is the first load. Failure of the edit itself (a
-refused key or range): restore the file from the diff and go to step g.
+refused key or range) or a refusal from the launch below: restore the file from
+that copy, then go to step f and then step g.
 Every `fleetd-agent` process started after this edit loads the enabled executor,
 including any forced-command connection (`agent_entry.py:81`, `:92-110`).
 Nothing reloads a changed policy: each process reads it at its own start
@@ -493,7 +496,9 @@ stat -c '%a' <the same path>                        # must print 660
 The mode is set by the binder (`agent_server.py:273`), and a restart needs no
 file handling by the operator: `open_agent_socket` removes a stale socket file
 itself and refuses a live listener or a path that is not a socket
-(`agent_server.py:232-261`, `:263-276`). Failure: go to step g.
+(`agent_server.py:232-261`, `:263-276`). Failure: restore the file from the copy
+if the launch refused because the file does not load, then go to step f and then
+step g.
 
 **e. The acceptance run (this changes the host).** First record the old
 `policy.max_upload_store_bytes` from `/etc/fleetd/facts.toml` and set a value
@@ -638,8 +643,12 @@ This changes the host.
 does not close FD-067, which stays OPEN until release, deploy and close-out. It
 does not close FD-104, which stays OPEN for the host confirm of the
 requested-but-unconfirmed case. It does not close FD-109, which stays OPEN for
-the true and unknown presence case. Enablement of a second host needs FD-067
-closed and FD-130's supported release path.
+the true and unknown presence case. It does not close FD-105: a live cancel of a
+running lane is still unshown, and FD-132 records whether this session was
+decided to do one. It does not close FD-110, FD-112, FD-120 or FD-121; those
+limits stay OPEN with their priority and are read under "Known limits before
+enabling the executor" below. Enablement of a second host needs FD-067 closed
+and FD-130's supported release path.
 
 #### The guard-presence value the enable decision turns on (FD-126)
 
