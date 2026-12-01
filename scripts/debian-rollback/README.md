@@ -82,7 +82,7 @@ mounted (a hybrid image that shows the label on the disk and on its partition
 counts as two). A config that sets nothing (no known key with a non-empty value)
 is refused as well (D41, D42).
 
-**The typed confirmation appears only on the console named LAST on the boot line.**
+**For the unattended boot entry the typed confirmation appears only on the console named LAST on the boot line.**
 With no config the installer asks `ERASE <disk>` there and reads the
 answer from it. Our ISO names `console=tty0 console=ttyS0,115200`, so the kernel
 makes `/dev/console` the serial port and the question lives on the serial console
@@ -92,19 +92,21 @@ port does not work is the exception: the kernel may then keep the monitor as the
 console, and the question appears there (read from code, not observed on real
 hardware). While the question waits, the installer stops that console's login prompt
 and brings it back afterwards, in every outcome, because that login prompt would
-otherwise read what is typed (D43). A guest run on 2026-12-01 saw all of it on the
-serial console: the boot entry's question could be answered, the login prompt was
-back after a right, a wrong and a missing answer, and a login someone already had
-open there was ended when the unit was started from it
+otherwise read what is typed (D43). A guest run on 2026-12-01 observed, on the
+serial console, the boot entry's question answered, the login prompt back after a
+right, a wrong and a missing answer, and a login someone already had open there
+ended when the unit was started from it (no end-of-file answer was tried)
 ([RESULTS-VM-CONFIRM-2026-12-01.md](docs/RESULTS-VM-CONFIRM-2026-12-01.md),
 rollback controller default 2026-12-01). Still unobserved: a killed installer, or a
 restore that fails, leaving that login prompt off until the next boot, a monitor
 console, and a real serial line.
 **A run by hand** — the script started from a shell, for example under `sudo` from a
-login — asks on the terminal it was started from and reads the answer there, and
-refuses when it has none instead of falling back to the console, so that terminal and
-the console are never read by two readers at once; that is not proven in a guest.
-After a refusal, reboot to be asked again.
+login — asks on the terminal it was started from, not on that console, and reads the
+answer there; it stops no login prompt and touches no console. It refuses when it has
+no terminal instead of falling back to the console, and no guest run has shown it
+answer yet: in the 2026-12-01 guest run, the code before this change, started with
+`sudo` from a serial login, did not receive the typed line. After a refusal, reboot
+to be asked again.
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
@@ -150,7 +152,7 @@ they are not current status.
 | [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) | Historical scenario definitions and filesystem comparison plan |
 | [docs/RESULTS-M2-UNATTENDED-ISO-2026-11-18.md](docs/RESULTS-M2-UNATTENDED-ISO-2026-11-18.md) | GRUB-target M2 ISO evidence |
 | [docs/RESULTS-VM-ISO-2026-12-01.md](docs/RESULTS-VM-ISO-2026-12-01.md) | Installer ISO guest acceptance run, 2026-12-01, and the typed confirmation it found unanswerable |
-| [docs/RESULTS-VM-CONFIRM-2026-12-01.md](docs/RESULTS-VM-CONFIRM-2026-12-01.md) | Guest run of the typed `ERASE` confirmation, 2026-12-01: the boot entry answers it, a hand run under `sudo` does not |
+| [docs/RESULTS-VM-CONFIRM-2026-12-01.md](docs/RESULTS-VM-CONFIRM-2026-12-01.md) | Guest run of the typed `ERASE` confirmation, 2026-12-01: the boot entry answers it; a hand run under `sudo` from a serial login did not answer it, on the code before the fix |
 | [docs/RESULTS-SDBOOT-M2-2026-11-22.md](docs/RESULTS-SDBOOT-M2-2026-11-22.md) | systemd-boot M2 Live ISO evidence |
 | [docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md](docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md) | NoCloud builder install and systemd-boot guest evidence |
 | [docs/RESULTS-ZFSBOOTMENU-POC-2026-11-23.md](docs/RESULTS-ZFSBOOTMENU-POC-2026-11-23.md) | ZFSBootMenu installer evidence, 2026-11-23 |

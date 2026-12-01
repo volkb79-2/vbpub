@@ -89,8 +89,10 @@ enrollable later. Per boot path:
 **C8.** The kernel command line becomes target configuration before IC-M4. It is hard-coded as `net.ifnames=0
 console=tty0 console=ttyS0,115200` (`files/usr/local/lib/dr-state/dr_state/boot/grub.py:105-107`; `files/usr/local/lib/dr-state/dr_state/boot/sdboot.py:656-657`), and the ISO entries end with
 `console=ttyS0,115200n8` (`build-iso.sh:89`, `:93`). The last `console=` is `/dev/console`; netcup's console is VNC
-only (`RESEARCH-2026-11.md:37`), so emergency shells and the no-config ERASE prompt (`dr-autoinstall:172`) never
-reach it. Each state carries `/etc/kernel/cmdline`, gen-menu reads it, the install config sets it (`tty0` last on
+only (`RESEARCH-2026-11.md:37`), so emergency shells never reach it, and neither does the unattended entry's
+no-config ERASE prompt (the `typed confirmation` block of `dr-autoinstall`), which the kernel puts on the console
+named LAST on the boot line; a run by hand asks on the terminal it was started from instead. Each state
+carries `/etc/kernel/cmdline`, gen-menu reads it, the install config sets it (`tty0` last on
 netcup, `ttyS0` last in vm-lab), and the ISO gets a netcup build option. A new DR entry.
 
 ## 3. What v2 needs on a btrfs or ZFS root
