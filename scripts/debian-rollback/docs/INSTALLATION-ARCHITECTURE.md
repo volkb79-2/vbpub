@@ -608,7 +608,7 @@ The target bootloader changes how each OS state is made bootable:
    if the target identity changed or the disk already contains a rollback
    system without an explicit reinstall setting.
 
-   **Where that typed confirmation appears.** The question is asked, and its
+   **Where that typed confirmation appears.** For the unattended entry the question is asked, and its
    answer read, on the console named LAST on the kernel's boot line: it goes
    to `/dev/console`, which the kernel makes that console. Our ISO boots with `console=tty0
    console=ttyS0,115200`, so the question appears, and is answered, only on the
@@ -618,16 +618,28 @@ The target bootloader changes how each OS state is made bootable:
    monitor as the console, and the question appears there (read from code, not
    observed on real hardware). While it waits, the installer stops that console's
    login prompt, which would otherwise read what is typed, and brings it back
-   afterwards in every outcome (right answer, wrong answer, nothing typed); a login
-   someone already opened on that console is ended by that stop, and if the
-   installer is killed, or the restore fails, the console's login prompt stays off
-   until the next boot (both read from code, not observed, and not proven in a VM);
-   **run by hand** it stops nothing, because that login prompt is the operator's own
-   session. After a refusal, reboot to be asked again (D43). A guest run on 2026-12-01
-   showed the typed ANSWER being split by the login prompt, so this question could
-   not be answered at all before D43; that fix came after the run and is not proven
-   in a guest yet (see
-   [RESULTS-VM-ISO-2026-12-01.md](RESULTS-VM-ISO-2026-12-01.md)).
+   afterwards in every outcome (right answer, wrong answer, nothing typed), and a
+   login someone already opened on that console is ended by that stop. On 2026-12-01
+   a guest run observed, on the serial console, that the boot entry's question could
+   be answered, that the login prompt was back after a right, a wrong and a missing
+   answer, and that an open login was ended when the unit was started from it (R1-R4,
+   R3c of [RESULTS-VM-CONFIRM-2026-12-01.md](RESULTS-VM-CONFIRM-2026-12-01.md),
+   rollback controller default 2026-12-01). Still unobserved are a killed installer
+   or a restore that fails, leaving the console's login prompt off until the next
+   boot, a monitor console, and a real serial line. A **run by hand** — the script
+   started from a shell, for example under `sudo` from a login — asks on the terminal it was started from
+   (`CONFIRM_TTY=/dev/tty`, a plain assignment beside the console) and reads the
+   answer there; it stops no login prompt and opens no other device (a login on the
+   serial console has that console as its terminal), and it refuses, asking the
+   operator to run the installer from a terminal, when that
+   terminal cannot be opened (a service, or ssh without a tty), instead of falling
+   back to the console. In the same guest run the command started under `sudo` from a
+   serial login ran on its own pseudo-terminal (`/dev/pts/0`) while the installer read
+   the serial console, and the typed answer was not received (R3b with a wrong answer,
+   R3d with the right one); that `sudo`'s relay took the typed line is inferred, not
+   observed, and only that way of starting a hand run was tried, on the earlier code.
+   That hand-run fix came after the run and is not proven in a guest. After a refusal,
+   reboot to be asked again (D43).
 5. The ISO's embedded target choice is validated and passed with the checked
    disk to `install-btrfs.sh`. The installer creates the timestamped initial
    state, writes its `000001` metadata and sequence counter, generates the
@@ -719,6 +731,7 @@ automation, where cloud-init uses it to start the builder install.
 | Cloud-image NoCloud builder | `poc/build-seed.sh`, `poc/seed/user-data`, `poc/seed/meta-data` |
 | M2 guest evidence and limits | [RESULTS-M2-UNATTENDED-ISO-2026-11-18.md](RESULTS-M2-UNATTENDED-ISO-2026-11-18.md) |
 | Installer ISO guest acceptance run, 2026-12-01, and the unanswerable typed confirmation it found | [RESULTS-VM-ISO-2026-12-01.md](RESULTS-VM-ISO-2026-12-01.md) |
+| Typed `ERASE` confirmation in a guest, 2026-12-01: the boot entry answers it and the login prompt returns; a hand run under `sudo` from a serial login did not answer it, on the code before the fix | [RESULTS-VM-CONFIRM-2026-12-01.md](RESULTS-VM-CONFIRM-2026-12-01.md) |
 | systemd-boot implementation, guest findings, and offline coverage | [SDBOOT-VARIANT-2026-11-18.md](SDBOOT-VARIANT-2026-11-18.md) |
 | Product decisions and rationale | [DESIGN-GUIDE.md](DESIGN-GUIDE.md) |
 | Current work order | [`../TODO.md`](../TODO.md) |

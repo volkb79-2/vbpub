@@ -187,9 +187,9 @@ DR-172 — Unchecked steps in the disk exclusion: an `awk` over the disk list, a
 DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's sentence
 DR-174 — Media are listed once: a medium that appears after the listing is never seen, and a label whose probe is not done reads as empty
 DR-175 — Review text nits: timing figures that measured another input, and an assertion that cannot fail
-DR-176 — A monitor and keyboard cannot see or answer the typed confirmation
-DR-177 — A line typed on the console before the question appears is read as the answer
-DR-178 — Run by hand, the installer leaves the console's getty running and can still race it
+DR-176 — A monitor and keyboard cannot see or answer the unattended entry's typed confirmation
+DR-177 — A line typed before the question appears is read as the answer
+DR-178 — A run by hand asks on the caller's terminal, and that is not proven in a guest
 DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
@@ -211,6 +211,26 @@ grep -qx '## DR-148 — The API-key build option has no consumer yet' "$BACKLOG"
 cases=$((cases + 1))
 dupes=$(grep -o '^## DR-[0-9]*' "$BACKLOG" | sort | uniq -d)
 [ -z "$dupes" ] || bad "duplicate backlog ids: $dupes"
+
+# --- the backlog entries that carry this work say what REMAINS (subtask 4 of the hand-run package): DR-178's title and body name
+# the caller's terminal and the guest proof that is still missing, and DR-175 records the 2026-12-01 cursor-query
+# observation that this package adds to its terminal-reply follow-up. Each term is in the backlog and in NO other place,
+# so deleting the sentence fails here (the other doc terms cannot cover for it).
+# shellcheck disable=SC2016  # literal backlog phrases with backticks, never expansions
+for term in "A run by hand asks on the caller's terminal, and that is not proven in a guest" \
+            'any `DR_AUTOINSTALL_UNIT` value other than exactly' 'on the new pseudo-terminal carry a typed line' ; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (DR-178 says what remains of a run by hand)"
+done
+cases=$((cases + 1))
+grep -Fq -- 'the driver answered them at once from its own end of the local socket' "$BACKLOG" \
+  || bad "DR-175 does not record the 2026-12-01 cursor-query observation (both queries came before the question, answered at once, line accepted)"
+
+# --- the backlog's `file:line` citations are NOT pinned here on purpose (series review m3). A line number in a test is
+# a second copy of a fact that lives in the installer: the 15 numbers a pin loop carried never read the citations from
+# the backlog, so they passed for citations that were already wrong, pinned uncited lines, and broke the lane on any
+# edit above them. The citations are re-verified by hand against the final `iso/dr-autoinstall` instead, and what a
+# document SAYS is guarded by the term checks above and below.
 
 # --- DR-146 is closed by what this package shipped, and the archive carries its one line
 cases=$((cases + 1))
@@ -366,11 +386,11 @@ for term in 'kept simple on purpose' 'REFUSED instead of cleaned'; do
   grep -Fq -- "$term" "$GUIDE" || bad "docs/DESIGN-GUIDE.md lacks '$term' (D40, the override and the base /dr refusal)"
 done
 
-# --- the typed confirmation: where the question appears, and the VM run that showed it could not be answered --------
-# With no install config the installer asks `ERASE <disk>` on the console named LAST on its boot line, and a getty for
-# that same line reads what is typed. The 2026-12-01 VM run showed the login prompt swallowing
-# part of the answer; the fix stops that getty for the question. The page records the run, the documents say where the
-# question appears and that a monitor user does not see it, and neither claims the fix was proven in a guest.
+# --- the typed confirmation: where the question appears, and the guest runs that recorded it ------------------------
+# For the unattended entry (no install config) the installer asks `ERASE <disk>` on the console named LAST on its boot
+# line, and a getty for that same line reads what is typed; a run by hand asks on its own terminal. The 2026-12-01 VM run showed the login prompt swallowing part of the answer; the
+# fix stops that getty for the question. The pages record those runs, the documents say where the question appears and
+# that a monitor user does not see it, and none of them claims that a fix which came after a run was proven in a guest.
 VM_PAGE=$ROOT/docs/RESULTS-VM-ISO-2026-12-01.md
 cases=$((cases + 1))
 [ -f "$VM_PAGE" ] || bad "docs/RESULTS-VM-ISO-2026-12-01.md is missing (the 2026-12-01 VM run is not recorded)"
@@ -393,20 +413,50 @@ grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$README" || bad "README.md does not lin
 cases=$((cases + 1))
 grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$ARCH" \
   || bad "the architecture page's evidence map does not link the 2026-12-01 VM results page"
+# --- the typed confirmation's own guest run (R1-R4, R3b/R3c/R3d), which also recorded the hand-run failure --------
+# That page records one guest run of the confirmation: the boot entry answers its question, and a run by hand under
+# `sudo` from a serial login did not, on the code before the fix: the command ran on /dev/pts/0 while the installer read
+# the serial console, and that `sudo`'s relay took the typed line is marked inferred there. Every fact on the page comes
+# from that run; the hand-run fix of this package came after it.
+CONFIRM_PAGE=$ROOT/docs/RESULTS-VM-CONFIRM-2026-12-01.md
+cases=$((cases + 1))
+[ -f "$CONFIRM_PAGE" ] || bad "docs/RESULTS-VM-CONFIRM-2026-12-01.md is missing (the typed confirmation's guest run is not recorded)"
+for term in '2026-12-01' '2b42fc4a2' '3ea9ee4ec25e18e02aa058f1591ad8ced919af95b09f041c4957e0829e840682' \
+            'TCG' 'OVMF' 'sudo' '/dev/pts/0' 'ERASE vda' 'ERASE vdb' 'EEd' 'R3b' 'R3c' 'R3d' \
+            'not proven in a guest' 'the hand-run fix' 'Inferred, not observed' 'MemAvailable' \
+            'a real serial line' 'monitor console'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$CONFIRM_PAGE" 2>/dev/null \
+    || bad "docs/RESULTS-VM-CONFIRM-2026-12-01.md lacks '$term' (the typed confirmation's guest run)"
+done
+# the page must not carry anything about the host it ran on or anything that is a credential, and no login name either
+for stale in '/home/' '/srv/' '/workspaces/' 'rollback-vm' 'dev-background.slice' 'dev-gates.slice' \
+             'credentials.md' 'id_ed25519' 'BEGIN OPENSSH' '192.168' 'v1001' 'r1002'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$stale" "$CONFIRM_PAGE" 2>/dev/null \
+    && bad "docs/RESULTS-VM-CONFIRM-2026-12-01.md names '$stale': the page must carry no host path, name, address, user, key path or credential"
+done
+# it is linked from both places an adopter looks
+cases=$((cases + 1))
+grep -Fq 'RESULTS-VM-CONFIRM-2026-12-01.md' "$README" || bad "README.md does not link the 2026-12-01 typed-confirmation results page"
+cases=$((cases + 1))
+grep -Fq 'RESULTS-VM-CONFIRM-2026-12-01.md' "$ARCH" \
+  || bad "the architecture page's evidence map does not link the 2026-12-01 typed-confirmation results page"
 # where the question appears, and what it does while it waits (D43). Each page carries the sentence in its own words,
 # so each page's terms name a phrase ONLY that page has: a term both pages share (or one a page already carried before
 # this package, such as the `115200` of the installed kernel command line, or `run by hand` in step 5) is satisfied by a
 # place the rule is not about, and removing the sentence from ONE page then leaves the test green (series review F3).
-for term in 'only on the console named LAST on the boot line' 'the question lives on the serial console' \
-            '**does not see the question**' "stops that console's login prompt" \
-            'run by hand it does not touch it' 'After a refusal, reboot to be'; do
+for term in 'For the unattended boot entry the typed confirmation appears' 'only on the console named LAST on the boot line' \
+            'the question lives on the serial console' '**does not see the question**' \
+            "stops that console's login prompt" 'asks on the terminal it was started from' \
+            'stops no login prompt' 'After a refusal, reboot to be'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" \
     || bad "README.md lacks '$term' (where the typed confirmation appears, and what it does, D43)"
 done
 for term in 'on the console named LAST on the kernel' 'serial console at 115200 baud' \
             '**does not see the question**' "installer stops that console's" \
-            'because that login prompt is the operator' 'reboot to be asked again'; do
+            'asks on the terminal it was started from' 'reboot to be asked again'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" \
     || bad "the architecture page lacks '$term' (where the typed confirmation appears, and what it does, D43)"
@@ -419,6 +469,21 @@ grep -Fq 'the getty can start later' "$GUIDE" \
 cases=$((cases + 1))
 grep -Fq 'asking on the monitor' "$GUIDE" \
   || bad "D43 does not name the rejected asking-on-the-monitor alternative"
+# each page states the HAND-RUN rule in its own words, so removing it from one page fails: the README names the refusal,
+# the architecture page names the device a hand run asks on and marks what `sudo` does with the typed line as inferred
+cases=$((cases + 1))
+grep -Fq 'It refuses when it has' "$README" \
+  || bad "README.md does not say that a hand run without a terminal is refused (D43)"
+cases=$((cases + 1))
+grep -Fq 'CONFIRM_TTY=/dev/tty' "$ARCH" \
+  || bad "the architecture page does not name the terminal a hand run asks on (D43)"
+# D43 also carries the reason of the hand-run rule and the alternative rejected instead of it
+cases=$((cases + 1))
+grep -Fq 'A run by hand asks on its own terminal' "$GUIDE" \
+  || bad "D43 does not state that a run by hand asks on its own terminal"
+cases=$((cases + 1))
+grep -Fq 'keeping the console read for a run by hand and only documenting' "$GUIDE" \
+  || bad "D43 does not name the rejected keep-reading-the-console alternative"
 # an old disk or NoCloud seed WITHOUT the top-level file refuses the install; one that still holds it is used (R3).
 # Each of the three places carries its own qualification, so each gets its own term, present in ONE place only: a term
 # shared by two places covers for the other one, so removing the qualification from either leaves the test green (F3).
