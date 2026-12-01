@@ -505,6 +505,16 @@ EOF
     chmod +x "$WORK/cm-bin/fail-$failing/$failing"
   done
   chmod +x "$WORK/cm-bin/lsblk" "$WORK/cm-bin/mount" "$WORK/cm-bin/umount" "$WORK/cm-bin/udevadm"
+  # an `awk` that records its LC_ALL and then runs the real one (review R1): `sort` was pinned to LC_ALL=C, the label
+  # COMPARISON is `awk`'s `tolower()`, so a locale that makes tolower("I") something else would skip an upper-case label
+  REAL_AWK=$(command -v awk)
+  mkdir -p "$WORK/cm-bin/lcall"
+  cat >"$WORK/cm-bin/lcall/awk" <<'EOF'
+#!/bin/sh
+printf 'awk LC_ALL=%s\n' "${LC_ALL-unset}" >>"$STUB_ARGS"
+exec "$STUB_REAL_AWK" "$@"
+EOF
+  chmod +x "$WORK/cm-bin/lcall/awk"
   cat >"$WORK/config-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -552,6 +562,19 @@ DRIVER
     STUB_ARGS=$WORK/cm.log STUB_DEVICES=$WORK/cm.devices STUB_DEVLIST_RC=$2 STUB_MOUNT_RC=0 STUB_MEDIUM=$MEDIUM_DEFAULT \
       STUB_DEVLIST_FAIL=$3 STUB_UDEVADM_RC=$1 \
       PATH="$WORK/cm-bin:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" >"$WORK/cm.out" 2>&1
+    CM_RC=$?
+    CM_OUT=$(cat "$WORK/cm.out")
+    CM_LOG=$(cat "$WORK/cm.log")
+  }
+  # run_lcall DEVLIST_FILE MEDIUM : the same run with an `awk` that records its LC_ALL, under a NON-C locale, so a
+  # selection that inherits the caller's locale shows it
+  run_lcall() {
+    : >"$WORK/cm.log"
+    rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
+    LC_ALL=C.UTF-8 STUB_ARGS="$WORK/cm.log" STUB_DEVICES=$1 STUB_DEVLIST_RC=0 STUB_MOUNT_RC=0 STUB_MEDIUM=$2 \
+      STUB_DEVLIST_FAIL='' STUB_UDEVADM_RC=0 STUB_REAL_AWK="$REAL_AWK" \
+      PATH="$WORK/cm-bin:$WORK/cm-bin/lcall:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" \
+      >"$WORK/cm.out" 2>&1
     CM_RC=$?
     CM_OUT=$(cat "$WORK/cm.out")
     CM_LOG=$(cat "$WORK/cm.log")
@@ -684,6 +707,184 @@ DRIVER
   if [ -z "$settle" ] || [ -z "$listing" ] || [ "$settle" -ge "$listing" ]; then
     echo "FAIL config-medium-udevadm-settle-before-listing: settle at line '$settle', listing at '$listing': $CM_LOG"; fail=1
   fi
+  # 15. the label comparison runs under LC_ALL=C (review R1): only `sort` had it, while `awk` does the tolower()
+  # comparison, so the caller's locale decided whether an upper-case label is the medium at all
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_lcall "$WORK/cm.devices" "$MEDIUM_DEFAULT"
+  cm_case label-comparison-runs-under-LC_ALL_C 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  grep -Fq 'awk LC_ALL=C ' "$WORK/cm.log" \
+    || { echo "FAIL config-medium-label-comparison-runs-under-LC_ALL_C: awk did not run under LC_ALL=C: $CM_LOG"; fail=1; }
+  grep -Fq 'FAILING-TOOL' "$WORK/cm.log" \
+    && { echo "FAIL config-medium-label-comparison-runs-under-LC_ALL_C: the recording awk never ran: $CM_LOG"; fail=1; }
+  # 16. the two-media refusal must also cover ONE stick labelled on the disk AND on its partition (a hybrid image,
+  # review R6): there is nothing to "remove", the stick itself has to be rewritten. A hybrid medium cannot be mounted
+  # either way, so the refusal must come before any mount and name what to do.
+  printf '/dev/sdb CIDATA\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices-hybrid"
+  run_devlist "$WORK/cm.devices-hybrid" 0 "$MEDIUM_DEFAULT"
+  cm_case hybrid-stick-counts-as-two-and-says-rewrite 3 'more than one CIDATA medium'
+  cm_case hybrid-stick-counts-as-two-and-says-rewrite 3 'Leave exactly one device labelled CIDATA'
+  cm_case hybrid-stick-counts-as-two-and-says-rewrite 3 'rewrite that stick without the second label'
+  if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
+    echo "FAIL config-medium-hybrid-stick-counts-as-two-and-says-rewrite: a hybrid medium was mounted although it counts as two: $CM_LOG"; fail=1
+  fi
+fi
+
+# --- the typed confirmation can be answered on the console the kernel uses ---------------------------------------------
+# With no config the installer asks on /dev/console, which the kernel makes the LAST `console=` of its boot line, and
+# serial-getty@ttyS0 reads that same line: a VM run (docs/RESULTS-VM-ISO-2026-12-01.md) showed the login prompt echoing
+# part of the answer, the installer refusing after 120 s and nothing being erased. The installer now stops that console's
+# getty for the duration of the question, in every outcome, and only when the unit the hook started marks itself. The
+# block is extracted and run in a driver whose systemctl and stty are stubs on PATH; the console is a regular file, so
+# the answer is its FIRST line and the question is appended after it.
+# the console and the kernel's console list are PLAIN assignments in the script, not `${VAR:-default}` values read from
+# the environment or the kernel command line: a stick that edits the cmdline must not move the question
+grep -Fxq 'CONFIRM_CONSOLE=/dev/console' "$HERE/dr-autoinstall" \
+  || { echo "FAIL typed-confirmation-plain-assignments: iso/dr-autoinstall carries no plain CONFIRM_CONSOLE=/dev/console line"; fail=1; }
+grep -Fxq 'CONSOLE_ACTIVE=/sys/class/tty/console/active' "$HERE/dr-autoinstall" \
+  || { echo "FAIL typed-confirmation-plain-assignments: iso/dr-autoinstall carries no plain CONSOLE_ACTIVE=/sys/class/tty/console/active line"; fail=1; }
+# the unit marks itself, exactly once: a later Environment= line would replace the marker the block above reads
+[ "$(grep -c '^Environment=' "$HERE/config-hook")" = 1 ] \
+  || { echo "FAIL typed-confirmation-unit-marker: iso/config-hook does not carry exactly one Environment= line"; fail=1; }
+grep -Fxq 'Environment=DR_AUTOINSTALL_UNIT=1' "$HERE/config-hook" \
+  || { echo "FAIL typed-confirmation-unit-marker: iso/config-hook has no whole-line Environment=DR_AUTOINSTALL_UNIT=1"; fail=1; }
+# shellcheck disable=SC2016  # the single-quoted sed range is literal source lines, never expansions
+sed -n '/^# BEGIN typed confirmation/,/^# END typed confirmation/p' "$HERE/dr-autoinstall" >"$WORK/typed-confirm.sh"
+if [ ! -s "$WORK/typed-confirm.sh" ] || ! grep -Fq 'ERASE' "$WORK/typed-confirm.sh"; then
+  echo "FAIL typed-confirmation: the BEGIN/END typed confirmation block is gone from dr-autoinstall"; fail=1
+else
+  mkdir -p "$WORK/tc-bin"
+  # the systemctl stub records whether the question is already in the console file when it is called: the ORDER of the
+  # mask and the two restores is read from that, not from the shape of the code
+  cat >"$WORK/tc-bin/systemctl" <<'EOF'
+#!/bin/sh
+if grep -Fq 'ERASE ALL DATA' "$STUB_CONSOLE" 2>/dev/null; then p=1; else p=0; fi
+printf 'systemctl %s prompt=%s\n' "$*" "$p" >>"$STUB_ARGS"
+case "$*" in 'mask --runtime --now'*) exit "${STUB_MASK_RC:-0}" ;; esac
+exit 0
+EOF
+  cat >"$WORK/tc-bin/stty" <<'EOF'
+#!/bin/sh
+printf 'stty %s\n' "$*" >>"$STUB_ARGS"
+exit "${STUB_STTY_RC:-0}"
+EOF
+  chmod +x "$WORK/tc-bin/systemctl" "$WORK/tc-bin/stty"
+  cat >"$WORK/tc-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+CONFIRM_CONSOLE=$1
+CONSOLE_ACTIVE=$2
+target=/dev/vda
+decision=confirm
+cmdline_param() { return 1; }   # no dr.confirm-timeout: the built-in 120 s default applies
+say() { printf 'SAY %s\n' "$*" >>"$STUB_ARGS"; }
+marker() { printf 'MARKER %s\n' "$*" >>"$STUB_ARGS"; }
+refuse() { printf 'REFUSED %s\n' "$*" >>"$STUB_ARGS"; printf 'REFUSED %s\n' "$*"; exit 3; }
+# shellcheck disable=SC1091  # the block is extracted from the script under test
+. "$3"
+printf 'CONFIRMED\n'
+DRIVER
+  TC_CONSOLE=$WORK/tc-console
+  TC_ACTIVE=$WORK/tc-active
+  printf 'tty0 ttyS0\n' >"$TC_ACTIVE"
+  # tc_run ANSWER ACTIVE_FILE [UNIT] : sets TC_RC, TC_OUT, TC_LOG. The answer is written as the console file's first line
+  # (an empty argument writes an empty line: the operator pressed Enter and typed nothing). Without a UNIT argument the
+  # variable is REMOVED from the environment, which is what a hand run looks like.
+  tc_run() {
+    : >"$WORK/tc.log"
+    printf '%s\n' "$1" >"$TC_CONSOLE"
+    local unit=${3-unset} extra=()
+    [ "$unit" = unset ] || extra=("DR_AUTOINSTALL_UNIT=$unit")
+    env -u DR_AUTOINSTALL_UNIT "${extra[@]}" STUB_ARGS="$WORK/tc.log" STUB_CONSOLE="$TC_CONSOLE" \
+      STUB_MASK_RC="${STUB_MASK_RC:-0}" STUB_STTY_RC=0 PATH="$WORK/tc-bin:$PATH" \
+      bash "$WORK/tc-driver.sh" "$TC_CONSOLE" "$2" "$WORK/typed-confirm.sh" >"$WORK/tc.out" 2>&1
+    TC_RC=$?
+    TC_OUT=$(cat "$WORK/tc.out")
+    TC_LOG=$(cat "$WORK/tc.log")
+  }
+  # tc_case LABEL WANT_RC WANT_TEXT [FORBIDDEN_TEXT]
+  tc_case() {
+    [ "$TC_RC" = "$2" ] || { echo "FAIL typed-confirmation-$1: want rc $2, got $TC_RC ($TC_OUT)"; fail=1; }
+    printf '%s\n' "$TC_OUT" | grep -Fq -- "$3" \
+      || { echo "FAIL typed-confirmation-$1: the outcome does not say '$3': $TC_OUT"; fail=1; }
+    if [ -n "${4:-}" ] && printf '%s\n' "$TC_OUT" | grep -Fq -- "$4"; then
+      echo "FAIL typed-confirmation-$1: the outcome also says '$4': $TC_OUT"; fail=1
+    fi
+  }
+  # tc_order LABEL UNIT : masked BEFORE the question, unmask and then start AFTER it, in that order
+  tc_order() {
+    local label=$1 unit=$2 mask unmask start maskline line call
+    mask=$(grep -n -F "systemctl mask --runtime --now $unit" "$WORK/tc.log" | head -n1 | cut -d: -f1)
+    unmask=$(grep -n -F "systemctl unmask --runtime $unit" "$WORK/tc.log" | head -n1 | cut -d: -f1)
+    start=$(grep -n -F "systemctl start --no-block $unit" "$WORK/tc.log" | head -n1 | cut -d: -f1)
+    if [ -z "$mask" ] || [ -z "$unmask" ] || [ -z "$start" ]; then
+      echo "FAIL typed-confirmation-$label: mask/unmask/start of $unit is incomplete (mask='$mask' unmask='$unmask' start='$start'): $TC_LOG"; fail=1
+      return
+    fi
+    [ "$mask" -lt "$unmask" ] && [ "$unmask" -lt "$start" ] \
+      || { echo "FAIL typed-confirmation-$label: order is mask=$mask unmask=$unmask start=$start, want mask before unmask before start: $TC_LOG"; fail=1; }
+    maskline=$(grep -F "systemctl mask --runtime --now $unit" "$WORK/tc.log") || maskline=""
+    case "$maskline" in
+      *'prompt=0'*) : ;;
+      *) echo "FAIL typed-confirmation-$label: the question was already written when $unit was masked: $TC_LOG"; fail=1 ;;
+    esac
+    for call in 'unmask --runtime' 'start --no-block'; do
+      line=$(grep -F "systemctl $call $unit" "$WORK/tc.log") || line=""
+      case "$line" in
+        *'prompt=1'*) : ;;
+        *) echo "FAIL typed-confirmation-$label: '$call $unit' ran before the question was written: $TC_LOG"; fail=1 ;;
+      esac
+    done
+  }
+  # 1. the right answer is accepted, and the console's getty is out only for the duration of the question
+  tc_run 'ERASE vda' "$TC_ACTIVE" 1
+  tc_case right-answer-is-accepted 0 'CONFIRMED'
+  tc_order right-answer-is-accepted serial-getty@ttyS0.service
+  grep -Fq 'stty sane' "$WORK/tc.log" \
+    || { echo "FAIL typed-confirmation-right-answer-is-accepted: stty sane was not run on the console: $TC_LOG"; fail=1; }
+  # 2. a wrong answer and nothing typed are both refused, and the console is put back in both cases
+  tc_run 'ERASE vdb' "$TC_ACTIVE" 1
+  tc_case wrong-answer-REFUSES 3 'no confirmation typed for /dev/vda'
+  tc_order wrong-answer-REFUSES serial-getty@ttyS0.service
+  tc_run '' "$TC_ACTIVE" 1
+  tc_case nothing-typed-REFUSES 3 'no confirmation typed for /dev/vda'
+  tc_order nothing-typed-REFUSES serial-getty@ttyS0.service
+  # 3. WHICH getty: the console is the LAST word of the kernel's console list, not the first and not always ttyS0
+  for entry in 'ttyS1|serial-getty@ttyS1.service' 'hvc0|serial-getty@hvc0.service' 'tty0|getty@tty1.service' \
+               'tty0 ttyS0|serial-getty@ttyS0.service'; do
+    names=${entry%%|*}; unit=${entry#*|}
+    printf '%s\n' "$names" >"$TC_ACTIVE"
+    tc_run 'ERASE vda' "$TC_ACTIVE" 1
+    tc_case "getty-unit-$names" 0 'CONFIRMED'
+    tc_order "getty-unit-$names" "$unit"
+  done
+  printf 'tty0 ttyS0\n' >"$TC_ACTIVE"
+  # 4. RUN BY HAND (no Environment=DR_AUTOINSTALL_UNIT=1): no systemctl and no stty call at all, because stopping the
+  # console's getty would end the very login session the operator typed the command in; the answer still counts
+  tc_run 'ERASE vda' "$TC_ACTIVE"
+  tc_case hand-run-touches-no-getty 0 'CONFIRMED'
+  if grep -Fq 'systemctl' "$WORK/tc.log" || grep -Fq 'stty' "$WORK/tc.log"; then
+    echo "FAIL typed-confirmation-hand-run-touches-no-getty: a hand run called systemctl or stty: $TC_LOG"; fail=1
+  fi
+  # 5. a mask that FAILS is reported and never changes the decision: stty still runs, the right answer is accepted
+  STUB_MASK_RC=1
+  tc_run 'ERASE vda' "$TC_ACTIVE" 1
+  STUB_MASK_RC=0
+  tc_case failing-mask-is-reported-and-accepted 0 'CONFIRMED'
+  grep -Fq 'SAY could not stop the getty serial-getty@ttyS0.service' "$WORK/tc.log" \
+    || { echo "FAIL typed-confirmation-failing-mask-is-reported-and-accepted: a failing mask said nothing: $TC_LOG"; fail=1; }
+  grep -Fq 'stty sane' "$WORK/tc.log" \
+    || { echo "FAIL typed-confirmation-failing-mask-is-reported-and-accepted: stty sane did not run although the mask was attempted: $TC_LOG"; fail=1; }
+  # 6. a console list that cannot be read (missing or empty): a SAY line, no getty touched, the question is still asked
+  : >"$WORK/tc-empty-active"
+  for active in "$WORK/tc-no-active" "$WORK/tc-empty-active"; do
+    tc_run 'ERASE vda' "$active" 1
+    tc_case "unreadable-console-list-$active" 0 'CONFIRMED'
+    grep -Fq 'SAY cannot read the console list' "$WORK/tc.log" \
+      || { echo "FAIL typed-confirmation-unreadable-console-list-$active: no SAY line warns about the console list: $TC_LOG"; fail=1; }
+    if grep -Fq 'systemctl' "$WORK/tc.log" || grep -Fq 'stty' "$WORK/tc.log"; then
+      echo "FAIL typed-confirmation-unreadable-console-list-$active: a getty was touched although its name is unknown: $TC_LOG"; fail=1
+    fi
+  done
 fi
 
 # --- resolve_target: an UNWRITABLE resolved-config write must refuse (B2) -------------------------------------------------
