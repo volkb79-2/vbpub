@@ -4195,13 +4195,6 @@ class HostJobWorker:
         """Run checkout and lane prerequisites, then return the Run-Gate status."""
 
         try:
-            confirmed = self._await_scope_confirmation()
-        except BaseException as interrupted:
-            self._settle_interruption_before_run(interrupted)
-            raise
-        if not confirmed:
-            return int(ExitCode.RUNNER_FAILURE)
-        try:
             self._read_request()
             try:
                 self.runner_identity = self.user_resolver(self.policy.runner_user)
