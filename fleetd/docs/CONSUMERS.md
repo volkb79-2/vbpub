@@ -511,8 +511,8 @@ step g.
 
 **e. The acceptance run (this changes the host).** First record the old
 `policy.max_upload_store_bytes` from `/etc/fleetd/facts.toml` and leave it set
-(`facts.py:265-270`; it is read on every `put`, `agent_verbs.py:479-500`,
-`:1428`). Its new value is set in e.2, after every job of the group is
+(`facts.py:265-270`; it is read by every `put`, `agent_verbs.py:496-500`,
+`:1428`, `:1741`). Its new value is set in e.2, after every job of the group is
 `completed`, so neither job's own bundle upload is refused by a limit set first
 here. Then perform two jobs. There is no
 shipped client, so the driver is operator-supplied: use an operator-written
@@ -560,22 +560,26 @@ big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
    group. `put in.bundle`, then submit the job that uses it and
    wait until every job of the group is `completed`. The bundle's record lists
    the jobs that predate its `put`; a job submitted after it that is terminal
-   makes it collectable (`agent_verbs.py:876-899` writes that record and
-   `:1329-1332` reads it). List the store before, as root, both directories the
-   state holds (`agent_verbs.py:354`):
+   makes it collectable (`agent_verbs.py:876-900` writes that record and
+   `:1329-1332` reads it). The uploads directory is `<state-dir>/uploads`, one
+   directory per group, and the submission records live in
+   `<state-dir>/.upload-submissions` beside it (`agent_verbs.py:342-354`). List
+   the store before, as root, both directories:
    ```sh
    find <state-dir>/uploads <state-dir>/.upload-submissions -type f -printf '%T@ %s %p\n'
    ```
    Now, with every job of the group `completed`, edit
    `policy.max_upload_store_bytes` in `/etc/fleetd/facts.toml` to a value the
-   next `put` exceeds (`facts.py:265-270`, read on every `put`,
-   `agent_verbs.py:479-500`, `:1428`) and put an object that exceeds it. Pass: the
-   bundle is gone; everything gone was unreferenced; other groups' unreferenced
-   uploads on this host can go too, and deletion is oldest first across all
-   groups and only until the new put fitted, so it can remove e.1's own bundle
-   once its job is terminal; if the candidates cannot cover the need, nothing is
-   deleted (`agent_verbs.py:1289-1327`: oldest first, across all groups, and a
-   shortfall deletes nothing).
+   next `put` exceeds (`facts.py:265-270`, read by every `put`,
+   `agent_verbs.py:496-500`, `:1428`, `:1741`) and put an object that exceeds it.
+   Pass: the
+   bundle is gone; everything gone was unreferenced, and collection is oldest
+   first across all groups (`agent_verbs.py:1310` orders by modification time
+   across groups) and stops once the new put fits, so other groups' unreferenced
+   uploads on this host can go too and e.1's own bundle can be removed once its
+   job is terminal; if the candidates cannot cover the need, nothing is deleted
+   (`agent_verbs.py:1289-1327`: oldest first, across all groups, and a shortfall
+   deletes nothing).
    Record: the `put` reply, both listings and the terminal `status` of every job
    in the group. Failure: go to step f.
 3. Evidence that the removal happened has two halves: the terminal
@@ -622,7 +626,7 @@ This changes the host.
    recorded at the start of e. Nothing else in either file changes.
    `upload_collection_enabled` refuses a non-boolean (`agent_policy.py:251-253`)
    and the store limit is `facts.py:265-270`; `agent.toml` is read at the next
-   process start, `facts.toml` on every `put`.
+   process start, `facts.toml` by every `put`.
 2. Each process reads that key once, at its own start: the `serve` process in
    `_service` (`agent_entry.py:81`), every forced-command invocation likewise
    (`agent_entry.py:80-112`, `:126-131`), and a job's worker when it starts
