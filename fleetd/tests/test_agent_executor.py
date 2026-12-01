@@ -15990,11 +15990,15 @@ class _GuardRecorder:
         self.observed.setdefault("deregisters", []).append(job_id)
 
 
-def _ceiling_stopped_lane_job(tmp_path, *, ceiling, guard_present, observed):
+def _ceiling_stopped_lane_job(tmp_path, *, ceiling, guard_present, observed, thrashguard_client=None):
     """A really admitted ephemeral lane job whose only stop request is a ceiling.
 
     No cancel is ever recorded: the worker's own `_check_lane_log_limit` reaches
     `_request_worker_stop`, which is also where a cancel's guard deferral lives.
+    The default `thrashguard_client` is the production wiring (`None`): the
+    worker's own `Main` builds `HostJobWorker` without a client
+    (`executor_worker.py:4731`), so a deregister request exists only for a
+    presence-true job that a test wires one into.
     """
 
     observed.setdefault("stops", [])
@@ -16018,7 +16022,7 @@ def _ceiling_stopped_lane_job(tmp_path, *, ceiling, guard_present, observed):
         default_lane_modes=True,
         policy_edit=policy_edit,
         run_observer=lambda worker: _observe_ceiling_stop(worker, observed),
-        thrashguard_client=_GuardRecorder(observed),
+        thrashguard_client=thrashguard_client,
         lane_preamble="run-gate: lane 'r0-r1' passing, still running\n" * 40,
         process_factory=lambda lane_output: _CeilingProcess(observed, lane_output),
         process_signals=_CeilingSignals(observed),
@@ -16077,15 +16081,12 @@ def test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error(tmp_path,
         assert observed["stops"] == [
             {"cancel_requested": False, "lane_error": "lane-log-limit-exceeded"},
         ], observed["stops"]
-        if guard_present is True:
-            # Presence true: the guard is deregistered, then the lane is signalled.
-            assert observed["deregisters"] == [job_id], observed["deregisters"]
-            assert observed["termed"] == 917, observed
-        else:
-            # Presence unknown refuses the stop itself, so the lane ends on its
-            # own; the finalization is still never deferred (FD-109 M2).
-            assert observed.get("termed") is None, observed
-            assert observed["deregisters"] == [], observed["deregisters"]
+        # The production wiring has no thrashguard client (`executor_worker.py:4731`),
+        # so with presence true the stop is refused rather than deregistering and
+        # TERMing the lane: nothing is deregistered and nothing is signalled, in
+        # either presence case.
+        assert observed.get("termed") is None, observed
+        assert observed["deregisters"] == [], observed["deregisters"]
         assert observed.get("ended", 0) >= 1, observed
         assert not context.book._record_path(job_id).exists(), "the admitted record (the charge) survived"
         assert context.book.is_live(job_id) is not True
