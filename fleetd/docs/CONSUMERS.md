@@ -229,7 +229,8 @@ enable checks" (a live host run is still unverified); FD-104's retention is
 accepted for that one test host, and beyond one test host a supported release
 path (FD-130) is required too. Check
 FD-109 as well: first enablement is allowed only on a host whose recorded
-`guard_present` is false; with presence true or unknown a cancel, the log ceiling
+`guard_present` is false, measured on thrashguard's own config path (see the
+guard-presence section); with presence true or unknown a cancel, the log ceiling
 and the checkout ceiling cannot stop a running lane; the executor must not be
 enabled there.
 
@@ -493,7 +494,7 @@ A host's recorded guard presence is one of three values, not two
 | recorded value | how it is proven | `guard.frozen_units` reason | meaning for the enable decision |
 |---|---|---|---|
 | `{"v": true}` | the configured `[paths] guard_config` path stats as a regular file (symbolic links are followed to the final target); an unreadable or unparsable config *content* still stats as present and keeps its own digest reason | `not-collected: hostobs freeze events are unavailable` | presence true |
-| `{"v": false}` | the path's own `stat` reports that it does not exist — nothing else records absence | `thrashguard-absent` | presence false: first enablement is allowed |
+| `{"v": false}` | the path's own `stat` reports that it does not exist and no parent is a dangling link — nothing else records absence, and only with the path check below | `thrashguard-absent` | presence false: first enablement is allowed |
 | `{"v": null, "reason": "guard configuration presence is unknown (<the failure>)"}` | the path cannot be checked, a symbolic link's target does not exist, a path below such a link, the path is not a regular file, or the component above it is not a directory | `guard-presence-unknown: <the same failure>` | presence unknown: not false, and not an absence |
 
 Only an absolute configured path without `..` is accepted
@@ -518,15 +519,14 @@ file that host's thrashguard unit or process actually reads; a `false` measured 
 any other path says nothing about a running guard. The operator also confirms on
 the host, with read-only commands only, whether a thrashguard unit or process exists
 and, if so, which configuration it uses; `guard_config` must name that file (the
-default path when no `--config` is given). Do not stop, remove or reconfigure
-thrashguard to change the result.
-
-For example:
+default path when no `--config` is given). For example:
 
 ```sh
 ps -C thrashguard -o pid=,args=
 systemctl show -p LoadState -p ExecStart thrashguard.service
 ```
+
+Do not stop, remove or reconfigure thrashguard to change the result.
 
 A `false` also cannot prove absence of a guard by itself: thrashguard merges its
 main file with `<file>.d/*.toml` drop-ins (`thrashguard/src/config.rs:330-385`),
@@ -534,9 +534,10 @@ but its `load` reads the main file first, so a missing main file is an error eve
 when drop-ins exist (`thrashguard/src/config.rs:336`) — and an operator-installed
 unit may name another `--config`.
 
-The one difference from FD-126's predecessor: a directory or other non-regular
-path, a dangling symbolic link, a link loop and a path below a non-directory used
-to record false and now record unknown. A failing `stat` such as permission
+What changed with FD-126: a directory or other non-regular path, a dangling
+symbolic link, a link loop, a path below a non-directory and a path below a
+dangling parent symbolic link used to record false and now record unknown. A
+failing `stat` such as permission
 denied or an I/O error recorded false on Python 3.14 and raised on 3.11 to 3.13;
 it now records unknown (`tests/test_facts.py:996-1100`).
 
@@ -1030,7 +1031,8 @@ retained charge, the worker's 70 and the recovery reason) is stated under
 FD-112, FD-120 and FD-121 are stated under "Known limits before enabling the
 executor", with no live
 host run. Check FD-109 as well: first enablement is allowed only on a host whose
-recorded `guard_present` is false; with presence true or unknown a cancel, the log
+recorded `guard_present` is false, measured on thrashguard's own config path (see
+the guard-presence section); with presence true or unknown a cancel, the log
 ceiling and the checkout ceiling cannot stop a running lane; the executor must
 not be enabled there. Before enablement beyond that one test host, FD-130's
 supported release path for a requested-but-unconfirmed start is required too. The
@@ -1075,16 +1077,22 @@ lives, and only while it lives: if the deferred worker dies, recovery completes
 the job as ERROR and releases the charge after its scope and container proofs
 (`recovery.py:177-250`; `test_recovery_releases_a_cancelled_job_without_consulting_guard_presence` in
 `tests/test_recovery.py`).
-Those proofs are the exact job scope reporting `ActiveState` `inactive` or
+Recovery also requires the worker's start to be confirmed (`start_confirmed`
+`true`), a job state it can recover (`starting`, `running`, `lane-starting` or
+`stopping`) and no ambiguous lane start (`recovery.py:180-186`). Those proofs are
+the exact job scope reporting `ActiveState` `inactive` or
 `failed` with its control group empty (`recovery.py:44-84`), the durable
 request's digest and group matching the admission record (`:177-201`), and
 `_container_proof`'s Run-Gate event read: exactly one `lane-verdict` as the last
 event, naming the request's lane with a verdict inside the closed Run-Gate
-verdict table and a process status equal to the recorded lane status, a
-`lane-started` event for that lane, the recorded container observations, and a
-Docker inspection of every recorded id that is not running or restarting
-(`:336-455`). **They do not consult guard presence at all: `recovery.py` names no
-`guard` fact.**
+verdict table and, only when a lane status was recorded, a process status equal
+to it (`:375`), a `lane-started` event for that lane, the recorded container
+observations, and a Docker inspection of every recorded id (`:336-455`): an id
+Docker no longer knows passes (`:428-430`), a container that is running or
+restarting fails, except that in exec mode the recorded persistent runner of that
+lane may still be running (`:441-451`), and a container whose `Running` is
+neither true nor false fails (`:451-452`). **They do not consult guard presence
+at all: `recovery.py` names no `guard` fact.**
 
 The same refusal covers the lane's log ceiling and checkout ceiling stops
 (`:1054-1066`, `:1198-1218`), but only a cancel is refused: after a ceiling stop
@@ -1102,7 +1110,8 @@ finalization with both presence values (FD-129 F3).
 A cancel before the lane starts completes and releases the charge for any
 presence value (`_cancel_checkpoint`, `:1378-1381`, then `_finish_unstarted`,
 `:4132-4180`, which reads no guard fact;
-`tests/test_agent_executor.py::test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled`).
+`tests/test_agent_executor.py::test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled`,
+tested with presence false; for other values this is from source).
 Presence is
 the value `HostJobExecutor.start` recorded in the job's `state.json` `guard`
 block into the first record, before the worker is launched
@@ -1110,7 +1119,8 @@ block into the first record, before the worker is launched
 not reach a job already running. A host whose recorded `guard_present` is false
 cancels normally: the worker reads that recorded value and sends TERM. First
 enablement of the executor is allowed only on a host whose recorded guard
-presence is false; FD-109 stays OPEN for the true and unknown
+presence is false, measured on thrashguard's own config path (see the
+guard-presence section); FD-109 stays OPEN for the true and unknown
 cases, and no deregister client exists (`_worker_main` passes no
 `thrashguard_client`, `executor_worker.py:4731`). A guard configuration that
 appears on a host after the value was read does not affect a running job. New
