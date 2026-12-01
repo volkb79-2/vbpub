@@ -369,8 +369,9 @@ cause (for example `runner_user`, then restart the agent, because the setting
 is read once at startup, `agent_policy.py:266-271` / `agent_entry.py:81`)
 before submitting again; every further submit that fails this way holds
 another charge. A same-id retry of that request answers exit 75 and launches
-nothing, so the work does not start that way either: only a new job id could
-start it, and that is a separate run, not a recovery of this one. FD-121 is OPEN
+nothing, so the work does not start that way either; a new job id is the only
+thing that could start that work, and the rule above forbids it, because it is a
+separate run that takes its own charge, not a recovery of this one. FD-121 is OPEN
 and P2, with a filing in `KNOWN_ISSUES_TODO_BACKLOG.md`; it does not block first
 enablement (main controller ruling, 2026-12-01).
 
