@@ -331,13 +331,14 @@ guard_reinstall
 # another terminal, must not stop the getty of the session the operator is typing in. A failing systemctl is reported and
 # never changes the decision. No trap: every exit of the block below passes the restore, and a killed installer leaves
 # its getty masked only until the next boot (the mask is runtime-only).
-# A run by hand asks on the terminal it was started from (CONFIRM_TTY) and reads the answer there: `sudo` gives its
-# command a pseudo-terminal of its own and relays the typed line to it, while the installer read the serial console, so
-# the correct answer never arrived and the install was refused at the timeout with nothing written (R3b/R3d of
-# docs/RESULTS-VM-CONFIRM-2026-12-01.md). That terminal is the one the operator's login session holds, so nothing about
-# it is stopped or normalised and the kernel's console list is not read at all. Without a terminal to ask on (a service,
-# or ssh without a tty) the run is refused before the question: it does not fall back to the console, where the operator
-# cannot answer it.
+# A run by hand asks on the terminal it was started from (CONFIRM_TTY) and reads the answer there, and refuses before
+# the question when it has none. Observed in the 2026-12-01 guest run: `sudo` from a serial login put its command on
+# /dev/pts/0 while this installer read the serial console, and the answer was not received (nothing written; R3b and R3d
+# of docs/RESULTS-VM-CONFIRM-2026-12-01.md). That `sudo`'s relay took the typed line is INFERRED, not observed, and only
+# that way of starting a hand run was tried, on the code before this change; a run from another terminal, a monitor
+# included, is untested. That terminal belongs to the operator's login session, so nothing about it is stopped or
+# normalised and the kernel's console list is not read at all. Without a terminal to ask on (a service, or ssh without a
+# tty) the run is refused before the question: it does not fall back to the console, where the operator cannot answer it.
 if [ "$decision" = confirm ]; then
   t=$(cmdline_param dr.confirm-timeout || echo 120)
   marker "CONFIRM target=$target"
