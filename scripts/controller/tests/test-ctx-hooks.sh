@@ -1453,7 +1453,7 @@ contains "$FAKE_EXTRACT_LOG" '--preset readback' 'the base command is still run 
 python3 - "$ROOT/state-probe-hang15/hooks/readback-state-sess-probe-hang15.json" <<'PY' || fail 'the 5 s share was not what bounded the probe'
 import json, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
-assert state["ok"] is True and state["reason"] == "", state
+assert state["ok"] is True and "reason" not in state, state
 assert state["dropped"] == ["--tail-prose-tokens"], state
 PY
 #  the other half of that rule: a tool that answers --help at once and hangs on the
