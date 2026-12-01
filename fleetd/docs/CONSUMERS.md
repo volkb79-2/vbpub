@@ -228,8 +228,16 @@ unknown).
 
 Four failure windows leave an operator without a supported verb, or with an
 answer that hides a running job. All four are OPEN and must be read beside the
-enable list above; whether FD-120 or FD-121 blocks enablement is not decided (and
-no enable list depends on either).
+enable list above. The main controller ruled on 2026-12-01 that neither FD-120
+nor FD-121 blocks first enablement; neither is added to an enable list, and both
+stay open with their priority. FD-104 stays OPEN.
+
+**Rule for an exit 70 or exit 75 in this block**: query or retry only the SAME
+job id, and never submit that work again under a new job id. A same-id retry
+answers the job's current state or the same refusal and starts no second worker,
+while a new job id is either a second run of work that may already be running
+(FD-120's after-rename case) or a fresh charge for work the old id never started
+(FD-121).
 
 **FD-110, a completion refusal that never becomes a result.** The worker retries
 every `AdmissionError` from the book's completion, a permanent `REFUSAL`
@@ -313,8 +321,8 @@ pass described under FD-110 — and only after the agent is restarted, because t
 agent's descriptor keeps the job lock while it lives and the pass therefore
 skips a live owner (`recovery.py:133-136`). Restarting the agent closes its
 descriptor without unlocking it, so a live worker keeps the job lock. FD-120
-is OPEN and P2, with a filing in
-`KNOWN_ISSUES_TODO_BACKLOG.md`; whether it blocks enablement is not decided.
+is OPEN and P2, with a filing in `KNOWN_ISSUES_TODO_BACKLOG.md`; it does not
+block first enablement (main controller ruling, 2026-12-01).
 
 **FD-121, a charged job with no `state.json` at all.** `HostJobExecutor.start`
 resolves the runner user, creates and checks the job directory, opens the
@@ -340,15 +348,23 @@ nothing releases it**: the record's `start_requested` is already `true` and the
 one release an agent verb makes needs exactly `false`
 (`agent_admission.py:557-566`), and the recovery pass refuses for the same
 missing state file. What the operator does: keep the submit reply, record the
-job id, and file the case — no supported verb releases this charge today.
+job id, and file the case — no supported verb or maintenance command releases
+this charge today: the only release in the agent code is
+`_release_never_started`, and it needs a durable `start_requested` of exactly
+`false` (`agent_admission.py:502-530`), which this failure has already set to
+`true`; the recovery pass would complete the job, but it needs the `state.json`
+this failure never wrote, so it writes nothing (`recovery.py:139-147`, `:177-179`).
 No recovery reason is recorded or shown, before or after an agent restart;
 the submit reply is the only place the cause appears (`agent_server.py:117`
 discards the pass's result, so the wrapper reason reaches nobody). Correct the
 cause (for example `runner_user`, then restart the agent, because the setting
 is read once at startup, `agent_policy.py:266-271` / `agent_entry.py:81`)
 before submitting again; every further submit that fails this way holds
-another charge. FD-121 is OPEN and P2,
-with a filing in `KNOWN_ISSUES_TODO_BACKLOG.md`.
+another charge. A same-id retry of that request answers exit 75 and launches
+nothing, so the work does not start that way either: only a new job id could
+start it, and that is a separate run, not a recovery of this one. FD-121 is OPEN
+and P2, with a filing in `KNOWN_ISSUES_TODO_BACKLOG.md`; it does not block first
+enablement (main controller ruling, 2026-12-01).
 
 #### Completion, cancellation and the enable checks
 
@@ -422,7 +438,8 @@ submit retry asserts `ExitCode.QUEUED_WITHDRAWN`; its status and cancel answers
 are `code-read`), a `lane-starting` or
 `collecting` answer from an unfinished confirmed job, a repeated submit through a
 restarted agent while the worker holds the lock, and the terminal-record race. **Do not run
-the same work under a new job id after this exit 70**: in the after-rename case
+the same work under a new job id after this exit 70 (or exit 75 in the cases
+above)**: in the after-rename case
 the first job may be running or already done, so that is a second run.
 
 After completion, `status` answers `state: completed` and so does a repeated
@@ -627,7 +644,9 @@ directory in its place cannot be opened ("cannot lock durable job state"), and a
 job path (or the `jobs` path) that is not a directory fails the directory
 creation and exits 70 the same way. After the release the job id reads `completed` (from the
 durable terminal record, without a verdict) to status and to a repeated submit,
-and running the work again needs a new job id.
+and running the work again needs a new job id: this is the one case where that
+is right, because the released job id holds a terminal record and will never
+start the work, unlike the exit 70 case and FD-121 above.
 
 All the other 75 answers above show something else: agent submit creates the
 directory itself, so a missing directory of a job it admitted was removed and
