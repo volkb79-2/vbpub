@@ -935,7 +935,7 @@ schema_version = 1
 geekbench_record = "/var/lib/mdt/host-facts/cpu-benchmark.json"
 host_setup_env = "/etc/mdt/host-setup.env"
 guard_config = "/etc/thrashguard/thrashguard.toml"
-guard_state = "/run/thrashguard/events.jsonl"
+# guard_state is optional; thrashguard writes no file holding off, report, enforce or unknown, so leave it out.
 checkout_root = "/var/lib/fleetd"
 docker_root = "/var/lib/docker"
 
