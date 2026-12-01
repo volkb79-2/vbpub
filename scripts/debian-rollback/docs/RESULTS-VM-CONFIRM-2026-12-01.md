@@ -72,7 +72,8 @@ line; a guest run of the fixed ISO is still owed.
 
 ## Not covered
 
-Physical hardware and a real serial line, a real serial-over-LAN console, a
-monitor console, a USB stick, Secure Boot, a finished install from this ISO (R1
-and R4 were stopped once the disk was written), and the hand-run fix of this
-change (which came after the run).
+Physical hardware and a real serial line, a real serial-over-LAN console,
+a monitor console where no terminal reads what is typed, a USB stick,
+Secure Boot, a finished install from this ISO (R1 and R4 were stopped once the
+disk was written), and the hand-run fix of this change (which came after the
+run).

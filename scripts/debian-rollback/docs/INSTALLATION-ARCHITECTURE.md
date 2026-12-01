@@ -627,10 +627,11 @@ The target bootloader changes how each OS state is made bootable:
    rollback controller default 2026-12-01). Still unobserved, as is a monitor console
    and a real serial line: a killed installer, or a restore that fails, leaving the
    console's login prompt off until the next boot. A **run by hand** — the script
-   started from a shell, for example under `sudo` from a login — asks on the terminal
-   it was started from (`CONFIRM_TTY=/dev/tty`, a plain assignment beside the console)
-   and reads the answer there, and refuses when it has no terminal
-   instead of falling back to the console; `sudo` relays the typed line to its own
+   started from a shell, for example under `sudo` from a login — asks on the terminal it was started from
+   (`CONFIRM_TTY=/dev/tty`, a plain assignment beside the console) and reads the
+   answer there, and refuses, asking the operator to run the installer from a terminal,
+   when that terminal cannot be opened (a service, or ssh without a tty); it does not
+   fall back to the console. `sudo` relays the typed line to its own
    pseudo-terminal, so in the same guest run the answer never reached an installer
    reading the serial console (R3b, R3d), and that hand-run fix came after the run and
    is not proven in a guest. After a refusal, reboot to be asked again (D43).

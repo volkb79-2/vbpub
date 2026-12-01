@@ -403,7 +403,7 @@ cases=$((cases + 1))
 for term in '2026-12-01' '2b42fc4a2' '3ea9ee4ec25e18e02aa058f1591ad8ced919af95b09f041c4957e0829e840682' \
             'TCG' 'OVMF' 'sudo' 'pseudo-terminal' 'ERASE vda' 'ERASE vdb' 'R3b' 'R3c' 'R3d' \
             'not proven in a guest' 'the hand-run fix' 'Inferred, not observed' 'MemAvailable' \
-            'a real serial line' 'a monitor console'; do
+            'a real serial line' 'monitor console'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$CONFIRM_PAGE" 2>/dev/null \
     || bad "docs/RESULTS-VM-CONFIRM-2026-12-01.md lacks '$term' (the typed confirmation's guest run)"
