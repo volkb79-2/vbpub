@@ -2743,11 +2743,30 @@ recovery pass cannot record a reason either: `_blocked` needs `worker._state()`
 (`executor_worker.py:1220-1228`), so the pass retains the job with the
 wrapper reason `recovery proof or finalization failed: cannot open state.json:
 ...` (`recovery.py:139-147`) and writes nothing into the state it could not
-read. Only an operator reading the admitted record and the job's own `job.log`
-can
-tell this apart from a job whose state file vanished later. This is probably
+read. No worker ran, so there is no `job.log` either: only the worker writes
+that file (`executor_worker.py:1244`), and this failure is before any worker
+exists. The cause is visible in the submit reply, which carries it in the exit
+70 reason `executor start failed; durable request and admission charge are
+retained: <cause>` (`agent_admission.py:453-461`); after that, no verb repeats
+it. The charge stays held: nothing releases it, because the record's
+`start_requested` is already `true` and the only agent release needs exactly
+`false` (`agent_admission.py:557-566`), while the recovery pass cannot read the
+state it would have to release. Only an operator reading the admitted record and
+the submit reply can tell this apart from a job whose state file was readable
+and later vanished. This is probably
 the likeliest real misconfiguration (a typo in `runner_user`), and no test
 among the FD-104 ones covers it.
+
+The recovery reason appears only after an agent restart: while the agent holds
+the failed start's handle, its descriptor keeps the job lock, so the recovery
+pass skips the job as a live owner (`recovery.py:133-136`). Noticed at
+2026-12-01: an agent that keeps running therefore leaves the operator with the
+submit reply alone.
+
+A later fix worth considering: resolve the runner user before
+`mark_start_requested` (`agent_admission.py:439-442`), or at policy load, so a
+bad `runner_user` refuses before the charge is taken. Source changes belong to a
+later series.
 
 Close when: a failure before the first state write either answers a reason that
 names the failed step and releases or states the retention, or recovery can
@@ -2768,8 +2787,11 @@ Today the only guard against a second launch is the
 admission book: `submit` returns an existing record with no handle
 (`admission.py:1053-1079`) and `_submit_locked` returns before `executor.start`
 (`agent_admission.py:415-434`). Any bug or new caller path that reaches
-`start` with a live record therefore overwrites a running job's state and
-launches a second scope for the same job id, silently.
+`start` with a live record therefore overwrites a running job's state
+(`executor.py:424-439`, `_atomic_json`). A second scope is not shown: a launch
+needs a live handle, and systemd is expected to refuse a still-active unit
+name, which this host's tests have not verified. The certain harm is the state
+overwrite.
 
 Close when: `start` refuses an existing record it did not write, with a test
 that a second `start` of the same job id is refused and that the start's own
