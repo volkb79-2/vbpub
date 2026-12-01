@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from .admission import AdmissionBook, AdmissionError, AdmissionHandle, ExitCode
+from .admission import AdmissionBook, AdmissionError, AdmissionHandle, ExitCode, TERMINAL_RESULT_FIELDS
 from .agent_admission import AgentAdmission
 from .agent_policy import AgentPolicy, load_agent_policy
 from .executor import (
@@ -973,6 +973,14 @@ class HostJobWorker:
         self.lane_error: str | None = None
         self.permanent_defect: str | None = None
         self.terminal_completed = False
+        self.terminal_record: Mapping[str, object] | None = None
+        self.terminal_final_state: str | None = None
+        self.terminal_reason: str | None = None
+        # The book accepted the job's handle: the completion is recorded only when
+        # this worker has also published its terminal values (FD-105 L-A/L-C).
+        self.completion_unconfirmed = False
+        self.completion_failure = ""
+        self.deferral_reasons_logged: set[str] = set()
         self.interruption_settled = False
         self.memory_lock_fd = -1
         self._lane_log_overflow = threading.Event()
@@ -2074,6 +2082,9 @@ class HostJobWorker:
     def _save_post_start_retry(self, reason: str) -> None:
         """Keep a post-start failure visible without transferring ownership."""
 
+        if self.terminal_completed:
+            self._note_publication_deferred(f"post-start retry required: {reason}")
+            return
         try:
             current = self._state()
             previous = current.get("reason")
@@ -3746,11 +3757,75 @@ class HostJobWorker:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "pending terminal result has an invalid closed shape")
         return value
 
-    def _publish_terminal(self, terminal: Mapping[str, object], *, final_state: str, reason: str | None) -> None:
+    def _note_publication_deferred(self, reason: str) -> None:
+        """Keep a pending publication visible without rewriting a completed admission.
+
+        A failure after `complete` returned must leave the recorded terminal and the
+        final state alone: the retry publishes them, and a retry note would
+        overwrite the job's real outcome (FD-105 M1). What keeps failing is written
+        to `job.log` once per distinct reason, so a publication that never succeeds
+        leaves a visible reason somewhere (FD-105 M-B).
+        """
+
+        detail = f"publication deferred: {reason}"
+        if detail in self.deferral_reasons_logged:
+            return
+        try:
+            self._log(detail)
+        except OSError:
+            # The reason stays unrecorded rather than the completed state rewritten.
+            return
+        self.deferral_reasons_logged.add(detail)
+    def _note_deferred_finalization(self, reason: str) -> None:
+        """Record a deferred finalization unless this admission is already completed.
+
+        A failure after `complete` returned must leave the recorded terminal and the
+        final state alone: the retry publishes them, and a retry note here would
+        overwrite the job's real outcome (FD-105 M1).
+        """
+
+        if self.terminal_completed:
+            self._note_publication_deferred(reason)
+            return
+        try:
+            self._save_state(
+                state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
+                reason=reason, retry_required=True,
+            )
+        except (AdmissionError, OSError):
+            pass
+
+    def _terminal_completed_exit_code(self) -> int | None:
+        """Publish the recorded terminal of an admission this worker already completed.
+
+        A retry after `complete` returned must not recompute anything: the finish
+        line is publication and the final state save (FD-105 M1).
+        """
+
+        recorded = self.terminal_record
+        if not self.terminal_completed or recorded is None:
+            return None
+        self._publish_terminal(recorded, final_state=self.terminal_final_state, reason=self.terminal_reason)
+        exit_code = recorded.get("exit_code")
+        return int(exit_code) if type(exit_code) is int else int(ExitCode.QUEUED_WITHDRAWN)
+
+    def _publish_terminal(
+        self, terminal: Mapping[str, object], *, final_state: str, reason: str | None,
+    ) -> None:
+        """Publish the terminal result, then the final state, after the charge is released.
+
+        Once `complete` has returned, the terminal result, the final state and the
+        reason are fixed on the worker: a later fault must not recompute them from
+        the job's files or a checkout that is already gone (FD-105 M1).
+        """
+
         if not self.terminal_completed:
             while True:
                 try:
                     self._complete_admission(terminal)
+                    self.terminal_record = dict(terminal)
+                    self.terminal_final_state = final_state
+                    self.terminal_reason = reason
                     self.terminal_completed = True
                     break
                 except AdmissionError as exc:
@@ -3762,39 +3837,133 @@ class HostJobWorker:
                     except (AdmissionError, OSError):
                         pass
                     self.waiter(1)
+        elif self.terminal_record is None:
+            # The book had already completed this admission when this worker took
+            # the lock, and no earlier step of this run recorded the terminal
+            # values (a recovery-created completion): the caller's values are the
+            # only ones for this one publication.
+            self.terminal_record = dict(terminal)
+            self.terminal_final_state = final_state
+            self.terminal_reason = reason
+        recorded = self.terminal_record
+        final = self.terminal_final_state or final_state
+        self._publish_completed_result()
+        self._retry_state_save(
+            state=final,
+            verdict=recorded.get("verdict"), exit_code=recorded.get("exit_code"),
+            result_sha256=recorded.get("result_sha256"), result_size=recorded.get("result_size"),
+            lane=recorded.get("lane"), api=recorded.get("api"), collected_at=recorded.get("collected_at"),
+            reason=self.terminal_reason, ended_utc=self.clock(), retry_required=False,
+        )
+
+    def _publish_completed_result(self) -> None:
+        """Durably publish `result.json` for an admission the book already completed (FD-105 M1)."""
+
         pending = self.job_dir / "result-pending.json"
         result = self.job_dir / "result.json"
         if pending.exists():
             os.replace(pending, result)
-            _fsync_dir(self.job_dir)
-        elif not result.is_file():
+        if not result.is_file():
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "durable terminal record has no result artifact")
+        # Every retry fsyncs the job directory before the final state is saved: the
+        # rename may be the step that failed, and the result.json branch must not
+        # skip durability (FD-105 M1).
+        _fsync_dir(self.job_dir)
         try:
             (self.job_dir / "terminal-pending.json").unlink()
         except FileNotFoundError:
             pass
-        self._retry_state_save(
-            state=final_state, verdict=terminal.get("verdict"), exit_code=terminal.get("exit_code"),
-            result_sha256=terminal.get("result_sha256"), result_size=terminal.get("result_size"),
-            lane=terminal.get("lane"), api=terminal.get("api"), collected_at=terminal.get("collected_at"),
-            reason=reason, ended_utc=self.clock(), retry_required=False,
-        )
 
     def _complete_admission(self, terminal_details: Mapping[str, object]) -> None:
+        """Complete the admission, or finish what an accepted completion left open.
+
+        The book takes the job's handle as soon as `complete` accepts it, so from
+        that moment this worker must record the completion itself: a fault after
+        the book closed the descriptor number is settled by reading the book's
+        own durable terminal record back, on this call and on every later retry
+        (FD-105 L-A/L-C).
+        """
+
+        if self.completion_unconfirmed and not self.terminal_completed:
+            self._confirm_completion()
+            return
         if not self.group or not self.request_digest or self.lock_fd < 0:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "executor has no inherited live admission lock")
         try:
             os.fstat(self.lock_fd)
         except OSError as exc:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"inherited admission lock is unavailable: {exc}") from exc
-        book = AdmissionBook(self.state_dir)
+        book = AdmissionBook(self.state_dir, clock=time.time, waiter=time.sleep)
         handle = AdmissionHandle(book, {
             "job_id": self.job_id,
             "group": self.group,
             "digest": self.request_digest,
         }, self.lock_fd)
-        book.complete(handle, terminal_details=terminal_details)
+        # The book's terminal record carries exactly its seven result fields; the
+        # binding reasons stay in result.json and the job state where they are
+        # already durable, and the book refuses any shape that is not complete
+        # (FD-105).
+        try:
+            book.complete(handle, terminal_details={
+                field: terminal_details[field]
+                for field in TERMINAL_RESULT_FIELDS if field in terminal_details
+            })
+        except BaseException as exc:
+            if handle.live:
+                # The book never took this handle: the charge and the lock are
+                # still this worker's, and the caller's retry owns the outcome.
+                raise
+            # The book closed the handle it had already accepted, so this
+            # descriptor number must never be used again. The completion is
+            # recorded only once the readback sees the book's durable terminal
+            # record; a non-`Exception` (an interrupt from the close) is handed
+            # back to the caller after the job is settled (FD-105 L-A/L-C).
+            self.completion_unconfirmed = True
+            self.lock_fd = -1
+            self.completion_failure = f"{type(exc).__name__}: {exc}"
+            if not isinstance(exc, Exception):
+                raise
+            self._confirm_completion()
+            return
+        # The book accepted the handle and closed its own descriptor copy: from
+        # here on this worker owns the completion record, never the descriptor
+        # number, and the readback happens only when that record is in doubt.
+        self.completion_unconfirmed = True
         self.lock_fd = -1
+        return
+
+    def _confirm_completion(self) -> None:
+        """Settle a completion the book accepted by reading its terminal record back."""
+
+        if not self._completion_durable():
+            raise AdmissionError(
+                ExitCode.QUEUED_WITHDRAWN,
+                "inherited admission lock is unavailable and no durable terminal record reads back: "
+                f"{self.completion_failure}",
+            )
+
+    def _completion_durable(self) -> bool:
+        """Report whether this job's own durable terminal record is readable (FD-105 L5).
+
+        `AdmissionBook.status` wraps the admission lock it opens, its record reads
+        and its waiter withdrawal into `AdmissionError`, but its name check, its
+        record paths and their `Path.exists()` calls raise raw `OSError`, so both
+        are caught here (FD-105 L-A).
+        """
+
+        if not self.group or not self.request_digest:
+            return False
+        try:
+            record = AdmissionBook(
+                self.state_dir, clock=time.time, waiter=time.sleep,
+            ).status(self.job_id, self.group)
+        except (AdmissionError, OSError):
+            return False
+        return bool(
+            isinstance(record, Mapping)
+            and record.get("schema") == "fleet-admission-terminal/1"
+            and record.get("digest") == self.request_digest
+        )
 
     def _validate_run_gate_after_run(self) -> None:
         project = self.request.get("project")
@@ -3823,6 +3992,9 @@ class HostJobWorker:
     def _finalize_lane(self, process_status: int) -> int:
         while True:
             try:
+                completed = self._terminal_completed_exit_code()
+                if completed is not None:
+                    return completed
                 pending_path = self.job_dir / "terminal-pending.json"
                 if pending_path.is_file():
                     terminal = self._read_pending_terminal()
@@ -3949,27 +4121,21 @@ class HostJobWorker:
                     ExitCode.PREREQUISITE_MISSING, ExitCode.CHECKOUT_FAILURE, ExitCode.MISSING_BASE,
                 } and self.lane_error is None:
                     self.lane_error = exc.reason
-                try:
-                    self._save_state(
-                        state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                        reason=f"lane finalization deferred: {exc.reason}", retry_required=True,
-                    )
-                except (AdmissionError, OSError):
-                    pass
+                self._note_deferred_finalization(f"lane finalization deferred: {exc.reason}")
                 self.waiter(1)
             except (OSError, ValueError, UnicodeError) as exc:
                 if self.lane_error is None:
                     self.lane_error = f"lane finalization failed: {exc}"
-                try:
-                    self._save_state(
-                        state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                        reason=f"lane finalization deferred: {exc}", retry_required=True,
-                    )
-                except (AdmissionError, OSError):
-                    pass
+                self._note_deferred_finalization(f"lane finalization deferred: {exc}")
                 self.waiter(1)
 
     def _finish_unstarted(self, exit_code: int, reason: str) -> int:
+        completed = self._terminal_completed_exit_code()
+        if completed is not None:
+            # The admission was already completed on this run: a later fault of any
+            # type must not overwrite the failure or the cancellation with a
+            # `stopping` retry note, and the job lock is already gone (FD-105 L1).
+            return completed
         try:
             current = self._state()
         except AdmissionError:
@@ -3983,7 +4149,7 @@ class HostJobWorker:
                 reason="lane process start could not be confirmed stopped", retry_required=True,
             )
             return int(ExitCode.QUEUED_WITHDRAWN)
-        if not self.group or not self.request_digest or self.lock_fd < 0:
+        if not self.group or not self.request_digest or (self.lock_fd < 0 and not self.completion_unconfirmed):
             self._save_state(
                 state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
                 reason=f"terminal completion requires the inherited admission lock and request identity: {reason}",
@@ -3997,6 +4163,12 @@ class HostJobWorker:
         final_state = "cancelled" if verdict == "CANCELLED" else "failed"
         while True:
             try:
+                completed = self._terminal_completed_exit_code()
+                if completed is not None:
+                    # A retry that reaches here after the admission completed must
+                    # publish the recorded terminal, never recompute the result or
+                    # run teardown and collection a second time (FD-105 L-B).
+                    return completed
                 pending_path = self.job_dir / "terminal-pending.json"
                 if pending_path.is_file():
                     terminal = self._read_pending_terminal()
@@ -4016,13 +4188,7 @@ class HostJobWorker:
                 return int(terminal["exit_code"])
             except (AdmissionError, OSError, ValueError, UnicodeError) as exc:
                 detail = exc.reason if isinstance(exc, AdmissionError) else str(exc)
-                try:
-                    self._save_state(
-                        state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
-                        reason=f"pre-lane finalization deferred: {detail}", retry_required=True,
-                    )
-                except (AdmissionError, OSError):
-                    pass
+                self._note_deferred_finalization(f"pre-lane finalization deferred: {detail}")
                 self.waiter(1)
 
     def run(self) -> int:

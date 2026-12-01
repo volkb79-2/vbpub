@@ -520,15 +520,34 @@ host has shown a retained lane container being removed (FD-097). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release
 here, and the whole path of a `start_confirmed` false job (the worker, the
-retained charge and the record a caller then sees) is not verified. FD-105 is a
-further blocker: the worker cannot complete an admission: today every
-completion raises `TypeError`, so a job stays `stopping` with its charge held,
-and it must be closed first too. Check FD-109 as well: a cancel may not stop a
-running lane (guard presence true or unknown).
+retained charge and the record a caller then sees) is not verified.
 
-Until FD-105 is closed, every statement in this document that the worker
-releases a charge, or that a job it runs ends `done`, `failed` or `cancelled`,
-describes the intended behaviour, not today's.
+A job a worker admitted through the real `AdmissionBook` now completes through
+that book: the worker builds it with a real `clock` and `waiter` and passes
+`complete` exactly the seven `TERMINAL_RESULT_FIELDS` and no more; the binding
+reasons stay in `result.json` and in the job state, where they were already
+recorded. Tests run a finished lane, a binding failure, a refusal before the
+lane starts, a setup failure before the lane starts and a pre-lane cancellation
+from `run()` to the durable terminal record: the admitted record and its charge
+are gone, `result.json` is published, the job state is `done`, `failed` or
+`cancelled`, and `AgentAdmission.status` answers the terminal verdict
+(FD-105).
+The completion holds what the book took: once `book.complete` accepted the job's
+handle, the worker never reuses that descriptor number and records the
+completion as unconfirmed. A normal return of `book.complete` needs no readback:
+the book wrote its durable terminal record before it closed the handle. Only when
+the call raises after it closed the handle does the worker read that job's own
+terminal record back: at once for an ordinary exception, on the next retry after
+an interrupt (the interrupt is recorded and re-raised first), and again on every
+later retry until it reads, so a single failed readback or an interrupt from the
+book's own close still ends in a published result; a pre-lane job may then show
+the wrong state and reason (FD-116). A publication that keeps failing after the
+durable terminal record leaves the recorded state, reason and exit code alone;
+a deferral reported through `_note_deferred_finalization` or
+`_save_post_start_retry` after completion is written to `job.log` once per
+distinct reason, and a final state save that keeps failing is not logged (FD-117).
+A live host run is still unverified (FD-097). Check FD-109 as well: a cancel
+may not stop a running lane (guard presence true or unknown).
 
 A `submit` whose `extra_argv` holds the element `--` is refused with exit 2
 before any request record or admission charge, even when the host allow-lists it,
@@ -536,14 +555,16 @@ because the worker appends its `--event-file` and `--job-id` options after
 `extra_argv`; policy loading accepts such a `--` entry in the `extra_argv`
 allow-list, and the entry is unusable because every request carrying it is
 refused with exit 2 (FD-101). The worker also refuses a stored request holding
-it before the lane starts, and the job is meant to end `failed` with verdict
-`ERROR` and its charge released (today it stays `stopping` with the charge held,
-FD-105). The worker runs `ephemeral` lanes only. Before any lane
+it before the lane starts, and the job ends `failed` with verdict `ERROR` and
+its charge released, as any refusal before the lane starts does (FD-105 tests
+the real book across that path with a request kind outside the lane executor).
+The worker runs `ephemeral` lanes only. Before any lane
 runner starts it refuses a lane that resolves to `exec` or `host` mode, a lane
 whose mode cannot be determined (a `sequence` lane included), and a lane whose
 `argv` or `assay_command` invokes run-gate itself, because its member modes
-cannot be determined; the same applies to that refusal: the job is meant to end
-`failed` with verdict `ERROR` and its charge released. It likewise refuses, as one whose mode cannot be determined, a
+cannot be determined; the same applies to that refusal, which takes the same
+pre-lane path: the job ends `failed` with verdict `ERROR` and its charge
+released. It likewise refuses, as one whose mode cannot be determined, a
 request whose `extra_argv` holds `--worktree` or `--project` (or an
 abbreviation) or whose `env` names `PATH`, `HOME` or a `PYTHON*`, `LD_*` or
 `GIT_*` variable, a project below an intermediate `run-gate.root.toml`, a

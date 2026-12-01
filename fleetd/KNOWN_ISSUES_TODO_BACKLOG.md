@@ -105,7 +105,7 @@
 | FD-102 | A failed read of an opened `state.json` answered 70 through status, not 75 | P3 | FIXED | 2026-11-30 |
 | FD-103 | The job reply has no field for deferred finalization (`retry_required` is not copied) | P3 | OPEN | 2026-11-30 |
 | FD-104 | A start requested and never confirmed keeps its charge with no supported release; check before executor enable | P2 | OPEN | 2026-11-30 |
-| FD-105 | The worker cannot complete an admission: it omits the book's `clock` and `waiter`, and the lane path hands `complete` eight keys where it requires seven | P1 | OPEN; BLOCKER BEFORE ENABLEMENT | 2026-11-30 |
+| FD-105 | The worker cannot complete an admission: it omits the book's `clock` and `waiter`, and the lane path hands `complete` eight keys where it requires seven | P1 | FIXED | 2026-11-30 |
 | FD-106 | A cancel's never-requested release does not retain when `state.json` exists but the marker is `false` | P3 | OPEN | 2026-11-30 |
 | FD-107 | A job a cancel released reads `completed` with no verdict | P3 | OPEN | 2026-11-30 |
 | FD-108 | Recovery spends one job per tick on never-requested records | P3 | OPEN | 2026-11-30 |
@@ -114,6 +114,12 @@
 | FD-111 | A second completion silently drops different result details | P3 | OPEN | 2026-11-30 |
 | FD-112 | Nothing finishes result.json after a worker death between the terminal record and the rename | P2 | OPEN | 2026-11-30 |
 | FD-113 | Small simplifications in the never-requested release | P3 | OPEN | 2026-11-30 |
+| FD-114 | A cancel during pre-lane finalization keeps a `NOT_RUN` or `ERROR` result | P3 | OPEN | 2026-11-30 |
+| FD-115 | A terminal record stays accepted when both the directory fsync and the rollback unlink failed | P3 | OPEN | 2026-11-30 |
+| FD-116 | An interrupt after a pre-lane completion publishes the wrong state and reason | P3 | OPEN | 2026-12-01 |
+| FD-117 | A stuck final state save and two publication errors leave no reason in `job.log` | P3 | OPEN | 2026-12-01 |
+| FD-118 | An interrupt in the completion record leaves a stale descriptor number | P3 | OPEN | 2026-12-01 |
+| FD-119 | Two false comments and three assertions that cannot fail around the completion | P3 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1346,11 +1352,10 @@ equivalent host-observable handoff before enabling executor submissions. Do not
 relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item is closed and Run-Gate revision 78 is released and
 deployed, and until the live retain and removal run on a host of FD-097 has
-passed, the requested-but-unconfirmed case of FD-104 has been checked, FD-105
-(the worker cannot complete an admission) is closed and the FD-109 check (a
-cancel may not stop a running lane: guard presence true or unknown) has been
-made. FD-068 blocks only exec mode since the lane mode refusal (main
-controller ruling 2026-11-29).
+passed, the requested-but-unconfirmed case of FD-104 has been checked and the
+FD-109 check (a cancel may not stop a running lane: guard presence true or
+unknown) has been made. FD-068 blocks only exec mode since the lane mode refusal
+(main controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
 accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
@@ -1358,7 +1363,7 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check, FD-105 closed (the worker cannot complete an admission) and the FD-109 check (a cancel may not stop a running lane).
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (a cancel may not stop a running lane).
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
@@ -1387,9 +1392,8 @@ run-gate, because Run-Gate could resolve another lane or mode. The global
 `executor_enabled` policy stays false until FD-067 is closed and Run-Gate
 revision 78 is released and deployed, a live retain and removal run on a host
 has passed (FD-097), the requested-but-unconfirmed case has been checked
-(FD-104: its charge is retained with no supported release), FD-105 is closed
-(the worker cannot complete an admission) and the FD-109 check (a cancel may
-not stop a running lane: guard presence true or unknown) has been made.
+(FD-104: its charge is retained with no supported release) and the FD-109 check (a cancel
+may not stop a running lane: guard presence true or unknown) has been made.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H4 (2026-11-27).
 
@@ -1522,7 +1526,7 @@ reads grow with job history. This is the accepted FD-080 cost.
 
 ## FD-081 Finish unfinished publication after a durable terminal record
 
-**State:** OPEN, parked (not merged). **Priority:** P2. **Filed:** 2026-11-28.
+**State:** OPEN, parked (not merged). **Priority:** P2. **Filed:** 2026-11-28. **Links:** FD-112.
 
 This was part (b) of FD-074 slice 2a. If the process dies between writing the
 durable terminal record and publication, `result-pending.json` stays unrenamed,
@@ -1535,6 +1539,16 @@ new test fails with `NameError` (`tests/test_recovery.py` near line 687); branch
 194->196 of `recovery.py` is uncovered; the behavior is not documented. It has
 had no independent review, which must include the narrowed `except Exception`
 in `_scope_stopped` (also used by `recover_jobs`).
+
+FD-112 is the same publication window on the now-live completion path: a
+worker death between the durable terminal record and the
+`result-pending.json` -> `result.json` rename (`executor_worker.py:3859-3866`).
+Both entries share one window, which starts after the durable terminal record
+with the charge already released: `result-pending.json` stays unrenamed,
+`terminal-pending.json` may remain, and `state.json` keeps a non-final state.
+This entry is the recovery-side attempt that repairs that window; it starts
+from completed job records (`AdmissionBook.completed_job_ids`) and does not
+remove containers.
 
 ## FD-075 Bound total lane log bytes and summary scan
 
@@ -1779,14 +1793,14 @@ Source: FD-055 fix review (2026-11-29).
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-084.
 
-- In `_prerequisites` (`executor_worker.py:1893`) the `admission show` query
+- In `_prerequisites` (`executor_worker.py:1908-1915`) the `admission show` query
   catches only `OSError` and `subprocess.SubprocessError`, so the real runner's
-  `AdmissionError` (`executor_worker.py:261`) exits 75 instead of
+  `AdmissionError` (`executor_worker.py:261-262`) exits 75 instead of
   `PREREQUISITE_MISSING`.
 - A candidate whose retain probe fails does not try the next candidate
-  (`executor_worker.py:1778`).
+  (`executor_worker.py:1786`).
 - A runner failure on every candidate reads as `PREREQUISITE_MISSING`
-  (`executor_worker.py:1782`).
+  (`executor_worker.py:1790`).
 
 Source: FD-084 review (2026-11-29).
 
@@ -1856,8 +1870,8 @@ that `submit`, `status` and `cancel` answer with is bounded at 1 MiB instead
 separate 256 KiB allowance for persisted `lane-started` observations
 (`MAX_EVENT_OBSERVATIONS_BYTES`, `executor_worker.py:91`) and up to 128 events
 (`MAX_EVENT_COUNT`, `:90`). A job whose `lane_event_observations`
-(`executor_worker.py:2666`), `container_bindings` (`:3886`) or
-`collection.store` (`:2940`) grow past 64 KiB is readable by `read_state`
+(`executor_worker.py:2674`), `container_bindings` (`:4066`) or
+`collection.store` (`:2956`) grow past 64 KiB is readable by `read_state`
 (`executor.py:502-527`) but cannot be answered at all: every state reply carries
 the whole document, so the caller gets exit 3 and no job data. For `submit` that
 refusal can arrive after the job has started, because the reply is composed
@@ -2014,6 +2028,16 @@ Enable checklist. No live agent -> worker -> `run-gate
 --retain-lane-container` -> container removal run on a host is known; the suite
 exercises these steps with test doubles.
 
+The same run also covers bundle-upload collection after a worker-completed job.
+The suite runs the agent's real collection functions
+(`agent_verbs.py` `_terminal_upload_jobs_locked:910`,
+`_referenced_upload_objects_locked:976` with its terminal-record check,
+`_bundle_is_submitted:1329-1333`) on hand-written job, submission and upload
+records, and one test (`tests/test_agent_upload_gc.py:433`) additionally
+completes a submitted job through the real `handle.complete()`, so that test's
+terminal record is real book state. What no test does is collect, retain or
+reclaim a bundle against a record a **live** worker finished.
+
 Close when: such a run on a host has passed. It is needed after the Run-Gate
 release that carries the retain flag, and before `executor_enabled = true`.
 
@@ -2158,7 +2182,7 @@ is retained for a different reason: `_recover_one` reads the state before it
 looks at `start_confirmed`, that read raises "cannot open state.json: ...", and
 the caller wraps it as "recovery proof or finalization failed: cannot open
 state.json: ..." (`recovery.py:139-146,178-179`,
-`executor_worker.py:491-495,1212-1213`, FD-108).
+`executor_worker.py:491-495,1220-1228`, FD-108).
 
 Recovery retains such a job unless `start_confirmed` is true: `_recover_one`
 (`recovery.py`) reasons "worker start was not confirmed" and leaves the charge
@@ -2173,7 +2197,7 @@ What is NOT verified is the whole path: no test proves, for a job whose start
 was requested and never confirmed, that the charge stays held to the end and
 what terminal record, if any, the caller then sees.
 
-Must be checked before `executor_enabled = true`, in addition to FD-097, FD-105
+Must be checked before `executor_enabled = true`, in addition to FD-097
 and the FD-109 check.
 
 Close when: worker and recovery behaviour for this case is confirmed by tests
@@ -2182,73 +2206,92 @@ accepts the retention.
 
 ## FD-105 — The worker cannot complete an admission
 
-**State:** OPEN; BLOCKER BEFORE ENABLEMENT. **Priority:** P1. **Filed:**
-2026-11-30. **Links:** FD-100, FD-104, FD-109, FD-067.
+**State:** FIXED (2026-11-30, branch `core-fd105`: `18bf2632c`, tests from
+`bc5ecb12e`, `9fd1b5f86` and `181691476`). **Priority:** P1. **Filed:**
+2026-11-30. **Links:** FD-097, FD-104, FD-109, FD-100, FD-067.
 
-Two errors stack here, and both are read from source in this worktree.
+Two errors stacked here, both read from source at the 2026-11-30 base.
 
-1. `_complete_admission` (`executor_worker.py:3783-3797`) builds
-   `AdmissionBook(self.state_dir)` (`:3790`) without the keyword-only `clock`
-   and `waiter` the constructor requires (`admission.py:971-977`), so every
-   completion raises `TypeError`.
-2. Once item 1 is fixed, the normal lane path hands `complete` eight keys. `_bind_verdict`
-   returns `verdict`, `exit_code`, `result_sha256`, `result_size`, `lane`, `api`,
-   `collected_at` and `binding_reasons` (`:3583-3592`). `_finalize_lane`
-   persists a seven-key copy into `terminal-pending.json`
-   (`_persist_pending_terminal`, `:3691-3695`) but passes the original eight-key
-   dict to `_publish_terminal` (`:3910-3911`, `:3944`), and
-   `AdmissionBook.complete` requires exactly `TERMINAL_RESULT_FIELDS`
-   (`admission.py:2095`, seven keys, `:35-37`), so it raises `REFUSAL`.
+1. `_complete_admission` built `AdmissionBook(self.state_dir)` without the
+   keyword-only `clock` and `waiter` the constructor requires
+   (`admission.py:971-977`), so every completion raised `TypeError`.
+2. The normal lane path handed `complete` eight keys. `_bind_verdict` returns
+   `verdict`, `exit_code`, `result_sha256`, `result_size`, `lane`, `api`,
+   `collected_at` and `binding_reasons`; `AdmissionBook.complete` requires
+   exactly `TERMINAL_RESULT_FIELDS` (`admission.py:2095`, seven keys,
+   `:35-37`), so once item 1 was fixed it raised `REFUSAL`.
 
-What happens today: only the first error is reached. `_complete_admission`
-raises `TypeError` before `complete` is called. On the lane path (PASS, FAIL,
-ERROR or CANCELLED) `_finalize_lane_with_retry` (`:2092-2100`) catches it, saves
-state `stopping` with a "finalization deferred: ..." retry reason, waits one
-second and calls `_finalize_lane` again, which reloads the seven-key
-`terminal-pending.json` and raises the same `TypeError`. A failure or refusal
-before the lane starts cannot complete either: `_finish_unstarted` lets the
-`TypeError` reach `_handle_run_error`, and `_settle_worker_interruption`
-(`:2154-2190`) retries it for ever with state `stopping`. The worker does not
-die; it loops, holds its job lock and keeps the admission charge, and recovery
-skips the job while the lock is held (`recovery.py:135`, reason "live owner or
-terminal record").
+What happened before the fix: only the first error was reached, because item 1
+failed before `complete` was called. On the lane path `_finalize_lane_with_retry`
+caught the `TypeError`, saved state `stopping` with a "finalization deferred"
+retry reason and called `_finalize_lane` again, which raised the same error; a
+failure or refusal before the lane started reached `_handle_run_error` and
+`_settle_worker_interruption` retried it for ever. The worker therefore looped,
+held its job lock and kept the admission charge with no terminal record, and
+recovery skipped the job while the lock was held (`recovery.py:135`). Both
+errors had been hidden by fakes: a one-argument fake of `AdmissionBook`
+(`tests/test_agent_executor.py`), stubs of `_complete_admission` and
+`_publish_terminal`, and lane tests that returned `binding_reasons` while
+stubbing `_publish_terminal`. No test ran the real book across the lane
+boundary.
 
-What follows once only the constructor is fixed: on the lane path `complete`
-would refuse the eight keys with "executor terminal details do not match the
-closed field set", and `_publish_terminal` (`:3749-3764`) would retry that
-refusal for ever.
+How it is fixed:
 
-Further defects of the same completion path, each read from source:
+- `_complete_admission` builds the book with a real `clock` and `waiter`
+  (`time.time`, `time.sleep`) and passes `complete` exactly the seven
+  `TERMINAL_RESULT_FIELDS`, copied from the details; the binding reasons stay in
+  `result.json` and the job state where they were already recorded.
+- The only existing test fake of the book now has the real signature
+  (`__init__(self, state_dir, *, clock, waiter)`) and records both, asserting
+  `clock is time.time` and `waiter is time.sleep`; no other existing test was
+  changed.
+- New tests run a job admitted through the real `AdmissionBook` in the worker's
+  state directory, whose real job lock the worker holds with the real group and
+  digest, from `run()` to the durable terminal record: a finished lane (PASS, and
+  a binding failure as ERROR with its reasons), a refusal before the lane starts,
+  a setup failure before the lane starts (NOT_RUN), and a cancellation with
+  guard presence `false`. The run-level lane cases start a `host`-mode lane,
+  which the production worker refuses, and since `58d108fef` an `ephemeral` lane,
+  the only mode production runs (`_DEFAULT_LANE_MODES`,
+  `executor_worker.py:73`). Each asserts the terminal record with exactly the
+  seven result fields, the admitted record and charge gone, `result.json`
+  published, the job state `done`/`failed`/`cancelled`, the book's status
+  answering the verdict, and the binding reasons still readable.
+- Also tested against the real book: a terminal write that fails keeps the charge
+  and the job lock with a visible reason, writes no terminal record and completes
+  exactly once when the write succeeds; a cancel and a recovery pass release
+  nothing while the worker holds the job lock, for a job whose durable start
+  marker is still `false`, held by the constructed worker object only (that test
+  starts neither `run()` nor the job thread); and a second completion after
+  the terminal record refuses (the inherited live lock is gone) and changes
+  nothing.
+- The completion holds what the book took: once `book.complete` has accepted the
+  job's handle, the descriptor number is never reused; the worker marks the
+  completion unconfirmed and records the failure.
+  A normal return of `book.complete` needs no readback: the book's terminal
+  record is what it wrote before it closed the handle. Only when the call raises
+  after it closed the handle does the worker read that job's own durable
+  terminal record back: at once for an ordinary exception, on the next retry
+  after an interrupt (which is re-raised first), and again on every later retry
+  until it reads, so a transient readback failure or an `OSError` heals and an
+  interrupt from the book's close still ends in a published result; a pre-lane
+  job may then show the wrong state and reason (FD-116). A deferral that
+  `_note_deferred_finalization` or `_save_post_start_retry` reports after
+  completion is written to `job.log` once per distinct reason; a final state
+  save that keeps failing is not logged (FD-117). A publication that keeps
+  failing after the durable terminal record leaves the recorded state, reason
+  and exit code alone.
 
-- Three further defects of the same completion path are filed separately:
-  FD-110, FD-111 and FD-112.
-- The pre-lane path, the `terminal-pending.json` reload and the cleanup-error
-  rewrite pass seven keys, which is why no test sees the lane path's eight.
-- Both errors were hidden by fakes and stubs: a one-argument fake of
-  `AdmissionBook` (`tests/test_agent_executor.py:9459-9494`), stubs of
-  `_complete_admission` and `_publish_terminal`, and lane tests that return
-  `binding_reasons` while stubbing `_publish_terminal`
-  (`tests/test_agent_executor.py`, the `_finalize_lane` cases). No test
-  exercised the real book across the lane boundary.
+Still open around this path: FD-109 (a cancel does not stop a running lane, so a
+running lane's cancellation still defers), FD-110, FD-111 and FD-115 to FD-119;
+no live host run happened (FD-097), and a live lane being cancelled is not
+covered by a test.
 
-The B1 constructor change was tried and is not shipped: it was taken out
-because this second error means it never let a lane finish. Commit
-`9c55e70c1` (with `e1d4bae16`) holds the new worker completion tests and
-`42588399f` the constructor change, for the later fix. Those tests are not
-ready for reuse as they are:
-`test_a_cancel_while_the_worker_holds_the_lock_releases_nothing` uses a marker
-of `true`, so it never enters the release path and proves nothing about lock
-exclusion, and the completion tests pass a seven-key dict, so they cannot catch
-the second error. The commits are reachable only while the series history is
-kept (a squash merge loses them).
+Must be checked before `executor_enabled = true`, in addition to FD-097, the
+FD-104 check and the FD-109 check.
 
-Must be closed before `executor_enabled = true`, in addition to FD-097, the
-FD-104 check and the FD-109 check. Close when both of these pass through the
-real `AdmissionBook` with no completion stubs: a test that runs a lane from
-`run()` to the terminal record, and a test in which a failure or refusal before
-the lane starts reaches its terminal record.
-
-Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2).
+Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2); fixed in
+branch `core-fd105` (FD-105 series).
 
 ## FD-106 — A cancel's never-requested release does not retain when `state.json` exists but the marker is `false`
 
@@ -2318,23 +2361,23 @@ Source: FD-100 series review (2026-11-30, findings B4 and B5, and L4).
 FD-105, FD-067.
 
 `_worker_main` builds its worker with `HostJobWorker(args.state_dir, policy,
-args.job_id, args.lock_fd)` (`executor_worker.py:4565`) and passes no
+args.job_id, args.lock_fd)` (`executor_worker.py:4731`) and passes no
 `thrashguard_client`, so the worker's `thrashguard_client` stays `None`
 (`:923`, `:950`). In `_finalize_lane` a cancelled lane reads the recorded
 guard presence and, when it is `true` and no `deregister` callable is
 available, saves `stopping` with "thrashguard-deregister-unavailable" and
-defers one second at a time (`:3855-3868`); when the presence is neither `true`
+defers one second at a time (`:4029-4045`); when the presence is neither `true`
 nor `false` it does the same with "thrashguard-presence-unknown"
-(`:3874-3878`).
+(`:4046-4050`).
 
-While the lane is running, `_request_worker_stop` (`:2573-2625`) with presence
+While the lane is running, `_request_worker_stop` (`:2584-2633`) with presence
 `true` and no `deregister` callable, or with presence neither `true` nor
 `false`, records `cancel_refused` and returns without sending TERM. The cancel
 therefore does not stop the lane: it runs to its own end, and only then does
 finalization defer. By then the lane has exited, and the charge is held and
 nothing releases it. The same guard also stops the log-ceiling and checkout-ceiling
 stop requests, which call the same method (`_check_lane_log_limit`,
-`:1190-1210`, `_check_checkout_limit`, `:1046-1059`).
+`:1198-1218`, `_check_checkout_limit`, `:1054-1066`).
 
 Unverified: which presence value production records. `HostJobExecutor.start`
 records whatever `agent_entry.guard_presence()` returns from host facts, and
@@ -2344,12 +2387,14 @@ that is `None`, not a boolean, when the collection fails
 `true` or `false` was not proven in source.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097,
-FD-104 and FD-105.
+FD-104.
 
 Close when: a cancel on a host with guard presence true or unknown stops the
 running lane and the job reaches its terminal record with the charge released,
 or the main controller rules that behaviour acceptable and the documents state
-it. Today FD-105 also prevents the terminal record.
+it. A job cancelled before its lane starts, with guard presence `false`,
+leaves its terminal record with the charge released (FD-105 covers that case
+against the real book); the running-lane case above still defers.
 
 Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
@@ -2357,9 +2402,10 @@ Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
 **State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
 
-`_publish_terminal` (`executor_worker.py:3749-3764`) retries every
-`AdmissionError`, a `REFUSAL` included, instead of failing visibly. Reached only
-once FD-105 error 1 is fixed.
+`_publish_terminal` (`executor_worker.py:3812-3856`) retries every
+`AdmissionError`, a `REFUSAL` included, instead of failing visibly. Before the
+FD-105 fix the constructor's `TypeError` was reached first; no test covers a
+permanent refusal yet.
 
 Close when: a permanent refusal ends in a visible, bounded failure that keeps
 the charge, proven by a test.
@@ -2372,7 +2418,10 @@ Source: FD-100 series re-check (2026-11-30, finding L1).
 
 `AdmissionBook.complete` compares only `group` and `digest` for a job with a
 terminal record (`admission.py:2123-2127`); the worker would then write its own
-details into `state.json` and `result.json`.
+details into `state.json` and `result.json`. A retry after an unconfirmed
+completion also accepts the book's record without comparing details: `_completion_durable`
+(`executor_worker.py:3945-3966`) reads the terminal record back and checks only
+its schema and `digest`.
 
 Close when: differing details are refused or reported, proven by a test.
 
@@ -2380,14 +2429,25 @@ Source: FD-100 series re-check (2026-11-30, finding L1).
 
 ## FD-112 — Nothing finishes result.json after a worker death between the terminal record and the rename
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105, FD-081.
 
 Nothing finishes `result.json` if the worker dies between the durable terminal
-record and the rename (`executor_worker.py:3765-3769`): the book reads
-`completed`, recovery skips the job and `result-pending.json` is never
-published.
+record and the rename (`executor_worker.py:3859-3866`): the book reads
+`completed`, `result-pending.json` is never published and
+`fetch artifact=result.json` refuses that the file is missing.
 
-Close when: a test shows the artifact published after such a death.
+FD-081 is not a different window: it is the same publication window, after
+the durable terminal record with the charge already released. What FD-081 adds
+on the local, unmerged branch `core-fd074s2b` is a recovery-side repair of
+exactly this window: `JobRecovery.finish_publications` walks completed job
+records, takes each job's own lock without waiting, checks the pending result
+against the terminal record's `result_sha256` and `result_size`, renames it and
+saves the final state. It removes no container. The current `serve` recovery
+pass skips a job that already holds a terminal record
+(`recovery.py:135`), so nothing repairs this window today.
+
+Close when: a test shows the artifact published after such a death, on either
+the recovery side (FD-081) or the worker side.
 
 Source: FD-100 series re-check (2026-11-30, finding L1).
 
@@ -2402,4 +2462,121 @@ returned by `_release_never_started` is unused (verify both with grep).
 Close when: simplified, or kept with a stated reason.
 
 Source: FD-100 series re-check (2026-11-30, unfiled minor findings B6).
+
+## FD-114 — A cancel during pre-lane finalization keeps a `NOT_RUN` or `ERROR` result
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-105.
+
+`request_stop` (`executor.py:502-518`) refuses only a job already in `done`,
+`failed` or `cancelled` (`:513`) and refuses once `lane_process_status` is set
+(`:515`), so a pre-lane job that is already finalizing still accepts the cancel:
+the state becomes `stopping` with `cancel_requested` and `cancel_reason`. The
+worker's `_finish_unstarted` computes the verdict at `executor_worker.py:4159-4163`
+and then enters the publication loop at `:4164`; nothing re-reads the cancel, so
+the durable terminal record and `result.json` keep `NOT_RUN` or `ERROR` while
+`state.json` carries the cancel. Older than this series.
+
+Close when: a test shows such a cancel yielding a `CANCELLED` result, or an
+explicit terminal result that states the cancel was too late.
+
+Source: FD-100 series re-check (2026-11-30, finding L4).
+
+## FD-115 — A terminal record stays accepted when both the directory fsync and the rollback unlink failed
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-105.
+
+`_atomic_new_json` (`admission.py:737-755`) writes the terminal record. When the
+directory fsync fails after the rename and the rollback `unlink` or its fsync
+fails too, it raises
+`new admission record write failed and rollback could not be confirmed; its charge is retained`
+while the terminal record may be on disk. The handle is still live, so the
+worker keeps the charge and retries; the retry finds the terminal record
+(`admission.py:2123-2126`), skips the write, removes the admitted record and
+closes the handle (`admission.py:2142-2148`), and no step repeats the failed
+fsync of the completed directory. The job is then treated as completed without
+confirmed durability. `_load_records` (`admission.py:1009-1021`) reads the same
+record as completed and drops the stale admitted file from the charge list.
+Older than this series. (A failed unlink of the admitted record in `complete`
+is not part of this item: the code states that the durable terminal record takes
+precedence over a stale active file.)
+
+Close when: a test failing both steps shows the retry confirming the terminal
+record's durability (or refusing) before the charge is dropped.
+
+Source: FD-105 series re-checks (2026-11-30 first item; 2026-12-01 L-1).
+
+## FD-116 — An interrupt after a pre-lane completion publishes the wrong state and reason
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+A `KeyboardInterrupt` that the book's close raises after a pre-lane
+`book.complete` leaves `terminal_completed` false and is re-raised
+(`executor_worker.py:3911-3926`). `_settle_worker_interruption` then retries
+through `_finish_unstarted` with the interrupt's own exit code and text
+(`:2184-2187`): `RUNNER_FAILURE` and `worker interrupted before lane start:
+KeyboardInterrupt: ...`. The terminal record comes from `terminal-pending.json`
+(`:4172-4174`), but `final_state` and `reason` come from those new arguments
+(`:4162-4163` and `:4187`), so a job the book completed as `CANCELLED` ends with
+state `failed` while its verdict stays `CANCELLED`, and an `ERROR` job loses its
+own reason. The charge, the book's record and `result.json` are right. The lane
+path is not affected: `_finalize_lane` derives the state from the terminal's
+verdict (`:4113-4116`).
+
+Close when: a test shows the original final state and reason after such an
+interrupt.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-2).
+
+## FD-117 — A stuck final state save and two publication errors leave no reason in `job.log`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+`_retry_state_save` (`executor_worker.py:2549-2582`) retries every `OSError` and
+every `AdmissionError` that is not the state-record size refusal for ever, with
+no log line; an unreadable `state.json` or a bad `state.lock` after completion
+therefore leaves no reason anywhere. `_settle_interruption_before_run`
+(`:2199-2226`) also swallows a publication error its early `_finish_unstarted`
+call raises, without a log line. The same holds for an ordinary exception from
+the book's close that reads back successfully: `_complete_admission` returns
+without one (`:3926-3927`).
+
+Close when: each of the three leaves a reason in `job.log`, once.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-3).
+
+## FD-118 — An interrupt in the completion record leaves a stale descriptor number
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+A `BaseException` raised between `book.complete` returning and
+`completion_unconfirmed = True` (`executor_worker.py:3907-3931`) leaves `lock_fd`
+holding a number the book has already closed. Every retry then fails `fstat`
+(`:3892-3895`), or, if the number has been reused, closes an unrelated
+descriptor. Plausible, from reading; not observed.
+
+Close when: a test with that interrupt shows the job finishing and the number
+never used again.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-4).
+
+## FD-119 — Two false comments and three assertions that cannot fail around the completion
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+The `elif` comment in `_publish_terminal` (`executor_worker.py:3840-3847`) names
+a recovery-created completion, but nothing in recovery sets a worker's
+`terminal_completed`, so only a test reaches that branch
+(`tests/test_agent_executor.py:11597-11599`). The `_completion_durable` docstring
+(`:3945-3952`) says the name check raises raw `OSError` where `_validate_name`
+raises `AdmissionError` (`admission.py:350-353`). In the tests, the pre-close test
+takes `live` from `worker.lock_fd >= 0` (`:16156-16157`, used at `:16191`) where
+the held flock is meant (`book.is_live`);
+`test_the_pre_lane_retry_does_not_rewrite_a_completed_state` (`:16349-16352`) reads
+`job.log` once before the second call, so its "logged twice" assertion cannot
+fail; and the final `saved ... after_fsync` block of the publication test
+(`:16305-16319`) checks that the result file was renamed, never that an fsync ran.
+
+Close when: comments are true and each assertion can fail.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-5 and L-6).
 
