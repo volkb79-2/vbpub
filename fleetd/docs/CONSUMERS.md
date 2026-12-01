@@ -356,7 +356,7 @@ returns an existing admitted or terminal record with no handle
 state — `starting` or `stopping` for an unconfirmed start (without
 `start_error` on the wire, possibly for ever), `running` or `stopping` while a
 confirmed job is unfinished, and `completed` afterwards — or exit 75 when
-`state.json` is missing or unreadable (`agent_admission.py:422-424`). `tested`:
+`state.json` is missing or unreadable (`agent_admission.py:429-435`). `tested`:
 a-d before and after the cancel, while the worker's descriptor holds the lock,
 with the lock free before and after the recovery pass, and case e before the
 cancel, after it and after completion, in the two tests named above
