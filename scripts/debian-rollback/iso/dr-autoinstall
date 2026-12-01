@@ -233,7 +233,8 @@ resolve_target() {
       [[ "$spec" =~ ^/dev/disk/by-[a-z]+/[A-Za-z0-9_.:@+=-]+$ ]] || refuse "TARGET_DISK '$spec' is not a plain /dev/disk/by-*/NAME path"
       real=$(readlink -f -- "$spec" 2>/dev/null || true)
       [ -b "$real" ] || refuse "TARGET_DISK $spec does not resolve to a block device"
-      sed "0,/^TARGET_DISK=/s|^TARGET_DISK=.*|TARGET_DISK=$real|" "$CONFIG_ORIG" >"$RUN/config.resolved"   # first line only: a duplicate stays visible and dr-plan refuses it
+      sed "0,/^TARGET_DISK=/s|^TARGET_DISK=.*|TARGET_DISK=$real|" "$CONFIG_ORIG" >"$RUN/config.resolved" \
+        || refuse "cannot write the resolved config $RUN/config.resolved: the by-id TARGET_DISK $spec would be lost"   # first line only: a duplicate stays visible and dr-plan refuses it
       CONFIG=$RUN/config.resolved
       marker "TARGET-RESOLVED $spec -> $real" ;;
   esac
