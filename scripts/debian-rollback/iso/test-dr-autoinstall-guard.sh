@@ -727,19 +727,26 @@ DRIVER
   fi
 fi
 
-# --- the typed confirmation can be answered on the console the kernel uses ---------------------------------------------
+# --- the typed confirmation can be answered where it is asked -----------------------------------------------
 # With no config the installer asks on /dev/console, which the kernel makes the LAST `console=` of its boot line, and
 # serial-getty@ttyS0 reads that same line: a VM run (docs/RESULTS-VM-ISO-2026-12-01.md) showed the login prompt echoing
-# part of the answer, the installer refusing after 120 s and nothing being erased. The installer now stops that console's
-# getty for the duration of the question, in every outcome, and only when the unit the hook started marks itself. The
-# block is extracted and run in a driver whose systemctl and stty are stubs on PATH; the console is a regular file, so
-# the answer is its FIRST line and the question is appended after it.
-# the console and the kernel's console list are PLAIN assignments in the script, not `${VAR:-default}` values read from
-# the environment or the kernel command line: a stick that edits the cmdline must not move the question
-grep -Fxq 'CONFIRM_CONSOLE=/dev/console' "$HERE/dr-autoinstall" \
-  || { echo "FAIL typed-confirmation-plain-assignments: iso/dr-autoinstall carries no plain CONFIRM_CONSOLE=/dev/console line"; fail=1; }
-grep -Fxq 'CONSOLE_ACTIVE=/sys/class/tty/console/active' "$HERE/dr-autoinstall" \
-  || { echo "FAIL typed-confirmation-plain-assignments: iso/dr-autoinstall carries no plain CONSOLE_ACTIVE=/sys/class/tty/console/active line"; fail=1; }
+# part of the answer, the installer refusing after 120 s and nothing being erased. The installer stops that console's
+# getty for the duration of the question, in every outcome, and only when the unit the hook started marks itself. A run
+# by hand is different: `sudo` hands the typed line to its own pseudo-terminal while the installer read the serial
+# console (R3b/R3d of docs/RESULTS-VM-CONFIRM-2026-12-01.md, nothing written), so a hand run asks on the terminal it was
+# started from and refuses when it has none. The block is extracted and run in a driver whose systemctl and stty are
+# stubs on PATH; the console and the terminal are regular files, so the answer is their FIRST line and the question is
+# appended after it.
+# the console, the caller's terminal and the kernel's console list are PLAIN assignments in the script, not
+# `${VAR:-default}` values read from the environment or the kernel command line: a stick that edits the cmdline must
+# not move the question, and a hand run must not be able to point it at the console
+for pin in 'CONFIRM_CONSOLE=/dev/console' 'CONFIRM_TTY=/dev/tty' 'CONSOLE_ACTIVE=/sys/class/tty/console/active'; do
+  grep -Fxq "$pin" "$HERE/dr-autoinstall" \
+    || { echo "FAIL typed-confirmation-plain-assignments: iso/dr-autoinstall carries no plain $pin line"; fail=1; }
+  # the plain line must be the ONLY assignment of that name: `${VAR:-default}` or an earlier override would move it
+  [ "$(grep -c "^${pin%%=*}=" "$HERE/dr-autoinstall")" = 1 ] \
+    || { echo "FAIL typed-confirmation-plain-assignments: ${pin%%=*} is assigned more than once in iso/dr-autoinstall"; fail=1; }
+done
 # the unit marks itself, exactly once: a later Environment= line would replace the marker the block above reads
 [ "$(grep -c '^Environment=' "$HERE/config-hook")" = 1 ] \
   || { echo "FAIL typed-confirmation-unit-marker: iso/config-hook does not carry exactly one Environment= line"; fail=1; }
@@ -775,6 +782,7 @@ EOF
 set -uo pipefail
 CONFIRM_CONSOLE=$1
 CONSOLE_ACTIVE=$2
+CONFIRM_TTY=$3
 target=/dev/vda
 decision=confirm
 cmdline_param() { return 1; }   # no dr.confirm-timeout: the built-in 120 s default applies
@@ -782,27 +790,61 @@ say() { printf 'SAY %s\n' "$*" >>"$STUB_ARGS"; }
 marker() { printf 'MARKER %s\n' "$*" >>"$STUB_ARGS"; }
 refuse() { printf 'REFUSED %s\n' "$*" >>"$STUB_ARGS"; printf 'REFUSED %s\n' "$*"; exit 3; }
 # shellcheck disable=SC1091  # the block is extracted from the script under test
-. "$3"
+. "$4"
 printf 'CONFIRMED\n'
 DRIVER
   TC_CONSOLE=$WORK/tc-console
+  TC_TTY=$WORK/tc-tty
   TC_ACTIVE=$WORK/tc-active
+  # a terminal path that cannot be opened: /dev/tty exists as a node even without a controlling terminal, and the OPEN is
+  # what fails; a path whose directory does not exist fails it the same way and creates nothing
+  TC_NONE=$WORK/tc-no-such-dir/tty
   printf 'tty0 ttyS0\n' >"$TC_ACTIVE"
-  # tc_run ANSWER ACTIVE_FILE [UNIT] : sets TC_RC, TC_OUT, TC_LOG. The answer is written as the console file's first line
-  # (an empty argument writes an empty line: the operator pressed Enter and typed nothing). Without a UNIT argument the
-  # variable is REMOVED from the environment, which is what a hand run looks like.
-  tc_run() {
+  # tc_exec ACTIVE_FILE TTY_PATH [UNIT] : runs the extracted block with the console and terminal files as they are NOW;
+  # sets TC_RC, TC_OUT, TC_LOG. Without a UNIT argument the variable is REMOVED from the environment, which is what a hand
+  # run looks like (`0`, `yes` and any other value reach the same hand-run path).
+  tc_exec() {
     : >"$WORK/tc.log"
-    printf '%s\n' "$1" >"$TC_CONSOLE"
     local unit=${3-unset} extra=()
     [ "$unit" = unset ] || extra=("DR_AUTOINSTALL_UNIT=$unit")
     env -u DR_AUTOINSTALL_UNIT "${extra[@]}" STUB_ARGS="$WORK/tc.log" STUB_CONSOLE="$TC_CONSOLE" \
       STUB_MASK_RC="${STUB_MASK_RC:-0}" STUB_STTY_RC=0 STUB_UNMASK_RC="${STUB_UNMASK_RC:-0}" \
       STUB_START_RC="${STUB_START_RC:-0}" PATH="$WORK/tc-bin:$PATH" \
-      bash "$WORK/tc-driver.sh" "$TC_CONSOLE" "$2" "$WORK/typed-confirm.sh" >"$WORK/tc.out" 2>&1
+      bash "$WORK/tc-driver.sh" "$TC_CONSOLE" "$1" "$2" "$WORK/typed-confirm.sh" >"$WORK/tc.out" 2>&1
     TC_RC=$?
     TC_OUT=$(cat "$WORK/tc.out")
     TC_LOG=$(cat "$WORK/tc.log")
+  }
+  # tc_run ANSWER ACTIVE_FILE [UNIT] : the unattended entry. The answer is the console file's first line (an empty
+  # argument writes an empty line: the operator pressed Enter and typed nothing); the terminal path is one whose
+  # directory does not exist, so a unit run that opened or created it would fail loudly.
+  tc_run() {
+    printf '%s\n' "$1" >"$TC_CONSOLE"
+    tc_exec "$2" "$TC_NONE" "${3-unset}"
+  }
+  # tc_hand TTY_ANSWER CONSOLE_ANSWER [UNIT] : a run by hand. The answer goes to the terminal file and the prompt is
+  # appended to it; the console file keeps its own text, and the tests put a DIFFERENT (usually the right) answer there,
+  # so a read of the wrong device cannot pass.
+  tc_hand() {
+    printf '%s\n' "$1" >"$TC_TTY"
+    printf '%s\n' "$2" >"$TC_CONSOLE"
+    tc_exec "$TC_ACTIVE" "$TC_TTY" "${3-unset}"
+  }
+  # tc_no_getty LABEL : a hand run calls neither systemctl nor stty, and does not read the kernel's console list at all
+  tc_no_getty() {
+    if grep -Fq 'systemctl' "$WORK/tc.log" || grep -Fq 'stty' "$WORK/tc.log"; then
+      echo "FAIL typed-confirmation-$1: a hand run called systemctl or stty: $TC_LOG"; fail=1
+    fi
+    if grep -Fq 'console list' "$WORK/tc.log"; then
+      echo "FAIL typed-confirmation-$1: a hand run read the kernel's console list: $TC_LOG"; fail=1
+    fi
+  }
+  # tc_tty_prompt LABEL : the question was written to the terminal file, and the console file was left alone
+  tc_tty_prompt() {
+    grep -Fq 'No install config was found. ERASE ALL DATA on /dev/vda' "$TC_TTY" \
+      || { echo "FAIL typed-confirmation-$1: the question is not in the terminal file: $(cat "$TC_TTY" 2>/dev/null)"; fail=1; }
+    grep -Fq 'ERASE ALL DATA' "$TC_CONSOLE" \
+      && { echo "FAIL typed-confirmation-$1: the question was written to the console file: $(cat "$TC_CONSOLE")"; fail=1; }
   }
   # tc_case LABEL WANT_RC WANT_TEXT [FORBIDDEN_TEXT]
   tc_case() {
@@ -883,13 +925,15 @@ DRIVER
     tc_order "getty-unit-$names" "$unit"
   done
   printf 'tty0 ttyS0\n' >"$TC_ACTIVE"
-  # 4. RUN BY HAND (no Environment=DR_AUTOINSTALL_UNIT=1): no systemctl and no stty call at all, because stopping the
-  # console's getty would end the very login session the operator typed the command in; the answer still counts
-  tc_run 'ERASE vda' "$TC_ACTIVE"
-  tc_case hand-run-touches-no-getty 0 'CONFIRMED'
-  if grep -Fq 'systemctl' "$WORK/tc.log" || grep -Fq 'stty' "$WORK/tc.log"; then
-    echo "FAIL typed-confirmation-hand-run-touches-no-getty: a hand run called systemctl or stty: $TC_LOG"; fail=1
-  fi
+  # 4. RUN BY HAND (no Environment=DR_AUTOINSTALL_UNIT=1): the question goes to the terminal the installer was started
+  # from and the answer is read there, so the console file's own (different) answer is never read; no systemctl and no
+  # stty call at all, because stopping the console's getty would end the very login session the operator typed in
+  tc_hand 'ERASE vda' 'ERASE vdb'
+  tc_case hand-run-asks-on-the-terminal 0 'CONFIRMED' 'REFUSED'
+  tc_no_getty hand-run-asks-on-the-terminal
+  tc_tty_prompt hand-run-asks-on-the-terminal
+  [ "$(cat "$TC_CONSOLE")" = 'ERASE vdb' ] \
+    || { echo "FAIL typed-confirmation-hand-run-asks-on-the-terminal: the console file changed: $(cat "$TC_CONSOLE")"; fail=1; }
   # 5. a mask that FAILS is reported and never changes the decision: stty still runs, the right answer is accepted
   STUB_MASK_RC=1
   tc_run 'ERASE vda' "$TC_ACTIVE" 1
@@ -927,6 +971,40 @@ DRIVER
   tc_run 'ERASE vdb' "$TC_ACTIVE" 1
   STUB_START_RC=0
   tc_case failing-start-does-not-change-the-decision 3 'no confirmation typed for /dev/vda'
+  # 8. a failing unmask does not change the decision in the OTHER direction either: with a wrong answer the install is
+  # still refused, and the SAY line appears (case 7 covers the accepted right answer)
+  STUB_UNMASK_RC=1
+  tc_run 'ERASE vdb' "$TC_ACTIVE" 1
+  STUB_UNMASK_RC=0
+  tc_case failing-unmask-with-a-wrong-answer-REFUSES 3 'no confirmation typed for /dev/vda' 'CONFIRMED'
+  grep -Fq 'SAY could not unmask the getty serial-getty@ttyS0.service' "$WORK/tc.log" \
+    || { echo "FAIL typed-confirmation-failing-unmask-with-a-wrong-answer-REFUSES: a failing unmask said nothing: $TC_LOG"; fail=1; }
+  # 9. a hand run with NO terminal at all (a service, ssh without a tty) is refused BEFORE any question, and there is no
+  # fallback to the console: the console file holds the RIGHT answer and stays untouched
+  printf 'ERASE vda\n' >"$TC_CONSOLE"
+  : >"$TC_TTY"
+  tc_exec "$TC_ACTIVE" "$TC_NONE"
+  tc_case hand-run-without-a-terminal-REFUSES 3 'no terminal to ask on /dev/vda' 'CONFIRMED'
+  tc_case hand-run-without-a-terminal-REFUSES 3 'run the installer from a terminal'
+  grep -Fq 'ERASE ALL DATA' "$WORK/tc.out" \
+    && { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the question was written although there is no terminal: $TC_OUT"; fail=1; }
+  [ "$(cat "$TC_CONSOLE")" = 'ERASE vda' ] \
+    || { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the console file changed: $(cat "$TC_CONSOLE")"; fail=1; }
+  [ ! -e "$TC_NONE" ] \
+    || { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the unopenable path was created"; fail=1; }
+  [ ! -s "$TC_TTY" ] \
+    || { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the terminal file was written: $(cat "$TC_TTY")"; fail=1; }
+  # 10. `DR_AUTOINSTALL_UNIT` is exactly `1` or nothing: `0`, `yes` and any other value are a HAND RUN (the marker is
+  # the unit's, not a general on/off switch), so they ask on the terminal and touch no getty
+  for unit in 0 yes; do
+    tc_hand 'ERASE vda' 'ERASE vdb' "$unit"
+    tc_case "marker-$unit-is-a-hand-run" 0 'CONFIRMED' 'REFUSED'
+    tc_no_getty "marker-$unit-is-a-hand-run"
+    tc_tty_prompt "marker-$unit-is-a-hand-run"
+  done
+  # 11. the unattended entry never touches the terminal path: every unit case above ran with one that cannot be opened
+  [ ! -e "$TC_NONE" ] \
+    || { echo "FAIL typed-confirmation-unit-run-does-not-touch-the-terminal: the unit path opened or created the terminal path"; fail=1; }
 fi
 
 # --- resolve_target: an UNWRITABLE resolved-config write must refuse (B2) -------------------------------------------------
