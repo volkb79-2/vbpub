@@ -851,7 +851,7 @@ text = open(sys.argv[3], encoding="utf-8").read()
 assert state["ok"] is True, state
 assert state["bytes"] == len(text) == os.path.getsize(sys.argv[3]), state
 assert builds[-1]["bytes"] == len(text), builds[-1]
-assert state["estimated_tokens"] == max(1, len(text) // 4), state
+assert builds[-1]["estimated_tokens"] == max(1, len(text) // 4), builds[-1]
 PY
 run "$ROOT/ss-pattern-ok.out" session-start "$MAIN_JSON" --state-dir "$OKSTATE" --extract "$BIN/fake-extract"
 not_contains "$PATTERN" 'a successful build leaves the pattern out of the SessionStart output' \
