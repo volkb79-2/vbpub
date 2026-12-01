@@ -58,8 +58,8 @@ use this path.
 
 **The fix of this question came after this run and is therefore not proven in a VM.** The installer now stops the console's login getty for the duration of the
 question and brings it back in every outcome, and only when the unattended unit
-started it (D43, `iso/dr-autoinstall`, `iso/config-hook`). What an offline test can
-pin, `iso/test-dr-autoinstall-guard.sh` pins: the source order of the block (the
+started it (D43, `iso/dr-autoinstall`, `iso/config-hook`). The offline test
+`iso/test-dr-autoinstall-guard.sh` pins: the source order of the block (the
 `read` before both restore calls, `stty sane` after the mask and before the prompt)
 and the outcomes and the getty calls in a driver whose `systemctl` and `stty` are
 stubs. It cannot pin that the real getty stops, that Enter ends the `read`, or that
