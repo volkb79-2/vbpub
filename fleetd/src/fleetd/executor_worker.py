@@ -3884,7 +3884,7 @@ class HostJobWorker:
         (FD-105 L-A/L-C).
         """
 
-        if self.completion_unconfirmed:
+        if self.completion_unconfirmed and not self.terminal_completed:
             self._confirm_completion()
             return
         if not self.group or not self.request_digest or self.lock_fd < 0:
@@ -3908,9 +3908,6 @@ class HostJobWorker:
                 field: terminal_details[field]
                 for field in TERMINAL_RESULT_FIELDS if field in terminal_details
             })
-            self.completion_unconfirmed = True
-            self.lock_fd = -1
-            self._confirm_completion()
         except BaseException as exc:
             if handle.live:
                 # The book never took this handle: the charge and the lock are
@@ -3924,9 +3921,15 @@ class HostJobWorker:
             self.completion_unconfirmed = True
             self.lock_fd = -1
             self.completion_failure = f"{type(exc).__name__}: {exc}"
-            self._confirm_completion()
             if not isinstance(exc, Exception):
                 raise
+            self._confirm_completion()
+            return
+        # The book accepted the handle and closed its own descriptor copy: from
+        # here on this worker owns the completion record, never the descriptor
+        # number, and the readback happens only when that record is in doubt.
+        self.completion_unconfirmed = True
+        self.lock_fd = -1
         return
 
     def _confirm_completion(self) -> None:
@@ -3942,9 +3945,10 @@ class HostJobWorker:
     def _completion_durable(self) -> bool:
         """Report whether this job's own durable terminal record is readable (FD-105 L5).
 
-        `AdmissionBook.status` wraps the admission lock it opens into an
-        `AdmissionError`, but its name check, its record path and `Path.exists()`
-        raise raw `OSError`, so both are caught here (FD-105 L-A).
+        `AdmissionBook.status` wraps the admission lock it opens, its record reads
+        and its waiter withdrawal into `AdmissionError`, but its name check, its
+        record paths and their `Path.exists()` calls raise raw `OSError`, so both
+        are caught here (FD-105 L-A).
         """
 
         if not self.group or not self.request_digest:
@@ -3953,7 +3957,7 @@ class HostJobWorker:
             record = AdmissionBook(
                 self.state_dir, clock=time.time, waiter=time.sleep,
             ).status(self.job_id, self.group)
-        except (AdmissionError, AttributeError):
+        except (AdmissionError, OSError):
             return False
         return bool(
             isinstance(record, Mapping)
