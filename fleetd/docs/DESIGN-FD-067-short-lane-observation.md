@@ -404,7 +404,9 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    admitted job through the real `AdmissionBook`: a finished lane, a binding
    failure, and a refusal, setup failure or cancel before the lane starts;
    FD-105); check FD-109 as well (first enablement is allowed only on a host
-   whose recorded `guard_present` is false; with presence true or unknown a
+   whose recorded `guard_present` is false, measured on thrashguard's own config
+   path (see the guard-presence section in `docs/CONSUMERS.md`); with presence
+   true or unknown a
    cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so
    the executor must not be enabled there); the one exception to the FD-097 rule
    is the acceptance run on one named test host under `docs/CONSUMERS.md` "First
