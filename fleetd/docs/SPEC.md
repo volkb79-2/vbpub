@@ -544,7 +544,7 @@ agent's own `submit` with the real `HostJobExecutor`:
 `test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end`
 (six faults, from a raising or unconfirmed `launch` to a confirmed write that
 fails before its rename and an interrupt at the same point) and
-`test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_handle`
+`test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_lock`
 (`tests/test_agent_admission.py`). Five of the six answer exit 70 with the
 charge and `start_confirmed: false` retained; `write-interrupted` propagates the
 `KeyboardInterrupt` instead. Either way there is no terminal record, a
