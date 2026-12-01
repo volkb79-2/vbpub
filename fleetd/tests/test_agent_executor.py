@@ -16371,11 +16371,11 @@ def test_a_pre_lane_final_state_save_that_fails_once_does_not_republish_the_resu
     """FD-105 L-B: a retried pre-lane finalization keeps the published result bytes.
 
     The fault is the final state save that carries `ended_utc` on the publication
-    path, which runs before the result rename; a raw `OSError` there is absorbed by
-    the worker's own `_retry_state_save`, so the only way a final state save
-    reaches the outer retry loop is the permanent record-limit refusal it raises.
-    The retry must then publish the recorded terminal, never recompute the result,
-    rerun teardown or collect a second time (FD-105 L-B).
+    path; a raw `OSError` there is absorbed by the worker's own `_retry_state_save`,
+    so the only way a final state save reaches the outer retry loop is the
+    permanent record-limit refusal it raises. The retry must then publish the
+    recorded terminal, never recompute the result, rerun teardown or collect a
+    second time (FD-105 L-B).
     """
 
     context = _admitted_lane_job(tmp_path, kind="dev")
@@ -16390,8 +16390,9 @@ def test_a_pre_lane_final_state_save_that_fails_once_does_not_republish_the_resu
     def failing_save_state(**updates):
         if not faults and "ended_utc" in updates:
             faults.append(dict(updates))
-            # The final state save runs before the result rename, so this fault is
-            # independent of whether a result.json exists yet.
+            # The final state save runs *after* `_publish_completed_result`, so the
+            # result is already renamed when this raises; the fault is still raised
+            # independently of whether that rename happened.
             raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor JSON record exceeds 1048576 bytes")
         return real_save_state(**updates)
 
