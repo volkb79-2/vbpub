@@ -585,8 +585,15 @@ The target bootloader changes how each OS state is made bootable:
    `live-config`.
 3. Optionally provide install settings from one source: an attached `CIDATA`
    medium containing `dr-install.conf`, a config embedded in the ISO, or the
-   `dr.config=https://…` kernel parameter. If several are available, the
-   installer checks them in this order: attached `CIDATA`, embedded file, URL.
+   `dr.config=https://…` kernel parameter. The medium's label counts in any
+   letter case (`CIDATA`, `cidata`, `CiData`). A medium so labelled is USED or
+   the install is REFUSED: one that cannot be mounted, or that has no top-level
+   `dr-install.conf`, refuses the install instead of falling back to the
+   embedded or URL config, so a cloud-init NoCloud seed (also labelled
+   `cidata`) or an old disk carrying that label refuses it too and must be
+   removed. With several such media the first by device name is used, with a
+   warning. Only without any such medium does the installer check the
+   remaining sources in this order: embedded file, URL.
 4. `dr-autoinstall` asks `dr-plan` to choose or validate a whole target disk.
    With no config, it proceeds only when there is one qualifying internal
    disk and requires typed confirmation before wiping it. Ambiguous or unsafe
@@ -610,7 +617,12 @@ The target bootloader changes how each OS state is made bootable:
 
 The optional M2 `CIDATA` medium is a **configuration medium**, not a NoCloud
 cloud-init seed. It supplies `dr-install.conf` directly to `dr-autoinstall`.
-Without it, settings may come from the ISO, URL, or guarded console-confirm
+Its label counts in any letter case, and a medium so labelled is either used
+or the install is refused (D41): a NoCloud seed, which carries the same label
+and no `dr-install.conf`, refuses it, so such a seed must be removed before
+the install; so does an old disk with that label, a medium that cannot be
+mounted and one without a top-level `dr-install.conf`. Without such a medium,
+settings may come from the ISO, URL, or guarded console-confirm
 path. `iso/build-cidata.sh` builds it, and because the config it carries may set
 `ROOT_PASSWORD` in clear text, **every CIDATA image is a credential**: the
 script applies the same mechanism the ISO build uses, with no secret test in
