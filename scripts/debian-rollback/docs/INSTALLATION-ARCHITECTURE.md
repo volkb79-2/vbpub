@@ -649,9 +649,8 @@ Its label counts in any letter case, and a label padded with leading or trailing
 blanks counts too; a medium so labelled is either used or the install is
 refused (D41): a NoCloud seed, which carries the same label and no
 `dr-install.conf`, refuses it, so such a seed must be removed before
-the install; so does an old disk with that label **without a top-level
-`dr-install.conf`**, a medium that cannot be mounted and one without a
-top-level `dr-install.conf`. An old medium that still holds the top-level
+the install; so does an old disk with that label, a medium that cannot be mounted
+and one without a top-level `dr-install.conf`. An old medium that still holds the top-level
 file IS USED, however old, when it is the only labelled medium. Attach exactly one medium carrying the label: with two or more the install
 is refused before anything is mounted, and a hybrid image that shows the label
 on the disk and on its partition counts as two. A config that sets nothing (no
