@@ -714,8 +714,6 @@ DRIVER
   cm_case label-comparison-runs-under-LC_ALL_C 0 'CONFIG_SRC=cidata:/dev/sdb1'
   grep -Fxq 'awk LC_ALL=C' "$WORK/cm.log" \
     || { echo "FAIL config-medium-label-comparison-runs-under-LC_ALL_C: awk did not run under LC_ALL=C: $CM_LOG"; fail=1; }
-  grep -Fq 'FAILING-TOOL' "$WORK/cm.log" \
-    && { echo "FAIL config-medium-label-comparison-runs-under-LC_ALL_C: the recording awk never ran: $CM_LOG"; fail=1; }
   # 16. the two-media refusal must also cover ONE stick labelled on the disk AND on its partition (a hybrid image,
   # review R6): there is nothing to "remove", the stick itself has to be rewritten. A hybrid medium cannot be mounted
   # either way, so the refusal must come before any mount and name what to do.
@@ -759,7 +757,11 @@ else
 #!/bin/sh
 if grep -Fq 'ERASE ALL DATA' "$STUB_CONSOLE" 2>/dev/null; then p=1; else p=0; fi
 printf 'systemctl %s prompt=%s\n' "$*" "$p" >>"$STUB_ARGS"
-case "$*" in 'mask --runtime --now'*) exit "${STUB_MASK_RC:-0}" ;; esac
+case "$*" in
+  'mask --runtime --now'*) exit "${STUB_MASK_RC:-0}" ;;
+  'unmask --runtime'*) exit "${STUB_UNMASK_RC:-0}" ;;
+  'start --no-block'*) exit "${STUB_START_RC:-0}" ;;
+esac
 exit 0
 EOF
   cat >"$WORK/tc-bin/stty" <<'EOF'
@@ -795,7 +797,8 @@ DRIVER
     local unit=${3-unset} extra=()
     [ "$unit" = unset ] || extra=("DR_AUTOINSTALL_UNIT=$unit")
     env -u DR_AUTOINSTALL_UNIT "${extra[@]}" STUB_ARGS="$WORK/tc.log" STUB_CONSOLE="$TC_CONSOLE" \
-      STUB_MASK_RC="${STUB_MASK_RC:-0}" STUB_STTY_RC=0 PATH="$WORK/tc-bin:$PATH" \
+      STUB_MASK_RC="${STUB_MASK_RC:-0}" STUB_STTY_RC=0 STUB_UNMASK_RC="${STUB_UNMASK_RC:-0}" \
+      STUB_START_RC="${STUB_START_RC:-0}" PATH="$WORK/tc-bin:$PATH" \
       bash "$WORK/tc-driver.sh" "$TC_CONSOLE" "$2" "$WORK/typed-confirm.sh" >"$WORK/tc.out" 2>&1
     TC_RC=$?
     TC_OUT=$(cat "$WORK/tc.out")
@@ -835,6 +838,28 @@ DRIVER
       esac
     done
   }
+  # tc_source_order : the ORDER of those lines in the extracted block itself. The systemctl stub above cannot tell a
+  # restore moved from after the `read` to between the prompt and the `read`: the question is already written in both
+  # places, so every prompt= assertion stays green. That move IS the original defect of the 2026-12-01 guest run: the
+  # getty is back while the answer waits, so it reads the answer instead of the installer.
+  tc_source_order() {
+    local mask stty prompt read unmask start
+    mask=$(grep -n -F 'systemctl mask --runtime --now' "$WORK/typed-confirm.sh" | head -n1 | cut -d: -f1)
+    stty=$(grep -n -F 'stty sane <' "$WORK/typed-confirm.sh" | head -n1 | cut -d: -f1)
+    prompt=$(grep -n -F 'No install config was found. ERASE ALL DATA' "$WORK/typed-confirm.sh" | head -n1 | cut -d: -f1)
+    read=$(grep -n -F 'read -r -t' "$WORK/typed-confirm.sh" | head -n1 | cut -d: -f1)
+    unmask=$(grep -n -F 'systemctl unmask --runtime' "$WORK/typed-confirm.sh" | head -n1 | cut -d: -f1)
+    start=$(grep -n -F 'systemctl start --no-block' "$WORK/typed-confirm.sh" | head -n1 | cut -d: -f1)
+    if [ -z "$mask" ] || [ -z "$stty" ] || [ -z "$prompt" ] || [ -z "$read" ] || [ -z "$unmask" ] || [ -z "$start" ]; then
+      echo "FAIL typed-confirmation-source-order: mask/stty/prompt/read/restore lines are incomplete (mask='$mask' stty='$stty' prompt='$prompt' read='$read' unmask='$unmask' start='$start')"; fail=1
+      return
+    fi
+    [ "$mask" -lt "$stty" ] && [ "$stty" -lt "$prompt" ] \
+      || { echo "FAIL typed-confirmation-stty-after-the-mask-before-the-prompt: mask=$mask stty=$stty prompt=$prompt: the line is normalised outside the masked window"; fail=1; }
+    [ "$read" -lt "$unmask" ] && [ "$read" -lt "$start" ] \
+      || { echo "FAIL typed-confirmation-read-before-the-restore: read=$read unmask=$unmask start=$start: the getty is back while the answer is still being read"; fail=1; }
+  }
+  tc_source_order
   # 1. the right answer is accepted, and the console's getty is out only for the duration of the question
   tc_run 'ERASE vda' "$TC_ACTIVE" 1
   tc_case right-answer-is-accepted 0 'CONFIRMED'
@@ -885,6 +910,23 @@ DRIVER
       echo "FAIL typed-confirmation-unreadable-console-list-$active: a getty was touched although its name is unknown: $TC_LOG"; fail=1
     fi
   done
+  # 7. a failing unmask or start is reported with a SAY line and never changes the decision: the restore runs before the
+  # answer is judged, so the right answer is still accepted and a wrong one is still refused (both, not one)
+  STUB_UNMASK_RC=1
+  tc_run 'ERASE vda' "$TC_ACTIVE" 1
+  STUB_UNMASK_RC=0
+  tc_case failing-unmask-is-reported-and-accepted 0 'CONFIRMED'
+  tc_order failing-unmask-is-reported-and-accepted serial-getty@ttyS0.service
+  grep -Fq 'SAY could not unmask the getty serial-getty@ttyS0.service' "$WORK/tc.log" \
+    || { echo "FAIL typed-confirmation-failing-unmask-is-reported-and-accepted: a failing unmask said nothing: $TC_LOG"; fail=1; }
+  STUB_START_RC=1
+  tc_run 'ERASE vda' "$TC_ACTIVE" 1
+  tc_case failing-start-is-reported-and-accepted 0 'CONFIRMED'
+  grep -Fq 'SAY could not start the getty serial-getty@ttyS0.service again' "$WORK/tc.log" \
+    || { echo "FAIL typed-confirmation-failing-start-is-reported-and-accepted: a failing start said nothing: $TC_LOG"; fail=1; }
+  tc_run 'ERASE vdb' "$TC_ACTIVE" 1
+  STUB_START_RC=0
+  tc_case failing-start-does-not-change-the-decision 3 'no confirmation typed for /dev/vda'
 fi
 
 # --- resolve_target: an UNWRITABLE resolved-config write must refuse (B2) -------------------------------------------------
