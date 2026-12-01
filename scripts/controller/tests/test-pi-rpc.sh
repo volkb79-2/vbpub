@@ -784,6 +784,17 @@ ctl_cmd "$ROOT/$run.steer.out" --from tester "$run" steer 'check the failing tes
   || fail 'steer: pi-run-ctl.sh steer failed'
 wait_bg "$run" 0
 stdin_window > "$ROOT/$run.stdin"
+# Every line the fake READ is a whole protocol record. `read -t` saves a PARTIAL
+# line into its variable when the timeout expires mid-line (bash manual, `read
+# -t`), so a truncating read hands the fake a fragment that matches no branch of
+# `handle_line` and silently answers nothing -- the command the fragment belongs
+# to is then never answered, and `send` times out. This case stands right here:
+# it fails on the first `steer` the driver sends, exactly as the lost-record
+# failure did.
+while IFS= read -r record || [[ -n $record ]]; do
+  [[ $record == \{*\} ]] \
+    || fail "steer: pi read a truncated record: $record"
+done < "$ROOT/$run.stdin"
 contains "$CTL_OUT" '"status":"queued"' 'steer: the result is not queued'
 contains "$CTL_OUT" '"ok":true' 'steer: the result is not ok'
 contains "$ROOT/$run.stdin" '"type":"steer"' 'steer: the steer command did not reach pi'
