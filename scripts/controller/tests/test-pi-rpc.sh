@@ -127,14 +127,24 @@ if [[ -n $counter ]]; then
   if [[ -f $counter ]]; then invocation=$(( $(cat "$counter") + 1 )); fi
   printf '%s' "$invocation" > "$counter"
 fi
-emit() { printf '%s\n' "$1"; }
+# Every record the fake emits goes to stdout AND to its own log, so a check can
+# tell a record the fake never WROTE from a record the driver never READ. A
+# record lost in between is absent from the run stream either way, which is
+# what made this failure unreadable while it moved from case to case.
+out_log=${FAKE_RPC_OUT_LOG:-}
+out() { # $1 = one complete protocol line
+  printf '%s\n' "$1"
+  [[ -z $out_log ]] || printf '%s\n' "$1" >> "$out_log"
+}
+emit() { out "$1"; }
 reply() { # id command success [raw json fields]
-  local rid=$1 command=$2 success=$3 extra=${4-}
+  local rid=$1 command=$2 success=$3 extra=${4-} line
   if [[ -n $extra ]]; then
-    printf '{"type":"response","id":"%s","command":"%s","success":%s,%s}\n' "$rid" "$command" "$success" "$extra"
+    line=$(printf '{"type":"response","id":"%s","command":"%s","success":%s,%s}' "$rid" "$command" "$success" "$extra")
   else
-    printf '{"type":"response","id":"%s","command":"%s","success":%s}\n' "$rid" "$command" "$success"
+    line=$(printf '{"type":"response","id":"%s","command":"%s","success":%s}' "$rid" "$command" "$success")
   fi
+  out "$line"
 }
 state_data() {
   local extra=${1-}
@@ -168,11 +178,11 @@ rr=0
 line=''
 end_run() { # $1 = aborted: true|false
   emit '{"type":"agent_end"}'
-  printf '{"type":"agent_settled","aborted":%s}\n' "$1"
+  out "$(printf '{"type":"agent_settled","aborted":%s}' "$1")"
   run_active=0
 }
 emit_success_end() {
-  printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2}}}\n' "$final_text"
+  out "$(printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2}}}' "$final_text")"
   end_run false
 }
 emit_empty_end() {
@@ -180,7 +190,7 @@ emit_empty_end() {
   end_run false
 }
 emit_steer_delivery() { # $1 = the steer request id (ctl-<inbox id>)
-  printf '{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"[controller note | from tester | 2026-01-01T00:00:00Z | id %s]"}]}}\n' "${1#ctl-}"
+  out "$(printf '{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"[controller note | from tester | 2026-01-01T00:00:00Z | id %s]"}]}}' "${1#ctl-}")"
 }
 # A held resume answer is released ONCE the check's marker exists, by the fake's
 # own timed read loop -- never by a blocking wait: real pi keeps answering an
@@ -421,8 +431,10 @@ while_launch() { # $1 = run, $2 = scenario, rest = extra env assignments
     CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_OD_STATE="$STATE" \
     PI_LIVE=0 \
     FAKE_RPC_SCENARIO="$scenario" FAKE_RPC_SESSION_ID="$run-session" \
-    FAKE_RPC_ARGV0_LOG="$ARGV0_LOG" FAKE_RPC_ARGV_LINE_LOG="$ARGV_LINE_LOG" \
+    FAKE_RPC_ARGV0_LOG="$ARGV0_LOG" \
+    FAKE_RPC_ARGV_LINE_LOG="$ARGV_LINE_LOG" \
     FAKE_RPC_STDIN_LOG="$STDIN_LOG" FAKE_RPC_ENV_LOG="$ENV_LOG" FAKE_RPC_UI_LOG="$UI_LOG" \
+    FAKE_RPC_OUT_LOG="$ROOT/$run.pi-out" \
     FAKE_RPC_COUNTER="$ROOT/$run.counter" FAKE_RPC_SEQUENCE_FILE="$ROOT/$run.sequence" \
     FAKE_RPC_PROMPT_SEEN="$ROOT/$run.prompt-seen" \
     FAKE_RPC_HOLD_RESUME="${HOLD_RESUME_MARKER:-}" \
@@ -443,8 +455,10 @@ while_launch_resume() { # $1 = run, $2 = scenario, $3 = session id, rest = env
     CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_OD_STATE="$STATE" \
     PI_LIVE=0 \
     FAKE_RPC_SCENARIO="$scenario" FAKE_RPC_SESSION_ID="$session" \
-    FAKE_RPC_ARGV0_LOG="$ARGV0_LOG" FAKE_RPC_ARGV_LINE_LOG="$ARGV_LINE_LOG" \
+    FAKE_RPC_ARGV0_LOG="$ARGV0_LOG" \
+    FAKE_RPC_ARGV_LINE_LOG="$ARGV_LINE_LOG" \
     FAKE_RPC_STDIN_LOG="$STDIN_LOG" FAKE_RPC_ENV_LOG="$ENV_LOG" FAKE_RPC_UI_LOG="$UI_LOG" \
+    FAKE_RPC_OUT_LOG="$ROOT/$run.pi-out" \
     FAKE_RPC_COUNTER="$ROOT/$run.counter" FAKE_RPC_SEQUENCE_FILE="$ROOT/$run.sequence" \
     FAKE_RPC_PROMPT_SEEN="$ROOT/$run.prompt-seen" \
     FAKE_RPC_HOLD_RESUME="${HOLD_RESUME_MARKER:-}" \
@@ -620,8 +634,10 @@ dump_run_control() { # $1 run: the control channel of a case that failed mid-way
   ls -la -- "$RUNS/$run.ctl" >&2 || :
   printf -- '--- %s what pi READ ---\n' "$run" >&2
   tail -n 40 -- "$STDIN_LOG" >&2 || :
+  printf -- '--- %s what the fake pi EMITTED ---\n' "$run" >&2
+  cat -- "$ROOT/$run.pi-out" >&2 || :
   printf -- '--- %s stream ---\n' "$run" >&2
-  tail -n 40 -- "$RUNS/$run.jsonl" >&2 || :
+  cat -- "$RUNS/$run.jsonl" >&2 || :
   printf -- '--- %s completion ---\n' "$run" >&2
   cat -- "$RUNS/$run.done" >&2 || :
   printf -- '--- %s stderr ---\n' "$run" >&2
