@@ -2147,9 +2147,11 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     assert cancelled_state["start_confirmed"] is True
     _held_charge(scenario.agent, job_id)
 
-    # No process holds the job lock: the scope boundary here is a fake that
-    # started nothing, so the worker is the only possible owner of this job.
-    assert scenario.agent.book.resume_job(job_id, scenario.identity.group).handle is not None
+    # Who holds the job lock: the agent's own handle, in this process. A real
+    # scope would hold the descriptor it inherited; here nothing else does, so
+    # `resume_job` finds the lock taken and recovery gets no handle. The worker
+    # needs no lock transfer: its evidence is the durable confirmed record.
+    assert scenario.agent.book.resume_job(job_id, scenario.identity.group).handle is None
 
     worker_lock_fd = os.dup(scenario.handle.fileno())
     worker = HostJobWorker(
