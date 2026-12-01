@@ -2997,15 +2997,17 @@ cannot tell "there is no guard config" from "I could not tell". A wrong `false`
 is the one value that permits first executor enablement under ruling D, so the
 fold was a false certification in the direction that matters.
 
-Corrected (`fleetd/src/fleetd/facts.py:909-950`): only a `stat` that reports
-`FileNotFoundError` records false; the path's own `lstat` status being a regular
-file (following one symbolic link) records true, including when its content is
-unreadable or unparsable; a failing `stat` with any other `OSError` (EACCES,
-EIO, ENOTDIR, ...), a path that exists but is not a regular file, and a symbolic
-link whose target does not exist record **unknown** (`{"v": null, "reason":
-"guard configuration presence is unknown (<the failure>)"}`) with
-`frozen_units` reason `guard-presence-unknown: <the same failure>`. Facts
-collection does not raise because of the guard path on any Python version.
+Corrected (`fleetd/src/fleetd/facts.py:909-954`): only a `stat` that reports
+`FileNotFoundError` records false, and only when no parent of the path is a
+symbolic link whose target is missing; the path's own `lstat` status being a
+regular file (symbolic links are followed to the final target) records true,
+including when its content is unreadable or unparsable; a failing `stat` with
+any other `OSError` (EACCES, EIO, ENOTDIR, ...), a path that exists but is not a
+regular file, a symbolic link whose target does not exist, and a path below such
+a link record **unknown** (`{"v": null, "reason": "guard configuration presence
+is unknown (<the failure>)"}`) with `frozen_units` reason
+`guard-presence-unknown: <the same failure>`. Facts collection does not raise
+because of the guard path on any Python version.
 
 The red commit is `264d9fa84`: its lane run failed exactly the six new cases
 (`test_guard_stat_permission_denied_records_unknown_not_absent`,
@@ -3017,6 +3019,25 @@ The red commit is `264d9fa84`: its lane run failed exactly the six new cases
 all in `tests/test_facts.py`) and passed the rest, including
 `test_guard_regular_file_with_unreadable_content_is_still_present`. The fix
 commit is `a6bfeb2bc`, whose `r0-r1` lane passed with coverage at the floor.
+
+The series review of `470beb872` added the remaining cases (run 3, 2026-12-01):
+the red commit `d9dd92b1a` added
+`test_guard_path_below_a_dangling_parent_symlink_records_unknown_not_absent`,
+`test_guard_path_below_a_parent_symlink_to_existing_directory_stays_absent` and
+`test_guard_symlink_to_regular_file_records_present`; its `r0-r1` lane failed
+exactly those three (run `rgw-r0-r1-20261201T142438-v1001`), and the fix commit
+`586856cf0` made its `r0-r1` lane pass (run `rgw-r0-r1-20261201T142652-v1001`) with
+coverage at the floor. The fix answers unknown for a dangling or uncheckable link
+in a parent of the configured path, and keeps false below existing directories and
+below a parent link whose target directory exists.
+
+**H2 — the configured path is not necessarily the file thrashguard reads.** No
+code ties `[paths] guard_config` to the configuration thrashguard loads: the
+collector answers only for the path the configuration names. Any later code
+default or check that reads a guard configuration must use the file thrashguard
+reads — `/etc/thrashguard/thrashguard.toml` (`thrashguard/src/config.rs:32`) or
+the `--config` of its unit (`thrashguard/deploy/systemd/thrashguard.service:10`) —
+and must not accept a `false` measured on another path as guard absence.
 
 Every consumer treats unknown correctly already: admission refuses on an
 unknown `guard_present` (`admission.py:402-408`, test
@@ -3033,10 +3054,16 @@ as absent.
 Unverified: no live host run has produced the new value. The main controller's
 read-only check of 2026-12-01 found `/etc/cgprofile` present and `guard.toml`
 absent on v1001 and r1002, with no `facts.toml` there, so no host has yet shown
-unknown presence or a stat failure in production.
+unknown presence or a stat failure in production. That check read the
+`/etc/cgprofile` path fleetd's own example names, not the file thrashguard
+reads (`/etc/thrashguard/thrashguard.toml`), so it says nothing about a
+thrashguard guard on those hosts.
 
-Close when a live host whose guard config cannot be read records `guard_present`
-as null with that reason, and its admission and cancel paths refuse accordingly.
+Close when a live host whose guard config path cannot be checked (`stat` fails,
+a dangling link at the path or in a parent, a non-regular path) records
+`guard_present` as null with that reason, and its admission and cancel paths
+refuse accordingly. An unreadable or unparsable *content* does not count: that
+records true.
 
 Source: FD-109 run 1 (2026-12-01, finding 4) and the main controller's ruling of
 the same day.

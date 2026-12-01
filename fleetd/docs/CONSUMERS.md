@@ -229,13 +229,13 @@ enabled there.
 #### The guard-presence value the enable decision turns on (FD-126)
 
 A host's recorded guard presence is one of three values, not two
-(`fleetd/src/fleetd/facts.py:908-950`):
+(`fleetd/src/fleetd/facts.py:909-954`):
 
 | recorded value | how it is proven | `guard.frozen_units` reason | meaning for the enable decision |
 |---|---|---|---|
-| `{"v": true}` | the configured `[paths] guard_config` path stats as a regular file (a symbolic link is followed once to its target); an unreadable or unparsable config *content* still stats as present and keeps its own digest reason | `not-collected: hostobs freeze events are unavailable` | presence true |
+| `{"v": true}` | the configured `[paths] guard_config` path stats as a regular file (symbolic links are followed to the final target); an unreadable or unparsable config *content* still stats as present and keeps its own digest reason | `not-collected: hostobs freeze events are unavailable` | presence true |
 | `{"v": false}` | the path's own `stat` reports that it does not exist — nothing else records absence | `thrashguard-absent` | presence false: first enablement is allowed |
-| `{"v": null, "reason": "guard configuration presence is unknown (<the failure>)"}` | the path cannot be checked, a symbolic link's target does not exist, the path is not a regular file, or the component above it is not a directory | `guard-presence-unknown: <the same failure>` | presence unknown: not false, and not an absence |
+| `{"v": null, "reason": "guard configuration presence is unknown (<the failure>)"}` | the path cannot be checked, a symbolic link's target does not exist, a path below such a link, the path is not a regular file, or the component above it is not a directory | `guard-presence-unknown: <the same failure>` | presence unknown: not false, and not an absence |
 
 Only an absolute configured path without `..` is accepted
 (`fleetd/src/fleetd/facts.py:100-106`), so a configuration holding a relative path
@@ -244,17 +244,38 @@ or one with `..` refuses config loading and emits no facts record.
 A guard configuration whose *content* cannot be read or parsed is still
 `guard_present: true`, because the stat proved the file is there; its digest is
 then null with the reason the reader recorded
-(`fleetd/src/fleetd/facts.py:832-900`) and its runtime state is read separately
-(`fleetd/src/fleetd/facts.py:957-960`). The tests are
+(`fleetd/src/fleetd/facts.py:832-906`) and its runtime state is read separately
+(`fleetd/src/fleetd/facts.py:963-966`). The tests are
 `tests/test_facts.py::test_guard_regular_file_with_unreadable_content_is_still_present`
 and `::test_guard_invalid_config_or_missing_main_retains_independent_state`.
 Facts collection does not raise because of the guard path on any Python version.
 
-The one difference from before FD-126: on Python 3.14 a `Path.is_file()` whose
-`stat` fails with `EACCES` answers `False`, so the old collector recorded absent
-presence and `thrashguard-absent` for a guard configuration it merely could not
-check. On other Python versions the same call raises. Both cases now record
-unknown (`tests/test_facts.py:996-1065`).
+**`guard_present` answers only for the file `[paths] guard_config` names, which is
+not necessarily the file thrashguard reads (H2).** thrashguard reads
+`/etc/thrashguard/thrashguard.toml` by default, or the `--config` of its unit
+(`thrashguard/src/config.rs:32`, `thrashguard/deploy/systemd/thrashguard.service:10`).
+A recorded `false` counts for the enable check only when `guard_config` names the
+file that host's thrashguard unit or process actually reads; a `false` measured on
+any other path says nothing about a running guard. The operator therefore also
+confirms on the host that no thrashguard unit and no thrashguard process exists and
+which configuration it uses, with read-only commands only, for example:
+
+```sh
+systemctl show -p LoadState -p ExecStart thrashguard.service
+ps -C thrashguard -o pid=,args=
+```
+
+A `false` also cannot prove absence of a guard by itself: thrashguard merges its
+main file with `<file>.d/*.toml` drop-ins (`thrashguard/src/config.rs:330-385`),
+but its `load` reads the main file first, so a missing main file is an error even
+when drop-ins exist (`thrashguard/src/config.rs:336`) — and an operator-installed
+unit may name another `--config`.
+
+The one difference from FD-126's predecessor: a directory or other non-regular
+path, a dangling symbolic link, a link loop and a path below a non-directory used
+to record false and now record unknown. A failing `stat` such as permission
+denied or an I/O error recorded false on Python 3.14 and raised on 3.11 to 3.13;
+it now records unknown (`tests/test_facts.py:996-1065`).
 
 To read the value before enabling, on the host:
 
@@ -876,8 +897,8 @@ schema_version = 1
 [paths]
 geekbench_record = "/var/lib/mdt/host-facts/cpu-benchmark.json"
 host_setup_env = "/etc/mdt/host-setup.env"
-guard_config = "/etc/cgprofile/guard.toml"
-guard_state = "/run/cgprofile/guard-state"
+guard_config = "/etc/thrashguard/thrashguard.toml"
+guard_state = "/run/thrashguard/events.jsonl"
 checkout_root = "/var/lib/fleetd"
 docker_root = "/var/lib/docker"
 
