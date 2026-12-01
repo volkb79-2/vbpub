@@ -4018,10 +4018,7 @@ class HostJobWorker:
                         self._save_state(state="stopping", reason=reason, retry_required=True)
                         self.waiter(1)
                         continue
-                    if state.get("cancel_requested") is True or (
-                        mode != "exec"
-                        and str(self.lane_error or "").startswith("lane-log-limit-exceeded")
-                    ):
+                    if state.get("cancel_requested") is True:
                         if state.get("stop_signal") == "failed":
                             reason = str(state.get("reason") or "TERM failed; cancellation finalization is refused")
                             self._save_state(state="stopping", reason=reason, retry_required=True)
