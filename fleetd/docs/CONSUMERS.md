@@ -510,8 +510,11 @@ big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
    retained containers after the strict proof, before the terminal completion
    (`:4088-4092`). Record: the submit reply's `job_id`, the `status` replies, and
    after completion the `docker ps -a --filter label=run-gate.job=<job_id>`
-   listing. Pass: the job ends `state: completed` with verdict `PASS`, and the
-   filter prints no container. Failure: go to step f.
+   listing. Pass: `completed`/`PASS`; the fetched `result.json` `containers`
+   has at least one entry with `status: "verified"` (it still existed when the
+   terminal record was written, `executor_worker.py:3581`, `:4088-4092`);
+   `docker inspect <that id>` now reports no such object; and the label filter
+   is empty. Failure: go to step f.
 2. Bundle-upload collection after a worker-completed job, in the lane's own
    group. `put in.bundle` first, while no job of that group exists, so the
    record of the jobs that predate it is empty
@@ -526,10 +529,13 @@ big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
    (`agent_verbs.py:1289-1327`: oldest first, and a shortfall deletes nothing).
    Record: the `put` reply, both listings and the terminal `status` of every job
    in the group. Failure: go to step f.
-3. Evidence that the removal happened is the terminal `result.json`
-   (`containers` and `collection`, `executor_worker.py:3570-3590`), fetched with
-   `fetch artifact=result.json`, plus the empty `docker ps` filter and the
-   `job.log` of both jobs, kept outside the agent state.
+3. Evidence that the removal happened has two halves: the terminal
+   `result.json` (`containers` and `collection`, fetched with
+   `fetch artifact=result.json`) proves retention, because a verified container
+   entry is one that still existed when the result was written
+   (`executor_worker.py:4088-4092`); the failed `docker inspect` of that id
+   proves removal. Keep the `docker inspect` output and the `job.log` of both
+   jobs outside the agent state.
 
 **f. Every submitted job is terminal before set-back.** While the enabled
 `serve` is still running (it alone runs dead-worker recovery,

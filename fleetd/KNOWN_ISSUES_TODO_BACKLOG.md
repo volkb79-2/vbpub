@@ -3213,10 +3213,17 @@ use (`:1424`, `fits = remaining_bytes >= charge_bytes and remaining_cores >=
 planned_cores`). On disk the job keeps two things: its admitted record
 `<state-dir>/admission/admitted/<job_id>.json` (`admission.py:1029-1031`) and
 its job directory `<state-dir>/jobs/<job_id>` with `request.json`, `state.json`
-and `job.log` (`executor.py:330`, `:339-344`). It holds no checkout (the worker
-removed it) and no systemd unit of its own (`executor.py:102`,
+and `job.log` (`executor.py:330`, `:339-344`). No checkout was created: the
+worker waits for its start confirmation (`executor_worker.py:4197-4202`) and
+only then reads the request and creates the checkout (`:4207`, `:4216`), and a
+start that is never confirmed never reaches that point; it also holds no
+systemd unit of its own (`executor.py:102`,
 `systemd-run --scope --collect` with `--collect` drops the unit when the process
-exits). Nothing in the repository releases that charge for this case today.
+exits). While the job is not terminal, none of its group's `in.bundle` objects
+can be collected either: one non-terminal job of a group protects every bundle
+of that group from collection (`agent_verbs.py:1027-1036`, `:315-324`), so the
+upload store can fill and refuse later `put`s. Nothing in the repository
+releases that charge for this case today.
 
 **An operator must not clean it up by hand**: no hand edit of the admission
 book, of a job record or of `state.json`, and no resubmission of the same work
