@@ -4013,7 +4013,7 @@ class HostJobWorker:
                     state = self._state()
                     mode = state.get("lane_mode")
                     verdict_events = [event for event in events if event.get("event") == "lane-verdict"]
-                    if mode == "exec" and state.get("cancel_requested") is True:
+                    if mode == "exec" or state.get("cancel_requested") is True:
                         reason = "exec-cancel-cannot-prove-runner-process-stopped"
                         self._save_state(state="stopping", reason=reason, retry_required=True)
                         self.waiter(1)
