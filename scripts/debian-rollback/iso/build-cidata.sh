@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # build-cidata.sh --config dr-install.conf --out IMAGE
 #
-# Make the config medium the installer looks for first: a small image whose volume label is CIDATA holding
-# dr-install.conf. For a physical host, write it to a USB stick yourself (`dd`, careful with the device name: this script
-# never writes to a device and refuses a /dev path). For the guest tests it is attached read-only as a virtio disk
-# (`vm-lab start --plain-host --config-disk`). ISO9660 (Rock Ridge) is used so that no root and no mount are needed to build it;
-# dr-autoinstall mounts any device labelled cidata read-only, whatever its filesystem. The label counts in any letter case
-# (CIDATA, cidata, CiData): a medium so labelled is USED or the install is REFUSED (D41), see
+# Make the config medium: a small image whose volume label is CIDATA holding dr-install.conf. For a physical host, write it
+# to a USB stick yourself (`dd`, careful with the device name: this script never writes to a device and refuses a /dev path).
+# For the guest tests it is attached read-only as a virtio disk (`vm-lab start --plain-host --config-disk`). ISO9660 (Rock
+# Ridge) is used so that no root and no mount are needed to build it; dr-autoinstall mounts any device labelled cidata
+# read-only, whatever its filesystem. The label counts in any letter case (CIDATA, cidata, CiData) and padded with
+# leading/trailing blanks: a medium so labelled is USED or the install is REFUSED, and EXACTLY ONE may be labelled that
+# way (two, a hybrid image included, refuse before any mount); a config that sets nothing is refused too (D41, D42), see
 # docs/INSTALLATION-ARCHITECTURE.md.
-# The config is validated with dr-plan --check-config first (unknown keys, bad characters and duplicates are refused).
+# The config is validated with dr-plan --check-config first (unknown keys, bad characters and duplicates are refused,
+# and so is a config with no non-empty known key).
 #
 # Every CIDATA image is a credential: the config it carries may set ROOT_PASSWORD in clear text, and every image carries
 # one, so the guarantee is unconditional (DR-160, the mechanism iso/build-iso.sh uses since DR-156):
