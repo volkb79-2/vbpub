@@ -91,11 +91,19 @@ and cannot answer it, and should install with a config instead. A host whose ser
 port does not work is the exception: the kernel may then keep the monitor as the
 console, and the question appears there (read from code, not observed on real
 hardware). While the question waits, the installer stops that console's login prompt
-and brings it back afterwards, in every outcome, and run by hand it does not touch it,
-because that would end the operator's own session (D43). The unattended entry
-therefore also ends a login someone already opened on that console, and if the
-installer is killed, or the restore itself fails, the console's login prompt stays
-off until the next boot (both read from code, not observed, and not proven in a VM).
+and brings it back afterwards, in every outcome, because that login prompt would
+otherwise read what is typed (D43). A guest run on 2026-12-01 saw all of it on the
+serial console: the boot entry's question could be answered, the login prompt was
+back after a right, a wrong and a missing answer, and a login someone already had
+open there was ended when the unit was started from it
+([RESULTS-VM-CONFIRM-2026-12-01.md](docs/RESULTS-VM-CONFIRM-2026-12-01.md),
+rollback controller default 2026-12-01). Still unobserved: a killed installer, or a
+restore that fails, leaving that login prompt off until the next boot, a monitor
+console, and a real serial line.
+**A run by hand** — the script started from a shell, for example under `sudo` from a
+login — asks on the terminal it was started from and reads the answer there, and
+refuses when it has none instead of falling back to the console, so that terminal and
+the console are never read by two readers at once; that is not proven in a guest.
 After a refusal, reboot to be asked again.
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
@@ -142,6 +150,7 @@ they are not current status.
 | [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) | Historical scenario definitions and filesystem comparison plan |
 | [docs/RESULTS-M2-UNATTENDED-ISO-2026-11-18.md](docs/RESULTS-M2-UNATTENDED-ISO-2026-11-18.md) | GRUB-target M2 ISO evidence |
 | [docs/RESULTS-VM-ISO-2026-12-01.md](docs/RESULTS-VM-ISO-2026-12-01.md) | Installer ISO guest acceptance run, 2026-12-01, and the typed confirmation it found unanswerable |
+| [docs/RESULTS-VM-CONFIRM-2026-12-01.md](docs/RESULTS-VM-CONFIRM-2026-12-01.md) | Guest run of the typed `ERASE` confirmation, 2026-12-01: the boot entry answers it, a hand run under `sudo` does not |
 | [docs/RESULTS-SDBOOT-M2-2026-11-22.md](docs/RESULTS-SDBOOT-M2-2026-11-22.md) | systemd-boot M2 Live ISO evidence |
 | [docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md](docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md) | NoCloud builder install and systemd-boot guest evidence |
 | [docs/RESULTS-ZFSBOOTMENU-POC-2026-11-23.md](docs/RESULTS-ZFSBOOTMENU-POC-2026-11-23.md) | ZFSBootMenu installer evidence, 2026-11-23 |
