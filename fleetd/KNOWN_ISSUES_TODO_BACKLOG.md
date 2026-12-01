@@ -2782,8 +2782,9 @@ the serve loop discards the pass's outcome (`agent_server.py:117`), so the
 submit reply is the only place the cause appears. Correcting the cause
 (for example `runner_user`, which is read once at policy load,
 `agent_policy.py:266-271` / `agent_entry.py:81`) therefore needs an agent
-restart, and must happen before submitting again: every further submit that
-fails this way holds another charge.
+restart, and must happen before submitting any other job (this work is not
+resubmitted): every further job whose submit fails this way holds another
+charge.
 
 A later fix worth considering: resolve the runner user before
 `mark_start_requested` (`agent_admission.py:439-442`), or at policy load, so a

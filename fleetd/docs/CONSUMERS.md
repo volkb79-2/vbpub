@@ -308,12 +308,13 @@ The worker then passes its start gate and can run the lane, complete the job,
 publish `result.json` and release the charge — while the caller was told the start
 failed. `start_error` is absent from that record, and the reply carries no
 `start_error` at all, so a failed start and a running job can look alike on the
-wire. The unit is `fleetd-job-<job_id>.scope`; what to do is: copy `job.log`,
-`result-pending.json` if one exists, and the closed artifact set (`fetch`) before
-anything else, then stop the unit by name; the worker removes its retained
-containers when it completes, so an artifact only a container holds survives
-only while that container lives — do **not** run the same work under a new job
-id, and file the case. `status` answers
+wire. The unit is `fleetd-job-<job_id>.scope`. What to do: do **not** stop the worker
+or its unit. While it lives, copy what you need: `job.log`,
+`result-pending.json` if one exists, and the artifacts `fetch` serves; the
+worker removes its retained containers when it completes, so an artifact only a
+container holds survives only while that container lives. Then let the worker
+complete, do **not** run the same work under a new job id, and file the case.
+`status` answers
 the job snapshot; `progress` reads the lane's progress stream — `lane.log` for a
 non-assay lane, the assay progress file for an assay lane
 (`agent_verbs.py:2043-2069`); and `fetch` serves `job.log` and `lane.log` while
@@ -367,8 +368,8 @@ the submit reply is the only place the cause appears (`agent_server.py:117`
 discards the pass's result, so the wrapper reason reaches nobody). Correct the
 cause (for example `runner_user`, then restart the agent, because the setting
 is read once at startup, `agent_policy.py:266-271` / `agent_entry.py:81`)
-before submitting again; every further submit that fails this way holds
-another charge. A same-id retry of that request answers exit 75 and launches
+before submitting any other job (this work is not resubmitted); every further
+job whose submit fails this way holds another charge. A same-id retry of that request answers exit 75 and launches
 nothing, so the work does not start that way either. The rule above still
 applies: query or retry only this job id, and do not resubmit the work under a
 new one. FD-121 is OPEN and P2, with a filing in
