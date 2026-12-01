@@ -613,14 +613,20 @@ The target bootloader changes how each OS state is made bootable:
    to `/dev/console`, which the kernel makes that console. Our ISO boots with `console=tty0
    console=ttyS0,115200`, so the question appears, and is answered, only on the
    serial console at 115200 baud: an operator sitting at a monitor and keyboard
-   **does not see the question** and should install with a config instead. While
-   it waits, the installer stops that console's login prompt, which would
-   otherwise read what is typed, and brings it back afterwards in every outcome
-   (right answer, wrong answer, nothing typed); **run by hand** it stops nothing,
-   because that login prompt is the operator's own session. After a refusal,
-   reboot to be asked again (D43). A guest run on 2026-12-01 showed the prompt
-   being split by the login prompt, so this question could not be answered at all
-   before D43; that fix came after the run and is not proven in a guest yet (see
+   **does not see the question** and should install with a config instead. A host
+   whose serial port does not work is the exception: the kernel may then keep the
+   monitor as the console, and the question appears there (read from code, not
+   observed on real hardware). While it waits, the installer stops that console's
+   login prompt, which would otherwise read what is typed, and brings it back
+   afterwards in every outcome (right answer, wrong answer, nothing typed); a login
+   someone already opened on that console is ended by that stop, and if the
+   installer is killed, or the restore fails, the console's login prompt stays off
+   until the next boot (both read from code, not observed, and not proven in a VM);
+   **run by hand** it stops nothing, because that login prompt is the operator's own
+   session. After a refusal, reboot to be asked again (D43). A guest run on 2026-12-01
+   showed the typed ANSWER being split by the login prompt, so this question could
+   not be answered at all before D43; that fix came after the run and is not proven
+   in a guest yet (see
    [RESULTS-VM-ISO-2026-12-01.md](RESULTS-VM-ISO-2026-12-01.md)).
 5. The ISO's embedded target choice is validated and passed with the checked
    disk to `install-btrfs.sh`. The installer creates the timestamped initial

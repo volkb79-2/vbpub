@@ -87,11 +87,16 @@ With no config the installer asks `ERASE <disk>` there and reads the
 answer from it. Our ISO names `console=tty0 console=ttyS0,115200`, so the kernel
 makes `/dev/console` the serial port and the question lives on the serial console
 at 115200 baud: an operator at a monitor and keyboard **does not see the question**
-and cannot answer it, and should install with a config instead. While the question
-waits, the installer stops that console's login prompt and brings it back
-afterwards, in every outcome; run by hand it does not touch it, because that would
-end the operator's own session; and after a refusal, reboot to be asked again
-(D43).
+and cannot answer it, and should install with a config instead. A host whose serial
+port does not work is the exception: the kernel may then keep the monitor as the
+console, and the question appears there (read from code, not observed on real
+hardware). While the question waits, the installer stops that console's login prompt
+and brings it back afterwards, in every outcome; a login someone already opened on
+that console is ended by that stop, and if the installer is killed, or the restore
+itself fails, the console's login prompt stays off until the next boot (both read
+from code, not observed, and not proven in a VM). After a refusal, reboot to be
+asked again; run by hand it does not touch it, because that would end the operator's
+own session (D43).
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
