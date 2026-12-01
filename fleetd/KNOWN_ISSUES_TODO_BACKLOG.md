@@ -127,6 +127,8 @@
 | FD-124 | Recovery outcomes are discarded and never logged, so a refusal that cannot be written into state is invisible | P3 | OPEN | 2026-12-01 |
 | FD-125 | The thrashguard design's `register` example sends a `unit` key the wire refuses | P3 | OPEN | 2026-12-01 |
 | FD-126 | An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent` | P2 | FIXED (NO LIVE HOST RUN) | 2026-12-01 |
+| FD-127 | Ruling D is enforced by documents only, and nothing refuses a start on a presence that is not false | P2 | OPEN | 2026-12-01 |
+| FD-128 | The job record loses the guard reason, no verb shows the block, the start call has no time bound, and a FIFO can hang the content read | P3 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2505,7 +2507,7 @@ source line:
 - The current thrashguard cut thaws nothing and refuses `enforce`.
   `deregister` only removes the registration and journals `deregistered`
   (`thrashguard/src/daemon.rs:370-382`, `units.rs:769-773`); no thaw happens, and
-  the pressure-release path only simulates one
+  the pressure-release path only simulates a thaw
   (`"simulated: the observe cut froze nothing to thaw"`, `daemon.rs:216-220`).
   `frozen[]` is always empty
   (`daemon.rs:417-419`, `:461-467`), and `mode = enforce` is refused at the run
@@ -3001,16 +3003,72 @@ through `into_object` (`wire.rs:276`, vocabulary `thrashguard/src/socket.rs:179-
 `docs/design/thrashguard/DESIGN.md:399-402` (section 6a) states fleetd's contract
 as one `register` per job with
 `{unit: <job name>, container: <container id>, score, priority, owner: "fleetd", run: <campaign/job id>}`. An implementer following it
-builds a request the daemon refuses: `unit` is not a key this verb accepts.
+builds a request the daemon refuses, and it omits a required key as well: `unit`
+is not a key this verb accepts, and `id` is required
+(`thrashguard/src/wire.rs:278`), so removing `unit` alone would still be refused.
 
 Nothing was changed in `thrashguard/`; the design sentence is left as it stands
 and the finding is recorded here.
 
 Close when the design's `register` example names only keys the wire accepts
 (`id`, `container`, `score`, `priority`, `kind`, `owner`, `run`, `heartbeat_s`),
-or the wire is widened by a thrashguard change with its own review.
+names every required one (`id` and `container`, `thrashguard/src/wire.rs:278`), or
+the wire is widened by a thrashguard change with its own review.
 
 Source: FD-109 run 1 (2026-12-01, finding 1/2).
+
+## FD-127 — Ruling D is enforced by documents only, and nothing refuses a start on a presence that is not false
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-12-01. **Links:** FD-109,
+FD-126, FD-049.
+
+First enablement of the executor is allowed only on a host whose recorded guard
+presence is false (main controller ruling D, 2026-12-01), and the enable lists and
+`fleetd/docs/CONSUMERS.md` say so. Nothing enforces it: `HostJobExecutor.start`
+records the presence (`executor.py:415-439`) without refusing, and admission's
+`_check_guard` (`admission.py:404-415`) admits `true` with the guard state `off`
+or `report`, so a host can run a job whose running lane no cancel and no ceiling
+can stop. A later code gate must refuse in `executor.start`, or at admission,
+when the presence is not `False`, and it must cover the two separate presence
+collections (the agent's admission pass and the executor's start pass), not only
+one of them. It must also enforce the H2 path point: a recorded `false` counts
+only when `[paths] guard_config` names the file thrashguard reads
+(`/etc/thrashguard/thrashguard.toml`, `thrashguard/src/config.rs:32`, or the
+`--config` of its unit, `thrashguard/deploy/systemd/thrashguard.service:10`); a
+code default or check that keeps the collector's `false` bound to any other path
+would certify a guard absence it never measured.
+
+Close when a code path refuses a `start` or an admission whose presence is not
+false, or whose guard config path is not the file thrashguard reads, with a test
+showing the refusal and the enable path still working where presence is false.
+
+Source: FD-109 series review (2026-12-01, ruling (2) and "Beyond the questions").
+
+## FD-128 — The job record loses the guard reason, no verb shows the block, the start call has no time bound, and a FIFO can hang the content read
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-109,
+FD-126.
+
+Four limits of the start-time presence record:
+
+- `agent_entry.guard_presence()` swallows every exception
+  (`agent_entry.py:93-101`), so the executor's start pass records only a null
+  presence with reason `not-collected` (`executor.py:421-423`) and the
+  collection's own failure is lost.
+- No verb shows the `guard` block a job's `state.json` recorded, so an operator
+  cannot read from a supported command the value a job actually took.
+- The `guard_presence()` call at start has no time bound, unlike admission's
+  capacity call, so a slow guard path can stall `start`.
+- A FIFO or an endless device at the configured guard config path can hang or
+  exhaust the content read; that predates FD-126 and the presence `stat` does
+  not cover it.
+
+Close when the start record keeps the collection's own failure reason, a
+supported verb answers a job's recorded `guard` block, the start-time call is
+bounded, and a non-regular path (a FIFO included) can neither hang nor exhaust
+a content read.
+
+Source: FD-109 series review (2026-12-01, "Beyond the questions").
 
 ## FD-126 — An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent`
 
