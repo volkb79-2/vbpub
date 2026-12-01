@@ -1330,8 +1330,19 @@ run2=ctl-stale-start
 mkdir -p "$RUNS/$run2.ctl/inbox"
 printf '{"id":"%s","action":"compact","from":"tester","created":"2026-01-01T00:00:04Z","text":"queued before the run"}\n' "$stale_id" \
   > "$RUNS/$run2.ctl/inbox/$stale_id.json"
+# A `resume` launch is REFUSED for a session id no record names
+# (`cannot resume unknown pi session id`), so this case records the same
+# <run>.thread a finished run leaves behind. Without it the wrapper exits 2
+# before pi starts and the check would report a missing answer for a run that
+# never began.
+printf '%s\n' "$run2-session" > "$RUNS/$run2.thread"
 stdin_mark
-while_launch_resume "$run2" success "$run2-session"
+rc=0
+while_launch_resume "$run2" success "$run2-session" || rc=$?
+if (( rc != 0 )); then
+  cat "$ROOT/$run2.launch.log" >&2 || :
+  fail "stale-start: the resume launch exited $rc"
+fi
 contains "$RUNS/$run2.ctl/results/$stale_id.json" '"status":"rejected"' \
   'stale-start: a file already in the inbox at start was not answered'
 contains "$RUNS/$run2.ctl/results/$stale_id.json" '"detail":"stale"' \
