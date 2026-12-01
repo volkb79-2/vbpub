@@ -15498,10 +15498,14 @@ def _admitted_lane_job(
     tmp_path, *, verdict="PASS", events=True, kind="lane", lane_body=None, base=None, cancel=False,
     start_requested=True, waiter_hook=None, lane_started=None, docker=None,
     gate_cgroup_parent=None, gate_unit_loaded=None, default_lane_modes=False,
+    policy_edit=None, run_observer=None, thrashguard_client=None,
+    process_factory=None, process_signals=None, lane_preamble=None,
 ):
     """A really admitted lane job whose real job lock the worker holds (FD-105)."""
 
     policy, _checkout = _policy(tmp_path, identities=_OPS_IDENTITIES)
+    if policy_edit is not None:
+        policy = policy_edit(policy)
     identity = policy.resolve_peer(1000, 100)
     sha = _seed_commit(tmp_path, lane_body=lane_body)
     request = dict(_submit())
@@ -15585,13 +15589,15 @@ def _admitted_lane_job(
                     "event": "lane-verdict", "lane": request["lane"],
                     "verdict": verdict, "exit_code": code, "lane_exit_code": code,
                 })
+            if lane_preamble:
+                os.write(output_fd, lane_preamble.encode())
             if documents:
                 event_path.write_text(
                     "".join(json.dumps(document) + "\n" for document in documents),
                     encoding="utf-8",
                 )
             os.write(output_fd, f"run-gate: lane '{request['lane']}' verdict {verdict}; exit_code {code}; log lane.log\n".encode())
-            return _Process(code)
+            return make_process(code)
 
     def _helper(argv, cwd_fd):
         helper_args = argv[6:]
@@ -15632,6 +15638,8 @@ def _admitted_lane_job(
         def terminate_group(self, pid):
             pytest.fail("a job whose lane never starts must not signal a process group")
 
+    make_process = process_factory if process_factory is not None else _Process
+
     def waiter(duration):
         waits.append(duration)
         calls.append(duration)
@@ -15660,12 +15668,15 @@ def _admitted_lane_job(
         waiter=waiter,
         run_gate_finder=lambda _name: _RG2,
         scope_process_reader=lambda _unit: (os.getpid(),),
-        process_signals=_Signals(),
+        process_signals=process_signals if process_signals is not None else _Signals(),
+        thrashguard_client=thrashguard_client,
         allowed_lane_modes=(
             executor_worker_module._DEFAULT_LANE_MODES if default_lane_modes
             else frozenset({"host", "exec", "ephemeral"})
         ),
     )
+    if run_observer is not None:
+        run_observer(worker)
     outcome = {}
 
     def drive():
@@ -15834,185 +15845,103 @@ def test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled(
         _close_chains(context)
 
 
-def _ceiling_stopped_lane_job(tmp_path, *, ceiling, guard_present, observed):
-    """A really admitted lane job the worker itself stops at a ceiling (FD-129 F3).
+class _CeilingProcess:
+    """A lane process that is still running until the worker stops it (FD-129 F3).
 
-    `ceiling` is the only stop request, so no cancel is ever recorded: the
-    worker's own `_check_lane_log_limit` reaches `_request_worker_stop` and the
-    lane runs on to its own verdict. `observed` records what the stop and the
-    guard path did.
+    `poll` answers `None` while the lane runs, so a ceiling reason reaches the
+    worker's own stop path; the fake signal stops it without signalling anything.
     """
 
-    from dataclasses import replace
+    pid = 917
 
-    policy, _checkout = _policy(tmp_path, identities=_OPS_IDENTITIES)
-    identity = policy.resolve_peer(1000, 100)
-    # The two checkout ceilings are a bound on the lane, never a stop request:
-    # a generous pair keeps the ceiling that fires the worker's own stop the
-    # lane-log ceiling alone.
-    policy = replace(policy, checkout_max_bytes=1099511627776, checkout_max_entries=16000000)
-    sha = _seed_commit(tmp_path)
-    request = dict(_submit())
-    request["job_id"] = f"{identity.group}-fd129-run-1"
-    request["sha"] = sha
-    request["kind"] = "lane"
-    state_dir = tmp_path / "worker-state"
-    agent = AgentAdmission(state_dir, policy, lambda: {})
-    admitted = agent.book.submit(
-        agent.request_model(request), authenticated_group=identity.group,
-        capacity_provider=lambda: _ops_capacity(identity), legacy_jobs_provider=lambda: (), wait_s=0,
+    def __init__(self, observed):
+        self.observed = observed
+
+    def poll(self):
+        return 0 if self.observed.get("termed") else None
+
+    def wait(self):
+        return self.poll()
+
+
+class _CeilingSignals:
+    def __init__(self, observed):
+        self.observed = observed
+
+    def terminate_group(self, pid):
+        self.observed["termed"] = pid
+
+
+class _CeilingDocker:
+    """Only the Docker facts an ephemeral lane's prerequisites need."""
+
+    def image(self, image):
+        assert image == "tester:local", image
+        return {"Config": {"User": "root"}}
+
+    def check_passwd(self, *_args, **_kwargs):
+        pytest.fail("an image whose lane user is root needs no passwd lookup")
+
+    def job_containers(self, _job_id):
+        return ()
+
+    def inspect(self, _target):
+        return None
+
+    def remove_stopped(self, _container_id):
+        return None
+
+
+class _GuardRecorder:
+    """A thrashguard client stand-in that records every call it receives."""
+
+    def __init__(self, observed):
+        self.observed = observed
+
+    def deregister(self, job_id):
+        self.observed.setdefault("deregisters", []).append(job_id)
+
+
+def _ceiling_stopped_lane_job(tmp_path, *, ceiling, guard_present, observed):
+    """A really admitted ephemeral lane job whose only stop request is a ceiling.
+
+    No cancel is ever recorded: the worker's own `_check_lane_log_limit` reaches
+    `_request_worker_stop`, which is also where a cancel's guard deferral lives.
+    """
+
+    def policy_edit(policy):
+        # The two checkout ceilings are a bound on the checkout, never a stop
+        # request: a generous pair leaves the lane-log ceiling as the only one.
+        return dataclasses.replace(
+            policy, lane_log_max_bytes=ceiling,
+            checkout_max_bytes=1099511627776, checkout_max_entries=16000000,
+        )
+
+    context = _admitted_lane_job(
+        tmp_path,
+        lane_body=_EPHEMERAL_LANE_BODY,
+        lane_started=_FDS3_CID,
+        docker=_CeilingDocker(),
+        gate_cgroup_parent="dev-gates.slice",
+        gate_unit_loaded=lambda _unit: True,
+        default_lane_modes=True,
+        policy_edit=policy_edit,
+        run_observer=lambda worker: _observe_ceiling_stop(worker, observed),
+        thrashguard_client=_GuardRecorder(observed),
+        lane_preamble="run-gate: lane 'r0-r1' passing, still running\n" * 40,
+        process_factory=lambda: _CeilingProcess(observed),
+        process_signals=_CeilingSignals(observed),
     )
-    assert admitted.handle is not None and admitted.handle.live
-    agent.book.mark_start_requested(admitted.handle)
-    job_dir = state_dir / "jobs" / request["job_id"]
-    job_dir.mkdir(parents=True, mode=0o700)
-    job_dir.parent.chmod(0o700)
-    job_dir.chmod(0o700)
-    (job_dir / "start.lock").touch(mode=0o600)
-    (job_dir / "request.json").write_text(json.dumps({
-        "schema": "fleet-host-job-request/1", "group": identity.group,
-        "digest": agent.request_model(request).digest(), "request": request,
-    }), encoding="utf-8")
-    (job_dir / "state.json").write_text(json.dumps({
-        "schema": "fleet-host-job-state/1", "job_id": request["job_id"],
-        "state": "running", "start_confirmed": True, "cancel_requested": False,
-        "scope": f"fleetd-job-{request['job_id']}.scope",
-        "guard": {"present": guard_present},
-    }), encoding="utf-8")
-    host_seed = policy.repo_roots["vbpub"] / sha
-    shutil.copytree(tmp_path / "seed-source", host_seed)
-    verdict_line = f"run-gate: lane '{request['lane']}' verdict PASS; exit_code 0\n"
-    waits = []
-    stuck = []
-    settled = threading.Event()
-    observed.setdefault("stops", [])
-    observed.setdefault("deregisters", [])
-
-    def _helper(argv, cwd_fd):
-        helper_args = argv[6:]
-        saved = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
-        stdout, stderr = io.StringIO(), io.StringIO()
-        try:
-            os.fchdir(cwd_fd)
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                status = worker_main(helper_args)
-        finally:
-            os.fchdir(saved)
-            os.close(saved)
-        return CommandResult(status, stdout.getvalue().encode(), stderr.getvalue().encode())
-
-    class _Runner:
-        def run(self, argv, *, cwd_fd, env, timeout=None):
-            if argv[0] == _RG2:
-                if argv[1:] == ["--retain-lane-container"]:
-                    return _RETAIN_PROBE
-                return CommandResult(0, b"run-gate 25.11.0\n", b"")
-            if argv[0] == "git":
-                answer = subprocess.run(argv, capture_output=True, check=False)
-                return CommandResult(answer.returncode, answer.stdout, answer.stderr)
-            if len(argv) > 6 and argv[1:4] == ["-I", "-P", "-c"]:
-                return _helper(argv, cwd_fd)
-            return CommandResult(127, b"", b"unhandled fake runner command")
-
-        def run_with_input(self, argv, *, cwd_fd, env, source_fd, timeout=None):
-            return CommandResult(127, b"", b"unexpected input stream")
-
-        def run_to_fd(self, argv, *, cwd_fd, env, output_fd):
-            return _helper(argv, cwd_fd)
-
-        def start(self, argv, *, cwd_fd, env, output_fd):
-            event_path = Path(argv[argv.index("--event-file") + 1])
-            documents = [
-                {
-                    "api": "fleet-host-agent/1", "job_id": request["job_id"],
-                    "event": "lane-started", "lane": request["lane"],
-                    "container_id": "c" * 64, "image_id": None,
-                    "adopted": False, "retain": True,
-                },
-                {
-                    "api": "fleet-host-agent/1", "job_id": request["job_id"],
-                    "event": "lane-verdict", "lane": request["lane"],
-                    "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0,
-                },
-            ]
-            event_path.write_text(
-                "".join(json.dumps(document) + "\n" for document in documents), encoding="utf-8",
-            )
-            # The lane writes past the operator's ceiling line, then runs on to
-            # its own verdict: the ceiling classifies the result, it does not
-            # end the lane.
-            os.write(output_fd, ("lane writing past the ceiling line\n" * 3).encode())
-            os.write(output_fd, verdict_line.encode())
-            return _Process(0)
-
-    class _Process:
-        pid = 917
-
-        def __init__(self, status):
-            self.status = status
-
-        def poll(self):
-            return self.status
-
-        def wait(self):
-            return self.status
-
-    class _Docker:
-        def job_containers(self, _job_id):
-            return ()
-
-        def inspect(self, _target):
-            return None
-
-        def remove_stopped(self, _container_id):
-            return None
-
-    def waiter(duration):
-        waits.append(duration)
-        if len(waits) == 200:
-            stuck.append(_reason(job_dir))
-            settled.set()
-            threading.Event().wait()
-
-    lock_fd = os.dup(admitted.handle.fileno())
-    admitted.handle.handoff()
-    runner_identity = RunnerIdentity("tester", os.getuid(), os.getgid(), (os.getgid(),), str(tmp_path))
-    worker = HostJobWorker(
-        state_dir, policy, request["job_id"], lock_fd,
-        user_resolver=lambda _name: runner_identity,
-        runner_factory=lambda _identity: _Runner(),
-        docker=_Docker(),
-        pressure_reader=lambda _path: (
-            "some avg10=0.00 avg60=0.00 total=0\nfull avg10=0.00 avg60=0.00 total=0\n"
-        ),
-        waiter=waiter,
-        run_gate_finder=lambda _name: _RG2,
-        scope_process_reader=lambda _unit: (os.getpid(),),
-        thrashguard_client=_Recorder(observed),
-        allowed_lane_modes=executor_worker_module._DEFAULT_LANE_MODES,
-    )
-    worker.policy = replace(policy, lane_log_max_bytes=ceiling)
-    _record_ceiling_stop(worker, observed)
-    outcome = {}
-
-    def drive():
-        try:
-            outcome["status"] = worker.run()
-        except BaseException as exc:  # noqa: BLE001 - the drive helper reports it
-            outcome["error"] = exc
-        finally:
-            settled.set()
-
-    return SimpleNamespace(
-        worker=worker, agent=agent, identity=identity, policy=policy, request=request,
-        job_dir=job_dir, state_dir=state_dir, book=agent.book, docker=None,
-        thread=threading.Thread(target=drive, daemon=True),
-        settled=settled, stuck=stuck, waits=waits, outcome=outcome,
-    )
+    state_path = context.job_dir / "state.json"
+    seeded = json.loads(state_path.read_text(encoding="utf-8"))
+    seeded["cancel_requested"] = False
+    seeded["guard"] = {"present": guard_present}
+    state_path.write_text(json.dumps(seeded), encoding="utf-8")
+    return context
 
 
-def _record_ceiling_stop(worker, observed):
-    """Record every worker-requested lane stop with the state it saw."""
+def _observe_ceiling_stop(worker, observed):
+    """Record the state the worker's own stop request saw."""
 
     original = worker._request_worker_stop
 
@@ -16027,16 +15956,6 @@ def _record_ceiling_stop(worker, observed):
         return original(process)
 
     worker._request_worker_stop = record
-
-
-class _Recorder:
-    """A thrashguard client stand-in that records every call it receives."""
-
-    def __init__(self, observed):
-        self.observed = observed
-
-    def deregister(self, job_id):
-        self.observed.setdefault("deregisters", []).append(job_id)
 
 
 @pytest.mark.parametrize("guard_present", [None, True])
