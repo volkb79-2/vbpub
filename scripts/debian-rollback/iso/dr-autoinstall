@@ -357,8 +357,10 @@ if [ "$decision" = confirm ]; then
   ans=""; read -r -t "$t" ans <"$CONFIRM_CONSOLE" || true
   if [ "${DR_AUTOINSTALL_UNIT:-}" = 1 ] && [ -n "$getty_unit" ]; then
     # back in every outcome, before the answer is judged: the operator's login prompt is theirs again either way
-    systemctl unmask --runtime "$getty_unit" 2>/dev/null || true
-    systemctl start --no-block "$getty_unit" 2>/dev/null || true
+    systemctl unmask --runtime "$getty_unit" 2>/dev/null \
+      || say "could not unmask the getty $getty_unit: it stays masked until the next boot"
+    systemctl start --no-block "$getty_unit" 2>/dev/null \
+      || say "could not start the getty $getty_unit again: reboot to get the login prompt back on the console"
   fi
   [ "$ans" = "ERASE ${target#/dev/}" ] || refuse "no confirmation typed for $target"
 elif [ "$decision" != install ]; then
