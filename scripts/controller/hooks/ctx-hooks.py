@@ -222,6 +222,13 @@ RESUME_RE = re.compile(r"^## RESUME HERE #\d+", re.MULTILINE)
 # A line that starts a new labelled section of a handover block ("AFTER A RESTART ...:").
 SECTION_RE = re.compile(r"^(?:[A-Z][A-Z0-9 ()/,'-]{2,}:|\(#\d+|## )")
 MARKER_RE = re.compile(r"^\[readback marker: (?P<marker>[^\]]*)\]$", re.MULTILINE)
+# nyxloom 0.13.0 writes `[redacted paragraph -- matched --redact-pattern '<the
+# pattern>']` (session_extract/mangle.py), and an invalid pattern is echoed in its
+# error text (cli.py). A pattern can itself be a secret, so with patterns
+# configured the hook neither copies extract text into its records nor stores that
+# placeholder line: it cuts the line back to the bare placeholder.
+PLACEHOLDER_RE = re.compile(r"\[redacted paragraph -- matched.*", re.MULTILINE)
+WITHHELD = "detail withheld: redaction patterns are configured"
 
 MAIN_CONTROLLER_DEFAULT = "vbpub-main-controller"
 
@@ -881,11 +888,16 @@ def build_readback(
     log_path: Path | None,
     flags: tuple[list[str], list[str], list[str], list[str], list[str]],
     session: str = "x",
+    redacted: bool = False,
 ) -> dict:
     """Build `<state>/readback-<session>-N.md` and record its marker in this
     session's own state file. Never raises. `flags` is `extra_flags(...)`. The
     probe and the extract share the ONE `timeout`: the probe gets at most
-    PROBE_TIMEOUT seconds, the extract what is left of it."""
+    PROBE_TIMEOUT seconds, the extract what is left of it. With `redacted`
+    (redaction patterns are configured) no extract text reaches the reason of a
+    failure -- nyxloom 0.13.0 echoes an invalid pattern there -- and the
+    placeholder line it writes for a matched paragraph is cut back to
+    `[redacted paragraph]` before the file is written."""
     stored = load_readback_state(state, session)
     marker = stored.get("marker") or None
     if isinstance(marker, str) and marker in ("", "none"):
@@ -917,16 +929,24 @@ def build_readback(
         result["reason"] = f"timeout after {timeout:g}s"
         return _failed(state, log_path, result, None, session)
     except Exception as exc:
-        result["reason"] = f"could not run: {exc!r}"[:200]
+        if redacted:
+            result["reason"] = f"could not run: {type(exc).__name__} ({WITHHELD})"
+        else:
+            result["reason"] = f"could not run: {exc!r}"[:200]
         return _failed(state, log_path, result, None, session)
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip().splitlines()
-        result["reason"] = (
-            f"extract exited {completed.returncode}: "
-            f"{detail[-1][:300] if detail else 'no output'}"
-        )
+        if redacted:
+            result["reason"] = f"extract exited {completed.returncode} ({WITHHELD})"
+        else:
+            detail = (completed.stderr or completed.stdout or "").strip().splitlines()
+            result["reason"] = (
+                f"extract exited {completed.returncode}: "
+                f"{detail[-1][:300] if detail else 'no output'}"
+            )
         return _failed(state, log_path, result, completed.returncode, session)
     text = completed.stdout or ""
+    if redacted:
+        text = PLACEHOLDER_RE.sub("[redacted paragraph]", text)
     if not text.strip():
         result["reason"] = "extract printed nothing"
         return _failed(state, log_path, result, 0, session)
@@ -1438,7 +1458,10 @@ def run(mode: str, args: argparse.Namespace) -> int:
             print(summariser_note(result, state or Path("."), handoff_note(handoff, repo)))
             return 0
         session = safe_id(hook.get("session_id"))
-        result = build_readback(extract, transcript, state, budget, tail, timeout, log_path, flags, session)
+        result = build_readback(
+            extract, transcript, state, budget, tail, timeout, log_path, flags, session,
+            bool(patterns),
+        )
         prune(state, session)
         print(summariser_note(result, state, handoff_note(handoff, repo)))
         return 0
