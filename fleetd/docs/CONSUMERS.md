@@ -474,17 +474,35 @@ itself and refuses a live listener or a path that is not a socket
 
 **e. The acceptance run (this changes the host).** First record the old
 `policy.max_upload_store_bytes` from `/etc/fleetd/facts.toml` and set a value
-the test uploads below will exceed (it is a host-facts key, `agent_verbs.py:501`,
-`:1428`; e.2 needs it). Then perform two jobs. There is no shipped client, so
-the driver is operator-supplied and its request fields come from `_CAPABILITIES`
-(`agent_verbs.py:168-182`): `submit` takes `job_id`, `repo`, `sha`, `base`,
-`project`, `lane`, `shard`, `resources`, `priority`, `requested_by`, `stores`,
-`extra_argv`, `env`, `dev`, `kind`; `status` takes `job_id`; `cancel` takes
-`job_id` and `reason`; `fetch` takes `job_id`, `artifact`, `offset`, `length`;
-`put` takes `name`, `sha256` and `bytes`. The frame is a four-byte big-endian
-length prefix, and the `fetch` artifact set is closed (`job.log`, `lane.log`,
-`lane-detail.log`, `artifacts.tgz`, `assay-store.tgz`, `assay-store.tgz.sha256`,
-`result.json`, `agent_protocol.py:24-31`).
+the test uploads below will exceed (`facts.py:265-270`, read by
+`agent_verbs.py:501`, `:1428`; e.2 needs it). Then perform two jobs. There is no
+shipped client, so the driver is operator-supplied: use an operator-written
+driver over `fleetd.agent_client.AgentClient(<socket>, <installed version>).request(...)`
+(`agent_client.py:157-221`; errors are raised as `AdmissionError` with the wire
+exit code). Its request fields come from `_CAPABILITIES`
+(`agent_verbs.py:168-182`): `submit` takes `verb`, `job_id`, `repo`, `sha`,
+`base`, `project`, `lane`, `shard`, `resources`, `priority`, `requested_by`,
+`stores`, `extra_argv`, `env`, `dev`, `kind`; `status` takes `job_id`; `cancel`
+takes `job_id` and `reason`; `fetch` takes `job_id`, `artifact`, `offset`,
+`length`; `put` takes `name`, `sha256` and `bytes`. The frame is a four-byte
+big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
+`lane.log`, `lane-detail.log`, `artifacts.tgz`, `assay-store.tgz`,
+`assay-store.tgz.sha256`, `result.json`, `agent_protocol.py:24-31`).
+
+   The request shapes are fixed by the wire. `job_id` must start with the
+   authenticated group and a hyphen (`agent_protocol.py:333-339`), e.g.
+   `ops-1` for group `ops`. `resources` is an object with exactly
+   `planned_cores` (positive), `cpu_set` (must be null), `footprint` (`tiny`,
+   `small`, `medium`, `large`) and `declared_peak_bytes` (`agent_protocol.py:496-510`);
+   `requested_by` is an object with exactly `client` (on the policy's
+   `requested_by_clients` allow-list), `version` (SemVer) and `run`
+   (`:512-518`); `stores` is an object with exactly `collect` and `seed`, either
+   may be null (`:520-543`); `shard` must be `null` (`:493-494`); for a lane job
+   `kind` is `"lane"` and `dev` is `null` (`:562-565`). `put in.bundle`
+   delivers the commit: a job with no `in.bundle` on the store is refused with
+   `no verified in.bundle upload contains the requested commit`
+   (`executor_worker.py:1667-1669`), so a bundle upload is needed even when the
+   host already holds that repository.
 
 1. FD-097's retain-and-removal job: submit one `ephemeral` lane that starts a
    lane container. The worker itself passes `--retain-lane-container` with
@@ -494,14 +512,20 @@ length prefix, and the `fetch` artifact set is closed (`job.log`, `lane.log`,
    after completion the `docker ps -a --filter label=run-gate.job=<job_id>`
    listing. Pass: the job ends `state: completed` with verdict `PASS`, and the
    filter prints no container. Failure: go to step f.
-2. Bundle-upload collection after a worker-completed job: with
-   `upload_collection_enabled = true` the store collects when a new `put` would
-   exceed `policy.max_upload_store_bytes`, and an object is a candidate only
-   when it is unreferenced and, for a bundle, every job of its group is already
-   terminal (`agent_verbs.py:1289-1327`, `:394-408`, `:1027-1036`). Record: the
-   `put` reply, the store listing before and after, and the terminal `status`.
-   Pass: the collection removes exactly the unreferenced object of a completed
-   job and stops there. Failure: go to step f.
+2. Bundle-upload collection after a worker-completed job, in the lane's own
+   group. `put in.bundle` first, while no job of that group exists, so the
+   record of the jobs that predate it is empty
+   (`agent_verbs.py:876-899`); then submit the job that uses it and wait until
+   every job of the group is `completed`. List the store before, as root:
+   ```sh
+   find <state-dir>/uploads -type f -printf '%T@ %s %p\n'   # uploads/, .upload-submissions/
+   ```
+   Put an object that exceeds the limit. Pass: the bundle is gone; everything
+   gone was unreferenced, went oldest first, and only until the new put fitted;
+   if the candidates cannot cover the need, nothing is deleted
+   (`agent_verbs.py:1289-1327`: oldest first, and a shortfall deletes nothing).
+   Record: the `put` reply, both listings and the terminal `status` of every job
+   in the group. Failure: go to step f.
 3. Evidence that the removal happened is the terminal `result.json`
    (`containers` and `collection`, `executor_worker.py:3570-3590`), fetched with
    `fetch artifact=result.json`, plus the empty `docker ps` filter and the
