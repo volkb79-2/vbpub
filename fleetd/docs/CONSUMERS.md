@@ -360,10 +360,15 @@ the start failed and the charge is retained. The after-rename case is the one th
 book and the caller disagree about: the confirmed record landed, so the worker
 passes its start gate and can complete the job and release the charge, while
 `submit` still answered exit 70 "charge retained" and the agent holds a live but
-stale handle; a worker that dies while that agent still lives leaves the job
+stale handle. A worker that dies while that agent still lives leaves the job
 charged until the agent restarts, because the agent's descriptor keeps the lock
-and recovery skips a live owner (FD-120). No live host run has shown any of this
-(FD-097).
+and recovery skips a live owner (FD-120), and the after-rename case with a
+restarted agent, or with the lock free before completion, is **`code-read`**
+rather than shown by a test: the after-rename test submits before the cancel,
+after it, while the worker publishes and after completion, never through a
+restarted agent and never with the job lock free before the worker completes
+(`tests/test_agent_admission.py:2299-2319`, `:2365-2421`). No live host run has
+shown any of this (FD-097).
 
 Retrying the identical request (the same job id, every field but
 `requested_by.version` equal; any other difference is refused with exit 2,
