@@ -226,6 +226,258 @@ FD-109 as well: first enablement is allowed only on a host whose recorded
 and the checkout ceiling cannot stop a running lane; the executor must not be
 enabled there.
 
+#### First enablement of the executor on one test host (FD-097, FD-104, FD-109)
+
+The one named test host in the record is the only host this procedure covers.
+It exists because the rule above (keep the key false until FD-097's live run
+has passed) and the FD-097 run itself are circular: with the key false, `submit`
+refuses with exit 2 before any durable request record or admission charge and
+wires no executor at all (`agent_verbs.py:1558-1562`, `agent_entry.py:92-110`),
+so the run that must pass before enablement cannot happen. The main controller
+ruled on 2026-12-01 that the run counts as an enablement, so its presence
+record, its submitters check and its set-back come first and last, and FD-104's
+retention is accepted for this one host only; the rulings are in
+`KNOWN_ISSUES_TODO_BACKLOG.md` under FD-067, FD-104 and FD-130.
+
+Every step names the command or file change, whether it changes the host, what
+to record, what counts as pass and what to do on failure. **A failure always
+goes to step g (set-back) or stops the run; it never continues to the next
+step.** The repository ships no host service unit, socket group or mount for
+this agent (C3c, above) and no submit/status/cancel/fetch client for the
+socket: `AgentClient` is a library API (`agent_client.py:157-221`) and the
+`fleet` CLI has no agent verb (`cli.py:445-466`). Those two are GAPS: this
+procedure writes the driver's request fields from source and invents no
+command.
+
+**a. Preconditions (read-only; no host change).** All of these must hold before
+any host is touched.
+
+- Run-Gate on the host is 25.11.0 or later (revision 78) and installed where the
+  worker finds it: `run-gate` on `PATH` or `/home/vscode/.venvs/gate-tools2502/bin/run-gate`
+  (`executor_worker.py:65`, `:1755-1758`). Read the version and, as a second
+  proof, the parse-time refusal of the retain flag:
+  ```sh
+  run-gate --version                    # prints "run-gate <version>" (run_gate.py:23155)
+  run-gate --retain-lane-container      # must exit 2 and print its parse-time refusal
+  ```
+  (the worker itself runs both and refuses with `PREREQUISITE_MISSING` when
+  either fails, `executor_worker.py:1760-1812`). Record the version line and the
+  probe's exit status and first stderr line. Pass: the version is 25.11.0 or
+  later and the probe exits 2 with `--retain-lane-container requires --event-file
+  and --job-id`. Failure: stop; the worker will refuse every lane.
+- The installed fleetd is newer than `fleetd-v0.2.0` and contains both FD-s4 and
+  FD-126. Read the installed version; do not take a version number from this
+document:
+  ```sh
+  fleet --version
+  ```
+  (the version comes from installed metadata, `cli.py:112-127`; the wheel list
+  the host installs into is `/opt/fleetd/<version>/venv`, `README.md:32`). Record
+  that line and the install path. Pass: the line names the release the record
+  was made for, and the release notes name FD-s4 and FD-126. Failure: stop.
+- `CGROUP_PARENT_DEV_GATES` names a loaded systemd slice, because the worker
+  refuses ephemeral Docker work without one (`executor_worker.py:322-349`,
+  `:1318-1326`). Read-only:
+  ```sh
+  printf '%s\n' "${CGROUP_PARENT_DEV_GATES:?unset}"
+  systemctl show --property=LoadState --value "$CGROUP_PARENT_DEV_GATES"   # must print loaded
+  ```
+  Record both lines. Pass: `loaded`. Failure: stop.
+- `legacy_jobs_dir` in `/etc/fleetd/agent.toml` is the legacy runner user's fully
+  resolved `$HOME/jobs`; an absolute path without `..`, no default
+  (`agent_policy.py:240`, `:139-144`). Read the key as root, then walk its
+  components:
+  ```sh
+  grep -n 'legacy_jobs_dir' /etc/fleetd/agent.toml
+  namei -l <the path that key names>          # every component until the last
+  ```
+  Record the resolved walk. Pass: every component is a real directory and the
+  last one is `$HOME/jobs` of that account. Failure: correct the key (a
+  configuration change, not this procedure's enablement) and re-read; do not
+  continue with a symlinked or wrong path.
+- `/etc/fleetd/agent.toml` loads, i.e. its keys and ranges are the closed set
+  (`agent_policy.py:233-271`), and `/etc/fleetd/facts.toml` exists: without it
+  facts collection refuses and there is no presence value (`facts.py:161-175`).
+  Read-only:
+  ```sh
+  test -f /etc/fleetd/facts.toml && echo facts-config-present
+  ```
+  (the `agent.toml` load itself is proven by step c's facts call, which loads
+  the policy first). Pass: the file is there and step c answers. Failure: stop.
+
+**b. One host, named in the record.** The record states the test host by name
+and says it is the only host enabled. No second host enters this procedure.
+
+**c. Presence and guard check BEFORE the key goes true (read-only; no host
+change).** Run both checks as the agent's user with the agent's installed
+fleetd, and write down the exact output:
+
+```sh
+fleet facts collect --json | tee /tmp/host-facts-<host>.json | jq '.guard.guard_present'
+ps -C thrashguard -o pid=,args=
+systemctl show -p LoadState -p ExecStart thrashguard.service
+```
+
+The last two are the read-only unit/process check of the section above
+(`:268-269`). Record all three outputs plus the whole facts document. Pass:
+`guard_present` is `{"v": false}`, no thrashguard process line, and the unit is
+`not-found` or loads with no `--config`; and `[paths] guard_config` in
+`/etc/fleetd/facts.toml` names the file that unit or process actually reads
+(the H2 rule above, default `/etc/thrashguard/thrashguard.toml`). A `false`
+measured on any other path says nothing. Failure:
+present (`{"v": true}`) or unknown (`{"v": null}` with a reason) → **stop,
+never enable** (FD-109). The value is a pre-check: the agent collects again at
+admission and once more in `HostJobExecutor.start` (`executor.py:415-439`), and
+a different user, namespace or wheel can answer differently.
+
+**Only after c passes, the enable edit (this changes the host).** Edit
+`/etc/fleetd/agent.toml` and add, in one change, `executor_enabled = true`
+together with `runner_user` (required once the key is true,
+`agent_policy.py:266-271`) and both checkout ceilings `checkout_max_bytes` and
+`checkout_max_entries` (without both, checkout storage stays unbounded,
+`agent_policy.py:257-265`, `executor_worker.py:1006-1007`); a non-boolean key, a
+non-boolean ceiling or an out-of-range value refuses policy loading. Record the
+old and the new key set (a diff), not the secret-bearing parts of the file.
+Pass: the file still loads (proof is that the next `serve`/forced-command start
+does not refuse). Failure: restore the file from the diff and go to step g.
+Nothing reloads a changed policy: each process reads it at its own start
+(`agent_entry.py:81`, `:126-131`; `executor_worker.py:4724-4725`), and the
+repository ships no unit that would restart one (C3c), so the enabled executor
+is loaded by the `serve`/forced-command launch the operator makes here and no
+other process carries it.
+
+**d. No other submitters, checked and not asserted (read-only; no host change).**
+Every way a request can reach the executor is enumerated from source; each gets
+one check.
+
+1. The local socket, whose peers are mapped by exact numeric UID/GID pairs from
+   `identities` rows with `transport = "peer"` (`agent_policy.py:55-75`,
+   `:166-200`); any other UID/GID is refused (`"unknown local socket peer
+   UID/GID"`). Check which rows can answer, and what the socket admits:
+   ```sh
+   grep -n 'transport' /etc/fleetd/agent.toml              # read as root
+   namei -l <the socket path given to --socket-path>       # 0660, real parent
+   ```
+   Pass: every peer row is an account named in the record as a permitted
+   submitter, and the socket's group holds no other account. Failure: stop.
+2. `fleetd-agent forced-command --group GROUP`, one framed request per ssh
+   connection, the group fixed by the wrapper and resolved only against
+   `transport = "forced-command"` rows (`agent_policy.py:78-84`,
+   `agent_entry.py:62-79`). Any ssh key or certificate of any account that can
+   reach that line can send a request. Check the sshd side by hand:
+   ```sh
+   sshd -T | grep -i -E 'authorized|pubkey|permitrootlogin'      # read as root
+   grep -rn 'fleetd-agent' /etc/ssh/sshd_config /etc/ssh/sshd_config.d \
+     /etc/ssh/authorized_keys.d 2>/dev/null                      # read as root
+   ```
+   Pass: exactly the accounts and the single forced `command=` line the record
+   names, and no unrestricted account can reach the agent user. Failure: stop.
+3. root, which is not a peer row and therefore cannot use the socket either; it
+   can however run `fleetd-agent` itself. Check who can:
+   ```sh
+   getent group <the group a forced-command row names>            # its members
+   ```
+   Pass: only the named operator holds root on the host. Failure: stop.
+4. The other transports are `agent_server.py:263-276` (the socket path itself,
+   absolute, real parent, `0660`) and `agent_entry.py:62-131` (the two parsers
+   and `serve`); there is no third in-process path into `HostJobExecutor.start`
+   (`executor.py:390-393`).
+
+**What these checks cannot prove:** they are read-only snapshots. They cannot
+prove that no key was added after the snapshot, that no account holds an
+unknown socket group, that no root process acts for someone else, or that a
+`serve` instance started with another state directory is not reachable from a
+host path this host does not show. Beyond that, the socket path exists only as
+the argument of the `serve` command line: no shipped unit fixes it, so the
+operator's own launch is the authority.
+
+**e. The acceptance run (this changes the host).** Perform two jobs with the
+supported client commands only. There is no shipped client, so the driver is
+operator-supplied and its request fields come from `_CAPABILITIES`
+(`agent_verbs.py:168-182`): `submit` takes `job_id`, `repo`, `sha`, `base`,
+`project`, `lane`, `shard`, `resources`, `priority`, `requested_by`, `stores`,
+`extra_argv`, `env`, `dev`, `kind`; `status` takes `job_id`; `cancel` takes
+`job_id` and `reason`; `fetch` takes `job_id`, `artifact`, `offset`, `length`;
+`put` takes `name`, `sha256` and `bytes`. The frame is a four-byte big-endian
+length prefix, and the `fetch` artifact set is closed (`job.log`, `lane.log`,
+`lane-detail.log`, `artifacts.tgz`, `assay-store.tgz`, `assay-store.tgz.sha256`,
+`result.json`, `agent_protocol.py:24-31`).
+
+1. FD-097's retain-and-removal job: submit one `ephemeral` lane that starts a
+   lane container. The worker itself passes `--retain-lane-container` with
+   `--event-file` and `--job-id` (`executor_worker.py:2378`) and removes the
+   retained containers after the strict proof, before the terminal completion
+   (`:4088-4092`). Record: the submit reply's `job_id`, the `status` replies, and
+   after completion the `docker ps -a --filter label=run-gate.job=<job_id>`
+   listing. Pass: the job ends `state: completed` with verdict `PASS`, and the
+   filter prints no container. Failure: go to step g.
+2. Bundle-upload collection after a worker-completed job: with
+   `upload_collection_enabled = true` the store collects when a new `put` would
+   exceed `policy.max_upload_store_bytes`, and an object is a candidate only
+   when it is unreferenced and its bundle is already submitted for a terminal
+   job (`agent_verbs.py:1389-1428`, `:1289-1339`, `:1397-1419`). Record: the
+   `put` reply, the store listing before and after, and the `job.log` lines that
+   name the collected object. Pass: the collection removes exactly the
+   unreferenced object of a completed job and stops there. Failure: go to step
+   g.
+3. Evidence that the removal happened is the terminal `result.json`
+   (`containers` and `collection`, `executor_worker.py:3570-3590`), fetched with
+   `fetch artifact=result.json`, plus the empty `docker ps` filter and the
+   `job.log` of both jobs, kept outside the agent state.
+
+**f. Every submitted job is terminal before set-back.** Read that with `status`
+for every job id of the run: an admitted job that has not finished answers a
+state other than `completed` (`agent_admission.py:469-480`), while a finished
+one carries `state: completed` (`:639`, `_terminal_state` `:530-544`). Submit
+nothing new once set-back starts.
+
+**If a job is not terminal when set-back begins**, record the job id, the exact
+`status` reply, the admitted record and its charge, and the `job.log`: the
+admitted record is `<state-dir>/admission/admitted/<job_id>.json` and its
+charge is that record's `charged_bytes` and `planned_cores`
+(`admission.py:1031`, `:1224-1237`, `:1346-1355`), and the job directory is
+`<state-dir>/jobs/<job_id>` (`executor.py:339-344`). A retained charge is
+acceptance result data, not something to clean up by hand (FD-104; a supported
+release is FD-130).
+
+**g. Set-back: the key returns to false whatever the result, aborts included.**
+This changes the host.
+
+1. Edit `/etc/fleetd/agent.toml` and set `executor_enabled = false` (or remove
+   the key: absent is false, `agent_policy.py:233-234`, `:249-251`). Nothing
+   else in the file changes.
+2. Each process reads that key once, at its own start: the `serve` process in
+   `_service` (`agent_entry.py:81`), every forced-command invocation likewise
+   (`agent_entry.py:80-112`, `:126-131`), and a job's worker when it starts
+   (`executor_worker.py:4724-4725`, which refuses `executor-disabled-by-agent-policy`).
+   There is no reload and no SIGHUP anywhere. So a `serve` already running keeps
+   the executor loaded until it is restarted; a new forced-command connection and
+   any worker not yet started read false at once.
+3. A restart of `serve` is therefore needed to make `submit` refuse again. That
+   restart ends the process that owns the reconcile tick
+   (`agent_server.py:107-121` → `agent_verbs.py:446-458`), so dead-worker
+   recovery pauses until a `serve` runs again; recovery itself is skipped
+   whenever the executor is not wired (`agent_verbs.py:448-450`), i.e. in a
+   `serve` started with the false key. Running job workers are not children of
+   `serve` in the sense that matters: each is its own transient
+   `fleetd-job-<job_id>.scope` (`executor.py:102`, `:414`) and holds the
+   admission flock, so restarting `serve` does not stop one. All jobs are
+   terminal already (step f).
+4. Read back the refusal with the driver, not with an assertion: `submit` of the
+   same request must answer exit 2 with `executor unavailable`
+   (`agent_verbs.py:1558-1562`), and `status` and `cancel` of any admitted job
+   left over answer exit 70 (`RUNNER_FAILURE`) with `executor unavailable`
+   (`agent_admission.py:479-480`, `:555-556`). Write the exit codes down. Pass:
+   exactly those values. Failure: the key is still loaded somewhere — stop and
+   report, do not hunt processes.
+
+**h. What this run closes and what it does not.** A passed run closes FD-097. It
+does not close FD-067, which stays OPEN until release, deploy and close-out. It
+does not close FD-104, which stays OPEN for the host confirm of the
+requested-but-unconfirmed case. It does not close FD-109, which stays OPEN for
+the true and unknown presence case. Enablement of a second host needs FD-067
+closed and FD-130's supported release path.
+
 #### The guard-presence value the enable decision turns on (FD-126)
 
 A host's recorded guard presence is one of three values, not two
