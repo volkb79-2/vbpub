@@ -2710,13 +2710,13 @@ the 75 answers from a job with no `state.json` except the submit one, which
 (FD-121). Do not run the same work under a new job id after this exit
 70: the first job may be running or already done, so that is a second run.
 
-`cancel` in this state writes `stopping` and the worker then records a
-cancellation, so the charge is released either way — but only if the worker is
-still alive to finalize: the named test ends `failed`/`NOT_RUN`, not
-`cancelled`, because the cancelled job here has no usable Run-Gate, and nothing
-is released if the worker dies while the agent lives (the agent's descriptor
-keeps the lock, so recovery skips a live owner and the job stays `running` and
-charged until the agent restarts). A cancellation is recorded only if the
+`cancel` in this state writes `stopping`; the worker then records a
+cancellation and releases the charge **only if it is still alive to finalize**,
+and the named test ends `failed`/`NOT_RUN` rather than `cancelled`, because the
+cancelled job here has no usable Run-Gate. If the worker dies while the agent
+lives, nothing is released: the agent's descriptor keeps the lock, so recovery
+skips a live owner and the job stays `running` and charged until the agent
+restarts. A cancellation is recorded only if the
 Run-Gate check and the checkout succeed (code-read). No agent verb can
 reconcile the two views.
 
