@@ -495,16 +495,20 @@ passed, because a redaction that is silently dropped would leave text unredacted
 the readback: an extract that refuses the pattern fails the build instead. The
 options left out are recorded as `dropped` in the hook log record and in
 `readback-state-<session_id>.json`, and the stored, printed and by-hand command
-shows only what was really used (values of `--redact-pattern` are never logged,
-stored or printed). The `statusline`, `post-tool-use`, `pre-tool-use` and `stop`
+shows only what was really used. A pattern can itself be a secret. The hook shows `<REGEX>` in
+every command it logs, stores or prints. When patterns are configured it also withholds
+the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the
+readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the
+matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern. The `statusline`, `post-tool-use`, `pre-tool-use` and `stop`
 modes build nothing and start no extract, probe included.
 
-On the installed 0.13.0 (whose help lists none of those three) a readback still
-builds: a pinned goal and the recent-prose tail are NOT applied and the tool
-applies its own defaults, and its output carries no `[readback marker: ...]`
-line, so the hook keeps the previous marker and each build covers the whole
-session, bounded by `CTX_READBACK_BUDGET_TOKENS`. On a newer `nyxloom-harness`
-that lists the options, all three are passed exactly as before.
+On nyxloom 0.13.0 a readback still builds, but it has no recent-prose tail and no goal anchor: the tool has
+neither, and a pinned goal file or goal prompt that was asked for is left out (only the hook log and the readback
+state say so). Its output carries no `[readback marker: ...]` line, so the hook stores no new marker. Without a
+stored marker each build covers the whole session (a marker stored earlier is still passed as `--since`). Operator
+turns and answered interviews are always kept, even beyond `CTX_READBACK_BUDGET_TOKENS`, so the file can be larger
+than the budget (the extract reports the overrun). A newer `nyxloom-harness` that lists the three options gets them
+as before.
 
 To replace a hand-written hook with this script, change only the path in each
 `.claude/settings.local.json` command: the five commands are
