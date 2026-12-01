@@ -519,8 +519,10 @@ refusal described here, and until a live agent, worker and Run-Gate run on a
 host has shown a retained lane container being removed (FD-097). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release
-here, and the whole path of a `start_confirmed` false job (the worker, the
-retained charge and the record a caller then sees) is not verified.
+here, and what the tests then show — the submit's exit 70, the `start_error`,
+the retained charge, the worker's 70, the recovery reason `worker start was not
+confirmed`, and the after-rename case in which the charge IS released — is
+stated beside the completion tests below. No live host run shows it (FD-097).
 
 A job a worker admitted through the real `AdmissionBook` now completes through
 that book: the worker builds it with a real `clock` and `waiter` and passes
@@ -531,7 +533,19 @@ lane starts, a setup failure before the lane starts and a pre-lane cancellation
 from `run()` to the durable terminal record: the admitted record and its charge
 are gone, `result.json` is published, the job state is `done`, `failed` or
 `cancelled`, and `AgentAdmission.status` answers the terminal verdict
-(FD-105).
+(FD-105). The requested-but-unconfirmed start is tested the same way, from the
+agent's own `submit` with the real `HostJobExecutor`:
+`test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end`
+(six faults, from a raising or unconfirmed `launch` to a confirmed write that
+fails before its rename and an interrupt at the same point) and
+`test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_handle`
+(`tests/test_agent_admission.py`). The six answer exit 70 with the charge and
+`start_confirmed: false` retained, no terminal record, a `stopping` cancel, no
+second launch, a worker `run()` of 70 and the recovery reason `worker start was
+not confirmed`; the after-rename case lands the confirmed record, so the worker
+passes its gate and completes the job and releases the charge while the caller
+was told the charge is retained (FD-120). Neither case has a live host run
+(FD-097).
 The completion holds what the book took: once `book.complete` accepted the job's
 handle, the worker never reuses that descriptor number and records the
 completion as unconfirmed. A normal return of `book.complete` needs no readback:

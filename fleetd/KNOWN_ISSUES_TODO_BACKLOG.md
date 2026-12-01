@@ -120,6 +120,7 @@
 | FD-117 | A stuck final state save and two publication errors leave no reason in `job.log` | P3 | OPEN | 2026-12-01 |
 | FD-118 | An interrupt in the completion record leaves a stale descriptor number | P3 | OPEN | 2026-12-01 |
 | FD-119 | Two false comments and three assertions that cannot fail around the completion | P3 | OPEN | 2026-12-01 |
+| FD-120 | A start whose confirmed record landed answers exit 70 "charge retained" while the worker can complete and release the job | P2 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2197,9 +2198,41 @@ What is NOT verified is the whole path: no test proves, for a job whose start
 was requested and never confirmed, that the charge stays held to the end and
 what terminal record, if any, the caller then sees.
 
+Now tested against the real book (`tests/test_agent_admission.py`, branch
+`core-fd104`, driven through `AgentAdmission.submit` with a real
+`HostJobExecutor`; only the OS boundaries are faked and each fault patches one
+delegating function):
+
+- `test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end`, six
+  faults: `launch` raises (`launch-raises`); `launch` answers an inactive scope
+  (`launch-inactive`), a wrong unit (`launch-wrong-unit`) or pid 0
+  (`launch-zero-pid`); the confirmed `state.json` write fails before its rename
+  (`write-before-rename`); a `KeyboardInterrupt` at the same point
+  (`write-interrupted`, which propagates instead of becoming exit 70). Each
+  leaves `submit` at exit 70 with `executor start failed; durable request and
+  admission charge are retained: <cause>`, `state.json` at `start_confirmed:
+  false` with `start_error`, the admitted record and its charge listed and no
+  terminal record; `status` answers that state, `cancel` answers `stopping` and
+  releases nothing, a repeated submit answers `stopping` and launches no second
+  scope, the real worker's `run()` returns 70 and writes no result, and after
+  the agent's death a new `AgentAdmission` with a real `JobRecovery` retains the
+  job with the reason `worker start was not confirmed` while the charge stays
+  listed. This is the case the close condition asks about: the retention is
+  stated and tested, and there is still no supported release (FD-100's release
+  needs `start_requested` exactly `false`).
+- `test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_handle`:
+  the record lands before the failing directory fsync, so `start_confirmed`
+  reads true although `start` raised; the worker passes its start gate, completes
+  the job (`completed`, `NOT_RUN`, exit 79 on a host without a usable Run-Gate),
+  publishes `result.json` matching the terminal `result_sha256`/`result_size` and
+  releases the charge, while the caller was told the charge is retained and the
+  agent keeps a live but stale handle. Filed as FD-120.
+
+Still unverified: no live host run (FD-097). A real scope, a real Run-Gate and a
+real runner-user worker have never shown either case.
+
 Must be checked before `executor_enabled = true`, in addition to FD-097
 and the FD-109 check.
-
 Close when: worker and recovery behaviour for this case is confirmed by tests
 and there is either a stated, ruled way to release the charge or a ruling that
 accepts the retention.
@@ -2579,4 +2612,45 @@ fail; and the final `saved ... after_fsync` block of the publication test
 Close when: comments are true and each assertion can fail.
 
 Source: FD-105 series re-check 2 (2026-12-01, L-5 and L-6).
+
+## FD-120 — A start whose confirmed record landed answers exit 70 "charge retained" while the worker can complete and release the job
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-12-01. **Links:** FD-104,
+FD-105, FD-112.
+
+`HostJobExecutor.start` writes the confirmed record and then hands the job lock to
+the worker (`executor.py:466-472`). A failure after the record's rename but inside
+its own durability work — `_atomic_json` renames first and fsyncs the directory
+second (`executor.py:237-260`) — raises out of `start` although
+`start_confirmed: true`, `state: running` and `executor_pid` are durable. The
+agent's own failure path then files the handle in `_uncertain_start_handles`
+(`agent_admission.py:454-462`) and answers exit 70 with
+`executor start failed; durable request and admission charge are retained: <cause>`, because it reads the exception, not the record. `admission.handoff()` never
+ran, so the parent keeps the job lock and the worker cannot take it, yet the
+worker needs no lock transfer: its evidence is the durable confirmed record,
+which it reads at its start gate (`executor_worker.py:1383`).
+
+The result is two contradictory views of one job, both durable:
+
+- The caller was told nothing started and the charge is retained, and the agent
+  holds a live handle (a stale view) plus an entry in `_uncertain_start_handles`
+  that nothing removes.
+- The book and the worker agree the job started `running`: the worker proceeds,
+  consumes the request, runs the lane and can complete the job — writing the
+  terminal record, publishing `result.json` and releasing the charge
+  (`executor_worker.py:3812-3875`) — after which `book.is_live` reads false and
+  recovery, once the stale handle is closed, reports nothing to do
+  (`recovery.py:135` skips a terminal record).
+
+Proven by `tests/test_agent_admission.py`:
+`test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_handle`
+(real book, real executor, real worker; only the docker, runner-factory and
+procfs boundaries are faked). `cancel` in this state writes `stopping` and the
+worker then records a cancellation, so the charge is released either way; no
+agent verb can reconcile the two views.
+
+Close when: the reply distinguishes a confirmed-but-raised start from an
+unconfirmed one (for example by reading the durable record before it answers and
+closing or keeping the handle accordingly), or a ruling accepts the reported
+behaviour.
 
