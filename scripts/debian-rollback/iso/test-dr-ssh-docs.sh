@@ -398,15 +398,15 @@ grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$ARCH" \
 # this package, such as the `115200` of the installed kernel command line, or `run by hand` in step 5) is satisfied by a
 # place the rule is not about, and removing the sentence from ONE page then leaves the test green (series review F3).
 for term in 'only on the console named LAST on the boot line' 'the question lives on the serial console' \
-            '**does not see the question**' "stops that console's login prompt and brings it back" \
-            'run by hand it does not touch it' 'reboot to be asked again'; do
+            '**does not see the question**' "stops that console's login prompt" \
+            'run by hand it does not touch it' 'After a refusal, reboot to be'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" \
     || bad "README.md lacks '$term' (where the typed confirmation appears, and what it does, D43)"
 done
 for term in 'on the console named LAST on the kernel' 'serial console at 115200 baud' \
-            '**does not see the question**' "stops that console's login prompt" \
-            '**run by hand** it stops nothing' 'reboot to be asked again'; do
+            '**does not see the question**' "installer stops that console's" \
+            'because that login prompt is the operator' 'reboot to be asked again'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ARCH" \
     || bad "the architecture page lacks '$term' (where the typed confirmation appears, and what it does, D43)"

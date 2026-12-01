@@ -50,7 +50,7 @@ reads the answer from it. `/dev/console` is the console named LAST on the
 kernel's boot line, and `serial-getty@ttyS0` reads that same line in the live
 system. The typed `ERASE vda` was split between the two readers: the login
 prompt echoed `RS vda`, the installer read no matching answer, refused after
-120 s, and nothing was erased (full serial capture `a2-serial-full`).
+120 s, and nothing was erased.
 
 From code, not run: the question goes only to the last `console=`, so an
 operator at a monitor and keyboard never sees it. Config-driven installs do not
@@ -58,8 +58,12 @@ use this path.
 
 **The fix of this question came after this run and is therefore not proven in a VM.** The installer now stops the console's login getty for the duration of the
 question and brings it back in every outcome, and only when the unattended unit
-started it (D43, `iso/dr-autoinstall`, `iso/config-hook`). The offline guard
-test pins the order and the outcomes; a guest run of the fixed ISO is still owed.
+started it (D43, `iso/dr-autoinstall`, `iso/config-hook`). What an offline test can
+pin, `iso/test-dr-autoinstall-guard.sh` pins: the source order of the block (the
+`read` before both restore calls, `stty sane` after the mask and before the prompt)
+and the outcomes and the getty calls in a driver whose `systemctl` and `stty` are
+stubs. It cannot pin that the real getty stops, that Enter ends the `read`, or that
+the typed line arrives clean; a guest run of the fixed ISO is still owed.
 
 ## Memory (one guest)
 
