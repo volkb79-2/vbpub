@@ -187,7 +187,9 @@ CONFIG=""; CONFIG_SRC=none; CONFIG_DISK=""
 # or a cloud-init NoCloud seed, so the install is refused before anything is mounted and the operator is told to leave
 # exactly one. The selection is checked: a failed listing or filter refuses instead of quietly finding no medium. The
 # medium is also the only source of the config when it is present, and a medium that cannot be mounted or has no top-level
-# dr-install.conf refuses the install (see below).
+# dr-install.conf refuses the install (see below); one that still holds the file IS USED, however old, when it is the only
+# labelled medium. A config that sets nothing (no known key with a non-empty value) is refused by dr-plan, --check-config
+# included, so it refuses this install too.
 udevadm settle --timeout=30 2>/dev/null \
   || say "udevadm settle failed (continuing: a stick or disk may still be missing from the first listing; a stick that appears after this listing is NOT seen, because media are listed once here and the plan made later does not list them again)"
 devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null) || refuse "cannot list block devices (lsblk failed): the config stick could not be told apart from a target"
