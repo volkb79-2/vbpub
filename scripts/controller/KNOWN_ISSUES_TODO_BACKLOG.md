@@ -91,8 +91,9 @@ together.
 | CTL-92 | a caller's non-empty launch variable loses to `controller.local.env` (`set -a`, only two restored), so the stated precedence (caller, then local file, then `start_job` effort) is false for `PI_THINKING`, `E021_SOFT`/`E021_HARD` and `CONTROLLER_LOGS_DIR` | Medium | OPEN 2026-11-30 |
 | CTL-93 | remainders of the 2026-11-30 Sonnet review of `59006efce..c9f459ae6` (L1-L7 and the "Beyond the questions" bullets) | Low | OPEN 2026-11-30 |
 | CTL-94 | open Lows of the guidance review (L2, N2, N3, N4) and the unchanged 9e `return 1` guard | Low | OPEN 2026-11-30 |
-| CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 (RPC transport shipped; the live proof is owed) |
-| CTL-98 | pi RPC run control: remaining gaps (L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle) | Low | OPEN 2026-12-01 |
+| CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 (RPC transport shipped; steer, abort, abort during compaction and compaction shown live 2026-12-01; a dialog and both commands in one inbox pass still unproven) |
+| CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked; no guard on main judges the command text) |
+| CTL-98 | pi RPC run control: remaining gaps — the series review's L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle, plus the R1-R5 follow-ups of the re-check at `6843db395`, the undocumented `finish` exit-1 rule and `ps` failing inside the implementer's PID namespace | Low | OPEN 2026-12-01 |
 
 ---
 
@@ -2452,7 +2453,9 @@ the 9b sentence this package fixed is not repeated.
 
 ## CTL-95 — no input channel to a running pi agent
 
-**Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium; the RPC transport shipped, the live proof is owed.
+**Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium; the RPC transport shipped, and the live proof was taken
+on 2026-12-01 (steer, abort, abort during a real compaction and a successful compaction shown live; a dialog and both
+commands in one inbox pass still unproven, and `print` stays the default).
 Operator decision 2026-11-29: use pi RPC mode.
 Wanted: the controller and the harness can send a running pi implementer or reviewer a note, abort it or compact it.
 
@@ -2477,27 +2480,147 @@ can queue a command, the running agent included, by design — an audit trail, n
 `tests/test-pi-rpc.sh` proves argv, stream, journal, answer, refusal, end-path and abort/compaction behaviour against
 a fake pi; lane `suite` passes on the final head.
 
-**Still open:** the default transport stays `print` until real packages have run on `rpc`. Every abort and compaction
-result above is shown against a FAKE pi only; a live proof is owed (a real compaction, a real abort during one, real
-steer delivery, a real dialog). No automatic notes exist yet: no start check, no ~50-call digest, no review "write the
-report now", and no successor started on a yield. The remaining smaller gaps are CTL-98.
+**Live proof (2026-12-01, `reports/plat-rpc-smoke.md`):** real pi, wrapper at
+`6843db395a3ae4c4caeed4cb9cc8265d04666f2c` (route `deepseek-pi-github2`; the head main merged as `8d448768d`).
+Shown live: the implementer runs in its own PID namespace with the docker and tmux sockets hidden; `state` answers are
+filtered and no journal or result file carries an authorization, bearer, api-key or header word; a steer on a running
+agent was answered, journalled `delivered` and obeyed; a FAILED compaction ("Nothing to compact") gave `failed`, send
+exit 3, a resume prompt and a run that went on; an abort on a running agent ended the run `INCOMPLETE` with an empty
+inbox; an abort DURING a real compaction ended it `INCOMPLETE` within 20 s with no hang; a steer held during that cycle
+stayed queued (send exit 4) and ended `rejected: run settled`; a successful compaction (51565 tokens before, "compaction
+succeeded" after 21 s) sent its resume prompt, and the held steer went only after it; the compaction pushed the agent
+into the forced yield and it ended `SUCCESS` with a YIELD line; review mode called only `read`, `grep`, `find` and `ls`
+and left the worktree unchanged; one `*.jsonl` per run. NOT shown live: a dialog request (`ui-cancelled`), and an abort
+and a compaction taken in one inbox pass.
+
+**Still open:** the default transport stays `print` until real packages have run on `rpc`. For the two unproven cases
+(a dialog is answered `cancelled` at once; both commands in one pass end the cycle) the evidence is at most the fake
+pi in `tests/test-pi-rpc.sh` (in one pass only the abort-first order is tested, CTL-98 R2), and the tests prove
+behaviour against a fake pi, not against real pi.
+No automatic notes exist yet: no start check, no ~50-call digest, no review "write the report now", and no successor
+started on a yield. The remaining smaller gaps are CTL-98, and CTL-96 records the parked command guard.
 
 **Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,tests/test-pi-rpc.sh,README.md,CHANGES.md}`.
 
+## CTL-96 — pi runs: written command bans do not hold; a mechanical command guard is wanted
+
+**Status:** OPEN 2026-12-01; severity: High. A guard was written but is PARKED, NOT MERGED: no guard on main judges
+the command text.
+
+Pi implementer runs have partial mechanical limits on main: the `pi-shims` PATH guard refuses `pkill`, `killall` and a
+signalling `pgrep`; the PID namespace keeps signals inside it and hides the tmux and Docker sockets; a review run has
+no shell. None of these is a security boundary (`README.md`). Nothing refuses, for example, `git remote`/`git config`,
+a test run or `remote-gate.sh cancel`: there the written bans and the controller's audit of each run's bash calls are
+what applies, and the audit happens after the call has run. The written bans (for example
+`implementer-prompt-rules.md`: "Never kill by pattern") are prose a model can ignore or misread. Wanted: a mechanical
+guard in the pi bash path that refuses such a command before it reaches the shell.
+
+**Parked, not merged.** Branch and worktree `plat-guard-20261130_071834`, head
+`78973ab952ce3849a8fd44e9c41a42330139a223`, base `49b9eec3086d6e6b8706c815629407382e04bf43`; clean, not pushed, and
+not integrated with the later main (q451/q452). Lane `suite` PASS `rgw-suite-20261201T091230-v1001`, bound to that
+head. The final delta re-check was DO-NOT-MERGE by reading only (nothing executed): 0 High, 1 Medium, 5 Low; main had
+ruled that this was the final round, so there was no further run (14 of 15 runs had been used). H-A, H-B and M-A were
+fixed for every reported string before that check.
+
+**Open items.** D-1 to D-5 are blocking under main's three classes. `reviews/followups-guard.md` lists them; the traces
+are in `reviews/plat-guard-sonnet.md`, "## Re-check at 78973ab95".
+
+- **D-1** (Medium, false refusal) — `python3 < <(cat x.py)` is still refused (`script "python3 _"`): the redirect
+  becomes a `duplication` item, so `redirect.process` is dead code. The two test rows cannot detect it, and CTL-97,
+  the DESIGN-GUIDE and three rows of the run report's verdict table are wrong on the branch. Fix direction: consume
+  the substitution as the redirect target.
+- **D-2** (Low, false refusal, the same L-1 as at `0470990c7`) — L-1 remains whenever another backquote sits in the
+  same command, e.g. ``out=`pwd`/run-`date +%s` `` or ``d=`pwd`/out # see `pwd` ``.
+- **D-3** (Low, newly ALLOWED — a real hole) — ``docker`true` ps``, ``git push`true` ``, ``git fetch `pwd`/../other``
+  and ``x=`true`/${v}`true` docker ps``: the join appends `_` and `lastWordEnd = -1` starts a new argv0.
+- **D-4** (Low, newly allowed) — ``x=`docker ps`"${m:-can't}"`` ends in `guard-error`: the substitution must be
+  recorded before the suffix is read.
+- **D-5** (Low, both directions) — `[[` followed by a line continuation or `(` no longer opens a test.
+- **D-6** (not blocking) — untrue documentation ON THE BRANCH: the docs state the suffix rule without the D-2
+  exception, `CHANGES.md` says only `$( )` is judged inside `[[ ]]` (false), README's "refused conservatively" is not
+  always true, and the run report's "only these differ" is untrue.
+
+**CTL-97** is used on the parked branch (a table row there) for the guard's further gaps, among them L-2, L-3 and L-5
+of the re-check at `0470990c7`; its sentence on `python3 < <(cat x.py)` is false (D-1). One further case, older than
+the delta, is recorded only here and in `reviews/followups-guard.md`: `echo [[ ; docker ps` ends in `guard-error`,
+allowed. CTL-99, CTL-100 and CTL-101 are also filed only on the parked branch and are not about the guard (an
+implementer status marker that nothing requires or measures; ignored yield notes that are not escalated; no gate
+helper for verdict, failing lines and rc, and no single-test run on a test host). CTL-96, CTL-97, CTL-99, CTL-100 and
+CTL-101 must not be reused for anything else.
+
+**What a resumption owes** (same file, last paragraph): integration on main — conflicts at `8d448768d` in
+`CHANGES.md`, `docs/CONFIGURATION.md`, the backlog, `lib.sh` and `pi-impl.sh` — a gate on the integrated head, the
+tracked lines that still tell a run to use a command the parked guard refuses (`gate-run.sh`, `run-gate`) corrected:
+`rules.md:29-32,56,96-105` as numbered on the parked head (`28-31,55,95-104` on main) and
+`backlog-burn-generic.md:18` (the same on both), and one live guarded pi run, which the parked branch has never had.
+At integration the parked branch's own, longer CTL-96 table row collides with this entry: this section is the base, and
+the branch's history is merged into it.
+
+**Where:** parked branch only:
+`scripts/controller/{pi-command-guard.js,pi-impl.sh,lib.sh,job-check.sh,implementer-run-and-selfcheck-block.md,rules.md,BRIEF-TEMPLATE.md,README.md,CHANGES.md,KNOWN_ISSUES_TODO_BACKLOG.md,docs/{CONFIGURATION,CONSUMERS,DESIGN-GUIDE}.md,tests/{run-suite.sh,test-job-check.sh,test-pi-guard.mjs,test-pi-impl.sh,test-pi-review.sh}}`;
+controller state: `reviews/followups-guard.md`, `reviews/plat-guard-sonnet.md`.
+
 ## CTL-98 — pi RPC run control: remaining gaps
 
-**Status:** OPEN 2026-12-01; severity: Low. The Lows that the series review and fix 1 left out of scope; none blocks a
-release, and none is fixed here.
+**Status:** OPEN 2026-12-01; severity: Low. The Lows that the series review and fix 1 left out of scope, the five
+follow-ups (R1-R5) and the undocumented `finish` exit-1 rule from the re-check of `6843db395`, and one observation
+from the live proof (`ps`); the `handle_abort` note below comes from that same re-check, its "Beyond the questions"
+paragraph. None blocks a release, and none is fixed here; every file:line below was re-checked by reading this head
+(`d6e1354fa`), except where a bullet says otherwise.
 
 - **L1** — a run name over 64 characters passes `pi-impl.sh` and fails in the driver's `NAME_PATTERN` *after* the run
   name was claimed, so the launch refuses late.
 - **L2** — non-UTF-8 stdin to a command gives a Python traceback and exit 1 instead of a refusal.
 - **L3** — JSON escaping can push an allowed text over the 32 KiB file limit (the limit is measured before escaping),
-  so a legal note becomes an unwritable command file.
+  so a legal note is written and then rejected as a command file.
 - **L7** — the `get_session_stats` whitelist is wider than the documented contract, so extra keys reach a result.
 - **L9** — `pi-run-ctl.sh … --help` queues nothing and exits 0, so a caller cannot tell it did nothing.
 - A possible `LC_CTYPE` question for pi under `python3 -I` in a C locale (unverified).
 - `job-check.sh` shows the aborted settle of a compaction as the latest turn state, so a compacted run reads as
   aborted.
 
-**Where:** `scripts/controller/{pi-rpc-driver.py,pi-impl.sh,pi-run-ctl.sh,job-check.sh}`.
+Filed from the re-check at `6843db395` (`reviews/plat-rpc-sonnet.md`, "## Re-check at 6843db395", section 2), confirmed
+by reading the code and tests on this head:
+
+- **R1** — two false sentences. `CHANGES.md:11` says exit `2` also means "a command the driver never executed", while
+  `send_lost` returns 3 (`pi-rpc-driver.py:1251`, `EXIT_SEND_BAD_RESULT` at `:108`). `pi-run-ctl.sh:17-18`, its usage
+  text (`:40-41`) and `README.md:864` still say a timed-out command STAYS QUEUED, although it may already be at pi and
+  every end path removes a queued file (`pi-rpc-driver.py:985,995,1042` — `fail_start`, `fail_run`, `finish`; `:1053`
+  is the sweep in `start()` and is not an end path); the driver's own message already says which of the two is true
+  (`:1224-1228`). Filed, not fixed: correcting them is not this package's work.
+- **R2** — weak tests (`tests/test-pi-rpc.sh`). The M3 case (`:862-881`) releases the abort answer one line after the
+  `open` marker vanishes (`:873`), so nothing forces a `send` poll inside that window and the pre-fix driver would
+  usually pass; the comment "a fact, not a race" (`:860`) is false, and holding the answer for a few seconds then
+  asserting `send` has not exited makes it fail reliably. `ctl-reject-resume` (`:1360-1373`) asserts nothing the pre-fix
+  driver would fail and checks no held command, while its comment "without losing the run's own records" is not asserted.
+  One inbox pass is tested abort-first only (`ctl-one-pass`, `:975`) while the comment above the cycle loop (`:943`)
+  claims either order for the answers AND the pass, and an abort during the compaction's internal abort has no fake
+  behaviour. `wait_bg` (`:482-487`) is unbounded, so an H1 regression appears as a lane timeout rather than a named
+  failure.
+- **R3** — `send` reads the result at `pi-rpc-driver.py:1191` and only then asks for the lock (`:1202`); a driver that
+  writes the result and exits between them is reported "was not executed" with exit 3 (`:1203`, `:1216`, `:1233-1251`)
+  for a command that was answered. The same sentence is also printed for a command already sent to pi when the driver
+  crashed. Re-read `result_path` before calling `send_lost`, and say "no result" rather than "not executed" when the
+  inbox file was already taken.
+- **R4** — audit gaps. A command file renamed in after `finish`'s last sweep (`pi-rpc-driver.py:1042`) and before the
+  process exits gets no result and no journal line, and its sender is told only by the removal. The two `handle()`
+  rejections (`:601`, `:640`) pass sender and action but no text, because `reject` defaults `text` to `""`
+  (`:574-578`), and a parsed but invalid file is journalled with `from -`, `action -` (`:482` and `:945`; `:475-476` and
+  `:939-940` are the "not a regular file" rejection).
+- **R5** — after `finish` has answered a taken command `failed` (`pi-rpc-driver.py:1021`), `stop_child` (`:1039`) keeps
+  reading, and the `consume` inside it (`:974`) can rewrite the same result file as ok, although the sender may already
+  have exited 3.
+- **`handle_abort`** (`pi-rpc-driver.py:735-741`, check the range): an abort that pi refuses after the compaction
+  answer arrived ends the run without a resume, although pi says the agent was not stopped. Noted in the same
+  re-check under "Beyond the questions"; no real path on which pi refuses an abort is known.
+- **The `finish` exit-1 rule is in no doc** (same re-check, the paragraph after R5, "The kept rule"): `finish` exits 1
+  when pi closed stdout with a taken command still unanswered (`pi-rpc-driver.py:1021-1026`), and that also replaces a
+  non-zero child status with 1. With these extensions no ordinary path reaches it (there is no `ctx.shutdown`), so it
+  turns a crash after the final answer into ERROR, which the reviewer judged correct enough. One README sentence is
+  wanted; it is not written here.
+- **`ps` fails inside the implementer's PID namespace** (`reports/plat-rpc-smoke.md`, "Observations"): `ps` dies with
+  "fatal library error, lookup self" because `/proc` is not remounted in that namespace. Seen in the live proof of
+  2026-12-01, and older than the RPC branch (the worker script has an empty diff against `835fc895d`, so print runs
+  behave the same). The failure was observed once, in that live proof, and has not been reproduced since.
+
+**Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,README.md,CHANGES.md,pi-impl.sh,job-check.sh,tests/test-pi-rpc.sh,pi-pidns-bash-worker.sh}`.
