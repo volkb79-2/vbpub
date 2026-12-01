@@ -1866,7 +1866,7 @@ that `submit`, `status` and `cancel` answer with is bounded at 1 MiB instead
 separate 256 KiB allowance for persisted `lane-started` observations
 (`MAX_EVENT_OBSERVATIONS_BYTES`, `executor_worker.py:91`) and up to 128 events
 (`MAX_EVENT_COUNT`, `:90`). A job whose `lane_event_observations`
-(`executor_worker.py:2675`), `container_bindings` (`:4066`) or
+(`executor_worker.py:2674`), `container_bindings` (`:4066`) or
 `collection.store` (`:2956`) grow past 64 KiB is readable by `read_state`
 (`executor.py:502-527`) but cannot be answered at all: every state reply carries
 the whole document, so the caller gets exit 3 and no job data. For `submit` that
@@ -2390,7 +2390,7 @@ Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
 **State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-105.
 
-`_publish_terminal` (`executor_worker.py:3812-3857`) retries every
+`_publish_terminal` (`executor_worker.py:3812-3856`) retries every
 `AdmissionError`, a `REFUSAL` included, instead of failing visibly. Before the
 FD-105 fix the constructor's `TypeError` was reached first; no test covers a
 permanent refusal yet.
