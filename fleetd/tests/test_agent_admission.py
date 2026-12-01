@@ -8,10 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 import fleetd.admission as admission_module
+import fleetd.executor as executor_module
 from fleetd.admission import AdmissionError, AdmissionResult, ExitCode, Fact, InspectorAnswer
 from fleetd.agent_admission import AgentAdmission, BoundedCall
-from fleetd.executor import HostJobExecutor
+from fleetd.agent_policy import load_agent_policy
 from fleetd.contracts import ContractError, validate_host_facts
+from fleetd.executor import HostJobExecutor, RunnerIdentity, ScopeState
+from fleetd.executor_worker import HostJobWorker
 from fleetd.recovery import JobRecovery
 from fleetd import agent_admission
 from test_agent_capacity import _collect
@@ -1891,3 +1894,205 @@ def test_a_marker_write_that_fails_after_the_rename_starts_nothing_and_retains_t
     assert repeated.value.exit_code == ExitCode.QUEUED_WITHDRAWN
     assert agent.book._record_path(job_id).exists()
     assert not agent.book._terminal_path(job_id).exists()
+
+
+_EXECUTOR_KEYS = 'runner_user = "vscode"\nexecutor_enabled = true\n'
+
+
+def _executor_enabled_agent(tmp_path):
+    """A real AgentAdmission whose policy also enables the real HostJobExecutor."""
+
+    policy, _checkout = _policy(tmp_path)
+    path = tmp_path / "agent.toml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "max_connections = 4\n", f"max_connections = 4\n{_EXECUTOR_KEYS}",
+        ),
+        encoding="utf-8",
+    )
+    policy = load_agent_policy(path)
+    identity = policy.resolve_peer(1000, 100)
+    agent = AgentAdmission(tmp_path / "state", policy, lambda: {}, legacy_jobs_provider=lambda: ())
+    agent._capacity_call = lambda _callback: _queue_capacity(identity)
+    return agent, identity, policy
+
+
+class _FaultScope:
+    """The operating-system scope boundary; a non-failing start is a confirmed one."""
+
+    def __init__(self, fault=None):
+        self.fault = fault
+        self.calls = []
+
+    def launch(self, unit, argv, lock_fd, handshake_read_fd, handshake_write_fd):
+        self.calls.append((unit, list(argv), lock_fd))
+        if self.fault == "launch-raises":
+            raise RuntimeError("simulated scope launch failure")
+        if self.fault == "launch-inactive":
+            return ScopeState(unit, False, 4201)
+        if self.fault == "launch-wrong-unit":
+            return ScopeState(f"{unit}-other", True, 4202)
+        if self.fault == "launch-zero-pid":
+            return ScopeState(unit, True, 0)
+        return ScopeState(unit, True, 4242)
+
+
+_LAUNCH_FAULTS = ("launch-raises", "launch-inactive", "launch-wrong-unit", "launch-zero-pid")
+_WRITE_FAULTS = ("write-before-rename", "write-interrupted")
+_UNCONFIRMED_FAULTS = _LAUNCH_FAULTS + _WRITE_FAULTS
+_CONFIRMED_AFTER_RENAME = "write-after-rename"
+_START_ERRORS = {
+    "launch-raises": "simulated scope launch failure",
+    "launch-inactive": "executor scope start was not confirmed",
+    "launch-wrong-unit": "executor scope start was not confirmed",
+    "launch-zero-pid": "executor scope start was not confirmed",
+    "write-before-rename": "cannot persist executor state: simulated confirmed write failure",
+    "write-interrupted": "simulated interrupt during the confirmed write",
+}
+
+
+def _confirmed_write_fault(monkeypatch, fault, job_dir):
+    """Fail the confirmed `state.json` write before or after its rename, delegating otherwise."""
+
+    real_atomic = executor_module._atomic_json
+    real_fsync = executor_module._fsync_directory
+
+    def atomic_json(path, document):
+        if document.get("start_confirmed") is True and fault in _WRITE_FAULTS:
+            if fault == "write-interrupted":
+                raise KeyboardInterrupt(_START_ERRORS[fault])
+            raise AdmissionError(ExitCode.RUNNER_FAILURE, _START_ERRORS[fault])
+        return real_atomic(path, document)
+
+    def fsync_directory(path):
+        if fault == _CONFIRMED_AFTER_RENAME and path == job_dir:
+            try:
+                landed = json.loads((path / "state.json").read_text(encoding="utf-8"))
+            except OSError:
+                landed = {}
+            if landed.get("start_confirmed") is True:
+                raise OSError("simulated directory fsync failure after the rename")
+        return real_fsync(path)
+
+    monkeypatch.setattr(executor_module, "_atomic_json", atomic_json)
+    monkeypatch.setattr(executor_module, "_fsync_directory", fsync_directory)
+
+
+def _faulted_start(tmp_path, monkeypatch, fault):
+    """One request submitted through the agent's real submit path under one start fault."""
+
+    agent, identity, policy = _executor_enabled_agent(tmp_path)
+    state_dir = tmp_path / "state"
+    request = _submit()
+    job_id = request["job_id"]
+    job_dir = state_dir / "jobs" / job_id
+    scope = _FaultScope(fault)
+    _confirmed_write_fault(monkeypatch, fault, job_dir)
+    executor = HostJobExecutor(
+        state_dir, policy, policy_path=tmp_path / "agent.toml", scope_launcher=scope,
+        user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
+        guard_presence=lambda: False,
+        clock=lambda: "2026-12-01T00:00:00Z",
+    )
+    raised: dict[str, BaseException] = {}
+    try:
+        agent.submit(request, identity, executor)
+    except BaseException as exc:
+        raised["exc"] = exc
+    else:
+        pytest.fail(f"the faulted start {fault} answered as a successful submit")
+    handle = agent._uncertain_start_handles.get(job_id)
+    assert handle is not None
+    return SimpleNamespace(
+        agent=agent, identity=identity, policy=policy, state_dir=state_dir, request=request,
+        job_id=job_id, job_dir=job_dir, scope=scope, executor=executor, raised=raised["exc"],
+        handle=handle,
+    )
+
+
+def _held_charge(agent, job_id):
+    """The admitted record, its listed charge and the live job lock, as an agent verb sees them."""
+
+    record = agent.book.status(job_id, "controller")
+    assert record is not None and record["schema"] == "fleet-admission/1"
+    assert record["start_requested"] is True
+    assert agent.book._record_path(job_id).exists()
+    assert not agent.book._terminal_path(job_id).exists()
+    assert agent.book.is_live(job_id) is True
+    assert job_id in {row["job_id"] for row in agent.book.admitted_job_records()}
+
+
+def _durable_state(job_dir):
+    return json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("fault", _UNCONFIRMED_FAULTS)
+def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_path, monkeypatch, fault):
+    """FD-104 a-d: a confirmed start never happens, so the charge is retained to the end."""
+
+    scenario = _faulted_start(tmp_path, monkeypatch, fault)
+    job_id, job_dir = scenario.job_id, scenario.job_dir
+
+    if fault == "write-interrupted":
+        assert isinstance(scenario.raised, KeyboardInterrupt)
+    else:
+        assert isinstance(scenario.raised, AdmissionError)
+        assert scenario.raised.exit_code == ExitCode.RUNNER_FAILURE
+        assert "executor start failed; durable request and admission charge are retained" in (
+            scenario.raised.reason
+        )
+    _held_charge(scenario.agent, job_id)
+    assert scenario.handle.live
+
+    durable = _durable_state(job_dir)
+    assert durable["start_confirmed"] is False
+    assert durable["start_error"] == _START_ERRORS[fault]
+    assert durable["state"] in {"starting", "running"}
+
+    answer = scenario.agent.status(job_id, scenario.identity, scenario.executor)
+    assert answer["job_id"] == job_id
+    assert answer["start_confirmed"] is False
+    assert answer["start_error"] == _START_ERRORS[fault]
+
+    cancelled = scenario.agent.cancel(job_id, "operator request", scenario.identity, scenario.executor)
+    assert cancelled["state"] == "stopping"
+    assert cancelled["cancel_requested"] is True
+    cancelled_state = _durable_state(job_dir)
+    assert cancelled_state["start_confirmed"] is False
+    _held_charge(scenario.agent, job_id)
+
+    repeated = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
+    assert repeated["state"] == "stopping"
+    assert len(scenario.scope.calls) == 1, "a repeated submit launched the scope a second time"
+
+    worker_lock_fd = os.dup(scenario.handle.fileno())
+    worker = HostJobWorker(
+        scenario.state_dir, scenario.policy, job_id, worker_lock_fd,
+        user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
+        runner_factory=lambda _identity: SimpleNamespace(),
+        run_gate_finder=lambda _name: None, waiter=lambda _seconds: None,
+    )
+    try:
+        # The confirmed write never landed, so the worker refuses to consume
+        # the request: exit 70, no result, nothing released.
+        assert worker.run() == int(ExitCode.RUNNER_FAILURE)
+        assert not (job_dir / "result.json").exists()
+        assert not (job_dir / "terminal-pending.json").exists()
+        assert not (job_dir / "result-pending.json").exists()
+        assert _durable_state(job_dir)["state"] == "starting"
+    finally:
+        try:
+            os.close(worker_lock_fd)
+        except OSError:
+            pass
+
+    scenario.handle.close()
+    assert scenario.agent.book.is_live(job_id) is False
+    recovered_agent = AgentAdmission(scenario.state_dir, scenario.policy, lambda: {}, legacy_jobs_provider=lambda: ())
+    outcomes = JobRecovery(recovered_agent.book, scenario.state_dir, scenario.policy).recover_jobs()
+    assert outcomes[0]["job_id"] == job_id
+    assert outcomes[0]["status"] == "retained"
+    assert outcomes[0]["reason"] == "worker start was not confirmed"
+    assert recovered_agent.book._record_path(job_id).exists()
+    assert not recovered_agent.book._terminal_path(job_id).exists()
+    assert job_id in {row["job_id"] for row in recovered_agent.book.admitted_job_records()}
