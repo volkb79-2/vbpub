@@ -4043,7 +4043,7 @@ class HostJobWorker:
                                 )
                                 self.waiter(1)
                                 continue
-                        elif present is not False or mode == "ephemeral":
+                        elif present is not False:
                             reason = "thrashguard-presence-unknown"
                             self._save_state(state="stopping", reason=reason, retry_required=True)
                             self.waiter(1)
