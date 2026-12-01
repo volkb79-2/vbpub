@@ -714,6 +714,21 @@ def test_absent_guard_does_not_require_state_or_freeze_count(tmp_path):
     result.handle.complete()
 
 
+def test_unknown_guard_presence_refuses_admission(tmp_path):
+    base = _capacity()
+    capacity = replace(
+        base,
+        guard=GuardFacts(Fact.unknown("guard configuration stat failed: Permission denied"),
+                         Fact.unknown("guard absent"), Fact.unknown("guard absent"),
+                         Fact.unknown("guard absent")),
+    )
+    book = _book(tmp_path / "state")
+    with pytest.raises(AdmissionError, match="guard.guard_present unavailable") as raised:
+        _admit(book, capacity)
+    assert raised.value.exit_code == 75
+    assert book.status("ops-run-1", "ops") is None
+
+
 def test_enforce_guard_with_zero_frozen_units_allows_admission(tmp_path):
     base = _capacity()
     capacity = replace(
