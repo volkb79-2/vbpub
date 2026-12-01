@@ -404,9 +404,19 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    admitted job through the real `AdmissionBook`: a finished lane, a binding
    failure, and a refusal, setup failure or cancel before the lane starts;
    FD-105); check FD-109 as well (first enablement is allowed only on a host
-   whose recorded `guard_present` is false; with presence true or unknown a
+   whose recorded `guard_present` is false, measured on thrashguard's own config
+   path (see the guard-presence section in `docs/CONSUMERS.md`); with presence
+   true or unknown a
    cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so
-   the executor must not be enabled there), and the release
+   the executor must not be enabled there); the one exception to keeping the key
+   false until FD-067 is closed and FD-097 has passed is the acceptance run on
+   one named test host under `docs/CONSUMERS.md` "First
+   enablement of the executor on one test host", whose key is false again at its
+   end whatever the result, which enables no second host, and which closes FD-067
+   only by the release, the deploy and the close-out after it; FD-104's retention
+   is accepted for that run and the operator may override that acceptance; before
+   enablement beyond that one test
+   host, FD-104's supported release path (FD-130) is also required; and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
 

@@ -69,7 +69,7 @@
 | FD-064 | A legacy job directory without EXIT after host reboot remains charged | P2 | OPEN | 2026-11-27 |
 | FD-065 | Legacy-job listing is point-in-time and completed directories consume the entry ceiling | P2 | OPEN | 2026-11-27 |
 | FD-066 | Synchronous Docker process creation cannot be cancelled by the query deadline | P2 | OPEN | 2026-11-27 |
-| FD-067 | Close the short-lane event-observation race before enabling the executor | P1 | OPEN; BLOCKER BEFORE ENABLEMENT | 2026-11-27 |
+| FD-067 | Close the short-lane event-observation race before enabling the executor | P1 | OPEN; BLOCKER BEFORE ENABLEMENT (STAYS OPEN UNTIL RELEASE, DEPLOY AND CLOSE-OUT) | 2026-11-27 |
 | FD-068 | Prove persistent exec-lane work stopped before cancellation releases its charge | P1 | OPEN; blocks exec mode only | 2026-11-27 |
 | FD-069 | Protect host-owned Run-Gate events from a same-uid host lane | P1 | OPEN; transport limit | 2026-11-27 |
 | FD-070 | Verify exec checkout mount against a real persistent runner before enablement | P1 | OPEN; LIVE PROBE REQUIRED | 2026-11-27 |
@@ -104,7 +104,7 @@
 | FD-101 | Policy load accepts `--` in the `extra_argv` allow-list | P3 | FIXED BY DOCUMENTATION | 2026-11-30 |
 | FD-102 | A failed read of an opened `state.json` answered 70 through status, not 75 | P3 | FIXED | 2026-11-30 |
 | FD-103 | The job reply has no field for deferred finalization (`retry_required` is not copied) | P3 | OPEN | 2026-11-30 |
-| FD-104 | A start requested and never confirmed keeps its charge with no supported release; check before executor enable | P2 | OPEN | 2026-11-30 |
+| FD-104 | A start requested and never confirmed keeps its charge with no supported release; check before executor enable | P2 | OPEN (RETENTION ACCEPTED FOR THE FIRST ENABLEMENT ON ONE TEST HOST) | 2026-11-30 |
 | FD-105 | The worker cannot complete an admission: it omits the book's `clock` and `waiter`, and the lane path hands `complete` eight keys where it requires seven | P1 | FIXED | 2026-11-30 |
 | FD-106 | A cancel's never-requested release does not retain when `state.json` exists but the marker is `false` | P3 | OPEN | 2026-11-30 |
 | FD-107 | A job a cancel released reads `completed` with no verdict | P3 | OPEN | 2026-11-30 |
@@ -129,7 +129,10 @@
 | FD-126 | An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent` | P2 | FIXED (NO LIVE HOST RUN) | 2026-12-01 |
 | FD-127 | Ruling D is enforced by documents only, and nothing refuses a start on a presence that is not false | P2 | OPEN | 2026-12-01 |
 | FD-128 | The job record loses the guard reason, no verb shows the block, the start call has no time bound, and a FIFO can hang the content read | P3 | OPEN | 2026-12-01 |
-| FD-129 | The FD-109 series re-check's remaining wording follow-ups (F3 to F9) in the FD-109 documents | P3 | OPEN | 2026-12-01 |
+| FD-129 | The FD-109 series re-check's remaining wording follow-ups (F3 to F9) in the FD-109 documents | P3 | FIXED | 2026-12-01 |
+| FD-130 | No supported release path exists for a requested but unconfirmed start; required before enablement beyond one test host | P2 | OPEN | 2026-12-01 |
+| FD-131 | With presence true and `guard_deregistered` true, finalization falls into the "presence unknown" branch and defers forever; unreachable while no deregister client exists | P3 | OPEN | 2026-12-01 |
+| FD-132 | Decide before the host session whether it also does one live cancel of a running lane on a host with guard presence false | P2 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -1364,9 +1367,16 @@ policy false until this item is closed and Run-Gate revision 78 is released and
 deployed, and until the live retain and removal run on a host of FD-097 has
 passed, the requested-but-unconfirmed case of FD-104 has been checked and the
 FD-109 check made (first enablement is allowed only on a host whose recorded
-`guard_present` is false; with presence true or unknown a cancel, the log ceiling
+`guard_present` is false, measured on thrashguard's own config path (see the
+guard-presence section in `docs/CONSUMERS.md`); with presence true or unknown a
+cancel, the log ceiling
 and the checkout ceiling cannot stop a running lane, so the executor must not be
-enabled there). FD-068 blocks only exec mode since the lane mode refusal
+enabled there). **Ruling 2026-12-01 (main controller): the one exception is the
+acceptance run on one named test host under `docs/CONSUMERS.md` "First enablement
+of the executor on one test host" — that run counts as an enablement, its presence
+record, submitters check and set-back come first and last, and the key is false
+again at its end whatever the result.** FD-067 stays OPEN until release, deploy
+and close-out. FD-068 blocks only exec mode since the lane mode refusal
 (main controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
@@ -1375,7 +1385,7 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (first enablement is allowed only on a host whose recorded `guard_present` is false; with presence true or unknown a cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so the executor must not be enabled there).
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (first enablement is allowed only on a host whose recorded `guard_present` is false, measured on thrashguard's own config path (see the guard-presence section in `docs/CONSUMERS.md`); with presence true or unknown a cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so the executor must not be enabled there). The one exception to keeping the key false until FD-067 is closed and FD-097 has passed is the acceptance run on one named test host under `docs/CONSUMERS.md` "First enablement of the executor on one test host", whose key is false again at its end whatever the result and which closes FD-067 only by the release, the deploy and the close-out after it; enablement of a second host additionally needs FD-130's supported release path.
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
@@ -1404,10 +1414,17 @@ run-gate, because Run-Gate could resolve another lane or mode. The global
 `executor_enabled` policy stays false until FD-067 is closed and Run-Gate
 revision 78 is released and deployed, a live retain and removal run on a host
 has passed (FD-097), the requested-but-unconfirmed case has been checked
-(FD-104: its charge is retained with no supported release) and the FD-109 check made (first
-enablement is allowed only on a host whose recorded `guard_present` is false;
+(FD-104: its charge is retained with no supported release; its retention is
+accepted for the first enablement on one test host, and FD-130's supported
+release path is required before enablement beyond that one test host) and the FD-109 check made (first
+enablement is allowed only on a host whose recorded `guard_present` is false,
+measured on thrashguard's own config path (see the guard-presence section in
+`docs/CONSUMERS.md`);
 with presence true or unknown a cancel, the log ceiling and the checkout ceiling
-cannot stop a running lane, so the executor must not be enabled there).
+cannot stop a running lane, so the executor must not be enabled there). The
+acceptance run on one named test host under `docs/CONSUMERS.md` "First enablement
+of the executor on one test host" is the one exception to that rule; the key is
+false again at its end whatever the result.
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H4 (2026-11-27).
 
@@ -2055,6 +2072,13 @@ reclaim a bundle against a record a **live** worker finished.
 Close when: such a run on a host has passed. It is needed after the Run-Gate
 release that carries the retain flag, and before `executor_enabled = true`.
 
+The one exception to keeping the key false until FD-067 is closed and FD-097 has
+passed is the acceptance run of `docs/CONSUMERS.md` "First enablement of the
+executor on one test host": one named test host only, the key false again at its
+end whatever the result, FD-067 still closed only by the release, the deploy and
+the close-out after that run, and FD-130's supported release path required before
+enablement beyond that one host.
+
 ## FD-098 — An oversized error frame is dropped, so the request gets no reply
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-093.
@@ -2165,8 +2189,8 @@ client may depend on telling a deferred finalization apart.
 
 ## FD-104 — A start requested and never confirmed keeps its charge with no supported release
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
-FD-094, FD-067.
+**State:** OPEN (retention ACCEPTED FOR THE FIRST ENABLEMENT ON ONE TEST HOST; the host confirm still owed). **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
+FD-094, FD-067, FD-130.
 
 A job whose start was requested keeps its admission charge and no supported
 agent verb releases it. The release in FD-100 needs `start_requested` to be
@@ -2261,9 +2285,22 @@ Still unverified: no live host run (FD-097). A real scope, a real Run-Gate and a
 real runner-user worker have never shown either case.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097
-and the FD-109 check (recorded `guard_present` false; otherwise do not enable).
+and the FD-109 check (recorded `guard_present` false, measured on thrashguard's
+own config path; otherwise do not enable).
 FD-110, FD-112 and FD-120 are OPEN limits beside this one;
 none of them is added to the enable checklist with this filing.
+
+**Ruling 2026-12-01 (main controller): the retention is accepted for the first
+enablement of the executor on the one named test host of `docs/CONSUMERS.md`
+"First enablement of the executor on one test host", and that acceptance is the
+operator's to override.** The item stays OPEN for the host confirm: the
+requested-but-unconfirmed case has not been shown on a live host (FD-097). It
+stays open for every other host too: before enablement beyond one test host, a
+supported release path for a requested but unconfirmed start is required, filed
+as FD-130, and until one exists a held charge keeps that job's RAM charge and
+planned cores counted against admission capacity and leaves its
+`admitted/<job_id>.json` record and its job directory on disk
+(`admission.py:1031`, `:1224-1237`, `:1346-1355`).
 Close when: worker and recovery behaviour for this case is confirmed by tests
 and there is either a stated, ruled way to release the charge or a ruling that
 accepts the retention.
@@ -2352,8 +2389,11 @@ no live host run happened (FD-097), and a live lane being cancelled is not
 covered by a test.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097, the
-FD-104 check and the FD-109 check (recorded `guard_present` false; otherwise do
-not enable).
+FD-104 check and the FD-109 check (recorded `guard_present` false, measured on
+thrashguard's own config path; otherwise do not enable). No live host run has
+shown this cancel path: the tests run it through the real worker `run()` and the
+real book, and the one-host acceptance run of `docs/CONSUMERS.md` does not close
+it.
 
 Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2); fixed in
 branch `core-fd105` (FD-105 series).
@@ -2423,16 +2463,35 @@ Source: FD-100 series review (2026-11-30, findings B4 and B5, and L4).
 ## FD-109 — A cancel does not stop a running lane and its finalization defers, because the worker has no deregister client
 
 **State:** OPEN FOR THE TRUE AND UNKNOWN PRESENCE CASE; FIRST ENABLEMENT ALLOWED ONLY WHERE RECORDED PRESENCE IS FALSE. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
-FD-105, FD-067, FD-125, FD-126.
+FD-105, FD-067, FD-125, FD-126, FD-130, FD-131.
 
 The main controller ruled on 2026-12-01 (ruling D): first enablement of the
 executor is allowed only on a host whose recorded guard presence is `false`;
 with presence `true` or unknown, a cancel and both ceiling stops do not stop a
-running lane; the charge stays held after a cancel only while that worker lives
-(if it dies, recovery completes the job as ERROR and releases it), after a ceiling
-stop alone the job finalizes as ERROR and releases it, and a cancel before the
-lane starts releases it. The executor must not be enabled there.
-This entry stays OPEN for that case and no deregister client is built now.
+running lane; the executor must not be enabled there.
+
+Source check after the ruling: the charge stays held only after a cancel, while
+that worker lives; if the worker dies, recovery completes the job as ERROR and
+releases the charge; a ceiling stop alone is not a cancel, so once
+`_finalize_lane` finds `cancel_requested` not `true` it neither reads the guard
+nor defers (`executor_worker.py:4021`), the lane runs to its own end,
+`_bind_verdict` turns the recorded `lane_error` into ERROR (`:3558-3560`), and
+the job completes and releases its charge. A cancel before the lane starts
+releases the charge for any presence value (`_cancel_checkpoint`, `:1378-1381`,
+then `_finish_unstarted`, `:4132-4180`, which reads no guard fact).
+This entry stays OPEN for that case and no deregister client is built now. The
+one exception to keeping the key false until FD-067 is closed and FD-097 has
+passed is the acceptance run
+on one named test host under `docs/CONSUMERS.md` "First enablement of the executor
+on one test host": it too needs a recorded presence of `false`, measured on
+thrashguard's own config path (see the guard-presence section there), checked
+and written down before the key goes true.
+
+FD-105's cancel path: no live host run has shown that path either: the cancel
+calls run through the real worker `run()` and the real `AdmissionBook`, and
+this acceptance run does not close it. FD-132 asks the operator to decide before
+the host session whether that session also does one live cancel of a running
+lane on a host with guard presence false.
 
 The value is a snapshot, not a live reading. `HostJobExecutor.start` calls
 `agent_entry.guard_presence()` (which collects host facts, `:93-101`) and writes
@@ -2465,13 +2524,19 @@ finalization defer. So the charge stays held only while that worker lives. If th
 deferred worker dies, recovery completes the job as ERROR and releases the charge
 after its scope and container proofs (`recovery.py:177-250`,
 `test_recovery_releases_a_cancelled_job_without_consulting_guard_presence`).
-Those proofs are the exact job scope `inactive` or `failed` with an empty control
-group (`:44-84`), the durable request's digest and group matching the admission
-record (`:177-201`), and `_container_proof` (`:336-455`): exactly one
-`lane-verdict` as the last event, naming the request's lane with a verdict inside
-the closed Run-Gate table and a process status equal to the recorded lane status,
-a `lane-started` event for that lane, the recorded container observations, and a
-Docker inspection of every recorded id that is not running or restarting. **No
+Recovery also requires `start_confirmed` to be `true`, a job state it can recover
+(`starting`, `running`, `lane-starting` or `stopping`), and no ambiguous lane start
+(`:180-186`). Its proofs are the exact job scope `inactive` or `failed` with an
+empty control group (`:44-84`), the durable request's digest and group matching
+the admission record (`:177-201`), and `_container_proof` (`:336-455`): exactly
+one `lane-verdict` as the last event, naming the request's lane with a verdict
+inside the closed Run-Gate table and, only when a lane status was recorded, a
+process status equal to it (`:375`), a `lane-started` event for that lane, the
+recorded container observations, and a
+Docker inspection of every recorded id: an id Docker no longer knows passes
+(`:428-430`), a running or restarting container fails, except that in exec mode
+the recorded persistent runner of that lane may still be running (`:441-451`), and
+a container whose `Running` is neither `true` nor `false` fails (`:451-452`). **No
 part of recovery reads guard presence; `recovery.py` names no `guard` fact.**
 The same guard also stops the log-ceiling and checkout-ceiling
 stop requests, which call the same method (`_check_lane_log_limit`,
@@ -2533,7 +2598,8 @@ frozen job)"). That is the P2 contract; the shipped P1 daemon thaws nothing
 (`thrashguard/src/daemon.rs:216-220`). The design is not rewritten here.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097,
-FD-104: check the recorded presence is `false` before enabling (see
+FD-104: check the recorded presence is `false` before enabling, measured on
+thrashguard's own config path (see
 "The guard-presence value the enable decision turns on" in
 `fleetd/docs/CONSUMERS.md`), and do not enable the executor on a host whose
 presence is true or unknown. No supported operator instruction exists to stop a
@@ -2553,7 +2619,10 @@ changes nothing: the worker refuses before it would call one
 (`executor_worker.py:2622-2625`, `:4046-4050`), so closing also needs a ruling or
 a code change for that case, and the same for a ceiling stop with no cancel. Ruling
 D is enforced by documents only; no code refuses `start` or admission when
-presence is not false (FD-127).
+presence is not false (FD-127). FD-131 must be closed before any deregister
+client is merged: with presence true and `guard_deregistered` true the
+finalization defers for ever, so the first client would make that path reachable
+on every cancelled true-presence job.
 
 Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
@@ -3029,7 +3098,8 @@ Source: FD-109 run 1 (2026-12-01, finding 1/2).
 FD-126, FD-049.
 
 First enablement of the executor is allowed only on a host whose recorded guard
-presence is false (main controller ruling D, 2026-12-01), and the enable lists and
+presence is false, measured on thrashguard's own config path (main controller
+ruling D, 2026-12-01), and the enable lists and
 `fleetd/docs/CONSUMERS.md` say so. Nothing enforces it: `HostJobExecutor.start`
 records the presence (`executor.py:415-439`) without refusing, and admission's
 `_check_guard` (`admission.py:404-415`) admits `true` with the guard state `off`
@@ -3078,13 +3148,15 @@ Source: FD-109 series review (2026-12-01, "Beyond the questions").
 
 ## FD-129 — The FD-109 series re-check's remaining wording follow-ups (F3 to F9) in the FD-109 documents
 
-**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-109,
+**State:** FIXED. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-109,
 FD-126, FD-127.
 
 The FD-109 series re-check
 (`.controller-state/core/reviews/fd109-series-recheck-20261201.md`) closed B1
 and F1 to F2 in a documents-only run; these are its remaining follow-ups, none
-blocking, each as the report words it:
+blocking, each as the report words it. All of them are closed: F3 by the two
+tests named in its bullet, F4 to F9 in the documents; the bullets below stay as
+written, for the record.
 
 - **F3** (`docs/CONSUMERS.md:824-828`; also cited in `docs/SPEC.md` and
   `CHANGES.md`): the ceiling-stop test
@@ -3134,6 +3206,115 @@ finalize-and-release test that would fail if a ceiling stop alone deferred.
 
 Source: FD-109 series re-check (2026-12-01, follow-ups F3 to F9).
 
+## FD-130 — No supported release path exists for a requested but unconfirmed start; required before enablement beyond one test host
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-12-01. **Links:** FD-104,
+FD-097, FD-109, FD-067.
+
+FD-104 is the case: a start that was requested and never confirmed keeps the
+job's admission charge, and no supported agent verb releases it. The one
+release an agent verb makes needs a durable `start_requested` of exactly
+`false` (`agent_admission.py:557-566`), so a marker that reads `true`, is absent
+or is a non-boolean is retained; `cancel` records stop intent and releases
+nothing, and recovery retains the job.
+
+The main controller ruled on 2026-12-01 (ruling 3) that this retention is
+accepted for the first enablement of the executor on the one named test host of
+`docs/CONSUMERS.md` "First enablement of the executor on one test host", and
+that the operator may override it. This item files the missing capability that
+ruling requires next: **a supported release path for a requested but unconfirmed
+start, required before enablement beyond one test host.**
+
+What a held charge costs the host meanwhile, read from source and not guessed.
+Each admitted record keeps its whole admission charge: `charged_bytes` and
+`planned_cores` per record become one `Charge` in the book's charge list
+(`admission.py:195` the `Charge` fields, `:1224-1237` record fields,
+`:1346-1355` `_book_charges`), and the
+admission decision sums those charges against the host's capacity, so a charge
+that is never released reduces the RAM bytes and the cores later candidates may
+use (`admission.py:1424`, `fits = remaining_bytes >= eligibility.charge_bytes
+and remaining_cores >= float(candidate["planned_cores"])`). On disk the job keeps two things: its admitted record
+`<state-dir>/admission/admitted/<job_id>.json` (`admission.py:1029-1031`) and
+its job directory `<state-dir>/jobs/<job_id>` with `request.json`, `state.json`
+and `job.log` (`executor.py:330`, `:339-344`). No checkout was created: the
+worker waits for its start confirmation (`executor_worker.py:4197-4202`) and
+only then reads the request and creates the checkout (`:4207`, `:4216`), and a
+start that is never confirmed never reaches that point; no unit of its own
+remains once the worker exits (`executor.py:102`,
+`systemd-run --scope --collect`, whose `--collect` drops the unit when the
+process exits). While the job is not terminal, none of its group's `in.bundle` objects
+can be collected either: one non-terminal job of a group protects every bundle
+of that group from collection (`agent_verbs.py:1027-1036`, `:315-324`), so the
+upload store can fill and refuse later `put`s. Nothing in the repository
+releases that charge for this case today.
+
+**An operator must not clean it up by hand**: no hand edit of the admission
+book, of a job record or of `state.json`, and no resubmission of the same work
+under a new job id (a new id is a second charge for work that may already be
+running). No `inspect`, `status` or `fetch` verb shows this record's charge
+either; `status` answers exit 70 for an admitted job while the executor is not
+configured (`agent_admission.py:479-480`).
+
+Close when: a supported, tested release path exists for a record whose
+`start_requested` is not `false` after its start was requested and never
+confirmed, and the documents name it.
+
+## FD-131 — With presence true and `guard_deregistered` true, finalization falls into the "presence unknown" branch and defers forever
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-109,
+FD-105, FD-125.
+
+Filed only, not fixed, and unreachable today: no deregister client exists, so
+`guard_deregistered` can never become true in production. The finalization in
+`executor_worker.py:4029-4048` reads the guard as:
+
+```python
+if present is True and state.get("guard_deregistered") is not True:
+    ...deregister...
+elif present is not False:
+    ...thrashguard-presence-unknown, defer...
+```
+
+With `present is True` and `guard_deregistered is True` the first `if` is false
+and the `elif` is true, so the job is deferred as `thrashguard-presence-unknown`
+for ever instead of finalizing. `_request_worker_stop` sets that flag
+(`executor_worker.py:2621`, and the `_retry_state_save(guard_deregistered=True)`
+in the same function), so every cancel that uses a future deregister client
+reaches this state on its next finalization pass. The shape of the fix is
+`elif present is not True and present is not False`.
+
+Must be checked before any deregister client is merged: the first client makes
+this path reachable on every cancelled true-presence job.
+
+Close when: presence true with `guard_deregistered` true finalizes normally, and
+a test with a deregister client proves it.
+
+Source: FD-129 series review (2026-12-01, "Beyond the questions", B1).
+
+## FD-132 — Decide before the host session whether it also does one live cancel of a running lane on a host with guard presence false
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-12-01. **Links:** FD-105,
+FD-109, FD-097.
+
+FD-105's cancel path has never been shown on a live host: the tests run it
+through the real worker `run()` and the real `AdmissionBook`, and no live cancel
+of a running lane exists. FD-105 says "Must be checked before
+`executor_enabled = true`". The first-enablement host session is scarce, so this
+decision is filed to be taken BEFORE it: does that session also do one live
+cancel of a running lane, on this host, whose guard presence is false?
+
+The acceptance procedure names this decision under its preconditions
+(`docs/CONSUMERS.md` "First enablement of the executor on one test host", item
+a) and requires the answer in the run record before the key goes true. The
+procedure itself adds no third job for it; a decision to do the cancel adds it as
+part of that run, not as a separate run.
+
+Close when: the decision is recorded for the host session, or the workspace has
+no such session left to decide for.
+
+Source: FD-129 series review (2026-12-01, "Beyond the questions") and the main
+controller's ruling of the same day.
+
 ## FD-126 — An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent`
 
 **State:** FIXED (NO LIVE HOST RUN HAS CONFIRMED IT). **Priority:** P2.
@@ -3182,7 +3363,11 @@ the red commit `d9dd92b1a` added
 `test_guard_symlink_to_regular_file_records_present`; its `r0-r1` lane failed
 exactly those three (run `rgw-r0-r1-20261201T142438-v1001`), and the fix commit
 `586856cf0` made its `r0-r1` lane pass (run `rgw-r0-r1-20261201T142652-v1001`) with
-coverage at the floor. The fix answers unknown for a dangling or uncheckable link
+coverage at the floor. That red run was overstated at first: only the
+dangling-parent test failed on behaviour (`assert False is None`); the other two
+failed with `KeyError: 'reason'` from a wrong assertion, which `586856cf0`
+corrected. The run was red, but two of the three were red for the assertion
+rather than for the recorded value. The fix answers unknown for a dangling or uncheckable link
 in a parent of the configured path, and keeps false below existing directories and
 below a parent link whose target directory exists.
 
