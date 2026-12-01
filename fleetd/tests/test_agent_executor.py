@@ -13064,8 +13064,10 @@ def test_finalize_lane_without_a_cancel_ignores_guard_presence(tmp_path, guard_p
     try:
         assert worker._finalize_lane(0) == int(ExitCode.IDENTITY_OR_TRANSPORT)
         state = worker._state()
+        # The ceiling reason is the durable one: it is in the pending result's
+        # binding reasons and in the published final state.
         assert state["state"] != "stopping", state
-        assert "lane-log-limit-exceeded" in state["reason"], state.get("reason")
+        assert "lane-log-limit-exceeded" in str(published[0][1].get("reason") or ""), published
         result = json.loads((job_dir / "result-pending.json").read_text(encoding="utf-8"))
         assert result["verdict"] == "ERROR"
         assert "lane-log-limit-exceeded" in result["binding"]["reasons"]
