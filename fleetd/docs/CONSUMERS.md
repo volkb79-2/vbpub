@@ -558,7 +558,10 @@ and the `job.log`: the admitted record is
 `charged_bytes` and `planned_cores` (`admission.py:1031`, `:1224-1237`,
 `:1346-1355`), and the job directory is `<state-dir>/jobs/<job_id>`
 (`executor.py:339-344`). A retained charge is acceptance result data, not
-something to clean up by hand (FD-104; a supported release is FD-130).
+something to clean up by hand (FD-104; a supported release is FD-130). While
+that job is not terminal, none of its group's `in.bundle` objects can be
+collected (`agent_verbs.py:1027-1036`, `:315-324`), so the upload store can fill
+and refuse later `put`s (FD-130).
 
 **g. Set-back: the key returns to false whatever the result, aborts included.**
 This changes the host.
