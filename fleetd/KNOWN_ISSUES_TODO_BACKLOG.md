@@ -123,6 +123,8 @@
 | FD-120 | A start whose confirmed record landed answers exit 70 "charge retained" while the worker can complete and release the job | P2 | OPEN | 2026-12-01 |
 | FD-121 | A failure before the executor's first `state.json` write holds the charge with no state record, so submit, status and cancel answer 75 and recovery cannot record a reason | P2 | OPEN | 2026-12-01 |
 | FD-122 | `HostJobExecutor.start` does not refuse an existing `state.json`, so only the admission book prevents a second launch | P3 | OPEN | 2026-12-01 |
+| FD-123 | `_settle_interruption_before_run` is not replaced on the new test workers, so a start-gate regression raising something other than `AdmissionError` or `OSError` could still spin (PLAUSIBLE, not shown) | P3 | OPEN | 2026-12-01 |
+| FD-124 | Recovery outcomes are discarded and never logged, so a refusal that cannot be written into state is invisible | P3 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2829,4 +2831,60 @@ that a second `start` of the same job id is refused and that the start's own
 initial and confirmation writes still land.
 
 Source: FD-104 series review (2026-12-01, "No second line of defence").
+
+## FD-123 — The start gate's interruption settle is not replaced on the new test workers
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-104,
+FD-119.
+
+The FD-104 test workers replace `_settle_worker_interruption` with
+`_reraising_settle` (`tests/test_agent_admission.py:2192`, `:2359`) so that a
+regression fails quickly instead of hanging (that method catches `BaseException`
+and retries, `executor_worker.py:2165-2196`). `_settle_interruption_before_run`
+(`executor_worker.py:2199-2226`) keeps its own `while True`, and no worker built
+by these FD-104 tests replaces it. It is called from the start gate
+(`executor_worker.py:4198-4201`, around the `_await_scope_confirmation` call)
+and from the worker entry for any other `BaseException` (`:4743`). Its loop
+retries `_await_scope_confirmation` and waits through `self.waiter(1)`; a start
+step that raises something other than `AdmissionError` or `OSError` could
+therefore spin there instead of failing at the assertion the test meant to
+reach. **PLAUSIBLE, not shown**: the obvious guard does not cover it — this loop
+swallows both the interruption (`executor_worker.py:2205-2209`, `:2219-2224`)
+and the waiter's own failure, so the tests' `_bounded_waiter` raising its
+`AssertionError` there would be swallowed and the loop would continue. Nothing
+on this branch drives that path: the method's own two tests
+(`tests/test_agent_executor.py:5851-5893`) use a waiter that raises on its
+first call, which this method treats like any other interruption and retries.
+
+Close when: the test workers' hang guard covers the start gate too (replacing
+`_settle_interruption_before_run` as well, or driving the same bounded waiter
+through it), with a test that a start-gate regression fails on its own assertion
+rather than on the waiter's limit.
+
+Source: FD-104 series re-check (2026-12-01, L8).
+
+## FD-124 — Recovery outcomes are discarded and never logged
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-104,
+FD-121, FD-110.
+
+The serve loop calls the recovery pass and throws its result away:
+`agent_server.py:114-119` calls `recover_jobs()` inside a `try` whose `except
+Exception: pass` swallows even the call's failure, and the returned outcomes
+(`recovery.py:102-156`, one mapping per job) reach nothing. A retention it
+cannot write down is therefore invisible: `_blocked` writes the reason into
+`state.json` and appends it to `job.log` (`recovery.py:170-175`), but when
+`worker._state()` raises — no `state.json`, as in FD-121 — its own caller
+swallows the refusal (`recovery.py:141-147`) and the reason exists only in the
+return value this loop discards. A retainer whose state is readable is not
+invisible (`_blocked` also appends the reason to `job.log`), but nothing at all
+records a retention whose state could not be written, nor the call's own failure.
+The same discard applies to every job's outcome, not only the FD-121 one.
+
+Close when: the serve loop logs each pass's outcome (job id, status and reason)
+where an operator can read it, or writes an unreadable-state reason durable
+somewhere else, with a test that a pass which cannot write into state still
+leaves a readable record of why.
+
+Source: FD-104 series re-check (2026-12-01, "Beyond the questions").
 
