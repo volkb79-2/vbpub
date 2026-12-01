@@ -827,11 +827,16 @@ Docker inspection of every recorded id that is not running or restarting
 The same refusal covers the lane's log ceiling and checkout ceiling stops
 (`:1054-1066`, `:1198-1218`), but only a cancel is refused: after a ceiling stop
 alone the lane runs to its own end, then the job finalizes as ERROR from the
-recorded lane error and releases the charge. That release after a ceiling stop
-alone is `code-read`, not test-proven: `_finalize_lane` reads the guard only when
-`cancel_requested` is true (`executor_worker.py:4021`), and
-`test_a_ceiling_stop_alone_binds_error_without_a_cancel_even_with_unknown_presence`
-pins only that ERROR binding (FD-129 F3).
+recorded lane error and releases the charge. That is test-proven:
+`_finalize_lane` reads the guard only when `cancel_requested` is true
+(`executor_worker.py:4021`), and
+`tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`
+runs a lane whose only stop request is a ceiling, with guard presence unknown and,
+as its second case, true, through the real worker `run()` and the real
+`AdmissionBook`, and asserts the ERROR terminal record and the removed admitted
+record with its charge; the unit-level test
+`::test_finalize_lane_without_a_cancel_ignores_guard_presence` pins the same
+finalization with both presence values (FD-129 F3).
 A cancel before the lane starts completes and releases the charge for any
 presence value (`_cancel_checkpoint`, `:1378-1381`, then `_finish_unstarted`,
 `:4132-4180`, which reads no guard fact;

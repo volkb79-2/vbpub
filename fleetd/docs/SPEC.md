@@ -533,8 +533,11 @@ the checkout ceiling cannot stop a running lane, and the
 executor must not be enabled there — first enablement is allowed only on a host
 whose recorded `guard_present` is false (main controller ruling 2026-12-01): after
 a cancel the charge stays held while that worker lives, after a ceiling stop alone
-the job finalizes as ERROR and releases it (`code-read`, not test-proven: the
-ceiling-stop test pins only the ERROR binding, FD-129 F3), a cancel before the
+the job finalizes as ERROR and releases it (test-proven by
+`tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`,
+run through the real worker `run()` and the real `AdmissionBook` with guard
+presence unknown and, as its second case, true; and by
+`::test_finalize_lane_without_a_cancel_ignores_guard_presence`; FD-129 F3), a cancel before the
 lane starts
 releases it, and a deferred worker that dies releases it through recovery. FD-110 (a
 completion refusal with no attempt limit), FD-112 (a `completed` job whose
@@ -675,10 +678,13 @@ same and no TERM is sent (`executor_worker.py:2584-2626`, `:4029-4050`), and the
 log ceiling and checkout ceiling stop requests take the same path
 (`:1054-1066`, `:1198-1218`). Only a cancel defers: after a ceiling stop alone
 the lane runs to its own end, the job finalizes as ERROR from the recorded lane
-error and releases the charge (that release is `code-read`, not test-proven:
-`_finalize_lane` reads the guard only when `cancel_requested` is true,
-`executor_worker.py:4021`, and the ceiling-stop test pins only the ERROR
-binding, FD-129 F3). A cancel before the lane starts completes and
+error and releases the charge (test-proven: `_finalize_lane` reads the guard only
+when `cancel_requested` is true, `executor_worker.py:4021`, and
+`tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`
+runs the whole worker `run()` against the real `AdmissionBook` with guard presence
+unknown and, as its second case, true, asserting the ERROR terminal record and the
+removed admitted record; `::test_finalize_lane_without_a_cancel_ignores_guard_presence`
+pins the finalization for both values; FD-129 F3). A cancel before the lane starts completes and
 releases the charge for any presence value. If the deferred worker dies,
 recovery completes the job as ERROR and releases the charge after the scope and
 container proofs (`recovery.py:177-250`), which read no guard fact. Presence is

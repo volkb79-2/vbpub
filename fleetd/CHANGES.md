@@ -27,8 +27,10 @@ All notable changes to this project are recorded here.
   (main controller ruling 2026-12-01); with presence true or unknown a cancel, the log ceiling and the checkout
   ceiling cannot stop a running lane, and the executor must not be enabled there. After a cancel, finalization defers
   and the charge stays held while that worker lives; after a ceiling stop alone the lane runs to its own end and
-  the job then finalizes as ERROR and releases the charge (that release is `code-read`, not test-proven: the
-  ceiling-stop test pins only the ERROR binding, FD-129 F3); a cancel before the lane starts completes and releases
+  the job then finalizes as ERROR and releases the charge (test-proven by
+  `tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`, which runs the
+  real worker `run()` against the real `AdmissionBook` for guard presence unknown and, as its second case, true, and by
+  `::test_finalize_lane_without_a_cancel_ignores_guard_presence`; FD-129 F3); a cancel before the lane starts completes and releases
   the charge; and a deferred worker that dies releases the charge through recovery, which reads no guard fact.
   The live worker removes stopped
   job-labelled containers by exact id before it releases the charge (FD-067 slice 3:
