@@ -2427,7 +2427,10 @@ FD-105, FD-067, FD-125, FD-126.
 The main controller ruled on 2026-12-01 (ruling D): first enablement of the
 executor is allowed only on a host whose recorded guard presence is `false`;
 with presence `true` or unknown, a cancel and both ceiling stops do not stop a
-running lane, the charge stays held, and the executor must not be enabled there.
+running lane; the charge stays held after a cancel only while that worker lives
+(if it dies, recovery completes the job as ERROR and releases it), after a ceiling
+stop alone the job finalizes as ERROR and releases it, and a cancel before the
+lane starts releases it. The executor must not be enabled there.
 This entry stays OPEN for that case and no deregister client is built now.
 
 The value is a snapshot, not a live reading. `HostJobExecutor.start` calls

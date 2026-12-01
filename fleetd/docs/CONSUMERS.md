@@ -242,10 +242,10 @@ Only an absolute configured path without `..` is accepted
 or one with `..` refuses config loading and emits no facts record.
 
 A guard configuration whose *content* cannot be read or parsed is still
-`guard_present: true`, because the stat proved the file is there; its digest is
-then null with the reason the reader recorded
-(`fleetd/src/fleetd/facts.py:832-906`) and its runtime state is read separately
-(`fleetd/src/fleetd/facts.py:963-966`). The tests are
+`guard_present: true`, because the stat proved the file is there. Unreadable
+content gives a null digest with the reader's reason; unparsable content keeps a
+digest of its bytes (`fleetd/src/fleetd/facts.py:832-906`), and its runtime state
+is read separately (`fleetd/src/fleetd/facts.py:963-966`). The tests are
 `tests/test_facts.py::test_guard_regular_file_with_unreadable_content_is_still_present`
 and `::test_guard_invalid_config_or_missing_main_retains_independent_state`.
 Facts collection does not raise because of the guard path on any Python version.
