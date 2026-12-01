@@ -520,6 +520,13 @@ grep -q 'ROOT_PASSWORD_HASH is not a crypt hash' "$WORK/empty-config-hash.err" \
 # the document also says a CIDATA config replaces the embedded one (dr-autoinstall:137-153)
 grep -qF 'REPLACES the config embedded at build time' "$WORK/empty-pw.iso.credentials.md" \
   || bad "the credentials document does not say a CIDATA config replaces the embedded one"
+# ... and what REFUSES the install instead of being skipped (review m5): a labelled medium that cannot be mounted or has
+# no top-level dr-install.conf, more than one labelled medium, and a config that sets nothing. Without those sentences a
+# labelled medium with no config reads as "no CIDATA config", which the document then says falls back to the embedded one.
+for term in 'more than one labelled medium' 'a config that sets nothing'; do
+  grep -qF -- "$term" "$WORK/empty-pw.iso.credentials.md" \
+    || bad "the credentials document does not say '$term', so it still reads as if every labelled medium were used"
+done
 
 # --- the first-boot display is trixie-only (review M2) ---------------------------------------------------------------
 printf 'HOSTNAME=fixture\nSUITE=bookworm\n' >"$WORK/dr-install-bookworm.conf"
