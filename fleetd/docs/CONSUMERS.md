@@ -221,8 +221,10 @@ start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
 and what the tests then show is stated under "Completion, cancellation and the
 enable checks" (a live host run is still unverified). Check
-FD-109 as well: a cancel may not stop a running lane (guard presence true or
-unknown).
+FD-109 as well: first enablement is allowed only on a host whose recorded
+`guard_present` is false; with presence true or unknown a cancel, the log ceiling
+and the checkout ceiling cannot stop a running lane; the executor must not be
+enabled there.
 
 #### The guard-presence value the enable decision turns on (FD-126)
 
@@ -734,9 +736,10 @@ retained charge, the worker's 70 and the recovery reason) is stated under
 "Completion, cancellation and the enable checks"; the known limits FD-110,
 FD-112, FD-120 and FD-121 are stated under "Known limits before enabling the
 executor", with no live
-host run. FD-109 must be checked
-too: a cancel may not stop a running
-lane (guard presence true or unknown). The
+host run. Check FD-109 as well: first enablement is allowed only on a host whose
+recorded `guard_present` is false; with presence true or unknown a cancel, the log
+ceiling and the checkout ceiling cannot stop a running lane; the executor must
+not be enabled there. The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With

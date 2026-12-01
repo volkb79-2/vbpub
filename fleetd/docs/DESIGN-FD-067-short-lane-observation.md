@@ -403,8 +403,10 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    and FD-105's completion fix is merged (the worker now completes a really
    admitted job through the real `AdmissionBook`: a finished lane, a binding
    failure, and a refusal, setup failure or cancel before the lane starts;
-   FD-105); check FD-109 as well (a cancel may not stop a running lane, guard
-   presence true or unknown), and the release
+   FD-105); check FD-109 as well (first enablement is allowed only on a host
+   whose recorded `guard_present` is false; with presence true or unknown a
+   cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so
+   the executor must not be enabled there), and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
 

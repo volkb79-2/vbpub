@@ -580,8 +580,10 @@ durable terminal record leaves the recorded state, reason and exit code alone;
 a deferral reported through `_note_deferred_finalization` or
 `_save_post_start_retry` after completion is written to `job.log` once per
 distinct reason, and a final state save that keeps failing is not logged (FD-117).
-A live host run is still unverified (FD-097). Check FD-109 as well: a cancel
-may not stop a running lane (guard presence true or unknown).
+A live host run is still unverified (FD-097). Check FD-109 as well: first
+enablement is allowed only on a host whose recorded `guard_present` is false;
+with presence true or unknown a cancel, the log ceiling and the checkout ceiling
+cannot stop a running lane, and the executor must not be enabled there.
 
 A `submit` whose `extra_argv` holds the element `--` is refused with exit 2
 before any request record or admission charge, even when the host allow-lists it,
