@@ -1307,15 +1307,24 @@ PY
 unset FAKE_EXTRACT_OFFERS
 
 #  21e. a probe that hangs is bounded by its share of the ONE build timeout: the
-#       hook returns quickly and the build carries the base command.
+#       hook returns quickly, the probe's seconds are taken out of the build, and
+#       the extract that would have run with the tiny remainder is not started (so
+#       no file is written and nothing newer is passed) -- the build reports the
+#       timeout and, above it, the summariser note.
 : > "$FAKE_EXTRACT_LOG"
 start=$SECONDS
 run "$ROOT/pc-probe-hang.out" pre-compact "$(pc_json sess-probe-hang)" \
   --state-dir "$ROOT/state-probe-hang" --extract "$BIN/fake-extract-hang-help" --timeout 1 --tail-prose-tokens 7000
 (( SECONDS - start <= 5 )) || fail 'a hanging --help probe held the hook'
-[[ -f $ROOT/state-probe-hang/readback-sess-probe-hang-1.md ]] || fail 'a hanging probe blocked the build'
 contains "$ROOT/pc-probe-hang.out" "session's ORIGINAL goal" 'the summariser note is printed after a hanging probe'
+matches "$ROOT/pc-probe-hang.out" 'timeout after 1s' 'the probe excess is reported as the build timeout'
 not_contains '--tail-prose-tokens' 'a probe that never answered must drop the newer options' "$FAKE_EXTRACT_LOG"
+python3 - "$ROOT/state-probe-hang/hooks/readback-state-sess-probe-hang.json" <<'PY' || fail 'the hanging probe was not recorded as a timeout'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert state["ok"] is False and "timeout after 1s" in state["reason"], state
+assert state["dropped"] == ["--tail-prose-tokens"], state
+PY
 #  the other half of that rule: a tool that answers --help at once and hangs on the
 #  real call is still a timeout, and the probe must not eat the whole budget.
 start=$SECONDS
