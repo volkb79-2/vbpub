@@ -591,9 +591,9 @@ The target bootloader changes how each OS state is made bootable:
    is REFUSED: one that cannot be mounted, or that has no top-level
    `dr-install.conf`, refuses the install instead of falling back to the
    embedded or URL config, so a cloud-init NoCloud seed (also labelled
-   `cidata`) or an old disk carrying that label refuses it too; an old medium
-   that still holds the top-level file IS USED, however old, when it is the
-   only labelled medium. Attach exactly one medium carrying the label: with two
+   `cidata`) or an old disk carrying that label **without a top-level
+   `dr-install.conf`** refuses it too; an old medium that still holds the
+   top-level file IS USED, however old, when it is the only labelled medium. Attach exactly one medium carrying the label: with two
    or more the install is refused before anything is mounted (a hybrid image
    that shows the label on the disk and on its partition counts as two), and a
    config that sets nothing (no known key with a non-empty value) is refused as
@@ -607,6 +607,21 @@ The target bootloader changes how each OS state is made bootable:
    selections are refused. It downloads Debian tools, plans again, and refuses
    if the target identity changed or the disk already contains a rollback
    system without an explicit reinstall setting.
+
+   **Where that typed confirmation appears.** The question is asked, and its
+   answer read, on the console named LAST on the kernel's boot line: it goes
+   to `/dev/console`, which the kernel makes that console. Our ISO boots with `console=tty0
+   console=ttyS0,115200`, so the question appears, and is answered, only on the
+   serial console at 115200 baud: an operator sitting at a monitor and keyboard
+   **does not see the question** and should install with a config instead. While
+   it waits, the installer stops that console's login prompt, which would
+   otherwise read what is typed, and brings it back afterwards in every outcome
+   (right answer, wrong answer, nothing typed); **run by hand** it stops nothing,
+   because that login prompt is the operator's own session. After a refusal,
+   reboot to be asked again (D43). A guest run on 2026-12-01 showed the prompt
+   being split by the login prompt, so this question could not be answered at all
+   before D43; that fix came after the run and is not proven in a guest yet (see
+   [RESULTS-VM-ISO-2026-12-01.md](RESULTS-VM-ISO-2026-12-01.md)).
 5. The ISO's embedded target choice is validated and passed with the checked
    disk to `install-btrfs.sh`. The installer creates the timestamped initial
    state, writes its `000001` metadata and sequence counter, generates the
@@ -628,10 +643,10 @@ Its label counts in any letter case, and a label padded with leading or trailing
 blanks counts too; a medium so labelled is either used or the install is
 refused (D41): a NoCloud seed, which carries the same label and no
 `dr-install.conf`, refuses it, so such a seed must be removed before
-the install; so does an old disk with that label, a medium that cannot be
-mounted and one without a top-level `dr-install.conf`. An old medium that still
-holds the top-level file IS USED, however old, when it is the only labelled
-medium. Attach exactly one medium carrying the label: with two or more the install
+the install; so does an old disk with that label **without a top-level
+`dr-install.conf`**, a medium that cannot be mounted and one without a
+top-level `dr-install.conf`. An old medium that still holds the top-level
+file IS USED, however old, when it is the only labelled medium. Attach exactly one medium carrying the label: with two or more the install
 is refused before anything is mounted, and a hybrid image that shows the label
 on the disk and on its partition counts as two. A config that sets nothing (no
 known key with a non-empty value) is refused as well (D42). Media are listed
@@ -697,6 +712,7 @@ automation, where cloud-init uses it to start the builder install.
 | Recovery contract, destructive acceptance scenarios, and recovery boundary | [ROLLBACK-RECOVERY.md](ROLLBACK-RECOVERY.md) |
 | Cloud-image NoCloud builder | `poc/build-seed.sh`, `poc/seed/user-data`, `poc/seed/meta-data` |
 | M2 guest evidence and limits | [RESULTS-M2-UNATTENDED-ISO-2026-11-18.md](RESULTS-M2-UNATTENDED-ISO-2026-11-18.md) |
+| Installer ISO guest acceptance run, 2026-12-01, and the unanswerable typed confirmation it found | [RESULTS-VM-ISO-2026-12-01.md](RESULTS-VM-ISO-2026-12-01.md) |
 | systemd-boot implementation, guest findings, and offline coverage | [SDBOOT-VARIANT-2026-11-18.md](SDBOOT-VARIANT-2026-11-18.md) |
 | Product decisions and rationale | [DESIGN-GUIDE.md](DESIGN-GUIDE.md) |
 | Current work order | [`../TODO.md`](../TODO.md) |

@@ -73,13 +73,25 @@ padded with leading or trailing blanks counts too. A medium so labelled that can
 be mounted, or that has no top-level `dr-install.conf`, refuses the install instead
 of falling back to the ISO-embedded or URL config (which may name another disk). A
 cloud-init NoCloud seed (also labelled `cidata`) or an old disk carrying that label
-therefore refuses the install too; an old medium that still holds the top-level
-`dr-install.conf` IS USED, however old, when it is the only labelled medium, so
-check `lsblk -o NAME,LABEL` before attaching one. Attach exactly one medium
+without a top-level `dr-install.conf` therefore refuses the install too; an old
+medium that still holds the top-level `dr-install.conf` IS USED, however old, when
+it is the only labelled medium, so check `lsblk -o NAME,LABEL` before attaching
+one. Attach exactly one medium
 labelled `cidata`: with two or more the install is refused before anything is
 mounted (a hybrid image that shows the label on the disk and on its partition
 counts as two). A config that sets nothing (no known key with a non-empty value)
 is refused as well (D41, D42).
+
+**The typed confirmation appears only on the console named LAST on the boot line.**
+With no config the installer asks `ERASE <disk>` there and reads the
+answer from it. Our ISO names `console=tty0 console=ttyS0,115200`, so the kernel
+makes `/dev/console` the serial port and the question lives on the serial console
+at 115200 baud: an operator at a monitor and keyboard **does not see the question**
+and cannot answer it, and should install with a config instead. While the question
+waits, the installer stops that console's login prompt and brings it back
+afterwards, in every outcome; run by hand it does not touch it, because that would
+end the operator's own session; and after a refusal, reboot to be asked again
+(D43).
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
@@ -124,6 +136,7 @@ they are not current status.
 | [docs/RESEARCH-2026-11.md](docs/RESEARCH-2026-11.md) | November 2026 research sources and verification notes |
 | [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) | Historical scenario definitions and filesystem comparison plan |
 | [docs/RESULTS-M2-UNATTENDED-ISO-2026-11-18.md](docs/RESULTS-M2-UNATTENDED-ISO-2026-11-18.md) | GRUB-target M2 ISO evidence |
+| [docs/RESULTS-VM-ISO-2026-12-01.md](docs/RESULTS-VM-ISO-2026-12-01.md) | Installer ISO guest acceptance run, 2026-12-01, and the typed confirmation it found unanswerable |
 | [docs/RESULTS-SDBOOT-M2-2026-11-22.md](docs/RESULTS-SDBOOT-M2-2026-11-22.md) | systemd-boot M2 Live ISO evidence |
 | [docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md](docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md) | NoCloud builder install and systemd-boot guest evidence |
 | [docs/RESULTS-ZFSBOOTMENU-POC-2026-11-23.md](docs/RESULTS-ZFSBOOTMENU-POC-2026-11-23.md) | ZFSBootMenu installer evidence, 2026-11-23 |

@@ -56,8 +56,7 @@ From code, not run: the question goes only to the last `console=`, so an
 operator at a monitor and keyboard never sees it. Config-driven installs do not
 use this path.
 
-**The fix of this question came after this run and is therefore not proven in a
-VM.** The installer now stops the console's login getty for the duration of the
+**The fix of this question came after this run and is therefore not proven in a VM.** The installer now stops the console's login getty for the duration of the
 question and brings it back in every outcome, and only when the unattended unit
 started it (D43, `iso/dr-autoinstall`, `iso/config-hook`). The offline guard
 test pins the order and the outcomes; a guest run of the fixed ISO is still owed.
