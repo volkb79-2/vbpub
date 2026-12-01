@@ -387,12 +387,25 @@ handle_line() {
 # One timed read at a time: this is how the fake notices the check's marker (a
 # release of the held resume answer) and how it ends on stdin EOF. A read that
 # exceeds the timeout returns >128; 1 is EOF, which is the driver closing stdin.
+#
+# A timeout does NOT mean "no data": `read -t` saves the PARTIAL line it has into
+# `line` and reports the timeout (bash manual, `read -t`). Dropping that text
+# splices the rest of the line onto the next one -- the next command is handed
+# to `handle_line` as a fragment that matches no branch, so it is never answered
+# and its `send` waits out its whole budget. The buffer below keeps what was
+# read until the newline arrives.
+partial=''
 while :; do
   rr=0
   IFS= read -r -t 0.05 line || rr=$?
   if (( rr == 0 )); then
-    handle_line "$line"
-  elif (( rr <= 128 )); then
+    handle_line "$partial$line"
+    partial=''
+  elif (( rr > 128 )); then
+    partial+=$line
+  elif (( rr == 1 )); then
+    break
+  else
     break
   fi
   if [[ -n $held_resume_id && -n ${FAKE_RPC_HOLD_RESUME:-} && -e $FAKE_RPC_HOLD_RESUME ]]; then
