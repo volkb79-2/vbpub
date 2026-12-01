@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import threading
@@ -2079,7 +2080,9 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
         assert not (job_dir / "result.json").exists()
         assert not (job_dir / "terminal-pending.json").exists()
         assert not (job_dir / "result-pending.json").exists()
-        assert _durable_state(job_dir)["state"] == "starting"
+        # The cancelled job's state stays `stopping`: the worker refuses the
+        # unconfirmed start before it consumes or rewrites anything.
+        assert _durable_state(job_dir)["state"] == "stopping"
     finally:
         try:
             os.close(worker_lock_fd)
@@ -2096,3 +2099,75 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     assert recovered_agent.book._record_path(job_id).exists()
     assert not recovered_agent.book._terminal_path(job_id).exists()
     assert job_id in {row["job_id"] for row in recovered_agent.book.admitted_job_records()}
+
+
+def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_handle(tmp_path, monkeypatch):
+    """FD-104 e: `state.json` reads confirmed although `start` raised; the worker then owns the job."""
+
+    scenario = _faulted_start(tmp_path, monkeypatch, _CONFIRMED_AFTER_RENAME)
+    job_id, job_dir = scenario.job_id, scenario.job_dir
+    assert isinstance(scenario.raised, OSError)
+    assert "simulated directory fsync failure after the rename" in str(scenario.raised)
+
+    # `start` raised, but the confirmed record landed before the failing fsync.
+    durable = _durable_state(job_dir)
+    assert durable["start_confirmed"] is True
+    assert "start_error" not in durable
+    assert durable["executor_pid"] == 4242
+    assert durable["state"] == "running"
+    # The evidence the design assumes: the parent kept its handle.
+    assert scenario.handle.live
+    _held_charge(scenario.agent, job_id)
+
+    answer = scenario.agent.status(job_id, scenario.identity, scenario.executor)
+    assert answer["start_confirmed"] is True
+    cancelled = scenario.agent.cancel(job_id, "operator request", scenario.identity, scenario.executor)
+    assert cancelled["cancel_requested"] is True
+    cancelled_state = _durable_state(job_dir)
+    assert cancelled_state["state"] == "stopping"
+    assert cancelled_state["start_confirmed"] is True
+    _held_charge(scenario.agent, job_id)
+
+    # No process holds the job lock: the scope boundary here is a fake that
+    # started nothing, so the worker is the only possible owner of this job.
+    assert scenario.agent.book.resume_job(job_id, scenario.identity.group).handle is not None
+
+    worker_lock_fd = os.dup(scenario.handle.fileno())
+    worker = HostJobWorker(
+        scenario.state_dir, scenario.policy, job_id, worker_lock_fd,
+        user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
+        runner_factory=lambda _identity: SimpleNamespace(),
+        run_gate_finder=lambda _name: None, waiter=lambda _seconds: None,
+    )
+    try:
+        # The start is confirmed, so the worker proceeds and finishes this
+        # cancellation itself: the charge is released with a CANCELLED record.
+        assert worker.run() == int(ExitCode.CANCELLED)
+    finally:
+        try:
+            os.close(worker_lock_fd)
+        except OSError:
+            pass
+    terminal = scenario.agent.book.status(job_id, scenario.identity.group)
+    assert terminal is not None and terminal["schema"] == "fleet-admission-terminal/1"
+    assert terminal["state"] == "completed"
+    assert terminal["verdict"] == "CANCELLED"
+    assert terminal["exit_code"] == int(ExitCode.CANCELLED)
+    assert not scenario.agent.book._record_path(job_id).exists()
+    assert (job_dir / "result.json").is_file()
+    result_bytes = (job_dir / "result.json").read_bytes()
+    assert terminal["result_size"] == len(result_bytes)
+    assert terminal["result_sha256"] == hashlib.sha256(result_bytes).hexdigest()
+    final = _durable_state(job_dir)
+    assert final["state"] == "cancelled"
+    assert final["verdict"] == "CANCELLED"
+
+    # The agent still holds its own copy of the lock, and the job's charge is
+    # gone: the handle is a stale view of a job the worker finished.
+    assert scenario.handle.live
+    scenario.handle.close()
+    assert scenario.agent.book.is_live(job_id) is False
+    recovered_agent = AgentAdmission(scenario.state_dir, scenario.policy, lambda: {}, legacy_jobs_provider=lambda: ())
+    outcomes = JobRecovery(recovered_agent.book, scenario.state_dir, scenario.policy).recover_jobs()
+    assert outcomes == ()
+    assert recovered_agent.book.admitted_job_records() == ()
