@@ -131,6 +131,8 @@
 | FD-128 | The job record loses the guard reason, no verb shows the block, the start call has no time bound, and a FIFO can hang the content read | P3 | OPEN | 2026-12-01 |
 | FD-129 | The FD-109 series re-check's remaining wording follow-ups (F3 to F9) in the FD-109 documents | P3 | FIXED | 2026-12-01 |
 | FD-130 | No supported release path exists for a requested but unconfirmed start; required before enablement beyond one test host | P2 | OPEN | 2026-12-01 |
+| FD-131 | With presence true and `guard_deregistered` true, finalization falls into the "presence unknown" branch and defers forever; unreachable while no deregister client exists | P3 | OPEN | 2026-12-01 |
+| FD-132 | Decide before the host session whether it also does one live cancel of a running lane on a host with guard presence false | P2 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2454,7 +2456,7 @@ Source: FD-100 series review (2026-11-30, findings B4 and B5, and L4).
 ## FD-109 — A cancel does not stop a running lane and its finalization defers, because the worker has no deregister client
 
 **State:** OPEN FOR THE TRUE AND UNKNOWN PRESENCE CASE; FIRST ENABLEMENT ALLOWED ONLY WHERE RECORDED PRESENCE IS FALSE. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
-FD-105, FD-067, FD-125, FD-126, FD-130.
+FD-105, FD-067, FD-125, FD-126, FD-130, FD-131.
 
 The main controller ruled on 2026-12-01 (ruling D): first enablement of the
 executor is allowed only on a host whose recorded guard presence is `false`;
@@ -2610,7 +2612,10 @@ changes nothing: the worker refuses before it would call one
 (`executor_worker.py:2622-2625`, `:4046-4050`), so closing also needs a ruling or
 a code change for that case, and the same for a ceiling stop with no cancel. Ruling
 D is enforced by documents only; no code refuses `start` or admission when
-presence is not false (FD-127).
+presence is not false (FD-127). FD-131 must be closed before any deregister
+client is merged: with presence true and `guard_deregistered` true the
+finalization defers for ever, so the first client would make that path reachable
+on every cancelled true-presence job.
 
 Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
@@ -3245,6 +3250,62 @@ configured (`agent_admission.py:479-480`).
 Close when: a supported, tested release path exists for a record whose
 `start_requested` is not `false` after its start was requested and never
 confirmed, and the documents name it.
+
+## FD-131 — With presence true and `guard_deregistered` true, finalization falls into the "presence unknown" branch and defers forever
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-109,
+FD-105, FD-125.
+
+Filed only, not fixed, and unreachable today: no deregister client exists, so
+`guard_deregistered` can never become true in production. The finalization in
+`executor_worker.py:4029-4048` reads the guard as:
+
+```python
+if present is True and state.get("guard_deregistered") is not True:
+    ...deregister...
+elif present is not False:
+    ...thrashguard-presence-unknown, defer...
+```
+
+With `present is True` and `guard_deregistered is True` the first `if` is false
+and the `elif` is true, so the job is deferred as `thrashguard-presence-unknown`
+for ever instead of finalizing. `_request_worker_stop` sets that flag
+(`executor_worker.py:2621`, and the `_retry_state_save(guard_deregistered=True)`
+in the same function), so every cancel that uses a future deregister client
+reaches this state on its next finalization pass. The shape of the fix is
+`elif present is not True and present is not False`.
+
+Must be checked before any deregister client is merged: the first client makes
+this path reachable on every cancelled true-presence job.
+
+Close when: presence true with `guard_deregistered` true finalizes normally, and
+a test with a deregister client proves it.
+
+Source: FD-129 series review (2026-12-01, "Beyond the questions", B1).
+
+## FD-132 — Decide before the host session whether it also does one live cancel of a running lane on a host with guard presence false
+
+**State:** OPEN. **Priority:** P2. **Filed:** 2026-12-01. **Links:** FD-105,
+FD-109, FD-097.
+
+FD-105's cancel path has never been shown on a live host: the tests run it
+through the real worker `run()` and the real `AdmissionBook`, and no live cancel
+of a running lane exists. FD-105 says "Must be checked before
+`executor_enabled = true`". The first-enablement host session is scarce, so this
+decision is filed to be taken BEFORE it: does that session also do one live
+cancel of a running lane, on this host, whose guard presence is false?
+
+The acceptance procedure names this decision under its preconditions
+(`docs/CONSUMERS.md` "First enablement of the executor on one test host", item
+a) and requires the answer in the run record before the key goes true. The
+procedure itself adds no third job for it; a decision to do the cancel adds it as
+part of that run, not as a separate run.
+
+Close when: the decision is recorded for the host session, or the workspace has
+no such session left to decide for.
+
+Source: FD-129 series review (2026-12-01, "Beyond the questions") and the main
+controller's ruling of the same day.
 
 ## FD-126 — An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent`
 
