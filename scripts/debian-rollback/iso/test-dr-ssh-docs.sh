@@ -188,7 +188,7 @@ DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's se
 DR-174 — Media are listed once: a medium that appears after the listing is never seen, and a label whose probe is not done reads as empty
 DR-175 — Review text nits: timing figures that measured another input, and an assertion that cannot fail
 DR-176 — A monitor and keyboard cannot see or answer the unattended entry's typed confirmation
-## DR-177 — A line typed before the question appears is read as the answer
+DR-177 — A line typed before the question appears is read as the answer
 DR-178 — A run by hand asks on the caller's terminal, and that is not proven in a guest
 DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
 DR-146 — The generated root password marker lands in every serial log
