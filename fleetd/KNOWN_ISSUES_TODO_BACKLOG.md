@@ -2724,7 +2724,7 @@ FD-094, FD-099, FD-102, FD-120.
 `HostJobExecutor.start` does several things before it writes the initial
 `state.json`: it resolves the runner user (`executor.py:397`, `:378-389`, an
 unknown `runner_user` refuses), creates and checks the job directory
-(`executor.py:398`, `:339-360`), opens the durable request record
+(`executor.py:398`, `:339-370`), opens the durable request record
 (`executor.py:399-413`, missing or unusable `request.json`), reads the guard,
 and only then writes the initial document (`executor.py:424-439`). The agent has
 already marked `start_requested: true` and charged admission by then
