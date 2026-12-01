@@ -99,6 +99,26 @@ def _systemd(_argv, _timeout, *, active="inactive", group="", rc=0):
     return SimpleNamespace(returncode=rc, stdout=f"LoadState=loaded\nActiveState={active}\nControlGroup={group}\n".encode())
 
 
+def test_recovery_releases_a_cancelled_job_without_consulting_guard_presence(tmp_path):
+    """FD-109 M3: the charge release needs no guard presence, so an unknown one releases it."""
+
+    worker, book, policy, request, job_dir, checkout = _booked_job(
+        tmp_path,
+        state_updates={
+            "lane_may_be_live": False, "lane_pid": None, "lane_process_status": None,
+            "cancel_requested": True, "guard": {"present": None, "reason": "not-collected"},
+        },
+    )
+    worker._save_state(checkout={"path": str(checkout)})
+    result = JobRecovery(book, worker.state_dir, policy, command=_systemd).recover_jobs()
+    assert result[0]["status"] == "recovered"
+    assert not book._record_path(request["job_id"]).exists()
+    assert json.loads((job_dir / "result.json").read_text(encoding="utf-8"))["verdict"] == "ERROR"
+    final_state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    assert final_state["state"] == "failed"
+    assert final_state["reason"] == "recovered-dead-worker: scoped worker died after lane completion"
+
+
 def test_recovery_finalizes_dead_worker_and_releases_admission(tmp_path):
     worker, book, policy, request, job_dir, checkout = _booked_job(
         tmp_path, state_updates={"lane_may_be_live": False, "lane_pid": None, "lane_process_status": None},
