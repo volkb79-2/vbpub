@@ -4163,7 +4163,12 @@ class HostJobWorker:
         final_state = "cancelled" if verdict == "CANCELLED" else "failed"
         while True:
             try:
-                # MUTATION: publish before teardown (FD-105 L-B red proof).
+                completed = self._terminal_completed_exit_code()
+                if completed is not None:
+                    # A retry that reaches here after the admission completed must
+                    # publish the recorded terminal, never recompute the result or
+                    # run teardown and collection a second time (FD-105 L-B).
+                    return completed
                 pending_path = self.job_dir / "terminal-pending.json"
                 if pending_path.is_file():
                     terminal = self._read_pending_terminal()
