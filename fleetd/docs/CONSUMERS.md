@@ -245,13 +245,13 @@ included, in a loop with no attempt limit (`executor_worker.py:3812-3857`, the
 `while True` retry at `:3823-3840`). `status` then answers state `stopping` with a reason
 `terminal record persistence deferred: <the refusal>`, and the admission charge
 is still held: the admitted record stays, no terminal record is written, so the
-job id never reads `completed`. **No verb releases it.** `cancel` answers the
-same `stopping` state and only records `cancel_requested` (`agent_admission.py`
-`cancel`); for a job whose marker is `start_requested: true` it releases nothing
-(the one release an agent verb makes needs exactly `false`, `:557-566`); once
-the lane has EXITED, `request_stop` refuses that cancel with exit 2, "lane ...
-has exited and is being finalized" (`executor.py:514-515`), so a cancel is
-accepted only while no lane has exited. `fetch` answers only the closed
+job id never reads `completed`. **No verb releases it.** While no lane has
+exited, `cancel` answers `stopping` and only records `cancel_requested`
+(`agent_admission.py` `cancel`); for a job whose marker is
+`start_requested: true` it releases nothing (the one release an agent verb makes
+needs exactly `false`, `:557-566`); once the lane has exited it refuses that
+cancel with exit 2, "lane ... has exited and is being finalized"
+(`executor.py:514-515`), so a cancel is accepted only while no lane has exited. `fetch` answers only the closed
 artifact set (`agent_protocol.py:28-31`),
 which has no record artifact. The operator can read `job.log` and the snapshot
 in `status`.
@@ -272,8 +272,9 @@ That result replaces whatever the real lane produced, and the retained
 containers are removed with it, so anything only they held is lost. A record or
 digest mismatch, or a proof that does not pass, instead retains the job: the pass
 writes its reason into `state.json` and appends it to `job.log`
-(`recovery.py:170-175`), and looks at the job again on a later pass
-(`recovery.py:196-209`). One refusal comes after `result-pending.json` was
+(`recovery.py:170-175`), and looks at the job again on a later pass: each pass
+examines at most sixteen jobs and then rotates through the sorted admitted
+records from the last one examined (`recovery.py:102-118`). One refusal comes after `result-pending.json` was
 already renamed to `result-superseded.json`: `_remove_retained` can refuse
 (`recovery.py:285-300`), and the job then keeps only that superseded copy of the
 pending result. No agent verb releases this charge.
@@ -307,10 +308,12 @@ The worker then passes its start gate and can run the lane, complete the job,
 publish `result.json` and release the charge — while the caller was told the start
 failed. `start_error` is absent from that record, and the reply carries no
 `start_error` at all, so a failed start and a running job can look alike on the
-wire. The unit is `fleetd-job-<job_id>.scope`; what to do is: copy
-`result-pending.json` and `job.log` before anything else — the worker removes its
-retained containers when it completes, so copy from a live worker first — do
-**not** run the same work under a new job id, and file the case. `status` answers
+wire. The unit is `fleetd-job-<job_id>.scope`; what to do is: copy `job.log`,
+`result-pending.json` if one exists, and the closed artifact set (`fetch`) before
+anything else, then stop the unit by name; the worker removes its retained
+containers when it completes, so an artifact only a container holds survives
+only while that container lives — do **not** run the same work under a new job
+id, and file the case. `status` answers
 the job snapshot; `progress` reads the lane's progress stream — `lane.log` for a
 non-assay lane, the assay progress file for an assay lane
 (`agent_verbs.py:2043-2069`); and `fetch` serves `job.log` and `lane.log` while
@@ -332,7 +335,12 @@ durable request record and reads the guard before it writes the first
 (`agent_admission.py:439-453`). A failure in any of those steps — the likeliest
 one is an unknown `runner_user`, which refuses at `executor.py:378-389` —
 therefore leaves the job charged with **no `state.json`**, and no worker ever
-runs. From then on every verb that reads the state answers exit 75: `submit`
+runs. Later reads answer exit 75 only while the job directory itself passes
+that check: when the failing step was the job-directory check — a job directory
+that is a symlink, not a directory, or accessible by other users
+(`executor.py:339-352`) — every later verb answers exit 2 with that refusal
+instead, so this is exit 75 only for the other steps. From then on every verb
+that reads the `state.json` answers exit 75: `submit`
 (`agent_admission.py:429-435`), `status` (`:497-499`) and `cancel`
 (`agent_admission.py:566-570`, through `executor.py:502-511`). The recovery pass
 cannot record a reason either, because `_blocked` needs the state file
@@ -408,9 +416,8 @@ passes its start gate and can complete the job and release the charge, while
 `submit` still answered exit 70 "charge retained" and the agent holds a live but
 stale handle. A worker that dies while that agent still lives leaves the job
 charged until the agent restarts, because the agent's descriptor keeps the lock
-and recovery skips a live owner (FD-120), and the after-rename case with a
-restarted agent, or with the lock free before completion, is **`code-read`**
-rather than shown by a test: the after-rename test submits before the cancel,
+and recovery skips a live owner (FD-120) — this state is **`code-read`**, not
+shown by a test: the after-rename test submits before the cancel,
 after it, while the worker publishes and after completion, never through a
 restarted agent and never with the job lock free before the worker completes
 (`tests/test_agent_admission.py:2299-2319`, `:2365-2421`). No live host run has
@@ -428,16 +435,20 @@ state — `starting` or `stopping` for an unconfirmed start (without
 `state.json` is missing or unreadable (`agent_admission.py:429-435`). `tested`:
 a-d before and after the cancel (the `starting` answer at
 `tests/test_agent_admission.py:2146` and the `stopping` one at `:2166`), while
-the worker's descriptor holds the lock (`:2220`), with the lock free (`:2235`) and
-after the recovery pass (`:2267`); case e before the cancel (`:2305`), after it
+the worker's descriptor holds the lock (`:2220`), through a restarted agent
+while that worker still holds the lock (the same test, `:2210-2222`), with the
+lock free (`:2235`), after the recovery pass (`:2267`), and the three 75 answers
+of a job with no `state.json`
+(`test_a_missing_executor_state_record_answers_seventy_five_three_times`, whose
+submit retry, status and cancel each assert the exit code and reason); case e
+before the cancel (`:2305`), after it
 (`:2318`), while the worker is finishing (`:2411`) and after completion (`:2420`),
-in the two tests named above. `code-read`: every reply from a job with no
-`state.json` (the 75 submit answer is tested by
-`test_a_missing_executor_state_record_answers_seventy_five_three_times`, whose
-submit retry asserts `ExitCode.QUEUED_WITHDRAWN`; its status and cancel answers
-are `code-read`), a `lane-starting` or
-`collecting` answer from an unfinished confirmed job, a repeated submit through a
-restarted agent while the worker holds the lock, and the terminal-record race. **Do not run
+in the two tests named above. `code-read`: a
+`lane-starting` or
+`collecting` answer from an unfinished confirmed job, the after-rename case's
+repeated submit through a restarted agent while the worker holds the lock (the
+a-d answer above is the tested one), and
+the terminal-record race. **Do not run
 the same work under a new job id after this exit 70 (or exit 75 in the cases
 above)**: in the after-rename case
 the first job may be running or already done, so that is a second run.
