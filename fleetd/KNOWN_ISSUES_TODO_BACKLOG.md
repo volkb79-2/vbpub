@@ -2238,9 +2238,9 @@ operating-system boundary):
   the job (`completed`, `NOT_RUN`, exit 79 on a host without a usable Run-Gate),
   publishes `result.json` matching the terminal `result_sha256`/`result_size` and
   releases the charge, while the caller was told the charge is retained and the
-  agent keeps a live but stale handle. The agent's `handoff()` closes that
-  descriptor without unlocking (the worker's descriptor of the same open file
-  description keeps the lock), so the job stays charged until the worker
+  agent keeps a live but stale handle. A future `handoff()` there would close
+  that descriptor without unlocking (the worker's descriptor of the same open
+  file description keeps the lock), so the job stays charged until the worker
   completes it or dies; `close()` there would `LOCK_UN` a live worker's lock.
   That the agent restarts and the lock stays held is `code-read`, not asserted by
   this test. Filed as FD-120.
