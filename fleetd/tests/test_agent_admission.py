@@ -2108,7 +2108,16 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     scenario.handle.close()
     assert scenario.agent.book.is_live(job_id) is False
     recovered_agent = AgentAdmission(scenario.state_dir, scenario.policy, lambda: {}, legacy_jobs_provider=lambda: ())
-    outcomes = JobRecovery(recovered_agent.book, scenario.state_dir, scenario.policy).recover_jobs()
+
+    def no_systemd(_argv, _timeout):
+        # The scope proof is an out-of-process systemd query; this fake answers
+        # only the refusal the real query answers off-systemd, so the recovery
+        # pass never starts a process or asks docker anything.
+        return SimpleNamespace(returncode=1, stdout=b"")
+
+    outcomes = JobRecovery(
+        recovered_agent.book, scenario.state_dir, scenario.policy, command=no_systemd,
+    ).recover_jobs()
     assert outcomes[0]["job_id"] == job_id
     assert outcomes[0]["status"] == "retained"
     assert outcomes[0]["reason"] == "worker start was not confirmed"
