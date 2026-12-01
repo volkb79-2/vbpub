@@ -1383,7 +1383,7 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (first enablement is allowed only on a host whose recorded `guard_present` is false, measured on thrashguard's own config path (see the guard-presence section in `docs/CONSUMERS.md`); with presence true or unknown a cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so the executor must not be enabled there). The one exception is the acceptance run on one named test host under `docs/CONSUMERS.md` "First enablement of the executor on one test host", whose key is false again at its end; enablement of a second host additionally needs FD-130's supported release path.
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (first enablement is allowed only on a host whose recorded `guard_present` is false, measured on thrashguard's own config path (see the guard-presence section in `docs/CONSUMERS.md`); with presence true or unknown a cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so the executor must not be enabled there). The one exception to keeping the key false until FD-067 is closed and FD-097 has passed is the acceptance run on one named test host under `docs/CONSUMERS.md` "First enablement of the executor on one test host", whose key is false again at its end whatever the result and which closes FD-067 only by the release, the deploy and the close-out after it; enablement of a second host additionally needs FD-130's supported release path.
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
@@ -2471,11 +2471,18 @@ the job completes and releases its charge. A cancel before the lane starts
 releases the charge for any presence value (`_cancel_checkpoint`, `:1378-1381`,
 then `_finish_unstarted`, `:4132-4180`, which reads no guard fact).
 This entry stays OPEN for that case and no deregister client is built now. The
-one exception to keeping the key false until FD-097 passed is the acceptance run
+one exception to keeping the key false until FD-067 is closed and FD-097 has
+passed is the acceptance run
 on one named test host under `docs/CONSUMERS.md` "First enablement of the executor
 on one test host": it too needs a recorded presence of `false`, measured on
 thrashguard's own config path (see the guard-presence section there), checked
 and written down before the key goes true.
+
+no live host run has shown that path either: the cancel tests run through the
+real worker `run()` and the real `AdmissionBook`, and this acceptance run does
+not close it. FD-132 asks the operator to decide before the host session whether
+that session also does one live cancel of a running lane on a host with guard
+presence false.
 
 The value is a snapshot, not a live reading. `HostJobExecutor.start` calls
 `agent_entry.guard_presence()` (which collects host facts, `:93-101`) and writes

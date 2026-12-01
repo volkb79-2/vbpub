@@ -408,10 +408,14 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    path (see the guard-presence section in `docs/CONSUMERS.md`); with presence
    true or unknown a
    cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so
-   the executor must not be enabled there); the one exception to the FD-097 rule
-   is the acceptance run on one named test host under `docs/CONSUMERS.md` "First
+   the executor must not be enabled there); the one exception to keeping the key
+   false until FD-067 is closed and FD-097 has passed is the acceptance run on
+   one named test host under `docs/CONSUMERS.md` "First
    enablement of the executor on one test host", whose key is false again at its
-   end and which enables no second host; before enablement beyond that one test
+   end whatever the result, which enables no second host, and which closes FD-067
+   only by the release, the deploy and the close-out after it; FD-104's retention
+   is accepted for that run and the operator may override that acceptance; before
+   enablement beyond that one test
    host, FD-104's supported release path (FD-130) is also required; and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
