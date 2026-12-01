@@ -993,6 +993,32 @@ def test_checkout_limit_binds_the_error_when_poll_or_stop_request_fails(tmp_path
     assert stopped == [process]
 
 
+def test_a_ceiling_stop_alone_binds_error_without_a_cancel_even_with_unknown_presence(tmp_path):
+    """FD-109 M2: only a cancel is refused; an unrequested ceiling stop still ends ERROR."""
+
+    worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
+    (checkout / "allocated").write_bytes(b"checkout overage")
+    worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    worker.request.update(project=".", lane="r0-r1")
+    worker._save_state(lane_mode="ephemeral", guard={"present": None}, cancel_requested=False)
+    worker.lane_error = "checkout-storage-limit-exceeded: bytes"
+    event = {
+        "api": "fleet-host-agent/1", "job_id": "controller-run-1", "event": "lane-verdict",
+        "lane": "r0-r1", "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0,
+    }
+    try:
+        bound = worker._bind_verdict([event], 0, [])
+        assert bound["verdict"] == "ERROR"
+        assert bound["exit_code"] == int(ExitCode.IDENTITY_OR_TRANSPORT)
+        assert "checkout-storage-limit-exceeded: bytes" in bound["binding_reasons"]
+    finally:
+        os.close(worker.checkout_fd)
+        worker.checkout_fd = -1
+        for fd in (worker.project_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
 def test_checkout_final_measurement_under_the_ceiling_binds_nothing(tmp_path):
     worker, _runner, _job_dir, checkout = _ready_worker(tmp_path)
     worker.checkout_fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
