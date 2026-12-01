@@ -1360,8 +1360,10 @@ relax the identity or checkout-mount checks. Keep the global `executor_enabled`
 policy false until this item is closed and Run-Gate revision 78 is released and
 deployed, and until the live retain and removal run on a host of FD-097 has
 passed, the requested-but-unconfirmed case of FD-104 has been checked and the
-FD-109 check (a cancel may not stop a running lane: guard presence true or
-unknown) has been made. FD-068 blocks only exec mode since the lane mode refusal
+FD-109 check made (first enablement is allowed only on a host whose recorded
+`guard_present` is false; with presence true or unknown a cancel, the log ceiling
+and the checkout ceiling cannot stop a running lane, so the executor must not be
+enabled there). FD-068 blocks only exec mode since the lane mode refusal
 (main controller ruling 2026-11-29).
 
 Slice FD-s1 (consumer tolerance) is implemented: the executor event reader
@@ -1370,7 +1372,7 @@ accepts exactly four `lane-started` key sets (required, `+reason`, `+retain`,
 refuses every other shape; nothing acts on `retain` yet. FD-067 stays OPEN for
 the remaining slices (Run-Gate emission, retained removal, and the close-out).
 
-Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (a cancel may not stop a running lane).
+Slice FD-s2 is implemented: floor 25.11.0, the bare-flag probe before checkout, and the flag on every lane command. Enabling needs run-gate 25.11.0 or later released and deployed, slice FD-s4, and the FD-097 live run, the FD-104 requested-but-unconfirmed check and the FD-109 check (first enablement is allowed only on a host whose recorded `guard_present` is false; with presence true or unknown a cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so the executor must not be enabled there).
 
 Slice FD-s3 is implemented (tests and docs only): the live worker's removal runs before admission completion, proven by tests that fail if the removal or the ordering breaks; an exec binding is never removed: teardown skips it, and the persistent runner exists before the job, so it cannot carry the job's `run-gate.job` label (the label sweep itself does not look at the mode). FD-067 stays OPEN for FD-s4 (recovery removal). Host-mode retention is unchanged.
 
@@ -1399,8 +1401,10 @@ run-gate, because Run-Gate could resolve another lane or mode. The global
 `executor_enabled` policy stays false until FD-067 is closed and Run-Gate
 revision 78 is released and deployed, a live retain and removal run on a host
 has passed (FD-097), the requested-but-unconfirmed case has been checked
-(FD-104: its charge is retained with no supported release) and the FD-109 check (a cancel
-may not stop a running lane: guard presence true or unknown) has been made.
+(FD-104: its charge is retained with no supported release) and the FD-109 check made (first
+enablement is allowed only on a host whose recorded `guard_present` is false;
+with presence true or unknown a cancel, the log ceiling and the checkout ceiling
+cannot stop a running lane, so the executor must not be enabled there).
 
 Source: P-fd-05 C3b-1 fix round 1 controller ruling for H4 (2026-11-27).
 
@@ -2254,7 +2258,8 @@ Still unverified: no live host run (FD-097). A real scope, a real Run-Gate and a
 real runner-user worker have never shown either case.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097
-and the FD-109 check. FD-110, FD-112 and FD-120 are OPEN limits beside this one;
+and the FD-109 check (recorded `guard_present` false; otherwise do not enable).
+FD-110, FD-112 and FD-120 are OPEN limits beside this one;
 none of them is added to the enable checklist with this filing.
 Close when: worker and recovery behaviour for this case is confirmed by tests
 and there is either a stated, ruled way to release the charge or a ruling that
@@ -2344,7 +2349,8 @@ no live host run happened (FD-097), and a live lane being cancelled is not
 covered by a test.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097, the
-FD-104 check and the FD-109 check.
+FD-104 check and the FD-109 check (recorded `guard_present` false; otherwise do
+not enable).
 
 Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2); fixed in
 branch `core-fd105` (FD-105 series).
