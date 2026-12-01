@@ -662,13 +662,21 @@ the scope must contain only the worker and a Docker query by the exact job label
 must show no running job container; teardown removes only exact full IDs with
 that label. The worker retries transient store, Docker, removal and completion
 failures without an overall deadline. Cancellation on a guard-absent host
-records that fact before TERM. When guard presence is true but the merged
-`deregister` callable is unavailable, cancellation remains `stopping` with the
+reads the recorded presence and sends TERM. When guard presence is true but the merged
+`deregister` callable is unavailable, a running lane's cancellation remains
+`stopping` with the
 checkout and charge retained; when it is unknown (null), the worker does the
 same and no TERM is sent (`executor_worker.py:2584-2626`, `:4029-4050`), and the
 log ceiling and checkout ceiling stop requests take the same path
-(`:1054-1066`, `:1198-1218`). Presence is read from the job's own `state.json`
-`guard` block, written once by `HostJobExecutor.start` before the first record
+(`:1054-1066`, `:1198-1218`). Only a cancel defers: after a ceiling stop alone
+the lane runs to its own end, the job finalizes as ERROR from the recorded lane
+error and releases the charge. A cancel before the lane starts completes and
+releases the charge for any presence value. If the deferred worker dies,
+recovery completes the job as ERROR and releases the charge after the scope and
+container proofs (`recovery.py:177-250`), which read no guard fact. Presence is
+read from the job's own `state.json`
+`guard` block, written by `HostJobExecutor.start` into the first record before the
+worker is launched
 (`executor.py:415-439`); a later facts change does not reach a running job. With `exec` mode enabled (the production worker
 refuses it before start), cancellation or an unproved end in persistent `exec`
 mode would also remain `stopping`, because the in-runner process cannot be
