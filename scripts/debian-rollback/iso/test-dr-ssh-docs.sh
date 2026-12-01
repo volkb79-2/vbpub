@@ -187,7 +187,7 @@ DR-172 — Unchecked steps in the disk exclusion: an `awk` over the disk list, a
 DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's sentence
 DR-174 — Media are listed once: a medium that appears after the listing is never seen, and a label whose probe is not done reads as empty
 DR-175 — Review text nits: timing figures that measured another input, and an assertion that cannot fail
-DR-176 — A monitor and keyboard cannot see or answer the typed confirmation
+DR-176 — A monitor and keyboard cannot see or answer the unattended entry's typed confirmation
 DR-177 — A line typed on the console before the question appears is read as the answer
 DR-178 — A run by hand asks on the caller's terminal, and that is not proven in a guest
 DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
@@ -387,8 +387,8 @@ for term in 'kept simple on purpose' 'REFUSED instead of cleaned'; do
 done
 
 # --- the typed confirmation: where the question appears, and the guest runs that recorded it ------------------------
-# With no install config the installer asks `ERASE <disk>` on the console named LAST on its boot line, and a getty for
-# that same line reads what is typed. The 2026-12-01 VM run showed the login prompt swallowing part of the answer; the
+# For the unattended entry (no install config) the installer asks `ERASE <disk>` on the console named LAST on its boot
+# line, and a getty for that same line reads what is typed; a run by hand asks on its own terminal. The 2026-12-01 VM run showed the login prompt swallowing part of the answer; the
 # fix stops that getty for the question. The pages record those runs, the documents say where the question appears and
 # that a monitor user does not see it, and none of them claims that a fix which came after a run was proven in a guest.
 VM_PAGE=$ROOT/docs/RESULTS-VM-ISO-2026-12-01.md
@@ -415,13 +415,14 @@ grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$ARCH" \
   || bad "the architecture page's evidence map does not link the 2026-12-01 VM results page"
 # --- the typed confirmation's own guest run (R1-R4, R3b/R3c/R3d), which also recorded the hand-run failure --------
 # That page records one guest run of the confirmation: the boot entry answers its question, and a run by hand under
-# `sudo` does not, because `sudo` relays the typed line to its own pseudo-terminal while the installer read the serial
-# console. Every fact on the page comes from that run; the hand-run fix of this package came after it.
+# `sudo` from a serial login did not, on the code before the fix: the command ran on /dev/pts/0 while the installer read
+# the serial console, and that `sudo`'s relay took the typed line is marked inferred there. Every fact on the page comes
+# from that run; the hand-run fix of this package came after it.
 CONFIRM_PAGE=$ROOT/docs/RESULTS-VM-CONFIRM-2026-12-01.md
 cases=$((cases + 1))
 [ -f "$CONFIRM_PAGE" ] || bad "docs/RESULTS-VM-CONFIRM-2026-12-01.md is missing (the typed confirmation's guest run is not recorded)"
 for term in '2026-12-01' '2b42fc4a2' '3ea9ee4ec25e18e02aa058f1591ad8ced919af95b09f041c4957e0829e840682' \
-            'TCG' 'OVMF' 'sudo' 'pseudo-terminal' 'ERASE vda' 'ERASE vdb' 'R3b' 'R3c' 'R3d' \
+            'TCG' 'OVMF' 'sudo' '/dev/pts/0' 'ERASE vda' 'ERASE vdb' 'EEd' 'R3b' 'R3c' 'R3d' \
             'not proven in a guest' 'the hand-run fix' 'Inferred, not observed' 'MemAvailable' \
             'a real serial line' 'monitor console'; do
   cases=$((cases + 1))
@@ -445,9 +446,10 @@ grep -Fq 'RESULTS-VM-CONFIRM-2026-12-01.md' "$ARCH" \
 # so each page's terms name a phrase ONLY that page has: a term both pages share (or one a page already carried before
 # this package, such as the `115200` of the installed kernel command line, or `run by hand` in step 5) is satisfied by a
 # place the rule is not about, and removing the sentence from ONE page then leaves the test green (series review F3).
-for term in 'only on the console named LAST on the boot line' 'the question lives on the serial console' \
-            '**does not see the question**' "stops that console's login prompt" \
-            'asks on the terminal it was started from' 'After a refusal, reboot to be'; do
+for term in 'For the unattended boot entry the typed confirmation appears' 'only on the console named LAST on the boot line' \
+            'the question lives on the serial console' '**does not see the question**' \
+            "stops that console's login prompt" 'asks on the terminal it was started from' \
+            'stops no login prompt' 'After a refusal, reboot to be'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$README" \
     || bad "README.md lacks '$term' (where the typed confirmation appears, and what it does, D43)"
@@ -470,7 +472,7 @@ grep -Fq 'asking on the monitor' "$GUIDE" \
 # each page states the HAND-RUN rule in its own words, so removing it from one page fails: the README names the refusal,
 # the architecture page names the device a hand run asks on and what `sudo` does with the typed line
 cases=$((cases + 1))
-grep -Fq 'refuses when it has none' "$README" \
+grep -Fq 'It refuses when it has' "$README" \
   || bad "README.md does not say that a hand run without a terminal is refused (D43)"
 cases=$((cases + 1))
 grep -Fq 'CONFIRM_TTY=/dev/tty' "$ARCH" \
