@@ -472,9 +472,11 @@ file handling by the operator: `open_agent_socket` removes a stale socket file
 itself and refuses a live listener or a path that is not a socket
 (`agent_server.py:232-261`, `:263-276`). Failure: go to step g.
 
-**e. The acceptance run (this changes the host).** Perform two jobs with the
-supported client commands only. There is no shipped client, so the driver is
-operator-supplied and its request fields come from `_CAPABILITIES`
+**e. The acceptance run (this changes the host).** First record the old
+`policy.max_upload_store_bytes` from `/etc/fleetd/facts.toml` and set a value
+the test uploads below will exceed (it is a host-facts key, `agent_verbs.py:501`,
+`:1428`; e.2 needs it). Then perform two jobs. There is no shipped client, so
+the driver is operator-supplied and its request fields come from `_CAPABILITIES`
 (`agent_verbs.py:168-182`): `submit` takes `job_id`, `repo`, `sha`, `base`,
 `project`, `lane`, `shard`, `resources`, `priority`, `requested_by`, `stores`,
 `extra_argv`, `env`, `dev`, `kind`; `status` takes `job_id`; `cancel` takes
@@ -491,42 +493,50 @@ length prefix, and the `fetch` artifact set is closed (`job.log`, `lane.log`,
    (`:4088-4092`). Record: the submit reply's `job_id`, the `status` replies, and
    after completion the `docker ps -a --filter label=run-gate.job=<job_id>`
    listing. Pass: the job ends `state: completed` with verdict `PASS`, and the
-   filter prints no container. Failure: go to step g.
+   filter prints no container. Failure: go to step f.
 2. Bundle-upload collection after a worker-completed job: with
    `upload_collection_enabled = true` the store collects when a new `put` would
    exceed `policy.max_upload_store_bytes`, and an object is a candidate only
-   when it is unreferenced and its bundle is already submitted for a terminal
-   job (`agent_verbs.py:1389-1428`, `:1289-1339`, `:1397-1419`). Record: the
-   `put` reply, the store listing before and after, and the `job.log` lines that
-   name the collected object. Pass: the collection removes exactly the
-   unreferenced object of a completed job and stops there. Failure: go to step
-   g.
+   when it is unreferenced and, for a bundle, every job of its group is already
+   terminal (`agent_verbs.py:1289-1327`, `:394-408`, `:1027-1036`). Record: the
+   `put` reply, the store listing before and after, and the terminal `status`.
+   Pass: the collection removes exactly the unreferenced object of a completed
+   job and stops there. Failure: go to step f.
 3. Evidence that the removal happened is the terminal `result.json`
    (`containers` and `collection`, `executor_worker.py:3570-3590`), fetched with
    `fetch artifact=result.json`, plus the empty `docker ps` filter and the
    `job.log` of both jobs, kept outside the agent state.
 
-**f. Every submitted job is terminal before set-back.** Read that with `status`
-for every job id of the run: an admitted job that has not finished answers a
-state other than `completed` (`agent_admission.py:469-480`), while a finished
-one carries `state: completed` (`:639`, `_terminal_state` `:530-544`). Submit
-nothing new once set-back starts.
+**f. Every submitted job is terminal before set-back.** While the enabled
+`serve` is still running (it alone runs dead-worker recovery,
+`agent_server.py:107-121`), read `status` for every job id of the run: an
+admitted job that has not finished answers a state other than `completed`
+(`agent_admission.py:469-480`), while a finished one carries `state: completed`
+(`:639`, `_terminal_state` `:530-544`). Submit nothing new once set-back
+starts.
 
-**If a job is not terminal when set-back begins**, record the job id, the exact
-`status` reply, the admitted record and its charge, and the `job.log`: the
-admitted record is `<state-dir>/admission/admitted/<job_id>.json` and its
-charge is that record's `charged_bytes` and `planned_cores`
-(`admission.py:1031`, `:1224-1237`, `:1346-1355`), and the job directory is
-`<state-dir>/jobs/<job_id>` (`executor.py:339-344`). A retained charge is
-acceptance result data, not something to clean up by hand (FD-104; a supported
-release is FD-130).
+For a job that is not `completed`, send `cancel` (guard presence is false, so a
+worker that has not exited the lane can stop it) and keep reading `status` for
+**10 minutes, and never less than three `lease_reconcile_interval_s`** (that
+key is required and positive, `agent_policy.py:241-243`, and its own reconcile
+tick uses it, `agent_server.py:101`, `:120`). A queued job is withdrawn by
+`cancel`. Never resubmit work under a new job id, stop a scope or edit a record.
+Only then, if a job is still not completed, record it and go to step g:
+record the job id, the exact `status` reply, the admitted record and its charge,
+and the `job.log`: the admitted record is
+`<state-dir>/admission/admitted/<job_id>.json` and its charge is that record's
+`charged_bytes` and `planned_cores` (`admission.py:1031`, `:1224-1237`,
+`:1346-1355`), and the job directory is `<state-dir>/jobs/<job_id>`
+(`executor.py:339-344`). A retained charge is acceptance result data, not
+something to clean up by hand (FD-104; a supported release is FD-130).
 
 **g. Set-back: the key returns to false whatever the result, aborts included.**
 This changes the host.
 
 1. Edit `/etc/fleetd/agent.toml` and set `executor_enabled = false` (or remove
-   the key: absent is false, `agent_policy.py:233-234`, `:249-251`). Nothing
-   else in the file changes.
+   the key: absent is false, `agent_policy.py:233-234`, `:249-251`), and restore
+   `upload_collection_enabled` to the value recorded before e. Nothing else in
+   the file changes.
 2. Each process reads that key once, at its own start: the `serve` process in
    `_service` (`agent_entry.py:81`), every forced-command invocation likewise
    (`agent_entry.py:80-112`, `:126-131`), and a job's worker when it starts
@@ -534,8 +544,17 @@ This changes the host.
    There is no reload and no SIGHUP anywhere. So a `serve` already running keeps
    the executor loaded until it is restarted; a new forced-command connection and
    any worker not yet started read false at once.
-3. A restart of `serve` is therefore needed to make `submit` refuse again. That
-   restart ends the process that owns the reconcile tick
+3. End the `serve` you launched in step c by interrupting that foreground
+   session (no unit, scope or worker is stopped), then start it again with the
+   same command from that section. A terminal interrupt reaches only the
+   `serve` process: `serve` installs no signal handler, and the job scope is
+   started with `start_new_session=True` (`executor.py:102-111`), so a running
+   worker is not in `serve`'s session and receives nothing. The interrupt is
+   delivered after step f, so no running `submit` is left behind: an interrupt
+   during one would leave the request's result unread, and the job itself would
+   continue under its own scope. If the socket path still holds a file, the new
+   `serve` removes it itself (`agent_server.py:232-261`); the operator removes
+   no file. That restart ends the process that owns the reconcile tick
    (`agent_server.py:107-121` → `agent_verbs.py:446-458`), so dead-worker
    recovery pauses until a `serve` runs again; recovery itself is skipped
    whenever the executor is not wired (`agent_verbs.py:448-450`), i.e. in a
@@ -544,13 +563,20 @@ This changes the host.
    `fleetd-job-<job_id>.scope` (`executor.py:102`, `:414`) and holds the
    admission flock, so restarting `serve` does not stop one. All jobs are
    terminal already (step f).
-4. Read back the refusal with the driver, not with an assertion: `submit` of the
-   same request must answer exit 2 with `executor unavailable`
-   (`agent_verbs.py:1558-1562`), and `status` and `cancel` of any admitted job
-   left over answer exit 70 (`RUNNER_FAILURE`) with `executor unavailable`
+4. Read back the refusal with the driver, not with an assertion. First the
+   `ps` check from d.4 shows only the new `serve`; only then `submit`. A
+   not-wired `serve` answers exit 2 with `executor unavailable` before it
+   reads any record, whatever the job id (`agent_verbs.py:1558-1562`), so the
+   request used here is the identical request of a job that already completed
+   in this run. If the run was aborted before any job completed, use the
+   identical request of an already submitted job id; only if nothing was ever
+   submitted, use a minimal valid request. Never submit the same work under a
+   new job id. Then `status` and `cancel` of any admitted job left over answer
+   exit 70 (`RUNNER_FAILURE`) with `executor unavailable`
    (`agent_admission.py:479-480`, `:555-556`). Write the exit codes down. Pass:
-   exactly those values. Failure: the key is still loaded somewhere — stop and
-   report, do not hunt processes.
+   exactly those values. Failure: end your own `serve`, record the `ps` output
+   and the file, and report; if the file does not load, restore it from the
+   step c copy with the key false. Do not hunt processes.
 
 **h. What this run closes and what it does not.** A passed run closes FD-097. It
 does not close FD-067, which stays OPEN until release, deploy and close-out. It
