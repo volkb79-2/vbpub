@@ -256,9 +256,11 @@ not necessarily the file thrashguard reads (H2).** thrashguard reads
 (`thrashguard/src/config.rs:32`, `thrashguard/deploy/systemd/thrashguard.service:10`).
 A recorded `false` counts for the enable check only when `guard_config` names the
 file that host's thrashguard unit or process actually reads; a `false` measured on
-any other path says nothing about a running guard. The operator therefore also
-confirms on the host that no thrashguard unit and no thrashguard process exists and
-which configuration it uses, with read-only commands only, for example:
+any other path says nothing about a running guard. The operator also confirms on
+the host, with read-only commands only, whether a thrashguard unit or process exists
+and, if so, which configuration it uses; `guard_config` must name that file (the
+default path when no `--config` is given). Do not stop, remove or reconfigure
+thrashguard to change the result, for example:
 
 ```sh
 systemctl show -p LoadState -p ExecStart thrashguard.service
@@ -822,9 +824,12 @@ Docker inspection of every recorded id that is not running or restarting
 
 The same refusal covers the lane's log ceiling and checkout ceiling stops
 (`:1054-1066`, `:1198-1218`), but only a cancel is refused: after a ceiling stop
-alone the lane runs to its own end, the job then finalizes as ERROR from the
-recorded lane error and releases the charge
-(`test_a_ceiling_stop_alone_binds_error_without_a_cancel_even_with_unknown_presence`).
+alone the lane runs to its own end, then the job finalizes as ERROR from the
+recorded lane error and releases the charge. That release after a ceiling stop
+alone is `code-read`, not test-proven: `_finalize_lane` reads the guard only when
+`cancel_requested` is true (`executor_worker.py:4021`), and
+`test_a_ceiling_stop_alone_binds_error_without_a_cancel_even_with_unknown_presence`
+pins only that ERROR binding (FD-129 F3).
 A cancel before the lane starts completes and releases the charge for any
 presence value (`_cancel_checkpoint`, `:1378-1381`, then `_finish_unstarted`,
 `:4132-4180`, which reads no guard fact;
@@ -840,10 +845,11 @@ presence is false; FD-109 stays OPEN for the true and unknown
 cases, and no deregister client exists (`_worker_main` passes no
 `thrashguard_client`, `executor_worker.py:4731`). A guard configuration that
 appears on a host after the value was read does not affect a running job. New
-jobs record true, or unknown; fleetd still admits them when their recorded guard
-state is `off` or `report` (`admission.py:405-413`), and their running lanes
-cannot be
-stopped. Nothing in fleetd enforces the enable rule: it is an operator decision
+jobs record true or unknown. A new job whose admission collection sees true is
+admitted when its recorded guard state is `off` or `report`; unknown at admission
+is refused (75, `admission.py:405-413`). The second collection at start can still
+record unknown for an admitted job. A running lane of a job recording true or
+unknown cannot be stopped by a cancel or a ceiling stop. Nothing in fleetd enforces the enable rule: it is an operator decision
 the documents prescribe, and no code refuses `start` or admission on a presence
 that is not false (FD-127).
 The production worker refuses exec and host lanes before start
