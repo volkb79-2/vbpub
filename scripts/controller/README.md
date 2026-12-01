@@ -1420,12 +1420,13 @@ printed and by-hand command shows only what was really used. The probe and the
 extract share the ONE build timeout (default 15 s, hard cap 20 s): the probe
 gets at most 5 s, the extract what is left.
 
-On nyxloom 0.13.0 that means a readback still builds, but a pinned goal and the
-recent-prose tail are not applied (the tool has no such options; it applies its
-own defaults), and the output carries no `[readback marker: ...]` line, so the
-hook keeps the previous marker: each build covers the whole session (bounded by
-the token budget) instead of the delta since the last readback. On a newer
-`nyxloom-harness` that lists them, all three are passed exactly as before.
+On nyxloom 0.13.0 a readback still builds, but it has no recent-prose tail and no goal anchor: the tool has
+neither, and a pinned goal file or goal prompt that was asked for is left out (only the hook log and the readback
+state say so). Its output carries no `[readback marker: ...]` line, so the hook stores no new marker. Without a
+stored marker each build covers the whole session (a marker stored earlier is still passed as `--since`). Operator
+turns and answered interviews are always kept, even beyond `CTX_READBACK_BUDGET_TOKENS`, so the file can be larger
+than the budget (the extract reports the overrun). A newer `nyxloom-harness` that lists the three options gets them
+as before.
 
 The pressure ladder (`post-tool-use`) notes every 50k from 100k on; the growth line
 counts "calls to the 300k forced yield" (no ceiling, no `autoCompactWindow`). A

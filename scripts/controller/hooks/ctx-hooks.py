@@ -147,10 +147,15 @@ Configuration (flags or environment; nothing is hard-coded):
                                    regex forwarded to the extract as
                                    `--redact-pattern` (flag: repeatable; env: one
                                    per line). Matching paragraphs are replaced in
-                                   the whole readback. Patterns are never logged,
-                                   stored or printed (a pattern can be a secret);
-                                   an invalid one makes the extract refuse, so
-                                   the build fails closed.
+                                   the whole readback. A pattern can be a secret,
+                                   so the hook shows `<REGEX>` in every command it
+                                   logs, stores or prints; when patterns are
+                                   configured it also withholds the extract's
+                                   error text from its records and rewrites the
+                                   readback's `[redacted paragraph -- matched`
+                                   lines to `[redacted paragraph]`. An invalid
+                                   one makes the extract refuse, so the build
+                                   fails closed.
   --timeout / CTX_READBACK_TIMEOUT 15 seconds (capped at 20). ONE budget for the
                                    whole build: the `extract --help` probe gets
                                    at most 5 s of it, the extract what is left;
@@ -785,7 +790,7 @@ def readback_command(
 
 def option_listed(name: str, text: str) -> bool:
     """Whether a help text lists THIS option, whole: `--tail-prose-tokens` never
-    matches inside `--tail-prose-tokens-extra` or `--tail-prose-tokens=N`."""
+    matches inside a longer option name such as `--tail-prose-tokens-extra`."""
     return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
 
 
@@ -821,9 +826,8 @@ def extra_flags(
     newer). `goal` is a NEWER nyxloom's goal anchor (at most one flag); `newer`
     names the newer options this call asks for, only the goal one today (the tail
     is always asked for). `rest` is what is ALWAYS passed -- today only the
-    redaction patterns, whose values must never be logged, stored or printed
-    (a pattern can itself be a secret), so `rest_shown` carries a `<REGEX>`
-    placeholder."""
+    redaction patterns, which are shown only as a `<REGEX>` placeholder (a pattern
+    can itself be a secret)."""
     goal_real: list[str] = []
     goal_shown: list[str] = []
     newer: list[str] = []

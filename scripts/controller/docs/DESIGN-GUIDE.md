@@ -721,8 +721,11 @@ anchor is its `plan.yaml`, and its goal shifts (AGENTS.md). A SPAWNED session
 fallback command, so a hand-built readback keeps the same anchor. A PreCompact
 fired inside a subagent builds nothing unless a kind is named (it would renumber
 and re-mark the controller's state). `--redact-pattern` /
-`CTX_READBACK_REDACT_PATTERNS` reach the extract, but a pattern can itself be a
-secret, so the hook logs, stores and prints only a `<REGEX>` placeholder.
+`CTX_READBACK_REDACT_PATTERNS` reach the extract. A pattern can itself be a secret.
+The hook shows `<REGEX>` in every command it logs, stores or prints. When patterns are configured it also withholds
+the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the
+readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the
+matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern.
 - **One hook, one threshold per kind, no number compiled in.** The tracked hook
 replaced an untracked 203-line copy that told the controller "auto-compaction is
 the only limit: never stop" (it contradicts the operator's 2026-11-18 handover
@@ -743,7 +746,8 @@ budgets are flags/env with those documented defaults.
 the session's highest number ON DISK, not one past a counter in a state file, so a state file lost to
 a crash cannot make a later readback overwrite an earlier one. The previous
 readback's marker is read from state and passed as `--since`, which is what
-makes two consecutive readbacks never duplicate each other.
+makes two consecutive readbacks never duplicate each other (with a tool that
+prints a marker line; nyxloom 0.13.0 prints none).
 - **What is passed is probed, not versioned.** A newer `nyxloom-harness` takes
 `--tail-prose-tokens`, `--goal-file` and `--goal-prompt`; the installed 0.13.0 lists
 none of them and refuses an unknown option with exit 2, which made every automatic
@@ -767,7 +771,11 @@ patterns for an old tool, or refusing to build at all -- were rejected because o
 leaks and the other loses the readback for a fixable reason. The options that were
 asked for and left out are recorded as `dropped` (option names only) in the hook
 log record and in the readback state, and the stored, printed and by-hand command
-shows what was really used; no pattern value is ever logged, stored or printed.
+shows what was really used. A pattern can itself be a secret. The hook shows `<REGEX>` in every command it
+logs, stores or prints. When patterns are configured it also withholds the extract's error text from its records
+(nyxloom 0.13.0 prints an invalid pattern there) and rewrites the readback's `[redacted paragraph -- matched ...`
+placeholder lines to `[redacted paragraph]` (0.13.0 names the matching pattern there). A readback built by hand is
+not rewritten, so never put a literal secret into a pattern.
 - **A subagent's own transcript is used.** Inside a subagent the hook input's
 `transcript_path` is the PARENT's transcript (measured 2026-11-14); reporting
 the parent's fill caused a false "past 200k" note that made a subagent stop
