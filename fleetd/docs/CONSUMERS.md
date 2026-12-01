@@ -216,11 +216,18 @@ neither record nor charge. Keep it false until FD-067 is closed and run-gate 25.
 (revision 78) is released and deployed on the host, with a fleetd that includes
 the FD-s4 slice of FD-067 and the lane mode refusal described here, and until a
 live agent, worker and Run-Gate run on a host has shown a retained lane
-container being removed (FD-097; needed after the Run-Gate release). Check the
+container being removed (FD-097; needed after the Run-Gate release). **The one
+exception to that rule is the acceptance run described under "First enablement
+of the executor on one test host" below**: the key goes true on one named test
+host for the length of that run, under that section's conditions, and is false
+again at its end whatever the result; that exception is for one test host only
+and is not an enablement of any other host. Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
 and what the tests then show is stated under "Completion, cancellation and the
-enable checks" (a live host run is still unverified). Check
+enable checks" (a live host run is still unverified); FD-104's retention is
+accepted for that one test host, and beyond one test host a supported release
+path (FD-130) is required too. Check
 FD-109 as well: first enablement is allowed only on a host whose recorded
 `guard_present` is false; with presence true or unknown a cancel, the log ceiling
 and the checkout ceiling cannot stop a running lane; the executor must not be
@@ -1013,7 +1020,9 @@ A missing or refusing local socket returns 3 with no fallback transport.
 C3b-1 conditionally wires the executor when `executor_enabled = true`, while
 C3b-2a wires the legacy-job and Docker providers. Keep the key false until
 FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
-retain and removal run on a host has passed (FD-097), and check FD-104 first:
+retain and removal run on a host has passed (FD-097); the one exception is the
+acceptance run on one named test host under "First enablement of the executor on
+one test host", whose key is false again at its end. Check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
 supported release, and what the tests then show for it (the submit's exit 70, the
 retained charge, the worker's 70 and the recovery reason) is stated under
@@ -1023,7 +1032,8 @@ executor", with no live
 host run. Check FD-109 as well: first enablement is allowed only on a host whose
 recorded `guard_present` is false; with presence true or unknown a cancel, the log
 ceiling and the checkout ceiling cannot stop a running lane; the executor must
-not be enabled there. The
+not be enabled there. Before enablement beyond that one test host, FD-130's
+supported release path for a requested-but-unconfirmed start is required too. The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
 whose script calls run-gate indirectly cannot be detected before start. With
