@@ -94,7 +94,6 @@ together.
 | CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 (RPC transport shipped; steer, abort, abort during compaction and compaction shown live 2026-12-01; a dialog and both commands in one inbox pass still unproven) |
 | CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked, nothing on main refuses such a command) |
 | CTL-98 | pi RPC run control: remaining gaps — the series review's L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle, plus the R1-R5 follow-ups of the re-check at `6843db395`, the undocumented `finish` exit-1 rule and `ps` failing inside the implementer's PID namespace | Low | OPEN 2026-12-01 |
-| CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked, nothing on main refuses such a command) |
 
 ---
 
@@ -2452,6 +2451,56 @@ the 9b sentence this package fixed is not repeated.
 
 **Where:** `scripts/controller/{BRIEF-TEMPLATE.md,KNOWN_ISSUES_TODO_BACKLOG.md}`.
 
+## CTL-95 — no input channel to a running pi agent
+
+**Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium; the RPC transport shipped, and the live proof was taken
+on 2026-12-01 (steer, abort, abort during a real compaction and a successful compaction shown live; a dialog and both
+commands in one inbox pass still unproven, and `print` stays the default).
+Operator decision 2026-11-29: use pi RPC mode.
+Wanted: the controller and the harness can send a running pi implementer or reviewer a note, abort it or compact it.
+
+**Done by P-plat-3B(a) and fix 1 (2026-12-01):** `PI_TRANSPORT=rpc` starts `pi-rpc-driver.py` instead of
+`pi -p --mode json -- <prompt>` (`print` stays the default with a byte-identical argv); the driver owns the pi child,
+writes the same `<run>.jsonl` stream and the same `.done` classes, and takes every command file from
+`<runs-dir>/<run>.ctl/` through `pi-run-ctl.sh <run> state|steer|abort|compact` (exit 0/2/3/4). Answers are
+whitelisted before they reach the stream; a `steer` result carries pi's own answer (`disposition`) and the journal
+records `delivered` when the text is seen as a user message; `abort` is `clear_queue` then `abort` and ends
+`INCOMPLETE`; `compact` interrupts the current tool call (pi aborts first) and the driver resumes the run with the
+compaction's own prompt (the note label, `compaction succeeded|failed: error`, then "Continue the task"), so the
+false empty-completion text is never used there. An abort during a cycle ends it without a resume prompt once both
+answers are in (either order, also when both files are taken in one inbox pass); a later `steer`/`compact` is
+rejected `abort requested` until pi answers the abort, and a `success:false` abort clears that flag again. Every pass
+takes every command file (only `steer`/`compact` are held during a cycle, and `abort` while its resume prompt is
+unanswered); on every end path a queued file is answered `rejected`/`stale` and removed and a taken-but-unanswered
+command gets `failed`, a dot-prefixed file is left to its sender, and `send` removes its own file when the driver is
+gone (exit 3, "was not executed"). The run gains `<run>.control.journal` (append-only JSON lines carrying `ts`) and
+the `<run>.ctl/` directory, both retired with the rest of the run records; the journal is deliberately not a
+`*.jsonl`, so the `runs/*.jsonl` readers are unaffected. The trust boundary is the runs directory: a same-user writer
+can queue a command, the running agent included, by design — an audit trail, not a tamper boundary.
+`tests/test-pi-rpc.sh` proves argv, stream, journal, answer, refusal, end-path and abort/compaction behaviour against
+a fake pi; lane `suite` passes on the final head.
+
+**Live proof (2026-12-01, `reports/plat-rpc-smoke.md`):** real pi, wrapper at
+`6843db395a3ae4c4caeed4cb9cc8265d04666f2c` (route `deepseek-pi-github2`; the head main merged as `8d448768d`).
+Shown live: the implementer runs in its own PID namespace with the docker and tmux sockets hidden; `state` answers are
+filtered and no journal or result file carries an authorization, bearer, api-key or header word; a steer on a running
+agent was answered, journalled `delivered` and obeyed; a FAILED compaction ("Nothing to compact") gave `failed`, send
+exit 3, a resume prompt and a run that went on; an abort on a running agent ended the run `INCOMPLETE` with an empty
+inbox; an abort DURING a real compaction ended it `INCOMPLETE` within 20 s with no hang; a steer held during that cycle
+stayed queued (send exit 4) and ended `rejected: run settled`; a successful compaction (51565 tokens before, "compaction
+succeeded" after 21 s) sent its resume prompt, and the held steer went only after it; the compaction pushed the agent
+into the forced yield and it ended `SUCCESS` with a YIELD line; review mode called only `read`, `grep`, `find` and `ls`
+and left the worktree unchanged; one `*.jsonl` per run. NOT shown live: a dialog request (`ui-cancelled`), and an abort
+and a compaction taken in one inbox pass.
+
+**Still open:** the default transport stays `print` until real packages have run on `rpc`. The tested/documented rules
+for the two unproven cases (a dialog is answered `cancelled` at once; both commands in one pass end the cycle) rest on
+the fake pi in `tests/test-pi-rpc.sh` only, and the tests still prove behaviour against a fake pi, not against real pi.
+No automatic notes exist yet: no start check, no ~50-call digest, no review "write the report now", and no successor
+started on a yield. The remaining smaller gaps are CTL-98, and CTL-96 records the parked command guard.
+
+**Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,tests/test-pi-rpc.sh,README.md,CHANGES.md}`.
+
 ## CTL-96 — pi runs: written command bans do not hold; a mechanical command guard is wanted
 
 **Status:** OPEN 2026-12-01; severity: High. A guard was written but is PARKED, NOT MERGED, so nothing on main refuses
@@ -2504,55 +2553,6 @@ to the integrated head, and one live pi run shows a banned command refused and a
 `scripts/controller/{pi-pidns-bash,pi-pidns-bash-worker.sh,pi-pidns-extension.js,rules.md,backlog-burn-generic.md,README.md,CHANGES.md,lib.sh,pi-impl.sh}`
 and `docs/CONFIGURATION.md`; `reviews/followups-guard.md`.
 
-## CTL-95 — no input channel to a running pi agent
-
-**Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium; the RPC transport shipped, and the live proof was taken
-on 2026-12-01 (steer, abort, abort during a real compaction and a successful compaction shown live; a dialog and both
-commands in one inbox pass still unproven, and `print` stays the default).
-Operator decision 2026-11-29: use pi RPC mode.
-Wanted: the controller and the harness can send a running pi implementer or reviewer a note, abort it or compact it.
-
-**Done by P-plat-3B(a) and fix 1 (2026-12-01):** `PI_TRANSPORT=rpc` starts `pi-rpc-driver.py` instead of
-`pi -p --mode json -- <prompt>` (`print` stays the default with a byte-identical argv); the driver owns the pi child,
-writes the same `<run>.jsonl` stream and the same `.done` classes, and takes every command file from
-`<runs-dir>/<run>.ctl/` through `pi-run-ctl.sh <run> state|steer|abort|compact` (exit 0/2/3/4). Answers are
-whitelisted before they reach the stream; a `steer` result carries pi's own answer (`disposition`) and the journal
-records `delivered` when the text is seen as a user message; `abort` is `clear_queue` then `abort` and ends
-`INCOMPLETE`; `compact` interrupts the current tool call (pi aborts first) and the driver resumes the run with the
-compaction's own prompt (the note label, `compaction succeeded|failed: error`, then "Continue the task"), so the
-false empty-completion text is never used there. An abort during a cycle ends it without a resume prompt once both
-answers are in (either order, also when both files are taken in one inbox pass); a later `steer`/`compact` is
-rejected `abort requested` until pi answers the abort, and a `success:false` abort clears that flag again. Every pass
-takes every command file (only `steer`/`compact` are held during a cycle, and `abort` while its resume prompt is
-unanswered); on every end path a queued file is answered `rejected`/`stale` and removed and a taken-but-unanswered
-command gets `failed`, a dot-prefixed file is left to its sender, and `send` removes its own file when the driver is
-gone (exit 3, "was not executed"). The run gains `<run>.control.journal` (append-only JSON lines carrying `ts`) and
-the `<run>.ctl/` directory, both retired with the rest of the run records; the journal is deliberately not a
-`*.jsonl`, so the `runs/*.jsonl` readers are unaffected. The trust boundary is the runs directory: a same-user writer
-can queue a command, the running agent included, by design — an audit trail, not a tamper boundary.
-`tests/test-pi-rpc.sh` proves argv, stream, journal, answer, refusal, end-path and abort/compaction behaviour against
-a fake pi; lane `suite` passes on the final head.
-
-**Live proof (2026-12-01, `reports/plat-rpc-smoke.md`):** real pi, wrapper at
-`6843db395a3ae4c4caeed4cb9cc8265d04666f2c` (route `deepseek-pi-github2`; the head main merged as `8d448768d`).
-Shown live: the implementer runs in its own PID namespace with the docker and tmux sockets hidden; `state` answers are
-filtered and no journal or result file carries an authorization, bearer, api-key or header word; a steer on a running
-agent was answered, journalled `delivered` and obeyed; a FAILED compaction ("Nothing to compact") gave `failed`, send
-exit 3, a resume prompt and a run that went on; an abort on a running agent ended the run `INCOMPLETE` with an empty
-inbox; an abort DURING a real compaction ended it `INCOMPLETE` within 20 s with no hang; a steer held during that cycle
-stayed queued (send exit 4) and ended `rejected: run settled`; a successful compaction (51565 tokens before, "compaction
-succeeded" after 21 s) sent its resume prompt, and the held steer went only after it; the compaction pushed the agent
-into the forced yield and it ended `SUCCESS` with a YIELD line; review mode called only `read`, `grep`, `find` and `ls`
-and left the worktree unchanged; one `*.jsonl` per run. NOT shown live: a dialog request (`ui-cancelled`), and an abort
-and a compaction taken in one inbox pass.
-
-**Still open:** the default transport stays `print` until real packages have run on `rpc`. The tested/documented rules
-for the two unproven cases (a dialog is answered `cancelled` at once; both commands in one pass end the cycle) rest on
-the fake pi in `tests/test-pi-rpc.sh` only, and the tests still prove behaviour against a fake pi, not against real pi.
-No automatic notes exist yet: no start check, no ~50-call digest, no review "write the report now", and no successor
-started on a yield. The remaining smaller gaps are CTL-98, and CTL-96 records the parked command guard.
-
-**Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,tests/test-pi-rpc.sh,README.md,CHANGES.md}`.
 
 ## CTL-98 — pi RPC run control: remaining gaps
 
