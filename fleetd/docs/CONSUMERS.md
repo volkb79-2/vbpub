@@ -341,9 +341,13 @@ one release an agent verb makes needs exactly `false`
 (`agent_admission.py:557-566`), and the recovery pass refuses for the same
 missing state file. What the operator does: keep the submit reply, record the
 job id, and file the case — no supported verb releases this charge today.
-The recovery reason appears only after an agent restart, because the agent
-holds the failed start's handle and its descriptor keeps the job lock while it
-lives, so the pass skips the job (`recovery.py:133-136`). FD-121 is OPEN and P2,
+No recovery reason is recorded or shown, before or after an agent restart;
+the submit reply is the only place the cause appears (`agent_server.py:117`
+discards the pass's result, so the wrapper reason reaches nobody). Correct the
+cause (for example `runner_user`, then restart the agent, because the setting
+is read once at startup, `agent_policy.py:266-271` / `agent_entry.py:81`)
+before submitting again; every further submit that fails this way holds
+another charge. FD-121 is OPEN and P2,
 with a filing in `KNOWN_ISSUES_TODO_BACKLOG.md`.
 
 #### Completion, cancellation and the enable checks
