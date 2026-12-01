@@ -35,7 +35,7 @@ The run took place 2026-12-01 between 05:23 and 05:48 UTC, one guest at a time.
 | R3d (extra, same guest) | as R3b with the CORRECT answer | **FAIL** (in the safe direction): nothing echoed, refused at the timeout, the session survived, disk untouched |
 | R4 | a driver answers the terminal's cursor queries (`ESC[6n`) like a terminal, `ERASE vda` | PASS: both queries came before the question, none during the wait, accepted |
 
-## A hand run under `sudo` did not receive the typed answer
+## A hand run with `sudo` from a serial login did not receive the typed answer
 
 - **Observed.** R3b and R3d. The command started under `sudo` ran on
   `/dev/pts/0`, while the installer read `/dev/console`, the serial port, and the
@@ -78,7 +78,7 @@ owed. Nothing here shows that a hand run was impossible: one way of starting it,
 ## Not covered
 
 Physical hardware and a real serial line, a real serial-over-LAN console,
-a monitor console, a hand run from a terminal other than `sudo` on the serial
+a monitor console, a hand run started any other way than with `sudo` from a serial
 login, a USB stick,
 Secure Boot, a finished install from this ISO (R1 and R4 were stopped once the
 disk was written), and the hand-run fix of this change (which came after the

@@ -827,8 +827,8 @@ DRIVER
     tc_exec "$2" "$TC_NONE" "${3-unset}"
   }
   # tc_hand TTY_ANSWER CONSOLE_ANSWER [UNIT] : a run by hand. The answer goes to the terminal file and the prompt is
-  # appended to it; the console file keeps its own text, and the tests put a DIFFERENT answer there, the right one, so a
-  # fallback to the console shows up as an accepted answer. The console-list path has no file behind it, so a hand run
+  # appended to it; the console file keeps its own text, and the tests put a DIFFERENT answer there, so a fallback to the
+  # console changes the result. The console-list path has no file behind it, so a hand run
   # that read the kernel's console list anyway warns about it and fails tc_no_getty.
   tc_hand() {
     printf '%s\n' "$1" >"$TC_TTY"
@@ -1007,8 +1007,9 @@ DRIVER
   [ "$(cat "$TC_CONSOLE")" = 'ERASE vda' ] \
     || { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the console file changed: $(cat "$TC_CONSOLE")"; fail=1; }
   # 9b. a terminal path that EXISTS but cannot be opened: a directory, for which `-r` and `-w` both hold. Only the OPEN
-  # fails, so a hand path that tested readability with `[ -r ] && [ -w ]` instead of opening it goes on, writes the
-  # question into the directory and refuses with the wrong message (the read fails, so it still writes no disk)
+  # fails, so a hand path that tested readability with `[ -r ] && [ -w ]` instead of opening it goes on, fails to write
+  # the question (the redirect target is a directory) and refuses with the wrong message (the read fails, so it still
+  # writes no disk)
   printf 'ERASE vda\n' >"$TC_CONSOLE"
   mkdir -p "$WORK/tc-dir"
   tc_exec "$TC_ACTIVE" "$WORK/tc-dir"
