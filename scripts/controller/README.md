@@ -924,8 +924,9 @@ compaction rules. Real steer delivery, a real abort on a running agent, a real
 abort during a real compaction and a real successful compaction were shown
 live against real pi on 2026-12-01, so those are no longer owed; a real dialog
 and an abort plus a compaction taken in one inbox pass are still unshown, and
-the tests still prove behaviour against a fake pi only (CTL-95 stays open
-because `print` is still the default transport).
+the tests still prove behaviour against a fake pi only (CTL-95 stays open:
+`print` is still the default transport, the automatic notes do not exist, and
+those two cases are unshown).
 
 ### Pi sub-controllers (`pi-ctl-launch.sh`)
 
