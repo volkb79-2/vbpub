@@ -317,17 +317,20 @@ document:
 and says it is the only host enabled. No second host enters this procedure.
 
 **c. Presence and guard check BEFORE the key goes true (read-only; no host
-change).** Run both checks as the agent's user with the agent's installed
+change).** Run the checks as the agent's user with the agent's installed
 fleetd, and write down the exact output:
 
 ```sh
-fleet facts collect --json | tee /tmp/host-facts-<host>.json | jq '.guard.guard_present'
+fleet facts collect --json | jq '.guard.guard_present'
+fleet facts collect --json            # the whole document, into the run record
 ps -C thrashguard -o pid=,args=
 systemctl show -p LoadState -p ExecStart thrashguard.service
 ```
 
 The last two are the read-only unit/process check of the section above
-(`:268-269`). Record all three outputs plus the whole facts document. Pass:
+(`:268-269`). Record all four outputs, the whole facts document included, in the
+run record; the procedure names no host path for it, because the repository ships
+none. Pass:
 `guard_present` is `{"v": false}`, no thrashguard process line, and the unit is
 `not-found` or loads with no `--config`; and `[paths] guard_config` in
 `/etc/fleetd/facts.toml` names the file that unit or process actually reads
