@@ -13061,8 +13061,17 @@ def test_finalize_lane_without_a_cancel_ignores_guard_presence(tmp_path, guard_p
     published = []
     worker._publish_terminal = lambda value, **kwargs: published.append((dict(value), kwargs))
     worker.lane_error = "lane-log-limit-exceeded"
+    waits = []
+
+    def bounded_waiter(seconds):
+        waits.append(seconds)
+        if len(waits) > 1:
+            raise AssertionError("finalization deferred a ceiling stop instead of finalizing it")
+
+    worker.waiter = bounded_waiter
     try:
         assert worker._finalize_lane(0) == int(ExitCode.IDENTITY_OR_TRANSPORT)
+        assert waits == [], waits
         state = worker._state()
         # The ceiling reason is the durable one: it is in the pending result's
         # binding reasons and in the published final state.
