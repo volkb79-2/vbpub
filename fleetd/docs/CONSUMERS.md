@@ -369,16 +369,22 @@ Retrying the identical request (the same job id, every field but
 returns an existing admitted or terminal record with no handle
 (`admission.py:1053-1079`), and `submit` answers success with that job's current
 state — `starting` or `stopping` for an unconfirmed start (without
-`start_error` on the wire, possibly for ever), `running` or `stopping` while a
-confirmed job is unfinished, and `completed` afterwards — or exit 75 when
+`start_error` on the wire, possibly for ever), `running`, `stopping`,
+`lane-starting` or `collecting` while a confirmed job is unfinished, and
+`completed` afterwards — or exit 75 when
 `state.json` is missing or unreadable (`agent_admission.py:429-435`). `tested`:
-a-d before and after the cancel, while the worker's descriptor holds the lock,
-with the lock free before and after the recovery pass, and case e before the
-cancel, after it and after completion, in the two tests named above
-(`tests/test_agent_admission.py:2129-2133`, `:2150-2153`, `:2199-2204`,
-`:2217-2219`, `:2249-2251`, `:2286-2302`, `:2400-2405`); `code-read`:
-every reply from a job with no `state.json` (the 75 answers, FD-121), a repeated
-submit while a worker is finishing, and the terminal-record race. **Do not run
+a-d before and after the cancel (the `starting` answer at
+`tests/test_agent_admission.py:2146` and the `stopping` one at `:2166`), while
+the worker's descriptor holds the lock (`:2220`), with the lock free (`:2235`) and
+after the recovery pass (`:2267`); case e before the cancel (`:2305`), after it
+(`:2318`), while the worker is finishing (`:2411`) and after completion (`:2420`),
+in the two tests named above. `code-read`: every reply from a job with no
+`state.json` (the 75 submit answer is tested by
+`test_a_missing_executor_state_record_answers_seventy_five_three_times`, whose
+submit retry asserts `ExitCode.QUEUED_WITHDRAWN`; its status and cancel answers
+are `code-read`), a `lane-starting` or
+`collecting` answer from an unfinished confirmed job, a repeated submit through a
+restarted agent while the worker holds the lock, and the terminal-record race. **Do not run
 the same work under a new job id after this exit 70**: in the after-rename case
 the first job may be running or already done, so that is a second run.
 
@@ -612,8 +618,11 @@ C3b-2a wires the legacy-job and Docker providers. Keep the key false until
 FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
 retain and removal run on a host has passed (FD-097), and check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
-supported release, and what the tests then show for "Known limits before
-enabling the executor" (FD-110, FD-112 and FD-120) is stated there, with no live
+supported release, and what the tests then show for it (the submit's exit 70, the
+retained charge, the worker's 70 and the recovery reason) is stated under
+"Completion, cancellation and the enable checks"; the known limits FD-110,
+FD-112, FD-120 and FD-121 are stated under "Known limits before enabling the
+executor", with no live
 host run. FD-109 must be checked
 too: a cancel may not stop a running
 lane (guard presence true or unknown). The
