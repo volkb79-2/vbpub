@@ -92,6 +92,7 @@ together.
 | CTL-93 | remainders of the 2026-11-30 Sonnet review of `59006efce..c9f459ae6` (L1-L7 and the "Beyond the questions" bullets) | Low | OPEN 2026-11-30 |
 | CTL-94 | open Lows of the guidance review (L2, N2, N3, N4) and the unchanged 9e `return 1` guard | Low | OPEN 2026-11-30 |
 | CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 (RPC transport shipped; steer, abort, abort during compaction and compaction shown live 2026-12-01; a dialog and both commands in one inbox pass still unproven) |
+| CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked, nothing on main refuses such a command) |
 | CTL-98 | pi RPC run control: remaining gaps — the series review's L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle, plus the R1-R5 follow-ups of the re-check at `6843db395`, the undocumented `finish` exit-1 rule and `ps` failing inside the implementer's PID namespace | Low | OPEN 2026-12-01 |
 | CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked, nothing on main refuses such a command) |
 
@@ -2450,6 +2451,58 @@ the 9b sentence this package fixed is not repeated.
 - **9e** — `BRIEF-TEMPLATE.md:210` keeps the `|| { ...; return 1; }` guard that 9h argues against; align the two.
 
 **Where:** `scripts/controller/{BRIEF-TEMPLATE.md,KNOWN_ISSUES_TODO_BACKLOG.md}`.
+
+## CTL-96 — pi runs: written command bans do not hold; a mechanical command guard is wanted
+
+**Status:** OPEN 2026-12-01; severity: High. A guard was written but is PARKED, NOT MERGED, so nothing on main refuses
+such a command: the written bans and the controller's audit of each run's bash calls are what applies.
+
+The written bans (the house rules' "never pkill, killall or kill-by-pattern", tmux, docker and signal prohibitions, the
+`git remote`/`git config` rules) are prose a model can ignore or misread; the controller's audit of each run's bash calls
+happens after the fact, so it reports what already ran and stops nothing. A mechanical guard in the pi bash path refuses
+such a command before it reaches the shell.
+
+**Parked, not merged.** Branch and worktree `plat-guard-20261130_071834`, head
+`78973ab952ce3849a8fd44e9c41a42330139a223`, base `49b9eec3086d6e6b8706c815629407382e04bf43`; clean, not pushed, and
+not integrated with the later main (q451/q452). Lane `suite` PASS `rgw-suite-20261201T091230-v1001`, bound to that
+head. The final delta re-check was DO-NOT-MERGE by reading only (nothing executed): 0 High, 1 Medium, 5 Low; main had
+ruled that this was the final round and 14 of 15 runs were used, so there was no further run. H-A, H-B and M-A were
+fixed for every reported string before that check.
+
+**Open items** (`reviews/followups-guard.md`, the section "## Re-check at 78973ab95"):
+
+- **D-1** (Medium, false refusal) — `python3 < <(cat x.py)` is still refused (`script "python3 _"`): the redirect
+  becomes a `duplication` item, so `redirect.process` is dead code. The two test rows cannot detect it, and CTL-97,
+  the DESIGN-GUIDE and three rows of the run report's verdict table are wrong on the branch. Fix direction: consume
+  the substitution as the redirect target.
+- **D-2** (Low, false refusal, the same L-1 as at `0470990c7`) — L-1 remains whenever another backquote sits in the
+  same command, e.g. ``out=`pwd`/run-`date +%s` `` or ``d=`pwd`/out # see `pwd` ``.
+- **D-3** (Low, newly ALLOWED — a real hole) — ``docker`true` ps``, ``git push`true` ``, ``git fetch `pwd`/../other``
+  and ``x=`true`/${v}`true` docker ps``: the join appends `_` and `lastWordEnd = -1` starts a new argv0.
+- **D-4** (Low, newly allowed) — ``x=`docker ps`"${m:-can't}"`` ends in `guard-error`: the substitution must be
+  recorded before the suffix is read.
+- **D-5** (Low, both directions) — `[[` followed by a line continuation or `(` no longer opens a test.
+- **D-6** (not blocking) — untrue documentation ON THE BRANCH: the docs state the suffix rule without the D-2
+  exception, `CHANGES.md` says only `$( )` is judged inside `[[ ]]` (false), README's "refused conservatively" is not
+  always true, and the run report's "only these differ" is untrue.
+
+**CTL-97** is used on that parked branch for the guard's FURTHER gaps (its own entry, no row here): D-1's false
+statements in CTL-97 and elsewhere, L-2, L-3 and L-5 of "## Re-check at `0470990c7`", and one case OLDER than the
+delta — `echo [[ ; docker ps` ends in `guard-error`, allowed. CTL-96 and CTL-97 MUST NOT be reused for anything else.
+
+**What a resumption owes** (same file, last paragraph): integration on main — conflicts at `8d448768d` in
+`CHANGES.md`, `docs/CONFIGURATION.md`, the backlog, `lib.sh` and `pi-impl.sh` — a gate on the integrated head, the
+tracked rows that name refused commands (`rules.md:29-32,56,96-105` and `backlog-burn-generic.md:18`, which are the
+PARKED BRANCH's line numbers and do not match main's) corrected, and one live guarded pi run, which the parked branch
+has never had.
+
+**Close when.** The D-1 to D-5 false refusals and false allowances are fixed with tests that fail on the parked head,
+the two documents state the suffix rule with its exception, the guard is integrated on main with a `suite` PASS bound
+to the integrated head, and one live pi run shows a banned command refused and an ordinary command allowed.
+
+**Where:** parked branch `plat-guard-20261130_071834` (not on main); on main
+`scripts/controller/{pi-pidns-bash,pi-pidns-bash-worker.sh,pi-pidns-extension.js,rules.md,backlog-burn-generic.md,README.md,CHANGES.md,lib.sh,pi-impl.sh}`
+and `docs/CONFIGURATION.md`; `reviews/followups-guard.md`.
 
 ## CTL-95 — no input channel to a running pi agent
 
