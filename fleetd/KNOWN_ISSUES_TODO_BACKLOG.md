@@ -2686,8 +2686,11 @@ The result is two views of one job, and only the second one is durable:
 Proven by `tests/test_agent_admission.py`:
 `test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_lock`
 (real book, real executor, real worker; the scope launcher, the user resolver,
-the runner factory, the waiter, the clock, the guard, the Docker boundary, the
-procfs scope reader, the finder and the two executor write/fsync functions are
+the runner factory, the waiter (`_bounded_waiter`, paired with a test worker whose
+`_settle_worker_interruption` re-raises instead of retrying), the clock, the
+guard, the Docker boundary, the procfs scope reader, the finder, the two
+executor write/fsync functions, the capacity stub `_queue_capacity` and the
+publisher wrapper `_publish_completed_result` are
 faked or patched, and every fake delegates or stands in for an operating-system
 boundary). The test asserts the reply, `start_confirmed` with no `start_error`,
 the retained lock, the repeated submits it makes (before the cancel, after it,
