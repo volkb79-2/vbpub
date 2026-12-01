@@ -253,5 +253,36 @@ out=$("$PLAN" --lsblk "$ONE" --config "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-ed
 grep -qx "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED me@host" <<<"$out" \
   || { echo "FAIL settings-carry-key: $out"; fail=1; }
 
+# --- a main listing read that FAILS (B2): the decision must refuse, never come from a cut short listing ---------------
+# `input=$(cat ...)` threw the reader's status away, so a read that stopped early left a PARTIAL listing behind: a
+# truncated listing of a two-disk host reads as a one-disk host and the plan installs on the first disk. A `cat` stub
+# prints exactly one qualifying disk row and exits 1, the shape of a failed read; it answers both paths (the file and
+# `--lsblk -` from stdin).
+CATBIN=$WORK/catbin; mkdir -p "$CATBIN"
+cat >"$CATBIN/cat" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$STUB_CAT_ROW"
+exit 1
+EOF
+chmod +x "$CATBIN/cat"
+catfail() { # catfail LABEL MODE(file|stdin)
+  local label=$1 mode=$2 row out rc
+  row=$(<"$ONE")
+  if [ "$mode" = file ]; then
+    out=$(PATH="$CATBIN:$PATH" STUB_CAT_ROW=$row "$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1')" 2>"$WORK/cat.err")
+  else
+    out=$(printf '%s\n' "$row" | PATH="$CATBIN:$PATH" STUB_CAT_ROW=$row "$PLAN" --lsblk - --config "$(conf 'HOSTNAME=h1')" 2>"$WORK/cat.err")
+  fi
+  rc=$?
+  [ "$rc" = 3 ] \
+    || { echo "FAIL $label: rc=$rc, want 3 (a cut short listing decided '$(sed -n 's/^DECISION=//p' <<<"$out" | head -n1)')"; fail=1; }
+  grep -qx 'DECISION=refuse' <<<"$out" || { echo "FAIL $label: decision is not refuse: $out"; fail=1; }
+  grep -q 'cannot read' "$WORK/cat.err" \
+    || { echo "FAIL $label: the refusal does not say 'cannot read': $(tr '\n' ' ' <"$WORK/cat.err")"; fail=1; }
+  return 0
+}
+catfail cut-short-main-listing-REFUSES       file
+catfail cut-short-main-listing-stdin-REFUSES stdin
+
 [ "$fail" = 0 ] && echo "test-dr-plan: OK"
 exit "$fail"

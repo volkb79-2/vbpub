@@ -593,6 +593,65 @@ DRIVER
   fi
 fi
 
+# --- resolve_target: an UNWRITABLE resolved-config write must refuse (B2) -------------------------------------------------
+# `sed ... >"$RUN/config.resolved"` threw the write's status away: an empty or cut result drops TARGET_DISK, and the plan
+# then falls back to the only-disk rule. resolve_target is extracted whole and run in a driver; $RUN/config.resolved is
+# pre-made as a DIRECTORY so the redirection fails (the shape of a tmpfs write failure), and the `[ -b "$real" ]` test is
+# rewritten to `[ -e "$real" ]` (the lane has no block device) with readlink stubbed. Exactly one source line of the
+# extracted copy may change, and that line is asserted.
+# shellcheck disable=SC2016  # the sed program is a literal source line, never an expansion
+sed -n '/^resolve_target() {$/,/^}$/p' "$HERE/dr-autoinstall" >"$WORK/resolve-target.sh"
+if [ ! -s "$WORK/resolve-target.sh" ] || ! grep -Fq 'config.resolved' "$WORK/resolve-target.sh"; then
+  echo "FAIL resolve-target-write: resolve_target is gone from dr-autoinstall"; fail=1
+else
+  # shellcheck disable=SC2016  # a literal source line of the extracted copy, never an expansion
+  sed -i 's@\[ -b "$real" \]@[ -e "$real" ]@' "$WORK/resolve-target.sh"
+  # shellcheck disable=SC2016  # the two searched texts are literal source lines, never expansions
+  if [ "$(grep -c -- '-e "$real"' "$WORK/resolve-target.sh")" != 1 ] || grep -Fq -- '-b "$real"' "$WORK/resolve-target.sh"; then
+    echo "FAIL resolve-target-write-control: the extraction rewrote more or less than the one block-device test"; fail=1
+  fi
+  mkdir -p "$WORK/rt-bin"
+  cat >"$WORK/rt-bin/readlink" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$STUB_REAL"
+EOF
+  chmod +x "$WORK/rt-bin/readlink"
+  cat >"$WORK/rt-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+RUN=$1
+CONFIG=$2
+CONFIG_ORIG=$2
+say() { :; }
+refuse() { printf 'REFUSED %s\n' "$*"; exit 3; }
+# shellcheck disable=SC1091  # the function is extracted from the script under test
+. "$3"
+resolve_target
+printf 'CONFIG=%s\n' "$CONFIG"
+DRIVER
+  mkdir -p "$WORK/rt-run"
+  printf 'TARGET_DISK=/dev/disk/by-id/usb-stick-0:0\nHOSTNAME=h1\n' >"$WORK/rt.conf"
+  : >"$WORK/rt-device"   # so `[ -e ... ]` is true without a block device
+  PATH="$WORK/rt-bin:$PATH" STUB_REAL=$WORK/rt-device bash "$WORK/rt-driver.sh" "$WORK/rt-run" "$WORK/rt.conf" \
+    "$WORK/resolve-target.sh" >"$WORK/rt.out" 2>&1
+  RT_RC=$?
+  # the positive control: with a writable $RUN the resolved config exists and CONFIG points at it
+  if [ "$RT_RC" != 0 ] || ! grep -qx "CONFIG=$WORK/rt-run/config.resolved" "$WORK/rt.out" \
+     || ! grep -qx "TARGET_DISK=$WORK/rt-device" "$WORK/rt-run/config.resolved"; then
+    echo "FAIL resolve-target-write-control: the writable control run failed (rc=$RT_RC, out '$(tr '\n' ' ' <"$WORK/rt.out"))', so the unwritable case below proves nothing"; fail=1
+  fi
+  mkdir -p "$WORK/rt-run-dir"; rm -rf "$WORK/rt-run-dir/config.resolved"
+  mkdir -p "$WORK/rt-run-dir/config.resolved"   # the write target is a directory: the redirection fails
+  PATH="$WORK/rt-bin:$PATH" STUB_REAL=$WORK/rt-device bash "$WORK/rt-driver.sh" "$WORK/rt-run-dir" "$WORK/rt.conf" \
+    "$WORK/resolve-target.sh" >"$WORK/rt-dir.out" 2>&1
+  RT_DIR_RC=$?
+  if [ "$RT_DIR_RC" != 3 ]; then
+    echo "FAIL resolve-target-write-unwritable-REFUSES: want rc 3, got $RT_DIR_RC ($(tr '\n' ' ' <"$WORK/rt-dir.out")): the config.TARGET_DISK was silently dropped"; fail=1
+  fi
+  grep -q 'cannot write the resolved config' "$WORK/rt-dir.out" \
+    || { echo "FAIL resolve-target-write-unwritable-REFUSES: the refusal does not say 'cannot write the resolved config': $(tr '\n' ' ' <"$WORK/rt-dir.out")"; fail=1; }
+fi
+
 # The generated-password plaintext and its marker must not come back (DR-146).
 if grep -q 'ROOT-PASSWORD-GENERATED' "$HERE/dr-autoinstall"; then
   echo "FAIL dr-146: dr-autoinstall still prints the generated root password"; fail=1
