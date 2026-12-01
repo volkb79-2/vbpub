@@ -68,13 +68,18 @@ staged. `iso/build-cidata.sh` creates the `CIDATA` config image owner-only
 config it carries may hold a clear-text password.
 
 **A medium labelled as the config medium is used, or the install is refused.**
-The label counts in any letter case (`CIDATA`, `cidata`, `CiData`). A medium so
-labelled that cannot be mounted, or that has no top-level `dr-install.conf`,
-refuses the install instead of falling back to the ISO-embedded or URL config
-(which may name another disk). A cloud-init NoCloud seed (also labelled `cidata`)
-or an old disk carrying that label therefore refuses the install too and must be
-removed. With several such media the first by device name is used, with a
-warning (D41).
+The label counts in any letter case (`CIDATA`, `cidata`, `CiData`), and a label
+padded with leading or trailing blanks counts too. A medium so labelled that cannot
+be mounted, or that has no top-level `dr-install.conf`, refuses the install instead
+of falling back to the ISO-embedded or URL config (which may name another disk). A
+cloud-init NoCloud seed (also labelled `cidata`) or an old disk carrying that label
+therefore refuses the install too; an old medium that still holds the top-level
+`dr-install.conf` IS USED, however old, when it is the only labelled medium, so
+check `lsblk -o NAME,LABEL` before attaching one. Attach exactly one medium
+labelled `cidata`: with two or more the install is refused before anything is
+mounted (a hybrid image that shows the label on the disk and on its partition
+counts as two). A config that sets nothing (no known key with a non-empty value)
+is refused as well (D41, D42).
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
