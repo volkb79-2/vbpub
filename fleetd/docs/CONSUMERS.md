@@ -224,12 +224,12 @@ enable checks" (a live host run is still unverified). Check
 FD-109 as well: a cancel may not stop a running lane (guard presence true or
 unknown).
 
-#### Known limits before enabling the executor: FD-110, FD-112 and FD-120
+#### Known limits before enabling the executor: FD-110, FD-112, FD-120 and FD-121
 
-Three failure windows leave an operator without a supported verb, or with an
-answer that hides a running job. All three are OPEN and must be read beside the
-enable list above; whether FD-120 blocks enablement is not decided (and no
-enable list depends on it).
+Four failure windows leave an operator without a supported verb, or with an
+answer that hides a running job. All four are OPEN and must be read beside the
+enable list above; whether FD-120 or FD-121 blocks enablement is not decided (and
+no enable list depends on either).
 
 **FD-110, a completion refusal that never becomes a result.** The worker retries
 every `AdmissionError` from the book's completion, a permanent `REFUSAL`
@@ -319,6 +319,36 @@ filing, and no verb an operator types is involved. Whether the job ran
 before that worker died is `code-read` in the after-rename case, not shown by a
 test. FD-120 is OPEN and P2, with a filing in
 `KNOWN_ISSUES_TODO_BACKLOG.md`; whether it blocks enablement is not decided.
+
+**FD-121, a charged job with no `state.json` at all.** `HostJobExecutor.start`
+resolves the runner user, creates and checks the job directory, opens the
+durable request record and reads the guard before it writes the first
+`state.json` (`executor.py:397-439`), and the agent has already marked
+`start_requested: true` and taken the charge by then
+(`agent_admission.py:439-453`). A failure in any of those steps — the likeliest
+one is an unknown `runner_user`, which refuses at `executor.py:378-389` —
+therefore leaves the job charged with **no `state.json`**, and no worker ever
+runs. From then on every verb that reads the state answers exit 75: `submit`
+(`agent_admission.py:429-435`), `status` (`:497-499`) and `cancel`
+(`agent_admission.py:566-570`, through `executor.py:502-511`). The recovery pass
+cannot record a reason either, because `_blocked` needs the state file
+(`recovery.py:170-175`) and `_state()` raises without it
+(`executor_worker.py:1220-1228`), so the pass only reports the wrapper reason
+`recovery proof or finalization failed: cannot open state.json: ...` and writes
+nothing (`recovery.py:139-147`). The cause is visible **only in the submit
+reply**: its exit 70 reason is `executor start failed; durable request and
+admission charge are retained: <cause>` (`agent_admission.py:453-461`), and no
+later verb repeats it. There is no `job.log` to read, because only the worker
+writes that file (`executor_worker.py:1244`). **The charge stays held and
+nothing releases it**: the record's `start_requested` is already `true` and the
+one release an agent verb makes needs exactly `false`
+(`agent_admission.py:557-566`), and the recovery pass refuses for the same
+missing state file. What the operator does: keep the submit reply, record the
+job id, and file the case — no supported verb releases this charge today.
+The recovery reason appears only after an agent restart, because the agent
+holds the failed start's handle and its descriptor keeps the job lock while it
+lives, so the pass skips the job (`recovery.py:133-136`). FD-121 is OPEN and P2,
+with a filing in `KNOWN_ISSUES_TODO_BACKLOG.md`.
 
 #### Completion, cancellation and the enable checks
 
