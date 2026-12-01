@@ -109,7 +109,7 @@
 | FD-106 | A cancel's never-requested release does not retain when `state.json` exists but the marker is `false` | P3 | OPEN | 2026-11-30 |
 | FD-107 | A job a cancel released reads `completed` with no verdict | P3 | OPEN | 2026-11-30 |
 | FD-108 | Recovery spends one job per tick on never-requested records | P3 | OPEN | 2026-11-30 |
-| FD-109 | A cancel does not stop a running lane and its finalization defers, because the worker has no deregister client | P2 | OPEN | 2026-11-30 |
+| FD-109 | A cancel does not stop a running lane and its finalization defers, because the worker has no deregister client | P2 | OPEN FOR THE TRUE AND UNKNOWN PRESENCE CASE; FIRST ENABLEMENT ALLOWED ONLY WHERE RECORDED PRESENCE IS FALSE | 2026-11-30 |
 | FD-110 | A permanent completion refusal is retried for ever | P2 | OPEN | 2026-11-30 |
 | FD-111 | A second completion silently drops different result details | P3 | OPEN | 2026-11-30 |
 | FD-112 | Nothing finishes result.json after a worker death between the terminal record and the rename | P2 | OPEN | 2026-11-30 |
@@ -125,6 +125,8 @@
 | FD-122 | `HostJobExecutor.start` does not refuse an existing `state.json`, so only the admission book prevents a second launch | P3 | OPEN | 2026-12-01 |
 | FD-123 | `_settle_interruption_before_run` is not replaced on the new test workers, so a start-gate regression raising something other than `AdmissionError` or `OSError` could still spin (PLAUSIBLE, not shown) | P3 | OPEN | 2026-12-01 |
 | FD-124 | Recovery outcomes are discarded and never logged, so a refusal that cannot be written into state is invisible | P3 | OPEN | 2026-12-01 |
+| FD-125 | The thrashguard design's `register` example sends a `unit` key the wire refuses | P3 | OPEN | 2026-12-01 |
+| FD-126 | An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent` | P2 | FIXED (NO LIVE HOST RUN) | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2411,8 +2413,22 @@ Source: FD-100 series review (2026-11-30, findings B4 and B5, and L4).
 
 ## FD-109 — A cancel does not stop a running lane and its finalization defers, because the worker has no deregister client
 
-**State:** OPEN. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
-FD-105, FD-067.
+**State:** OPEN FOR THE TRUE AND UNKNOWN PRESENCE CASE; FIRST ENABLEMENT ALLOWED ONLY WHERE RECORDED PRESENCE IS FALSE. **Priority:** P2. **Filed:** 2026-11-30. **Links:** FD-100,
+FD-105, FD-067, FD-125, FD-126.
+
+The main controller ruled on 2026-12-01 (ruling D): first enablement of the
+executor is allowed only on a host whose recorded guard presence is `false`;
+with presence `true` or unknown, a cancel and both ceiling stops do not stop a
+running lane, the charge stays held, and the executor must not be enabled there.
+This entry stays OPEN for that case and no deregister client is built now.
+
+The value is a snapshot, not a live reading. `HostJobExecutor.start` calls
+`agent_entry.guard_presence()` (which collects host facts, `:93-101`) and writes
+`guard: {present, reason}` into the job's first `state.json` before it launches
+the worker (`executor.py:415-439`). Every later decision reads that record
+(`executor_worker.py:2603`, `:4027`), so a guard configuration that appears on
+the host after the value was read does not change a job already running, and
+nothing re-reads host facts for it.
 
 `_worker_main` builds its worker with `HostJobWorker(args.state_dir, policy,
 args.job_id, args.lock_fd)` (`executor_worker.py:4731`) and passes no
@@ -2424,7 +2440,7 @@ defers one second at a time (`:4029-4045`); when the presence is neither `true`
 nor `false` it does the same with "thrashguard-presence-unknown"
 (`:4046-4050`).
 
-While the lane is running, `_request_worker_stop` (`:2584-2633`) with presence
+While the lane is running, `_request_worker_stop` (`:2584-2626`) with presence
 `true` and no `deregister` callable, or with presence neither `true` nor
 `false`, records `cancel_refused` and returns without sending TERM. The cancel
 therefore does not stop the lane: it runs to its own end, and only then does
@@ -2433,20 +2449,62 @@ nothing releases it. The same guard also stops the log-ceiling and checkout-ceil
 stop requests, which call the same method (`_check_lane_log_limit`,
 `:1198-1218`, `_check_checkout_limit`, `:1054-1066`).
 
-Unverified: which presence value production records. `HostJobExecutor.start`
-records whatever `agent_entry.guard_presence()` returns from host facts, and
-that is `None`, not a boolean, when the collection fails
-(`executor.py:415-436`, `agent_entry.py:93-101`). A cancelled lane with
-`present is None` takes the "unknown" branch; whether an ordinary host records
-`true` or `false` was not proven in source.
+With presence `false` the stop path is unchanged: the worker sends TERM and a
+cancelled pre-lane job releases its charge (FD-105).
+
+Unverified: which presence value an ordinary production host records.
+`agent_entry.guard_presence()` returns `None`, not a boolean, when facts
+collection fails or the fact is null (`agent_entry.py:93-101`), and only a
+live host tells whether the configured guard config path exists. A host with no
+`/etc/fleetd/facts.toml` cannot answer at all: `fleet facts collect` refuses
+(`facts.py:161-175`), so the value is unknown, never false.
+
+**Why no deregister client exists (run 1, 2026-12-01).** Each reason with its
+source line:
+
+- Nothing in the repository registers a lane. No code sends a
+  `register` line: the version string `thrashguard-registration/1` appears only
+  in `thrashguard/docs/CONSUMERS.md:145-161`, run-gate does not register
+  anything (`thrashguard/docs/CONSUMERS.md:228`), and fleetd's own registrant is
+  FD-012, unbuilt.
+- No durable record holds a registration id. Ids are client-chosen and
+  `register` needs `id` **and** `container` (`thrashguard/src/wire.rs:270-274`);
+  the worker's state has only `guard: {present, reason}` (`executor.py:436`) and
+  no registration field, and it would send its own `job_id`
+  (`executor_worker.py:2614`, `:4037`), which is not a registered id.
+- The current thrashguard cut only simulates the thaw and refuses `enforce`.
+  `deregister` journals `"simulated: the observe cut froze nothing to thaw"`
+  (`thrashguard/src/daemon.rs:216-220`), `frozen[]` is always empty
+  (`daemon.rs:417-419`, `:461-467`), and `mode = enforce` is refused at the run
+  boundary (`thrashguard/src/config.rs:204-211`). So no reply can prove the
+  unit may be stopped.
+- Nothing installed gives the runner user access to the registrant socket.
+  It is `/run/thrashguard/registrant/thrashguard.sock`, `root:thrashguard-registrant`
+  `0660` with `0750` on the directory
+  (`thrashguard/deploy/systemd/thrashguard-registrant.socket:13-16`,
+  `thrashguard/deploy/tmpfiles.d/thrashguard.conf:16`); fleetd has no `deploy/`
+  directory and C3b-1 installs no host services
+  (`fleetd/docs/CONSUMERS.md:703`).
+
+The design assumes a deregister that thaws: `docs/design/fleetd-runner/DESIGN.md:588-597`
+("the merged thrashguard `deregister` interface (whose server side effect thaws a
+frozen job)"). That is the P2 contract; the shipped P1 daemon thaws nothing
+(`thrashguard/src/daemon.rs:216-220`). The design is not rewritten here.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097,
-FD-104.
+FD-104: check the recorded presence is `false` before enabling (see
+"The guard-presence value the enable decision turns on" in
+`fleetd/docs/CONSUMERS.md`), and do not enable the executor on a host whose
+presence is true or unknown. No supported operator instruction exists to stop a
+running unit or container by hand, to rewrite the book, records or state files,
+to remove, move or change the guard config so that presence reads false, or to
+submit the same work under a new job id; none of those is offered.
 
 Close when: a cancel on a host with guard presence true or unknown stops the
 running lane and the job reaches its terminal record with the charge released,
-or the main controller rules that behaviour acceptable and the documents state
-it. A job cancelled before its lane starts, with guard presence `false`,
+which needs a registration the worker owns and a thrashguard cut whose
+`deregister` thaws (FD-125's socket contract, thrashguard P2, and FD-012). A job
+cancelled before its lane starts, with guard presence `false`,
 leaves its terminal record with the charge released (FD-105 covers that case
 against the real book); the running-lane case above still defers.
 
@@ -2888,4 +2946,90 @@ somewhere else, with a test that a pass which cannot write into state still
 leaves a readable record of why.
 
 Source: FD-104 series re-check (2026-12-01, "Beyond the questions").
+
+## FD-125 — The thrashguard design's `register` example sends a `unit` key the wire refuses
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-012,
+FD-049, FD-109.
+
+The `register` request's allowed-key list is `COMMON_KEYS` plus `id`,
+`container`, `score`, `priority`, `kind`, `owner`, `run` and `heartbeat_s`
+(`thrashguard/src/wire.rs:266-276`); any other key is refused `unknown-key`
+through `into_object` (`wire.rs:277`, vocabulary `thrashguard/src/socket.rs:179-197`).
+`unit` exists only in the `candidates` reply row
+(`thrashguard/src/wire.rs:570-582`).
+
+`docs/design/thrashguard/DESIGN.md:385-402` (section 6a) states fleetd's contract
+as one `register` per job with
+`{unit: <job name>, container: <container id>, score, priority, owner: "fleetd", run: <campaign/job id>}`. An implementer following it
+builds a request the daemon refuses: `unit` is not a key this verb accepts.
+
+Nothing was changed in `thrashguard/`; the design sentence is left as it stands
+and the finding is recorded here.
+
+Close when the design's `register` example names only keys the wire accepts
+(`id`, `container`, `score`, `priority`, `kind`, `owner`, `run`, `heartbeat_s`),
+or the wire is widened by a thrashguard change with its own review.
+
+Source: FD-109 run 1 (2026-12-01, finding 1/2).
+
+## FD-126 — An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent`
+
+**State:** FIXED (NO LIVE HOST RUN HAS CONFIRMED IT). **Priority:** P2.
+**Filed:** 2026-12-01. **Links:** FD-109, FD-049, TG-1.
+
+`_guard_facts` decided presence with `present = config_path.is_file()`
+(`fleetd/src/fleetd/facts.py:910` before this fix). `Path.is_file()` answers
+`False` when its `stat` fails with `EACCES` on Python 3.14 (measured here with an
+injected fault) and raises on other Python versions, so a guard configuration
+that is installed but cannot be checked, or cannot be stat'ed at all, was
+recorded as `guard_present: false` and `guard.frozen_units` as
+`thrashguard-absent`. That is the "absence for emptiness" shape: the consumer
+cannot tell "there is no guard config" from "I could not tell". A wrong `false`
+is the one value that permits first executor enablement under ruling D, so the
+fold was a false certification in the direction that matters.
+
+Corrected (`fleetd/src/fleetd/facts.py:909-950`): only a `stat` that reports
+`FileNotFoundError` records false; the path's own `lstat` status being a regular
+file (following one symbolic link) records true, including when its content is
+unreadable or unparsable; a failing `stat` with any other `OSError` (EACCES,
+EIO, ENOTDIR, ...), a path that exists but is not a regular file, and a symbolic
+link whose target does not exist record **unknown** (`{"v": null, "reason":
+"guard configuration presence is unknown (<the failure>)"}`) with
+`frozen_units` reason `guard-presence-unknown: <the same failure>`. Facts
+collection does not raise because of the guard path on any Python version.
+
+The red commit is `264d9fa84`: its lane run failed exactly the six new cases
+(`test_guard_stat_permission_denied_records_unknown_not_absent`,
+`test_guard_stat_other_oserror_records_unknown_not_absent`,
+`test_guard_path_below_a_non_directory_records_unknown_not_absent`,
+`test_guard_path_that_is_a_directory_records_unknown_not_absent`,
+`test_guard_path_dangling_symlink_records_unknown_not_absent`,
+`test_guard_symlink_whose_target_cannot_be_checked_records_unknown_not_absent`,
+all in `tests/test_facts.py`) and passed the rest, including
+`test_guard_regular_file_with_unreadable_content_is_still_present`. The fix
+commit is `a6bfeb2bc`, whose `r0-r1` lane passed with coverage at the floor.
+
+Every consumer treats unknown correctly already: admission refuses on an
+unknown `guard_present` (`admission.py:402-408`, test
+`test_unknown_guard_presence_refuses_admission`); the worker's running-lane
+cancel and both ceiling stops refuse to send TERM when presence is neither `true`
+nor `false` (`executor_worker.py:2584-2626`, `:4029-4050`, via
+`_check_lane_log_limit` `:1198-1218` and `_check_checkout_limit` `:1054-1066`);
+`HostJobExecutor.start` records `present: null` with reason `not-collected`
+(`executor.py:415-439`); `agent_entry.guard_presence` maps a non-boolean to
+`None` (`agent_entry.py:93-101`); and `agent_capacity.py:156` keeps the fact
+unknown through `Fact.unknown`. No current caller of these facts treats unknown
+as absent.
+
+Unverified: no live host run has produced the new value. The main controller's
+read-only check of 2026-12-01 found `/etc/cgprofile` present and `guard.toml`
+absent on v1001 and r1002, with no `facts.toml` there, so no host has yet shown
+unknown presence or a stat failure in production.
+
+Close when a live host whose guard config cannot be read records `guard_present`
+as null with that reason, and its admission and cancel paths refuse accordingly.
+
+Source: FD-109 run 1 (2026-12-01, finding 4) and the main controller's ruling of
+the same day.
 

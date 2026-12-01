@@ -224,6 +224,44 @@ enable checks" (a live host run is still unverified). Check
 FD-109 as well: a cancel may not stop a running lane (guard presence true or
 unknown).
 
+#### The guard-presence value the enable decision turns on (FD-126)
+
+A host's recorded guard presence is one of three values, not two
+(`fleetd/src/fleetd/facts.py:908-950`):
+
+| recorded value | how it is proven | `guard.frozen_units` reason | meaning for the enable decision |
+|---|---|---|---|
+| `{"v": true}` | the configured `[paths] guard_config` path stats as a regular file (a symbolic link is followed once to its target); an unreadable or unparsable config *content* still stats as present and keeps its own digest reason | `not-collected: hostobs freeze events are unavailable` | presence true |
+| `{"v": false}` | the path's own `stat` reports that it does not exist — nothing else records absence | `thrashguard-absent` | presence false: first enablement is allowed |
+| `{"v": null, "reason": "guard configuration presence is unknown (<the failure>)"}` | the path cannot be checked, a symbolic link's target does not exist, or the path is not a regular file | `guard-presence-unknown: <the same failure>` | presence unknown: not false, and not an absence |
+
+A guard configuration whose *content* cannot be read or parsed is still
+`guard_present: true`, because the stat proved the file is there; its digest is
+then null with the reason the reader recorded
+(`fleetd/src/fleetd/facts.py:832-900`) and its runtime state is read separately
+(`fleetd/src/fleetd/facts.py:957-960`). The tests are
+`tests/test_facts.py::test_guard_regular_file_with_unreadable_content_is_still_present`
+and `::test_guard_invalid_config_or_missing_main_retains_independent_state`.
+Facts collection does not raise because of the guard path on any Python version.
+
+The one difference from before FD-126: on Python 3.14 a `Path.is_file()` whose
+`stat` fails with `EACCES` answers `False`, so the old collector recorded absent
+presence and `thrashguard-absent` for a guard configuration it merely could not
+check. On other Python versions the same call raises. Both cases now record
+unknown (`tests/test_facts.py:996-1066`).
+
+To read the value before enabling, on the host:
+
+```sh
+fleet facts collect --json | jq '.guard.guard_present'
+```
+
+A host whose `/etc/fleetd/facts.toml` is missing makes `fleet facts collect`
+refuse instead of emitting a record (`fleetd/src/fleetd/facts.py:161-175`), so
+there is no facts record and no value to read: that is unknown presence, not
+false. The value is taken from host facts at the moment described below; no
+supported command reports the `guard` block a job's `state.json` recorded.
+
 #### Known limits before enabling the executor: FD-110, FD-112, FD-120 and FD-121
 
 Four failure windows leave an operator without a supported verb, or with an
@@ -727,8 +765,23 @@ persistent exec checkout-mount requirement still needs a real runner probe
 
 Cancel records intent only. The worker deregisters/thaws through the merged
 thrashguard interface, sends TERM and waits for the lane process itself. When
-guard presence is true but no callable `deregister` is injected, it keeps the
-job in `stopping` with its charge and checkout. The production worker refuses exec and host lanes before start
+guard presence is true or unknown (null) and no callable `deregister` is
+injected, it keeps the job in `stopping` with its charge and checkout and sends
+no TERM, so a running lane is not stopped and its finalization defers
+(`executor_worker.py:2584-2626`, `:4025-4050`; FD-109). The same refusal covers
+the lane's log ceiling and checkout ceiling stops (`:1054-1066`, `:1198-1218`),
+so those ceilings do not end a running lane on such a host either. Presence is
+the value `HostJobExecutor.start` recorded in the job's `state.json` `guard`
+block before the worker starts (`executor.py:415-439`); it is a snapshot, and a
+later change on the host does not reach a job already running. A host whose
+recorded `guard_present` is false cancels normally: the worker records that fact
+before TERM. First enablement of the executor is allowed only on a host whose
+recorded guard presence is false; FD-109 stays OPEN for the true and unknown
+cases, and no deregister client exists (`_worker_main` passes no
+`thrashguard_client`, `executor_worker.py:4731`). A guard configuration that
+appears on a host after the value was read is not consulted by a job already
+running: only a job whose recorded value is false takes the stopping path that
+sends TERM. The production worker refuses exec and host lanes before start
 (FD-068). Were exec enabled, an exec-mode cancellation or an end without the
 Run-Gate verdict proof could not establish that the in-runner process stopped,
 so the job would remain charged and stopping (FD-068). A host-mode lane would
@@ -889,7 +942,10 @@ collector reads guard config plus lexically ordered `.toml` drop-ins for its
 digest and reads runtime state from its configured source. It reports
 `guard_present`, `guard_state`, `config_digest`, and `frozen_units` but does not
 apply guard rules. Freeze events are not collected yet, so
-`guard.frozen_units` is null with a reason. It reads cgroup v2 controllers,
+`guard.frozen_units` is null with a reason: `thrashguard-absent` only when the
+config path is proven not to exist, `guard-presence-unknown: ...` when it
+cannot be checked, `not-collected` otherwise. `guard_present` follows the
+three-valued rule above. It reads cgroup v2 controllers,
 configured slice presence and `cpu.weight`, PSI, load averages, swap counters,
 and KSM sysfs values. It also reads
 `MemoryMin` for the fixed, bounded `CONTROL_PLANE_SERVICE_UNITS` list in
