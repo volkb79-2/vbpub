@@ -2089,8 +2089,6 @@ class AdmissionBook:
     ) -> None:
         """Persist completion before removing the charge-bearing admission record."""
 
-        raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "FD-104 mutation C: persistent completion refusal")
-
         if handle._book is not self or not handle.live:
             raise AdmissionError(ExitCode.REFUSAL, "completion requires this book's live job handle")
         if terminal_details is not None:
