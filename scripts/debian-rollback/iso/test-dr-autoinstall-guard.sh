@@ -712,7 +712,7 @@ DRIVER
   printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
   run_lcall "$WORK/cm.devices" "$MEDIUM_DEFAULT"
   cm_case label-comparison-runs-under-LC_ALL_C 0 'CONFIG_SRC=cidata:/dev/sdb1'
-  grep -Fq 'awk LC_ALL=C ' "$WORK/cm.log" \
+  grep -Fxq 'awk LC_ALL=C' "$WORK/cm.log" \
     || { echo "FAIL config-medium-label-comparison-runs-under-LC_ALL_C: awk did not run under LC_ALL=C: $CM_LOG"; fail=1; }
   grep -Fq 'FAILING-TOOL' "$WORK/cm.log" \
     && { echo "FAIL config-medium-label-comparison-runs-under-LC_ALL_C: the recording awk never ran: $CM_LOG"; fail=1; }

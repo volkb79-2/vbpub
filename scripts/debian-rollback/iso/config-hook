@@ -27,6 +27,9 @@ After=network.target
 
 [Service]
 Type=oneshot
+# the marker this script reads before it stops the console's getty for the typed confirmation: only the unattended
+# entry, started here, may take the operator's login prompt away (a run by hand must not)
+Environment=DR_AUTOINSTALL_UNIT=1
 ExecStart=/opt/dr/dr-autoinstall
 StandardOutput=journal+console
 StandardError=journal+console
