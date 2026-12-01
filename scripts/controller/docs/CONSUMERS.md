@@ -482,6 +482,30 @@ the template). An interactive top-level session that is NOT a controller must ex
 (default 200000), then finish-or-return-PARTIAL. The marker counts calls to the 300k
 forced yield; no ceiling or `autoCompactWindow` is read.
 
+Which of the extract options are used depends on the installed `nyxloom-harness`,
+not on a version number: before a build (and before printing the by-hand command)
+the hook runs `extract --help` once, for at most 5 s out of the ONE build timeout
+(`CTX_READBACK_TIMEOUT`, default 15 s, hard cap 20 s) that the extract then gets the
+rest of. `--tail-prose-tokens` (`CTX_READBACK_TAIL_PROSE_TOKENS`), `--goal-file`
+(`CTX_READBACK_GOAL_FILE`) and `--goal-prompt` (`CTX_READBACK_GOAL_PROMPT`) are
+passed only when that help lists that exact option name; a probe that cannot run,
+times out or exits non-zero passes none of them. `--preset readback`,
+`--budget-tokens`, `--since`, `--no-color` and every `--redact-pattern` are always
+passed, because a redaction that is silently dropped would leave text unredacted in
+the readback: an extract that refuses the pattern fails the build instead. The
+options left out are recorded as `dropped` in the hook log record and in
+`readback-state-<session_id>.json`, and the stored, printed and by-hand command
+shows only what was really used (values of `--redact-pattern` are never logged,
+stored or printed). The `statusline`, `post-tool-use`, `pre-tool-use` and `stop`
+modes build nothing and start no extract, probe included.
+
+On the installed 0.13.0 (whose help lists none of those three) a readback still
+builds: a pinned goal and the recent-prose tail are NOT applied and the tool
+applies its own defaults, and its output carries no `[readback marker: ...]`
+line, so the hook keeps the previous marker and each build covers the whole
+session, bounded by `CTX_READBACK_BUDGET_TOKENS`. On a newer `nyxloom-harness`
+that lists the options, all three are passed exactly as before.
+
 To replace a hand-written hook with this script, change only the path in each
 `.claude/settings.local.json` command: the five commands are
 `python3 <repo>/scripts/controller/hooks/ctx-hooks.py statusline`, `post-tool-use`,
