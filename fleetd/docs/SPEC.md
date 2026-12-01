@@ -523,6 +523,12 @@ here, and what the tests then show — the submit's exit 70, the `start_error`,
 the retained charge, the worker's 70, the recovery reason `worker start was not
 confirmed`, and the after-rename case in which the charge IS released — is
 stated beside the completion tests below. No live host run shows it (FD-097).
+The enable lists keep the FD-104, FD-097 and FD-109 checks only: FD-110 (a
+completion refusal with no attempt limit), FD-112 (a `completed` job whose
+`result.json` never gets published, with no repair available: FD-081 is OPEN and
+unmerged) and FD-120 (exit 70 "charge retained" although the job runs) are
+OPEN known limits an operator must read, and whether FD-120 blocks enablement is
+not decided here.
 
 A job a worker admitted through the real `AdmissionBook` now completes through
 that book: the worker builds it with a real `clock` and `waiter` and passes
@@ -539,10 +545,13 @@ agent's own `submit` with the real `HostJobExecutor`:
 (six faults, from a raising or unconfirmed `launch` to a confirmed write that
 fails before its rename and an interrupt at the same point) and
 `test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_handle`
-(`tests/test_agent_admission.py`). The six answer exit 70 with the charge and
-`start_confirmed: false` retained, no terminal record, a `stopping` cancel, no
-second launch, a worker `run()` of 70 and the recovery reason `worker start was
-not confirmed`; the after-rename case lands the confirmed record, so the worker
+(`tests/test_agent_admission.py`). Five of the six answer exit 70 with the
+charge and `start_confirmed: false` retained; `write-interrupted` propagates the
+`KeyboardInterrupt` instead. Either way there is no terminal record, a
+`stopping` cancel releases nothing, no second launch (`executor.start` is called
+once), a worker `run()` of 70 and the recovery reason `worker start was
+not confirmed` once the agent's handle is gone and the worker is dead; the
+after-rename case lands the confirmed record, so the worker
 passes its gate and completes the job and releases the charge while the caller
 was told the charge is retained (FD-120). Neither case has a live host run
 (FD-097).
