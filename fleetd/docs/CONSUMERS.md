@@ -248,9 +248,10 @@ retention is accepted for this one host only; the rulings are in
 `KNOWN_ISSUES_TODO_BACKLOG.md` under FD-067, FD-104 and FD-130.
 
 Every step names the command or file change, whether it changes the host, what
-to record, what counts as pass and what to do on failure. **A failure always
-goes to step g (set-back) or stops the run; it never continues to the next
-step.** The repository ships no host service unit, socket group or mount for
+to record, what counts as pass and what to do on failure. **Before the enable
+edit a failure stops the run; the key has not been changed. From the enable edit
+on, every failure goes to step f and then step g: no step after the edit ends in
+"stop", and no failure continues to the next step.** The repository ships no host service unit, socket group or mount for
 this agent (C3c, above) and no submit/status/cancel/fetch client for the
 socket: `AgentClient` is a library API (`agent_client.py:157-221`) and the
 `fleet` CLI has no agent verb (`cli.py:445-466`). Those two are GAPS: this
@@ -291,6 +292,13 @@ document:
   systemctl show --property=LoadState --value "$CGROUP_PARENT_DEV_GATES"   # must print loaded
   ```
   Record both lines. Pass: `loaded`. Failure: stop.
+  The variable and `PATH` reach the worker from the environment of the
+  `serve` or forced-command process it belongs to, inherited by the job scope
+  (`executor_worker.py:936`, `:1295`; `executor.py:102-111` passes no `env`),
+  so this shell check can pass while the worker refuses. Set the variable and
+  `PATH` explicitly in the command that launches `serve` (and in the
+  forced-command wrapper), and run the `run-gate` and slice checks with exactly
+  those values.
 - `legacy_jobs_dir` in `/etc/fleetd/agent.toml` is the legacy runner user's fully
   resolved `$HOME/jobs`; an absolute path without `..`, no default
   (`agent_policy.py:240`, `:139-144`). Read the key as root, then walk its
@@ -310,8 +318,10 @@ document:
   ```sh
   test -f /etc/fleetd/facts.toml && echo facts-config-present
   ```
-  (the `agent.toml` load itself is proven by step c's facts call, which loads
-  the policy first). Pass: the file is there and step c answers. Failure: stop.
+  (nothing here loads `agent.toml`; its first load is the launch after c, and
+  that launch refusing with `PREREQUISITE_MISSING` is a policy-load failure).
+  Pass: the file is there. Failure: stop; if the launch after c refuses, go to
+  step g.
 
 **b. One host, named in the record.** The record states the test host by name
 and says it is the only host enabled. No second host enters this procedure.
@@ -341,7 +351,85 @@ never enable** (FD-109). The value is a pre-check: the agent collects again at
 admission and once more in `HostJobExecutor.start` (`executor.py:415-439`), and
 a different user, namespace or wheel can answer differently.
 
-**Only after c passes, the enable edit (this changes the host).** Edit
+**d. No other submitters, checked and not asserted (read-only; no host change).**
+Every way a request can reach the executor is enumerated from source; each gets
+one check. All of these are read-only: no key command is executed and nothing
+here changes the host. A failure here stops the run; the key has not been
+changed.
+
+1. The local socket, whose peers are mapped by exact numeric UID/GID pairs from
+   `identities` rows with `transport = "peer"` (`agent_policy.py:55-75`,
+   `:166-200`); any other UID/GID is refused (`"unknown local socket peer
+   UID/GID"`). Check which rows can answer:
+   ```sh
+   grep -n 'transport' /etc/fleetd/agent.toml              # read as root
+   ```
+   Pass: every peer row is an account named in the record as a permitted
+   submitter. There is also an inherited-listener transport: `fleetd-agent serve
+   --listen-fd <fd>` (`agent_entry.py:68`, `agent_server.py:281-294`) serves a
+   descriptor that a socket unit or a parent process holds, so the record names
+   that unit or parent, or states that none exists:
+   ```sh
+   systemctl list-units --type=socket --all --no-pager     # read-only
+   ss -xl                                                  # listening AF_UNIX sockets
+   ```
+   Pass: no socket unit or listening descriptor for this agent is unaccounted
+   for. Failure: stop; the key has not been changed.
+2. `fleetd-agent forced-command --group GROUP`, one framed request per ssh
+   connection, the group fixed by the wrapper and resolved only against
+   `transport = "forced-command"` rows (`agent_policy.py:78-84`,
+   `agent_entry.py:72-76`). Any ssh key or certificate of any account that can
+   reach that line can send a request. As root, list every login account
+   (`getent passwd`). For each run `sshd -T -C user=<u>,host=<h>,addr=<a>` and
+   record `authorizedkeysfile`, `authorizedkeyscommand`, `trustedusercakeys`,
+   `authorizedprincipalsfile`, `passwordauthentication`, `permitrootlogin` and
+   `forcecommand`. Print every named key and principals file whole:
+   ```sh
+   getent passwd                                           # every login account
+   sshd -T -C user=<u>,host=<h>,addr=<a> | grep -i -E \
+     'authorizedkeysfile|authorizedkeyscommand|trustedusercakeys|\
+      authorizedprincipalsfile|passwordauthentication|permitrootlogin|forcecommand'
+   cat <each key and principals file the record names>      # whole, as root
+   ```
+   (`sshd -T` ignores `Match` blocks without `-C`, so every account is asked by
+   name; do not send its errors to `/dev/null`). Pass: every entry that logs in
+   as root or the agent user is named in the record, as either the forced
+   `command=` line or a named operator key; any key command or CA not named in
+   the record fails. Failure: stop; the key has not been changed.
+3. root. A `peer` row with uid 0 is legal (`agent_policy.py:181-185`), so root
+   is not assumed away: list the uid 0 accounts, the privileged groups and the
+   sudo configuration, and name any uid 0 row of the policy in the record:
+   ```sh
+   getent passwd | awk -F: '$3==0'                         # every uid 0 account
+   getent group sudo wheel                                # privileged groups
+   cat /etc/sudoers /etc/sudoers.d/*                      # read as root, whole
+   grep -n 'transport' /etc/fleetd/agent.toml             # any uid 0 row
+   ```
+   Pass: only the named operator can become root, and every uid 0 account or
+   peer row is named in the record. Failure: stop; the key has not been
+   changed.
+4. Running processes, which the socket and sshd checks do not list:
+   ```sh
+   ps -eo pid=,user=,lstart=,args= | grep '[f]leetd-agent'
+   ```
+   Pass before the enable edit: no process. Pass after the launch below: only
+   the operator's `serve`. Failure: stop (before the edit) or go to step g
+   (after the launch).
+5. The other in-process paths are `agent_server.py:263-276` (the socket path
+   itself, absolute, real parent, `0660`) and `agent_entry.py:62-131` (the two
+   parsers and `serve`); there is no third in-process path into
+   `HostJobExecutor.start` (`executor.py:390-393`).
+
+**What these checks cannot prove:** they are read-only snapshots. They cannot
+prove that no key was added after the snapshot, that no account holds an
+unknown socket group, that no root process acts for someone else, or that a
+`serve` instance started with another state directory is not reachable from a
+host path this host does not show. They also cannot prove that no listener is
+held by an fd this host does not show. The repository ships no socket unit, so
+the operator's own launch below is the authority for the one socket this run
+uses.
+
+**Only after c and d pass, the enable edit (this changes the host).** Edit
 `/etc/fleetd/agent.toml` and add, in one change, `executor_enabled = true`
 together with `runner_user` (required once the key is true,
 `agent_policy.py:266-271`) and both checkout ceilings `checkout_max_bytes` and
@@ -349,58 +437,40 @@ together with `runner_user` (required once the key is true,
 `agent_policy.py:257-265`, `executor_worker.py:1006-1007`); a non-boolean key, a
 non-boolean ceiling or an out-of-range value refuses policy loading. Record the
 old and the new key set (a diff), not the secret-bearing parts of the file.
-Pass: the file still loads (proof is that the next `serve`/forced-command start
-does not refuse). Failure: restore the file from the diff and go to step g.
+That same change also sets `upload_collection_enabled = true`
+(`agent_policy.py:251-253`, default false at `:49`), which e.2 needs and g
+restores; record its old value with the diff. Pass: nothing here proves the
+edit loads; the launch below is the first load. Failure of the edit itself (a
+refused key or range): restore the file from the diff and go to step g.
+Every `fleetd-agent` process started after this edit loads the enabled executor,
+including any forced-command connection (`agent_entry.py:81`, `:92-110`).
 Nothing reloads a changed policy: each process reads it at its own start
 (`agent_entry.py:81`, `:126-131`; `executor_worker.py:4724-4725`), and the
-repository ships no unit that would restart one (C3c), so the enabled executor
-is loaded by the `serve`/forced-command launch the operator makes here and no
-other process carries it.
+repository ships no unit that would restart one (C3c).
 
-**d. No other submitters, checked and not asserted (read-only; no host change).**
-Every way a request can reach the executor is enumerated from source; each gets
-one check.
+**The launch that carries the enabled executor (this changes the host).** Start
+the one `serve` as root, in the operator's own foreground session:
 
-1. The local socket, whose peers are mapped by exact numeric UID/GID pairs from
-   `identities` rows with `transport = "peer"` (`agent_policy.py:55-75`,
-   `:166-200`); any other UID/GID is refused (`"unknown local socket peer
-   UID/GID"`). Check which rows can answer, and what the socket admits:
-   ```sh
-   grep -n 'transport' /etc/fleetd/agent.toml              # read as root
-   namei -l <the socket path given to --socket-path>       # 0660, real parent
-   ```
-   Pass: every peer row is an account named in the record as a permitted
-   submitter, and the socket's group holds no other account. Failure: stop.
-2. `fleetd-agent forced-command --group GROUP`, one framed request per ssh
-   connection, the group fixed by the wrapper and resolved only against
-   `transport = "forced-command"` rows (`agent_policy.py:78-84`,
-   `agent_entry.py:62-79`). Any ssh key or certificate of any account that can
-   reach that line can send a request. Check the sshd side by hand:
-   ```sh
-   sshd -T | grep -i -E 'authorized|pubkey|permitrootlogin'      # read as root
-   grep -rn 'fleetd-agent' /etc/ssh/sshd_config /etc/ssh/sshd_config.d \
-     /etc/ssh/authorized_keys.d 2>/dev/null                      # read as root
-   ```
-   Pass: exactly the accounts and the single forced `command=` line the record
-   names, and no unrestricted account can reach the agent user. Failure: stop.
-3. root, which is not a peer row and therefore cannot use the socket either; it
-   can however run `fleetd-agent` itself. Check who can:
-   ```sh
-   getent group <the group a forced-command row names>            # its members
-   ```
-   Pass: only the named operator holds root on the host. Failure: stop.
-4. The other transports are `agent_server.py:263-276` (the socket path itself,
-   absolute, real parent, `0660`) and `agent_entry.py:62-131` (the two parsers
-   and `serve`); there is no third in-process path into `HostJobExecutor.start`
-   (`executor.py:390-393`).
+```sh
+CGROUP_PARENT_DEV_GATES=<the loaded slice> PATH=<the PATH that holds run-gate> \
+  fleetd-agent serve --socket-path <path> [--policy <file>] [--state-dir <dir>]
+```
 
-**What these checks cannot prove:** they are read-only snapshots. They cannot
-prove that no key was added after the snapshot, that no account holds an
-unknown socket group, that no root process acts for someone else, or that a
-`serve` instance started with another state directory is not reachable from a
-host path this host does not show. Beyond that, the socket path exists only as
-the argument of the `serve` command line: no shipped unit fixes it, so the
-operator's own launch is the authority.
+The launch sets the variable and `PATH` explicitly (M2); neither is taken from
+the operator's shell. `--socket-path` or `--listen-fd` is required, `--policy`
+defaults to `/etc/fleetd/agent.toml` and `--state-dir` to the agent state
+directory (`agent_entry.py:63-70`). Record the PID of that process, then
+check the socket file it created:
+
+```sh
+namei -l <the path given to --socket-path>          # real parent, no symlink
+stat -c '%a' <the same path>                        # must print 660
+```
+
+The mode is set by the binder (`agent_server.py:273`), and a restart needs no
+file handling by the operator: `open_agent_socket` removes a stale socket file
+itself and refuses a live listener or a path that is not a socket
+(`agent_server.py:232-261`, `:263-276`). Failure: go to step g.
 
 **e. The acceptance run (this changes the host).** Perform two jobs with the
 supported client commands only. There is no shipped client, so the driver is
