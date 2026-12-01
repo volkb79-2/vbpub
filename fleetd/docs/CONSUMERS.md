@@ -241,10 +241,17 @@ and `completed_at`, plus `verdict`, `exit_code`, `lane`, `api`, `collected_at`,
 `result_sha256` and `result_size` when present, and it carries **no `reason`**
 (`agent_admission.py:532-544`, `status` `:469-476`, submit `:422-424`). The reply
 fields carry none of the binding reasons; those live in host files. `fetch` with
-`artifact=result.json` returns the whole result document, binding reasons
-included (`agent_protocol.py:28-31`, closed-set check `:454`, dispatch
-`agent_verbs.py:1553`, `_fetch` `:1896-1935`); the document keeps them under
-`binding.reasons` (`executor_worker.py:3575`, `:3673`).
+`artifact=result.json` returns the whole result document — binding reasons
+included — **when that file is published**: the worker renames
+`result-pending.json` to `result.json` only after the book holds the durable
+terminal record, so a job that already reads `completed` has no `result.json`
+yet while its publication is retried, and can have none at all (a job the cancel
+released before it started, a job whose worker died between the terminal record
+and the rename, FD-081/FD-112); `fetch` then refuses that the file is missing
+(`agent_protocol.py:28-31`, closed-set check `:454`, dispatch
+`agent_verbs.py:1553`, `_fetch` `:1896-1935`, missing file
+`_safe_file:1870-1888`). When it is published, the document keeps the reasons
+under `binding.reasons` (`executor_worker.py:3583`, `:3681`).
 
 A submit
 whose `extra_argv` holds the element `--` is refused with exit 2 before any
