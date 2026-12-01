@@ -2662,7 +2662,9 @@ dies.
 
 The result is two views of one job, and only the second one is durable:
 
-- The caller was told nothing started and the charge is retained, and the agent
+- The reply says the start failed (`executor start failed; durable request and
+  admission charge are retained: <cause>`), which overstates it: the record is
+  confirmed. The agent
   holds a live handle (a stale view) plus an entry in `_uncertain_start_handles`
   that nothing removes. The reply carries no `start_error` for a confirmed
   record, so a failed start can look healthy on the wire.
