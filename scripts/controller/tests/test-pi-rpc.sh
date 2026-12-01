@@ -1318,7 +1318,12 @@ wait_for_line "$STDIN_LOG" "\"type\":\"abort\"" 'the fake to read the abort comm
 : > "$abort_marker"
 rc=0
 wait "$LAUNCH_PID" || rc=$?
-[[ $rc == 1 ]] || fail "child-open: the driver exited $rc, expected 1"
+if [[ $rc != 1 ]]; then
+  # A wrong exit status here says nothing about WHY: dump the case's whole
+  # control channel (journal, results, what pi read and emitted, stream, .done).
+  dump_run_control "$run"
+  fail "child-open: the driver exited $rc, expected 1"
+fi
 contains "$RUNS/$run.ctl/results/$abort_id.json" '"status":"failed"' \
   'child-open: a taken command got no failed result when the child exited'
 contains "$RUNS/$run.control.journal" '"action":"abort"' 'child-open: the taken command got no journal line'
