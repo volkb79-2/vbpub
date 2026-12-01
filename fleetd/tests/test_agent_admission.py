@@ -2127,6 +2127,20 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
         scenario.state_dir, scenario.policy, job_id, worker_lock_fd,
         user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
         runner_factory=lambda _identity: SimpleNamespace(),
+        # The pre-lane finalization path, which only a regression that ignores
+        # the start gate reaches, is bounded here: the Docker and procfs
+        # boundaries answer "no container, this process is the scope", so that
+        # path reaches its own publication and fails an assertion instead of
+        # retrying a scope read that raises. `_settle_worker_interruption`
+        # swallows every exception its retry raises and loops, so the waiter
+        # alone cannot bound it (FD-104 M5). Neither fake is used while the
+        # gate refuses the request.
+        docker=SimpleNamespace(
+            job_containers=lambda _job_id: (),
+            inspect=lambda _container_id: None,
+            remove_stopped=lambda _container_id: None,
+        ),
+        scope_process_reader=lambda _unit: (os.getpid(),),
         run_gate_finder=lambda _name: None, waiter=_bounded_waiter(3)[0],
     )
     try:
