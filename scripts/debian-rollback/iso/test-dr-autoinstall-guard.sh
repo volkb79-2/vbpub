@@ -622,7 +622,7 @@ DRIVER
     printf '%s\n' "$CM_OUT" | grep -Fq -- "$dev" \
       || { echo "FAIL config-medium-two-media-REFUSES: the refusal does not name $dev: $CM_OUT"; fail=1; }
   done
-  printf '%s\n' "$CM_OUT" | grep -Fq 'leave exactly one' \
+  printf '%s\n' "$CM_OUT" | grep -Fq 'Leave exactly one' \
     || { echo "FAIL config-medium-two-media-REFUSES: the refusal does not say to leave exactly one medium: $CM_OUT"; fail=1; }
   if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
     echo "FAIL config-medium-two-media-REFUSES: a medium was mounted although the selection was ambiguous: $CM_LOG"; fail=1
@@ -671,8 +671,8 @@ DRIVER
   printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
   run_settle 1 0 ''
   cm_case settle-failure-is-not-refused 0 'CONFIG_SRC=cidata:/dev/sdb1'
-  printf '%s\n' "$CM_OUT" | grep -Fq 'udevadm settle failed' \
-    || { echo "FAIL config-medium-settle-failure-is-not-refused: a failing settle said nothing: $CM_OUT"; fail=1; }
+  printf '%s\n' "$CM_LOG" | grep -Fq 'SAY udevadm settle failed' \
+    || { echo "FAIL config-medium-settle-failure-is-not-refused: a failing settle said nothing: $CM_LOG"; fail=1; }
   printf '%s\n' "$CM_LOG" | grep -Fq 'udevadm settle --timeout=30' \
     || { echo "FAIL config-medium-settle-call-is-bounded: the settle call carries no --timeout=30: $CM_LOG"; fail=1; }
   # 14. (numbering continues below) the settle runs BEFORE the single label listing
