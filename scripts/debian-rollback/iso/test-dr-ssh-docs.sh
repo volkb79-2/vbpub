@@ -185,8 +185,9 @@ DR-170 — install-btrfs.sh keeps the slow (quadratic) mount-state substitution
 DR-171 — Installer guard test gaps: an extracted block's POSITION is never pinned, and several assertions never went red
 DR-172 — Unchecked steps in the disk exclusion: an `awk` over the disk list, and a booted-medium fallback to a partition name
 DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's sentence
-DR-174 — Media are listed once: an old labelled medium or a stick that appears later is never seen
-DR-175 — Review text nits: a blank-line timing figure measured an empty string, and assertions that cannot fail
+DR-174 — Media are listed once: a medium that appears after the listing is never seen, and a label whose probe is not done reads as empty
+DR-175 — Review text nits: timing figures that measured another input, and an assertion that cannot fail
+DR-176 — A monitor and keyboard cannot answer the typed confirmation, and three console-read findings beside it
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
