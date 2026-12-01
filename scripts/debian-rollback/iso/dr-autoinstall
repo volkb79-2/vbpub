@@ -195,7 +195,7 @@ devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null) || refuse "cannot list block dev
 # and deduplicated, because lsblk lists one node under each of its parents. A failure anywhere in it refuses: an empty or
 # partial selection would silently drop the operator's config.
 stick=$(awk '{ l=$2; while (l ~ /^[[:space:]]/ || l ~ /^\\x(20|09)/) l=(l ~ /^[[:space:]]/) ? substr(l,2) : substr(l,5); while (l ~ /[[:space:]]$/ || l ~ /\\x(20|09)$/) l=(l ~ /[[:space:]]$/) ? substr(l,1,length(l)-1) : substr(l,1,length(l)-4); if (tolower(l)=="cidata") print $1 }' <<<"$devlist" \
-  | LC_ALL=C sort) \
+  | LC_ALL=C sort -u) \
   || refuse "cannot select the config medium (the label filter over the lsblk listing failed): the config stick could not be told apart from a target"
 sticks=$(wc -l <<<"$stick") || refuse "cannot count the config media selected from the lsblk listing"
 [ "$sticks" -le 1 ] \
