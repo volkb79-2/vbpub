@@ -530,8 +530,9 @@ completion refusal with no attempt limit), FD-112 (a `completed` job whose
 unmerged), FD-120 (exit 70 "charge retained" although the job runs) and FD-121
 (a charged job with no `state.json`, whose cause is visible only in the submit
 reply) are
-OPEN known limits an operator must read, and whether FD-120 or FD-121 blocks
-enablement is not decided here.
+OPEN known limits an operator must read. The main controller ruled on 2026-12-01
+that neither FD-120 nor FD-121 blocks first enablement; both stay open, neither
+is added to an enable list, and FD-104 stays OPEN.
 
 A job a worker admitted through the real `AdmissionBook` now completes through
 that book: the worker builds it with a real `clock` and `waiter` and passes
