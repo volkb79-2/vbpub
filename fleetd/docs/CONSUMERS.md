@@ -354,7 +354,7 @@ returns 70 without writing a result; the recovery pass then retains the job with
 the reason `worker start was not confirmed` (`recovery.py:182-183`) once the
 agent's handle is gone and the worker is dead, and the charge stays held. Here
 the caller and the book agree:
-nothing started and the charge is retained. The after-rename case is the one the
+the start failed and the charge is retained. The after-rename case is the one the
 book and the caller disagree about: the confirmed record landed, so the worker
 passes its start gate and can complete the job and release the charge, while
 `submit` still answered exit 70 "charge retained" and the agent holds a live but
