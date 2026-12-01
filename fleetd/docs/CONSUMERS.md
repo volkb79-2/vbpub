@@ -221,7 +221,10 @@ exception to that rule is the acceptance run described under "First enablement
 of the executor on one test host" below**: the key goes true on one named test
 host for the length of that run, under that section's conditions, and is false
 again at its end whatever the result; that exception is for one test host only
-and is not an enablement of any other host. Check the
+and is not an enablement of any other host. The operator may override that
+acceptance. This is "the one exception to keeping the key false until FD-067 is
+closed and FD-097 has passed": FD-067 is still OPEN during that run and is
+closed only by the release, the deploy and the close-out after it. Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
 and what the tests then show is stated under "Completion, cancellation and the
@@ -237,8 +240,9 @@ enabled there.
 #### First enablement of the executor on one test host (FD-097, FD-104, FD-109)
 
 The one named test host in the record is the only host this procedure covers.
-It exists because the rule above (keep the key false until FD-097's live run
-has passed) and the FD-097 run itself are circular: with the key false, `submit`
+It exists because the rule above (keep the key false until FD-067 is closed and
+FD-097's live run has passed) and the FD-097 run itself are circular: with the
+key false, `submit`
 refuses with exit 2 before any durable request record or admission charge and
 wires no executor at all (`agent_verbs.py:1558-1562`, `agent_entry.py:92-110`),
 so the run that must pass before enablement cannot happen. The main controller
@@ -260,6 +264,25 @@ command.
 
 **a. Preconditions (read-only; no host change).** All of these must hold before
 any host is touched.
+
+- Two enable-list checks that no live host run has ever shown are read here, not
+  closed by this run: FD-100 (no agent verb released the charge of an admitted
+  job that never started, for the never-requested case it is FIXED and for the
+  requested-but-unconfirmed case it is FD-104) and FD-105 (a cancel of a running
+  lane: the cancel path is proven by tests through the real worker `run()` and
+  the real `AdmissionBook`, and no live cancel of a running lane has ever been
+  shown). Both entries say "Must be checked before `executor_enabled = true`",
+  and so do FD-104 and FD-109. The acceptance run does not close either of
+  them; going ahead with them unshown on a live host is part of the main
+  controller's go for the host session. Read, in the same order:
+  `KNOWN_ISSUES_TODO_BACKLOG.md` FD-100, FD-105, FD-104 and FD-109.
+- FD-132, a decision to record before the host session: does that session also
+  do one live cancel of a running lane on a host with guard presence false
+  (which is this host)? Record the answer in the run record before a. Nothing in
+  this procedure depends on it.
+- The known limits FD-110, FD-112, FD-120 and FD-121 stay OPEN and are not closed
+  by this run; they are stated under "Known limits before enabling the
+  executor" below and must be read beside this list.
 
 - Run-Gate on the host is 25.11.0 or later (revision 78) and installed where the
   worker finds it: `run-gate` on `PATH` or `/home/vscode/.venvs/gate-tools2502/bin/run-gate`
@@ -1153,9 +1176,11 @@ A missing or refusing local socket returns 3 with no fallback transport.
 C3b-1 conditionally wires the executor when `executor_enabled = true`, while
 C3b-2a wires the legacy-job and Docker providers. Keep the key false until
 FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
-retain and removal run on a host has passed (FD-097); the one exception is the
+retain and removal run on a host has passed (FD-097); the one exception to
+keeping the key false until FD-067 is closed and FD-097 has passed is the
 acceptance run on one named test host under "First enablement of the executor on
-one test host", whose key is false again at its end. Check FD-104 first:
+one test host", whose key is false again at its end and which closes FD-067 only
+by the release, the deploy and the close-out after it. Check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
 supported release, and what the tests then show for it (the submit's exit 70, the
 retained charge, the worker's 70 and the recovery reason) is stated under
