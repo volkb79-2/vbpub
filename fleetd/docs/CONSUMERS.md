@@ -277,16 +277,23 @@ to record false and now record unknown. A failing `stat` such as permission
 denied or an I/O error recorded false on Python 3.14 and raised on 3.11 to 3.13;
 it now records unknown (`tests/test_facts.py:996-1065`).
 
-To read the value before enabling, on the host:
+To read the value before enabling, on the host, as the agent's user and with the
+agent's installed fleetd:
 
 ```sh
 fleet facts collect --json | jq '.guard.guard_present'
 ```
 
+It is a pre-check, not the job's recorded value: the agent collects again at
+admission and once more in `HostJobExecutor.start`, and a different user,
+mount namespace or installed wheel can answer differently, so a `false` here
+does not prove what a job records.
+
 A host whose `/etc/fleetd/facts.toml` is missing makes `fleet facts collect`
 refuse instead of emitting a record (`fleetd/src/fleetd/facts.py:161-175`), so
 there is no facts record and no value to read: that is unknown presence, not
-false. The value is taken from host facts at the moment described below; no
+false. The value is taken from host facts when `HostJobExecutor.start` runs, once
+per job (see Cancel below); no
 supported command reports the `guard` block a job's `state.json` recorded.
 
 #### Known limits before enabling the executor: FD-110, FD-112, FD-120 and FD-121
@@ -792,24 +799,54 @@ persistent exec checkout-mount requirement still needs a real runner probe
 (FD-070).
 
 Cancel records intent only. The worker deregisters/thaws through the merged
-thrashguard interface, sends TERM and waits for the lane process itself. When
-guard presence is true or unknown (null) and no callable `deregister` is
-injected, it keeps the job in `stopping` with its charge and checkout and sends
-no TERM, so a running lane is not stopped and its finalization defers
-(`executor_worker.py:2584-2626`, `:4029-4050`; FD-109). The same refusal covers
-the lane's log ceiling and checkout ceiling stops (`:1054-1066`, `:1198-1218`),
-so those ceilings do not end a running lane on such a host either. Presence is
+thrashguard interface, sends TERM and waits for the lane process itself.
+For a running lane whose recorded guard presence is true or unknown (null) and
+with no callable `deregister` injected, it keeps the job in `stopping` with its
+charge and checkout and sends no TERM, so the lane is not stopped and its
+finalization defers (`executor_worker.py:2584-2626`, `:4029-4050`; FD-109).
+After a cancel, finalization defers and the charge stays held while that worker
+lives, and only while it lives: if the deferred worker dies, recovery completes
+the job as ERROR and releases the charge after its scope and container proofs
+(`recovery.py:177-250`; `test_recovery_releases_a_cancelled_job_without_consulting_guard_presence` in
+`tests/test_recovery.py`).
+Those proofs are the exact job scope reporting `ActiveState` `inactive` or
+`failed` with its control group empty (`recovery.py:44-84`), the durable
+request's digest and group matching the admission record (`:177-201`), and
+`_container_proof`'s Run-Gate event read: exactly one `lane-verdict` as the last
+event, naming the request's lane with a verdict inside the closed Run-Gate
+verdict table and a process status equal to the recorded lane status, a
+`lane-started` event for that lane, the recorded container observations, and a
+Docker inspection of every recorded id that is not running or restarting
+(`:336-455`). **They do not consult guard presence at all: `recovery.py` names no
+`guard` fact.**
+
+The same refusal covers the lane's log ceiling and checkout ceiling stops
+(`:1054-1066`, `:1198-1218`), but only a cancel is refused: after a ceiling stop
+alone the lane runs to its own end, the job then finalizes as ERROR from the
+recorded lane error and releases the charge
+(`test_a_ceiling_stop_alone_binds_error_without_a_cancel_even_with_unknown_presence`).
+A cancel before the lane starts completes and releases the charge for any
+presence value (`_cancel_checkpoint`, `:1378-1381`, then `_finish_unstarted`,
+`:4132-4180`, which reads no guard fact;
+`tests/test_agent_executor.py::test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled`).
+Presence is
 the value `HostJobExecutor.start` recorded in the job's `state.json` `guard`
-block before the worker starts (`executor.py:415-439`); it is a snapshot, and a
-later change on the host does not reach a job already running. A host whose
-recorded `guard_present` is false cancels normally: the worker records that fact
-before TERM. First enablement of the executor is allowed only on a host whose
-recorded guard presence is false; FD-109 stays OPEN for the true and unknown
+block into the first record, before the worker is launched
+(`executor.py:415-439`); it is a snapshot, and a later change on the host does
+not reach a job already running. A host whose recorded `guard_present` is false
+cancels normally: the worker reads that recorded value and sends TERM. First
+enablement of the executor is allowed only on a host whose recorded guard
+presence is false; FD-109 stays OPEN for the true and unknown
 cases, and no deregister client exists (`_worker_main` passes no
 `thrashguard_client`, `executor_worker.py:4731`). A guard configuration that
-appears on a host after the value was read is not consulted by a job already
-running: only a job whose recorded value is false takes the stopping path that
-sends TERM. The production worker refuses exec and host lanes before start
+appears on a host after the value was read does not affect a running job. New
+jobs record true, or unknown; fleetd still admits them when their recorded guard
+state is `off` or `report` (`admission.py:405-413`), and their running lanes
+cannot be
+stopped. Nothing in fleetd enforces the enable rule: it is an operator decision
+the documents prescribe, and no code refuses `start` or admission on a presence
+that is not false (FD-127).
+The production worker refuses exec and host lanes before start
 (FD-068). Were exec enabled, an exec-mode cancellation or an end without the
 Run-Gate verdict proof could not establish that the in-runner process stopped,
 so the job would remain charged and stopping (FD-068). A host-mode lane would

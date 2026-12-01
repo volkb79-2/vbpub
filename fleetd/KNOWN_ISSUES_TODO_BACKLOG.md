@@ -2434,7 +2434,10 @@ The value is a snapshot, not a live reading. `HostJobExecutor.start` calls
 the worker (`executor.py:415-439`). Every later decision reads that record
 (`executor_worker.py:2603`, `:4027`), so a guard configuration that appears on
 the host after the value was read does not change a job already running, and
-nothing re-reads host facts for it.
+nothing re-reads host facts for it. The new record is not rejected: a job started
+after that records true, or unknown, and `_check_guard` still admits it when its
+recorded
+guard state is `off` or `report` (`admission.py:405-413`).
 
 `_worker_main` builds its worker with `HostJobWorker(args.state_dir, policy,
 args.job_id, args.lock_fd)` (`executor_worker.py:4731`) and passes no
@@ -2450,13 +2453,30 @@ While the lane is running, `_request_worker_stop` (`:2584-2626`) with presence
 `true` and no `deregister` callable, or with presence neither `true` nor
 `false`, records `cancel_refused` and returns without sending TERM. The cancel
 therefore does not stop the lane: it runs to its own end, and only then does
-finalization defer. By then the lane has exited, and the charge is held and
-nothing releases it. The same guard also stops the log-ceiling and checkout-ceiling
+finalization defer. So the charge stays held only while that worker lives. If the
+deferred worker dies, recovery completes the job as ERROR and releases the charge
+after its scope and container proofs (`recovery.py:177-250`,
+`test_recovery_releases_a_cancelled_job_without_consulting_guard_presence`).
+Those proofs are the exact job scope `inactive` or `failed` with an empty control
+group (`:44-84`), the durable request's digest and group matching the admission
+record (`:177-201`), and `_container_proof` (`:336-455`): exactly one
+`lane-verdict` as the last event, naming the request's lane with a verdict inside
+the closed Run-Gate table and a process status equal to the recorded lane status,
+a `lane-started` event for that lane, the recorded container observations, and a
+Docker inspection of every recorded id that is not running or restarting. **No
+part of recovery reads guard presence; `recovery.py` names no `guard` fact.**
+The same guard also stops the log-ceiling and checkout-ceiling
 stop requests, which call the same method (`_check_lane_log_limit`,
-`:1198-1218`, `_check_checkout_limit`, `:1054-1066`).
+`:1198-1218`, `_check_checkout_limit`, `:1054-1066`), but only a cancel is
+refused: after a ceiling stop alone the lane runs to its own end, `_bind_verdict`
+turns `lane_error` into ERROR (`:3558-3560`), and the job completes and releases
+the charge.
 
 With presence `false` the stop path is unchanged: the worker sends TERM and a
-cancelled pre-lane job releases its charge (FD-105).
+cancelled pre-lane job releases its charge (FD-105). A cancel before the lane
+starts completes and releases the charge for any presence value
+(`_cancel_checkpoint`, `:1378-1381`, then `_finish_unstarted`, `:4132-4180`,
+which reads no guard fact).
 
 Unverified: which presence value an ordinary production host records.
 `agent_entry.guard_presence()` returns `None`, not a boolean, when facts
@@ -2469,8 +2489,11 @@ live host tells whether the configured guard config path exists. A host with no
 source line:
 
 - Nothing in the repository registers a lane. No code sends a
-  `register` line: the version string `thrashguard-registration/1` appears only
-  in `thrashguard/docs/CONSUMERS.md:145-161`, run-gate does not register
+  `register` line: the version string `thrashguard-registration/1` appears in
+  `thrashguard/src/lib.rs:50`, `thrashguard/src/wire.rs:6`,
+  `thrashguard/src/socket.rs:442` and the design (`DESIGN.md:172`) besides the
+  two examples in `thrashguard/docs/CONSUMERS.md:145-161`; no client code outside
+  thrashguard sends it, run-gate does not register
   anything (`thrashguard/docs/CONSUMERS.md:228`), and fleetd's own registrant is
   FD-012, unbuilt.
 - No durable record holds a registration id. Ids are client-chosen and
@@ -2479,19 +2502,21 @@ source line:
   the worker's state has only `guard: {present, reason}` (`executor.py:436`) and
   no registration field, and it would send its own `job_id`
   (`executor_worker.py:2614`, `:4037`), which is not a registered id.
-- The current thrashguard cut only simulates the thaw and refuses `enforce`.
-  `deregister` journals `"simulated: the observe cut froze nothing to thaw"`
-  (`thrashguard/src/daemon.rs:216-220`), `frozen[]` is always empty
+- The current thrashguard cut thaws nothing and refuses `enforce`.
+  `deregister` only removes the registration and journals `deregistered`
+  (`thrashguard/src/daemon.rs:370-382`, `units.rs:769-773`); no thaw happens, and
+  the pressure-release path only simulates one
+  (`"simulated: the observe cut froze nothing to thaw"`, `daemon.rs:216-220`).
+  `frozen[]` is always empty
   (`daemon.rs:417-419`, `:461-467`), and `mode = enforce` is refused at the run
-  boundary (`thrashguard/src/config.rs:204-211`). So no reply can prove the
-  unit may be stopped.
+  boundary (`thrashguard/src/config.rs:204-211`). So an ok reply proves no thaw.
 - Nothing installed gives the runner user access to the registrant socket.
   It is `/run/thrashguard/registrant/thrashguard.sock`, `root:thrashguard-registrant`
   `0660` with `0750` on the directory
   (`thrashguard/deploy/systemd/thrashguard-registrant.socket:9-16`,
   `thrashguard/deploy/tmpfiles.d/thrashguard.conf:16`); fleetd has no `deploy/`
   directory, C3b-1 installs no host services
-  (`fleetd/docs/CONSUMERS.md:741`) and fleetd never connects to this socket
+  (`fleetd/docs/CONSUMERS.md:776`) and fleetd never connects to this socket
   (`thrashguard/docs/CONSUMERS.md:230`).
 
 The design assumes a deregister that thaws: `docs/design/fleetd-runner/DESIGN.md:588-597`
@@ -2514,7 +2539,13 @@ which needs a registration the worker owns and a thrashguard cut whose
 `deregister` thaws (FD-125's socket contract, thrashguard P2, and FD-012). A job
 cancelled before its lane starts, with guard presence `false`,
 leaves its terminal record with the charge released (FD-105 covers that case
-against the real book); the running-lane case above still defers.
+against the real book, and the same path releases it for any presence value); the
+running-lane case above still defers. For unknown presence a deregister client
+changes nothing: the worker refuses before it would call one
+(`executor_worker.py:2622-2625`, `:4046-4050`), so closing also needs a ruling or
+a code change for that case, and the same for a ceiling stop with no cancel. Ruling
+D is enforced by documents only; no code refuses `start` or admission when
+presence is not false (FD-127).
 
 Source: FD-100 series re-check (2026-11-30, "Beyond the questions", finding B1).
 
