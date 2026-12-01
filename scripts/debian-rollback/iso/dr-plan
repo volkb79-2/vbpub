@@ -96,7 +96,7 @@ if [ "$CHECK" = 1 ]; then
 fi
 
 # every qualifying disk, in preference order (dr-pick-disk owns the qualification rules)
-if [ "$LSBLK" = - ]; then input=$(cat); else [ -r "$LSBLK" ] || refuse "lsblk file $LSBLK is not readable"; input=$(cat "$LSBLK"); fi
+if [ "$LSBLK" = - ]; then input=$(cat) || refuse "cannot read the lsblk listing from stdin"; else [ -r "$LSBLK" ] || refuse "lsblk file $LSBLK is not readable"; input=$(cat "$LSBLK") || refuse "cannot read the lsblk listing $LSBLK"; fi
 declare -a PICK_EXCLUDE=("${EXCLUDE_ARGS[@]}")   # excluded + busy: neither can be a target
 for b in "${BUSY_NAMES[@]}"; do
   [[ "$b" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "--busy value '$b' is not a disk name"
