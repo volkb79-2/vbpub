@@ -2139,13 +2139,31 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
         # The cancelled job's state stays `stopping`: the worker refuses the
         # unconfirmed start before it consumes or rewrites anything.
         assert _durable_state(job_dir)["state"] == "stopping"
+
+        # Retry 5: the agent restarts while the worker's descriptor holds the job
+        # lock. `handoff()` closes the agent's fd without unlocking, so the
+        # worker's descriptor of the same open file description keeps the lock; a
+        # submit through a new AgentAdmission answers the state document and
+        # starts nothing. `close()` here would unlock the live worker's lock.
+        scenario.handle.handoff()
+        assert scenario.handle.live is False
+        assert scenario.agent.book.is_live(job_id) is True
+        restarted_agent = AgentAdmission(
+            scenario.state_dir, scenario.policy, lambda: {}, legacy_jobs_provider=lambda: (),
+        )
+        restarted_agent._capacity_call = scenario.agent._capacity_call
+        while_worker_holds = restarted_agent.submit(
+            scenario.request, scenario.identity, scenario.executor,
+        )
+        assert while_worker_holds["job_id"] == job_id
+        assert while_worker_holds["state"] == "stopping"
+        assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
     finally:
         try:
             os.close(worker_lock_fd)
         except OSError:
             pass
 
-    scenario.handle.close()
     assert scenario.agent.book.is_live(job_id) is False
     recovered_agent = AgentAdmission(scenario.state_dir, scenario.policy, lambda: {}, legacy_jobs_provider=lambda: ())
     recovered_agent._capacity_call = scenario.agent._capacity_call
