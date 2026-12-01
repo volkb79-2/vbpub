@@ -370,7 +370,7 @@ if [ "$decision" = confirm ]; then
     # /dev/tty exists as a node even when the run has no controlling terminal, and the OPEN is what fails then. The open
     # is tested in a subshell, which opens and closes it and leaves no descriptor behind; a path whose directory is
     # missing fails the same way and creates nothing. A failure is a refusal, never a fallback to the console.
-    if ! { [ -r "$confirm_dev" ] && [ -w "$confirm_dev" ]; }; then
+    if ! ( exec 3<>"$confirm_dev" ) 2>/dev/null; then
       refuse "no terminal to ask on $target: this installer was started without a controlling terminal, so the question cannot be answered here; run the installer from a terminal"
     fi
   fi
