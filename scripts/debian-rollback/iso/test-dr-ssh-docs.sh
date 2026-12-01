@@ -8,6 +8,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT=$(cd "$HERE/.." && pwd)
+AUTOINSTALL=$ROOT/iso/dr-autoinstall
 README=$ROOT/README.md
 TODO=$ROOT/TODO.md
 ARCH=$ROOT/docs/INSTALLATION-ARCHITECTURE.md
@@ -189,7 +190,7 @@ DR-174 — Media are listed once: a medium that appears after the listing is nev
 DR-175 — Review text nits: timing figures that measured another input, and an assertion that cannot fail
 DR-176 — A monitor and keyboard cannot see or answer the typed confirmation
 DR-177 — A line typed on the console before the question appears is read as the answer
-DR-178 — Run by hand, the installer leaves the console's getty running and can still race it
+DR-178 — A run by hand asks on the caller's terminal, and that is not proven in a guest
 DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
@@ -211,6 +212,42 @@ grep -qx '## DR-148 — The API-key build option has no consumer yet' "$BACKLOG"
 cases=$((cases + 1))
 dupes=$(grep -o '^## DR-[0-9]*' "$BACKLOG" | sort | uniq -d)
 [ -z "$dupes" ] || bad "duplicate backlog ids: $dupes"
+
+# --- the backlog entries that carry this work say what REMAINS (subtask 4 of the hand-run package): DR-178's title and body name
+# the caller's terminal and the guest proof that is still missing, and DR-175 records the 2026-12-01 cursor-query
+# observation that this package adds to its terminal-reply follow-up. Each term is in the backlog and in NO other place,
+# so deleting the sentence fails here (the other doc terms cannot cover for it).
+# shellcheck disable=SC2016  # literal backlog phrases with backticks, never expansions
+for term in "A run by hand asks on the caller's terminal, and that is not proven in a guest" \
+            'any `DR_AUTOINSTALL_UNIT` value other than exactly' 'on that pseudo-terminal carry a typed line' ; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (DR-178 says what remains of a run by hand)"
+done
+cases=$((cases + 1))
+grep -Fq -- 'the driver answered them at once from its own end of the local socket' "$BACKLOG" \
+  || bad "DR-175 does not record the 2026-12-01 cursor-query observation (both queries came before the question, answered at once, line accepted)"
+
+# --- every file:line a backlog entry of this programme cites still names the code it talks about (subtask 4)
+# The entries are prose with line numbers that move whenever the code above them grows; this package moved 36 lines of
+# `iso/dr-autoinstall`, so the citations were re-anchored. Each pin below is the text that line must carry.
+# shellcheck disable=SC2016  # each pin is a literal source line or document phrase, never an expansion
+for pin in ':147|CONFIRM_TTY=/dev/tty' ':203|udevadm settle failed' ':204|devlist=$(lsblk -nrp -o NAME,LABEL' \
+           ':288|no pipeline into the test' ':293|elif ! [[ "$mounts" =~ ^[[:space:]]*$ ]]' \
+           ':262|# first line only: a duplicate stays visible' ':278|med=$(findmnt -no SOURCE /run/live/medium' \
+           ':287|for n in $(awk' ':305|make_plan' ':369|confirm_dev=$CONFIRM_TTY' \
+           ':376|fi' ':378|read -r -t "$t" ans' ':407|[ -b "$target" ]' \
+           ':421|[[ "$mounts" =~ ^[[:space:]]*$ ]] || refuse' ':430|install-btrfs.sh' ; do
+  line=${pin%%|*}; want=${pin#*|}
+  cases=$((cases + 1))
+  got=$(sed -n "${line}p" "$AUTOINSTALL")
+  case "$got" in
+    *"$want"*) ;;
+    *) bad "iso/dr-autoinstall:$line is '$(printf '%s' "$got" | cut -c1-70)', not the line a backlog entry cites ('$want')" ;;
+  esac
+done
+cases=$((cases + 1))
+[ "$(grep -c '^## DR-' "$BACKLOG")" -ge 80 ] \
+  || bad "the backlog lost an entry although this package adds and removes none, so DR-165's counts are false"
 
 # --- DR-146 is closed by what this package shipped, and the archive carries its one line
 cases=$((cases + 1))
