@@ -457,3 +457,52 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem (read from code, not reproduced).** `make_plan` ends with `FP=$(lsblk -dnbo SIZE,SERIAL,WWN,MODEL "$target" 2>/dev/null | tr -s ' ')` and never checks the status of that call. `make_plan` runs twice (before the tool installation and again after it) and the install only goes ahead when both plans name the same disk with the same identity (`[ "$target" = "$first_target" ] && [ "$FP" = "$first_fp" ]`). If `lsblk` fails on both runs — a transiently unreadable device, a kernel that has dropped it — both fingerprints are the empty string, so the identity check passes on the disk NAME alone, although the second snapshot exists precisely to notice that the disk behind that name changed.
 **Wanted.** Refuse when the fingerprint cannot be read: capture the status of the `lsblk` call and refuse the plan (`refuse "cannot read the fingerprint of $target"`) instead of carrying an empty identity into the comparison, so an unreadable fingerprint can never compare equal to another unreadable one.
+
+## DR-167 — A listing with exit 0 and no rows, or with empty mount columns, reads as free
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** iso/dr-autoinstall, iso/dr-plan, DR-162, DR-166
+
+**Problem (unproven).** Both mount tests decide by the listing's text alone: `[[ "$mounts" =~ ^[[:space:]]*$ ]] || refuse` at `iso/dr-autoinstall:338` and `! [[ ... ]]` in the busy list at `:268`. `lsblk -nr -o MOUNTPOINTS "$target"` exits 0 with an empty listing when the mount state could not be read but the device itself is print-friendly (from memory of util-linux, `lsblk` ignores a failure to read `/proc/self/mountinfo`), and a multi-device btrfs shows its mount point on one member only (also unproven). Either way the target disk reads as "nothing mounted" and the installer may wipe a disk that has mounted filesystems.
+**Wanted.** A positive control instead of the absence of text: list `NAME,MOUNTPOINTS` (or `NAME,MOUNTPOINT`) for the target and refuse when no row names the target, or whatever a real `lsblk` on a live system requires to tell "the tool could not read the mount state" from "nothing is mounted". Settle it on a VM/host with a real `lsblk`, not from this file.
+
+## DR-168 — dr-plan matches TARGET_DISK as a regex, and the final refusal omits busy and unreadable disks
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** iso/dr-plan, iso/dr-autoinstall, DR-162
+
+**Problem (read from code).** `iso/dr-plan:189` matches the candidate list with `grep -qx "/dev/$name" <<<"$candidates"`: the pattern is a basic regular expression, so `TARGET_DISK=/dev/vd.` matches `/dev/vda` and emits `TARGET=/dev/vd.`, stopped only by the `[ -b "$real" ]`/`[ -b "$target" ]` test in `dr-autoinstall` (`:235`, `:324`). And the final refusal (`iso/dr-plan:192`) lists "missing, partition, removable, USB, too small, or the install medium" as reasons but never "mounted, in use as swap, or unreadable", so a person at the console whose disk was excluded by the busy list is told it is none of the reasons it actually is.
+**Wanted.** Match the name literally (`grep -qxF`), and name the busy/unreadable reason in the refusal (the busy names are the caller's `--busy` arguments, which dr-plan already has).
+
+## DR-169 — `chmod 700` on the private build directory may refuse every build on a default vfat mount
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** iso/build-iso.sh, docs/DESIGN-GUIDE.md (D39, D40), DR-156
+
+**Problem (unproven).** `iso/build-iso.sh:265` runs `chmod 700 "$ISO_STAGE"` for EVERY build and dies when it fails. From memory of the vfat driver, a vfat mount created without a `fmask`/`dmask` option can refuse a mode change, so even a secret-free build written straight to a stick would be refused, which the header and the documents do not say (they describe the refusal only for a filesystem that does not apply `0600` to the finished file).
+**Wanted.** Settle on a real vfat mount whether `chmod 700` on a directory can fail there, and either make the refusal's message name the directory's mode as the cause (so an operator on a stick knows it is not the config) or fall back to the mount's own protection where the mode cannot be set, as D39 already does for the finished image.
+
+## DR-170 — install-btrfs.sh keeps the slow (quadratic) mount-state substitution
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** poc/install-btrfs.sh, iso/dr-autoinstall, DR-162
+
+**Problem (read from code).** `poc/install-btrfs.sh:228` still decides with `[ -z "${mounts//[[:space:]]/}" ] || die "$DEVICE has mounted filesystems; refusing"`. It fails closed, and a real disk's mount listing is small, so it is not a hole; but the substitution is quadratic in the listing's size and was the reason `iso/dr-autoinstall` moved to an anchored regex, measured at minutes on a few MB of `lsblk` output.
+**Wanted.** Use the same anchored test as `iso/dr-autoinstall:338` (`[[ "$mounts" =~ ^[[:space:]]*$ ]] || die ...`), which is linear (probed at 4.7 MB in 0.05 s) and has the same polarity, so both wipe guards read the same way. The review that found this said to leave it alone unless the line is touched; this entry is that decision written down.
+
+## DR-171 — Installer guard test gaps: an extracted block's POSITION is never pinned, and several assertions never went red
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** iso/test-dr-autoinstall-guard.sh, iso/dr-autoinstall, DR-162
+
+**Problem (read from code, and from the logs of DR-162).** The block tests extract by comment (`sed -n '/^# BEGIN /,/^# END /p'`), so their position in the script is not pinned: nothing would notice a block moved below `"$HERE/install-btrfs.sh" "${args[@]}"` (`iso/dr-autoinstall:347`) or into a function nothing calls, and every case would stay green. `target-mount-check-argv` (`iso/test-dr-autoinstall-guard.sh:355`) also sees only the LAST case, because `run_mount` truncates `$WORK/mount-args` per run, so it would pass on an empty file. Never shown failing in any log of that package: `target-mount-check-argv`, the forbidden-text arm of `mount_case`, the two "is gone" extraction guards, `busy-list-*: make_plan exited`, and `big-candidate-list-target-absent-REFUSES`. The new tests also use `printf | grep -Fq` under `pipefail`, the shape DR-162 removed from the code (harmless in practice: the outputs are tiny).
+**Wanted.** Assert that each extracted BEGIN/END block runs before the step it guards (e.g. grep the line numbers of the block and of `install-btrfs.sh` in the source), union the argv of every case instead of the last one, and show the named assertions failing once (a deliberate edit in a `MUTATION`-style commit, or a fixture that must fail) so they are not assertions that cannot go red.
+
+## DR-172 — Unchecked steps in the disk exclusion: an `awk` over the disk list, and a booted-medium fallback to a partition name
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** iso/dr-autoinstall, DR-162, DR-166
+
+**Problem (read from code).** (a) After the CHECKED capture of the disk list (`iso/dr-autoinstall:259-260`), the parse at `:262` is unchecked: `for n in $(awk '$2=="disk" {print $1}' <<<"$disks")`. If the here-string or `awk` fails, the loop runs zero times, the busy list is empty, and a mounted non-target disk becomes a candidate. A mounted disk chosen that way is still refused at the mount check (`:331-338`), so no wipe follows, but the refusal's reason is then about the target and not about the disk that should have been busy. `names=$(awk ...) || refuse` is the fix the series review named. (b) The booted medium is excluded by `med=$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)` and `d=$(lsblk -no PKNAME "$med" 2>/dev/null | head -n1); [ -n "$d" ] || d=${med#/dev/}` (`:253-254`): when the booted device IS a partition (a stick booted from its first partition) and `PKNAME` fails or is empty, the fallback excludes the PARTITION name, not the disk it is on, so the booted medium's own disk stays a candidate; a busy or mounted medium is caught only by the busy list.
+**Wanted.** Check both: `names=$(awk ...) || refuse "cannot read the disk list"`, and make the booted-medium exclusion fail closed (refuse, or exclude every disk whose PKNAME chain reaches the medium) instead of degrading to a partition name. Settle (b) with a real booted stick on a VM/host.
+
+## DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's sentence
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** iso/dr-autoinstall, iso/dr-plan, DR-165, DR-166
+
+**Problem (read from code).** (n1) Two comments say SIGPIPE gives "the same non-zero status" as a failure: `iso/dr-autoinstall:263-264` and `iso/dr-plan:187-188`. SIGPIPE is 141; a failed `lsblk` is 1, 32 or 64 and a non-match is 1, so they are equal only in being non-zero — say "a non-zero status, which reads like ...". (n4) DR-166's Problem says "a kernel that has dropped it" would make both fingerprints empty; such a disk is already refused later by the block-device and mount checks (`iso/dr-autoinstall:324`, `:338`), so the shape is "a TRANSIENT failure of those two calls", with `lsblk` succeeding again for the later ones. (n5) DR-165's corrected sentence ("DR-160, DR-161 and DR-162 were closed and archived later") drops that DR-160/DR-161 were the CIDATA series, and puts history into the item's "Wanted"; nothing in it is false, but the counts it asserts (DR-139..DR-166 = 24 headers, 23 `open`, DR-146 closed) should be re-read whenever an entry is added.
+**Wanted.** Reword both comments, DR-166's and DR-165's text as above. No behaviour changes.
