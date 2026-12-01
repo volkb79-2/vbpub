@@ -1971,7 +1971,13 @@ def _confirmed_write_fault(monkeypatch, fault, job_dir):
                 raise KeyboardInterrupt(_START_ERRORS[fault])
             raise AdmissionError(ExitCode.RUNNER_FAILURE, _START_ERRORS[fault])
         if document.get("start_confirmed") is True and fault == _CONFIRMED_AFTER_RENAME:
-            armed["confirmed"] = True
+            # Arm only for the transition the start makes: a later write of an
+            # already-confirmed record (a cancel) must reach the real writer.
+            try:
+                current = json.loads(Path(path).read_text(encoding="utf-8"))
+            except OSError:
+                current = {}
+            armed["confirmed"] = current.get("start_confirmed") is not True
         return real_atomic(path, document)
 
     def fsync_directory(path):
