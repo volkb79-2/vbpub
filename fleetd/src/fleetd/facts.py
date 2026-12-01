@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shlex
+import stat
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -905,9 +906,35 @@ def _guard_facts_legacy(root: Path, config: FactsConfig) -> dict[str, Any]:
     return result
 
 
+def _guard_config_presence(path: Path) -> tuple[bool | None, str | None]:
+    """Prove whether the guard configuration exists; never fold a failure into absence.
+
+    Only a ``stat`` that reports "does not exist" records absence. A path that
+    cannot be checked (permission denied, I/O error, a path below a non-directory),
+    a symbolic link whose target is missing, or anything that is not a regular file
+    records unknown with a reason naming the failure.
+    """
+    try:
+        entry = os.lstat(path)
+    except FileNotFoundError:
+        return False, None
+    except OSError as exc:
+        return None, f"guard configuration presence is unknown ({exc.strerror or 'I/O error'})"
+    if stat.S_ISLNK(entry.st_mode):
+        try:
+            entry = os.stat(path)
+        except FileNotFoundError:
+            return None, "guard configuration presence is unknown (symbolic link target does not exist)"
+        except OSError as exc:
+            return None, f"guard configuration presence is unknown ({exc.strerror or 'I/O error'})"
+    if not stat.S_ISREG(entry.st_mode):
+        return None, "guard configuration presence is unknown (path is not a regular file)"
+    return True, None
+
+
 def _guard_facts(root: Path, config: FactsConfig) -> dict[str, Any]:
     config_path = _rooted(root, config.guard_config)
-    present = config_path.is_file()
+    present, present_reason = _guard_config_presence(config_path)
     legacy = _guard_facts_legacy(root, config)
     state = legacy.get("state")
     state_reason = legacy.get("state_reason")
@@ -915,10 +942,12 @@ def _guard_facts(root: Path, config: FactsConfig) -> dict[str, Any]:
         state_reason = f"guard runtime state {state!r} is outside off, report, enforce, or unknown"
         state = None
     frozen_reason = "not-collected: hostobs freeze events are unavailable"
-    if not present:
+    if present is False:
         frozen_reason = "thrashguard-absent"
+    elif present is None:
+        frozen_reason = f"guard-presence-unknown: {present_reason}"
     return {
-        "guard_present": _fact(present),
+        "guard_present": _fact(present, present_reason),
         "guard_state": _fact(state, state_reason),
         "config_digest": _fact(legacy.get("config_digest"), legacy.get("config_digest_reason")),
         "frozen_units": _fact(None, frozen_reason),
