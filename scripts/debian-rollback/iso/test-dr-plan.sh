@@ -62,8 +62,8 @@ expect explicit-target-missing-REFUSES       refuse  ""       "$ONE" "$(conf 'TA
 expect explicit-target-partition-REFUSES     refuse  ""       "$WORK/part.lsblk" "$(conf 'TARGET_DISK=/dev/vda1')"
 expect explicit-target-injection-REFUSES     refuse  ""       "$TWO" "$(conf 'TARGET_DISK=/dev/vda;reboot')"
 expect explicit-target-dotdot-REFUSES        refuse  ""       "$TWO" "$(conf 'TARGET_DISK=/dev/../etc/passwd')"
-expect explicit-target-empty-value-two-disks  refuse  ""       "$TWO" "$(conf 'TARGET_DISK=')"      # empty = unset, and two disks need a target
-expect explicit-target-empty-value-is-unset  install /dev/vda "$ONE" "$(conf 'TARGET_DISK=')"      # empty = unset: the one-disk rule applies (not an error)
+expect explicit-target-empty-value-two-disks  refuse  ""       "$TWO" "$(conf 'TARGET_DISK=' 'HOSTNAME=h1')"   # an empty value is unset, so two disks still need a target
+expect explicit-target-empty-value-is-unset  install /dev/vda "$ONE" "$(conf 'TARGET_DISK=' 'HOSTNAME=h1')"   # empty = unset when ANOTHER key is set: the one-disk rule applies (not an error; a config that sets NOTHING is refused, see below)
 # --- the config stick / mounted disks are excluded by the caller, which can leave exactly one disk
 expect config-stick-excluded-leaves-one      install /dev/vda "$USB" "$(conf 'HOSTNAME=h1')" --exclude sdb
 # review 2026-11-18: "the only disk" means the only internal disk of any kind, not the only one that qualifies
@@ -153,6 +153,36 @@ expect unknown-key-REFUSES                   refuse  ""       "$ONE" "$(conf 'TA
 expect bad-value-char-REFUSES                refuse  ""       "$ONE" "$(conf 'HOSTNAME=a b$(id)')"
 expect comment-and-blank-lines-ok            install /dev/vda "$ONE" "$(conf '# a comment' '' 'HOSTNAME=h1')"
 expect duplicate-key-REFUSES                 refuse  ""       "$TWO" "$(conf 'TARGET_DISK=/dev/vda' 'TARGET_DISK=/dev/vdb')"
+
+# --- a config that SETS NOTHING is refused (review X1) ---------------------------------------------------------------
+# Such a config passes every other rule and then installs unattended on a one-disk host: the operator's TARGET_DISK,
+# root password and SSH key are all absent, no typed confirmation is asked, and the install repartitions that one disk.
+# A zero-length dr-install.conf (a stick pulled while the copy was being written) is the realistic cause. An empty
+# value is still "unset" wherever the settings are read; the rule is about a config with no non-empty value at all.
+# expect_err LABEL TEXT: the refusal written by the LAST `expect` carries TEXT (same $WORK/err file).
+expect_err() {
+  grep -Fq -- "$2" "$WORK/err" \
+    || { echo "FAIL $1: the refusal does not say '$2': $(head -c 200 "$WORK/err" | tr '\n' ' ')"; fail=1; }
+}
+EMPTYCONF=$WORK/conf-empty; : >"$EMPTYCONF"                       # a zero-length file
+# comments and blank lines only. (A line of spaces is NOT a blank line to dr-plan's parse loop: it is refused as
+# `config line N is not KEY=VALUE`, which is loud and safe, so it is not part of this fixture.)
+COMMENTCONF=$WORK/conf-comments; printf '%s\n' '#' '# only comments' '' '' >"$COMMENTCONF"
+BAREKEYCONF=$WORK/conf-barekey; printf '%s\n' 'TARGET_DISK=' >"$BAREKEYCONF"   # a key with an empty value
+for which in empty comments bare-key; do
+  case "$which" in
+    empty) f=$EMPTYCONF ;; comments) f=$COMMENTCONF ;; bare-key) f=$BAREKEYCONF ;;
+  esac
+  expect "sets-nothing-$which-REFUSES"      refuse  ""       "$ONE" "$f"
+  expect_err "sets-nothing-$which-REFUSES" 'the config sets nothing'
+  # the same three through --check-config, which build-iso.sh/build-cidata.sh call before remastering anything
+  out=$("$PLAN" --check-config --config "$f" 2>"$WORK/err"); rc=$?
+  [ "$rc" = 3 ] || { echo "FAIL check-config-sets-nothing-$which: rc=$rc, want 3"; fail=1; }
+  expect_err "check-config-sets-nothing-$which" 'the config sets nothing'
+  [ -z "$(sed -n 's/^CONFIG=ok$/x/p' <<<"$out")" ] \
+    || { echo "FAIL check-config-sets-nothing-$which: CONFIG=ok was printed for a config that sets nothing"; fail=1; }
+done
+expect sets-nothing-empty-value-with-another-key-ok  install /dev/vda "$ONE" "$(conf 'TARGET_DISK=' 'HOSTNAME=h1')"
 
 # the emitted settings come from the validated config only
 out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1' 'MIRROR=http://m.example/debian')" 2>/dev/null) || true
@@ -252,6 +282,37 @@ grep -qF 'AAAAIexample' <<<"$out" && { echo "FAIL check-config-key-echoed: $out"
 out=$("$PLAN" --lsblk "$ONE" --config "$(keyconf "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED me@host")" 2>/dev/null) || true
 grep -qx "ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 $KEY_ED me@host" <<<"$out" \
   || { echo "FAIL settings-carry-key: $out"; fail=1; }
+
+# --- a main listing read that FAILS (B2): the decision must refuse, never come from a cut short listing ---------------
+# `input=$(cat ...)` threw the reader's status away, so a read that stopped early left a PARTIAL listing behind: a
+# truncated listing of a two-disk host reads as a one-disk host and the plan installs on the first disk. A `cat` stub
+# prints exactly one qualifying disk row and exits 1, the shape of a failed read; it answers both paths (the file and
+# `--lsblk -` from stdin).
+CATBIN=$WORK/catbin; mkdir -p "$CATBIN"
+cat >"$CATBIN/cat" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$STUB_CAT_ROW"
+exit 1
+EOF
+chmod +x "$CATBIN/cat"
+catfail() { # catfail LABEL MODE(file|stdin)
+  local label=$1 mode=$2 row out rc
+  row=$(<"$ONE")
+  if [ "$mode" = file ]; then
+    out=$(PATH="$CATBIN:$PATH" STUB_CAT_ROW=$row "$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1')" 2>"$WORK/cat.err")
+  else
+    out=$(printf '%s\n' "$row" | PATH="$CATBIN:$PATH" STUB_CAT_ROW=$row "$PLAN" --lsblk - --config "$(conf 'HOSTNAME=h1')" 2>"$WORK/cat.err")
+  fi
+  rc=$?
+  [ "$rc" = 3 ] \
+    || { echo "FAIL $label: rc=$rc, want 3 (a cut short listing decided '$(sed -n 's/^DECISION=//p' <<<"$out" | head -n1)')"; fail=1; }
+  grep -qx 'DECISION=refuse' <<<"$out" || { echo "FAIL $label: decision is not refuse: $out"; fail=1; }
+  grep -q 'cannot read' "$WORK/cat.err" \
+    || { echo "FAIL $label: the refusal does not say 'cannot read': $(tr '\n' ' ' <"$WORK/cat.err")"; fail=1; }
+  return 0
+}
+catfail cut-short-main-listing-REFUSES       file
+catfail cut-short-main-listing-stdin-REFUSES stdin
 
 [ "$fail" = 0 ] && echo "test-dr-plan: OK"
 exit "$fail"

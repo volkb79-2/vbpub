@@ -6,7 +6,10 @@
 # The ISO build fixes the target bootloader and where the installed system's root password comes from
 # (/dr/target-bootloader, /dr/root-password-mode, and for `fixed` the crypt hash in /dr/root-password-hash). Install
 # configuration cannot override the bootloader, and it wins over the password choice only by setting one itself.
-# Order: network (DHCP) -> config (CIDATA stick, else ISO-embedded /dr/dr-install.conf, else dr.config=https://URL)
+# Order: network (DHCP) -> config (a medium labelled cidata in ANY letter case -- leading/trailing blanks padded in too --
+#        is used, and REFUSES the install when it cannot be mounted or has no top-level dr-install.conf; EXACTLY ONE such
+#        medium may be attached, two refuse before any mount; else ISO-embedded /dr/dr-install.conf, else
+#        dr.config=https://URL; a config that sets nothing is refused by dr-plan, --check-config included)
 #        -> disk decision (dr-plan: refuses when unsure) -> tools via apt -> install-btrfs.sh -> poweroff|reboot|none.
 # Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -ROOT-PASSWORD,
 # -DONE rc=N, and DR-AUTOINSTALL-HOSTKEY <type> <base64> per target host public key (printed by install-btrfs.sh
@@ -174,28 +177,52 @@ done
 dhcpcd -4 -w -t 60 >/dev/null 2>&1 || say "dhcpcd returned non-zero (continuing; apt will fail clearly if there is no network)"
 
 # --- config ----------------------------------------------------------------------------------------------------
+# BEGIN config medium
 CONFIG=""; CONFIG_SRC=none; CONFIG_DISK=""
-# several sticks labelled CIDATA: take the first by device name, and say so (the order must not depend on probe timing)
-# Fail closed: a stick that cannot be seen or placed on its disk would not be excluded and could be planned as the target.
+# A medium that announces itself as the config medium is USED or the install is REFUSED: the operator's settings (target
+# disk, root password, SSH key) must never be silently replaced by the ISO-embedded or URL config, which may name
+# another disk. The label counts in ANY letter case, and one padded with leading or trailing blanks counts too (`lsblk -r`
+# writes those as the four characters \x20, a tab as \x09); a label that only contains cidata (CIDATA2, xcidata, CI DATA)
+# is not the medium. Exactly ONE such device is used: with two, nothing can tell the operator's stick from an old disk
+# or a cloud-init NoCloud seed, so the install is refused before anything is mounted and the operator is told to leave
+# exactly one. The selection is checked: a failed listing or filter refuses instead of quietly finding no medium. The
+# medium is also the only source of the config when it is present, and a medium that cannot be mounted or has no top-level
+# dr-install.conf refuses the install (see below); one that still holds the file IS USED, however old, when it is the only
+# labelled medium. A config that sets nothing (no known key with a non-empty value) is refused by dr-plan, --check-config
+# included, so it refuses this install too.
+udevadm settle --timeout=30 2>/dev/null \
+  || say "udevadm settle failed (continuing: a stick or disk may still be missing from the first listing; a stick that appears after this listing is NOT seen, because media are listed once here and the plan made later does not list them again)"
 devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null) || refuse "cannot list block devices (lsblk failed): the config stick could not be told apart from a target"
-stick=$(awk '$2=="CIDATA" {print $1}' <<<"$devlist" | sort | sed -n 1p)
-[ "$(awk '$2=="CIDATA"' <<<"$devlist" | wc -l)" -le 1 ] || say "WARNING: more than one CIDATA medium; using $stick"
+# One checked pipeline: the label is trimmed of leading and trailing blanks (\x20 / \x09 as `lsblk -r` escapes them) and
+# compared case-insensitively, the matches are sorted with LC_ALL=C (a locale cannot make the comparison locale-dependent)
+# and deduplicated, because lsblk lists one node under each of its parents. A failure anywhere in it refuses: an empty or
+# partial selection would silently drop the operator's config.
+stick=$(awk '{ l=$2; while (l ~ /^[[:space:]]/ || l ~ /^\\x(20|09)/) l=(l ~ /^[[:space:]]/) ? substr(l,2) : substr(l,5); while (l ~ /[[:space:]]$/ || l ~ /\\x(20|09)$/) l=(l ~ /[[:space:]]$/) ? substr(l,1,length(l)-1) : substr(l,1,length(l)-4); if (tolower(l)=="cidata") print $1 }' <<<"$devlist" \
+  | LC_ALL=C sort -u) \
+  || refuse "cannot select the config medium (the label filter over the lsblk listing failed): the config stick could not be told apart from a target"
+sticks=$(wc -l <<<"$stick") || refuse "cannot count the config media selected from the lsblk listing"
+[ "$sticks" -le 1 ] \
+  || refuse "more than one CIDATA medium: $(tr '\n' ' ' <<<"$stick"). An old disk or a cloud-init NoCloud seed can carry this label too, so nothing can tell the operator's stick from it. Leave exactly one medium labelled CIDATA attached (remove the other one), then install again"
 if [ -n "$stick" ]; then
   mkdir -p "$RUN/cidata"
+  # every refusal after a successful mount unmounts the medium first: else a rerun with the same stick mounts it again on
+  # the same directory (EBUSY) and the console blames the mount instead of the cause.
   if mount -o ro "$stick" "$RUN/cidata" 2>/dev/null; then
-    if [ -f "$RUN/cidata/dr-install.conf" ]; then
-      stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
-      case "$stype" in
-        part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
-        disk|rom) CONFIG_DISK=${stick#/dev/} ;;
-      esac
-      [ -n "$CONFIG_DISK" ] || refuse "cannot tell which disk the CIDATA medium $stick is on"
-      cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy the config from $stick"
-      CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
-    fi
+    [ -f "$RUN/cidata/dr-install.conf" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "the CIDATA medium $stick has no dr-install.conf: put the install config in the medium's top level or remove the medium, then install again"; }
+    stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
+    case "$stype" in
+      part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
+      disk|rom) CONFIG_DISK=${stick#/dev/} ;;
+    esac
+    [ -n "$CONFIG_DISK" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "cannot tell which disk the CIDATA medium $stick is on"; }
+    cp "$RUN/cidata/dr-install.conf" "$RUN/config" || { umount "$RUN/cidata" 2>/dev/null || true; refuse "cannot copy the config from $stick"; }
+    CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
     umount "$RUN/cidata" 2>/dev/null || true
+  else
+    refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it, then install again (a medium labelled cidata without a top-level dr-install.conf is refused as well; one that holds the file is used, however old, when it is the only labelled medium)"
   fi
 fi
+# END config medium
 if [ -z "$CONFIG" ] && [ -f "$HERE/dr-install.conf" ]; then CONFIG=$HERE/dr-install.conf; CONFIG_SRC="iso-embedded"; fi
 if [ -z "$CONFIG" ]; then
   url=$(cmdline_param dr.config || true)
@@ -221,7 +248,8 @@ resolve_target() {
       [[ "$spec" =~ ^/dev/disk/by-[a-z]+/[A-Za-z0-9_.:@+=-]+$ ]] || refuse "TARGET_DISK '$spec' is not a plain /dev/disk/by-*/NAME path"
       real=$(readlink -f -- "$spec" 2>/dev/null || true)
       [ -b "$real" ] || refuse "TARGET_DISK $spec does not resolve to a block device"
-      sed "0,/^TARGET_DISK=/s|^TARGET_DISK=.*|TARGET_DISK=$real|" "$CONFIG_ORIG" >"$RUN/config.resolved"   # first line only: a duplicate stays visible and dr-plan refuses it
+      sed "0,/^TARGET_DISK=/s|^TARGET_DISK=.*|TARGET_DISK=$real|" "$CONFIG_ORIG" >"$RUN/config.resolved" \
+        || refuse "cannot write the resolved config $RUN/config.resolved: the by-id TARGET_DISK $spec would be lost"   # first line only: a duplicate stays visible and dr-plan refuses it
       CONFIG=$RUN/config.resolved
       marker "TARGET-RESOLVED $spec -> $real" ;;
   esac
@@ -252,7 +280,7 @@ make_plan() {
     if ! mounts=$(lsblk -nr -o MOUNTPOINTS "/dev/$n" 2>/dev/null); then
       say "cannot read the mount state of /dev/$n (lsblk failed): treating it as in use"
       busy+=(--busy "$n")
-    elif [[ "$mounts" =~ [^[:space:]] ]]; then busy+=(--busy "$n"); fi
+    elif ! [[ "$mounts" =~ ^[[:space:]]*$ ]]; then busy+=(--busy "$n"); fi
   done
   lsblk -dnbP -o NAME,TYPE,ROTA,RM,SIZE,TRAN >"$RUN/lsblk" || refuse "lsblk failed"
   # the same without -d: raid/lvm/crypt/mpath devices stacked on disks only show up here (dr-plan --lsblk-full)
@@ -316,9 +344,13 @@ guard_reinstall   # again: the first check is minutes old
 # written as "nothing mounted", and so does an lsblk that failed).
 mounts=$(lsblk -nr -o MOUNTPOINTS "$target") \
   || refuse "cannot read the mount state of $target (lsblk failed)"
-# a whitespace-only listing is "nothing mounted"; the regex test is linear in the listing's size, a `${x//[[:space:]]/}`
-# substitution is not (it took minutes on a few MB of lsblk output).
-[[ "$mounts" =~ [^[:space:]] ]] && refuse "$target has mounted partitions"
+# The test refuses unless "free" is POSITIVELY shown: a whitespace-only listing is "nothing mounted", anything else is
+# mounted. The earlier form (`=~ [^[:space:]]` for mounted) passes the disk when the test itself does not succeed (status 1
+# with no match, or status 2 from a matcher failure), which is the wrong direction for a wipe guard; a one-byte 0xFF
+# listing is one such case. The anchored form is linear in the listing's size (probed here at 4.7 MB of device names: 0.05
+# s; 2 MB of blank lines: under 1 ms), a `${x//[[:space:]]/}` substitution is not (it took minutes on a few MB of lsblk
+# output).
+[[ "$mounts" =~ ^[[:space:]]*$ ]] || refuse "$target has mounted partitions"
 # END target mount check
 marker "TARGET-CONFIRMED $target"
 

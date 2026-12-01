@@ -178,6 +178,15 @@ DR-163 — A directory at `--out` receives the file, and the build reports succe
 DR-164 — A failed base listing hides why it failed
 DR-165 — `INDEX.md` is stale: it lists no entry newer than DR-132
 DR-166 — The target fingerprint compares equal when `lsblk` fails
+DR-167 — A listing with exit 0 and no rows, or with empty mount columns, reads as free
+DR-168 — dr-plan matches TARGET_DISK as a regex, and the final refusal omits busy and unreadable disks
+DR-169 — `chmod 700` on the private build directory may refuse every build on a default vfat mount
+DR-170 — install-btrfs.sh keeps the slow (quadratic) mount-state substitution
+DR-171 — Installer guard test gaps: an extracted block's POSITION is never pinned, and several assertions never went red
+DR-172 — Unchecked steps in the disk exclusion: an `awk` over the disk list, and a booted-medium fallback to a partition name
+DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's sentence
+DR-174 — Media are listed once: an old labelled medium or a stick that appears later is never seen
+DR-175 — Review text nits: a blank-line timing figure measured an empty string, and assertions that cannot fail
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -265,6 +274,41 @@ done
 cases=$((cases + 1))
 grep -Fq 'ignores the umask' "$GUIDE" \
   || bad "docs/DESIGN-GUIDE.md does not say that a writer that ignores the umask is not turned into a refusal"
+
+# --- a config medium that announces itself is USED or the install is REFUSED (D41, D42) ----------------------------------
+# The label counts in any letter case, a medium so labelled that cannot be mounted or has no top-level dr-install.conf
+# REFUSES the install (it is not skipped in favour of the embedded or URL config), more than one such medium REFUSES the
+# install (exactly one may be attached), a cloud-init NoCloud seed (also labelled cidata) or an old disk with that label
+# refuses it too unless it still holds the top-level file (an old medium that has it IS USED, however old, when it is the
+# only labelled one), and a config that sets nothing is refused as well (D42).
+for doc in "$ARCH" "$README"; do
+  for term in 'in any letter case' 'refuses the install' 'Attach exactly one' 'NoCloud seed' 'however old' 'sets nothing'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") lacks '$term' (the config medium is used or the install is refused, D41/D42)"
+  done
+done
+# the rule that was superseded must be gone everywhere: a warning-then-first-by-name claim is false now
+for doc in "$README" "$ARCH" "$GUIDE"; do
+  cases=$((cases + 1))
+  grep -Fq 'first by device name' "$doc" \
+    && bad "$(basename "$doc") still says the first medium by device name is used (D41 superseded that rule)"
+done
+cases=$((cases + 1))
+grep -Fq 'in any letter case' "$ROOT/iso/build-cidata.sh" \
+  || bad "iso/build-cidata.sh does not say that the label counts in any letter case (D41)"
+cases=$((cases + 1))
+grep -Fq 'D41' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D41 decision for the config medium"
+cases=$((cases + 1))
+grep -Fq 'D42' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D42 decision for a config that sets nothing"
+# `udevadm settle` only drains what the kernel has already queued; a stick that appears after the single listing is not
+# seen, and the documents must not promise otherwise (review m4)
+cases=$((cases + 1))
+grep -Fq 'appears after' "$GUIDE" \
+  || bad "docs/DESIGN-GUIDE.md does not say that a stick appearing after the listing is not seen (D41)"
+cases=$((cases + 1))
+grep -q 'cannot mount the CIDATA medium' "$ROOT/iso/dr-autoinstall" \
+  || bad "iso/dr-autoinstall no longer refuses with 'cannot mount the CIDATA medium', which the documents describe"
 
 # --- the CIDATA config medium carries a config that may hold a password, so it is a credential too (DR-160) -------------
 # The operator no longer has to build it under a narrower umask by hand: the script does it, in the same way the ISO build

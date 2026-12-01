@@ -363,11 +363,14 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   echo
   echo "## An install config replaces or extends this"
   echo "A dr-install.conf attached as a CIDATA medium REPLACES the config embedded at build time (--config);"
-  echo "with no CIDATA config, the embedded one is used. Either may add one more root key"
+  echo "with no medium so labelled, the embedded one is used. Either may add one more root key"
   echo "(ROOT_SSH_AUTHORIZED_KEY) and may set the root password (ROOT_PASSWORD or ROOT_PASSWORD_HASH)."
   echo "Its password wins over the baked one; its key is added after the baked keys. An empty"
   echo "ROOT_PASSWORD= is not a password and changes nothing; an empty ROOT_PASSWORD_HASH= is"
   echo "refused by the installer's config check as not a crypt hash."
+  echo "The install is REFUSED instead of falling back to the embedded config when a medium labelled CIDATA"
+  echo "cannot be mounted or has no top-level dr-install.conf, when more than one labelled medium is attached,"
+  echo "and when it carries a config that sets nothing (no known key with a non-empty value)."
 } >"$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot write the credentials document"; }
 rm -f -- "$CRED" || { rm -f "$CRED_TMP"; die "cannot remove the previous credentials document $CRED"; }
 mv "$OUT_PART" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move the ISO from $OUT_PART into place"; }
