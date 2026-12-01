@@ -116,6 +116,10 @@
 | FD-113 | Small simplifications in the never-requested release | P3 | OPEN | 2026-11-30 |
 | FD-114 | A cancel during pre-lane finalization keeps a `NOT_RUN` or `ERROR` result | P3 | OPEN | 2026-11-30 |
 | FD-115 | A terminal record stays accepted when both the directory fsync and the rollback unlink failed | P3 | OPEN | 2026-11-30 |
+| FD-116 | An interrupt after a pre-lane completion publishes the wrong state and reason | P3 | OPEN | 2026-12-01 |
+| FD-117 | A stuck final state save and two publication errors leave no reason in `job.log` | P3 | OPEN | 2026-12-01 |
+| FD-118 | An interrupt in the completion record leaves a stale descriptor number | P3 | OPEN | 2026-12-01 |
+| FD-119 | Two false comments and three assertions that cannot fail around the completion | P3 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -2263,17 +2267,25 @@ How it is fixed:
   nothing.
 - The completion holds what the book took: once `book.complete` has accepted the
   job's handle, the descriptor number is never reused; the worker marks the
-  completion unconfirmed, records the failure and settles it by reading that
-  job's own terminal record back, on this attempt and on every later retry (a
-  transient readback failure or an `OSError` heals, and an interrupt from the
-  book's close is recorded and re-raised after the job is settled). A
-  publication that keeps failing after the durable terminal record leaves the
-  recorded state, reason and exit code alone and logs its deferral reason once
-  per distinct reason to `job.log`, so a stuck publication still says why.
+  completion unconfirmed and records the failure.
+  A normal return of `book.complete` needs no readback: the book's terminal
+  record is what it wrote before it closed the handle. Only when the call raises
+  after it closed the handle does the worker read that job's own durable
+  terminal record back: at once for an ordinary exception, on the next retry
+  after an interrupt (which is re-raised first), and again on every later retry
+  until it reads, so a transient readback failure or an `OSError` heals and an
+  interrupt from the book's close still ends in a published result; a pre-lane
+  job may then show the wrong state and reason (FD-116). A deferral that
+  `_note_deferred_finalization` or `_save_post_start_retry` reports after
+  completion is written to `job.log` once per distinct reason; a final state
+  save that keeps failing is not logged (FD-117). A publication that keeps
+  failing after the durable terminal record leaves the recorded state, reason
+  and exit code alone.
 
 Still open around this path: FD-109 (a cancel does not stop a running lane, so a
-running lane's cancellation still defers), FD-110 and FD-111; no live host run
-happened (FD-097), and a live lane being cancelled is not covered by a test.
+running lane's cancellation still defers), FD-110, FD-111 and FD-115 to FD-119;
+no live host run happened (FD-097), and a live lane being cancelled is not
+covered by a test.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097, the
 FD-104 check and the FD-109 check.
@@ -2406,7 +2418,10 @@ Source: FD-100 series re-check (2026-11-30, finding L1).
 
 `AdmissionBook.complete` compares only `group` and `digest` for a job with a
 terminal record (`admission.py:2123-2127`); the worker would then write its own
-details into `state.json` and `result.json`.
+details into `state.json` and `result.json`. A retry after an unconfirmed
+completion also accepts the book's record without comparing details: `_completion_durable`
+(`executor_worker.py:3945-3966`) reads the terminal record back and checks only
+its schema and `digest`.
 
 Close when: differing details are refused or reported, proven by a test.
 
@@ -2470,24 +2485,98 @@ Source: FD-100 series re-check (2026-11-30, finding L4).
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-105.
 
-`AdmissionBook.complete` writes the terminal record first and then removes the
-admitted record with an unguarded `try` (`admission.py:2142-2147`):
-`path.unlink()` and `_fsync_dir(self.admitted_dir)` raise into one
-`except OSError: pass`, so a failure of either step is silent while `handle.close()`
-still runs and the caller sees a completed job.
+`_atomic_new_json` (`admission.py:737-755`) writes the terminal record. When the
+directory fsync fails after the rename and the rollback `unlink` or its fsync
+fails too, it raises
+`new admission record write failed and rollback could not be confirmed; its charge is retained`
+while the terminal record may be on disk. The handle is still live, so the
+worker keeps the charge and retries; the retry finds the terminal record
+(`admission.py:2123-2126`), skips the write, removes the admitted record and
+closes the handle (`admission.py:2142-2148`), and no step repeats the failed
+fsync of the completed directory. The job is then treated as completed without
+confirmed durability. `_load_records` (`admission.py:1009-1021`) reads the same
+record as completed and drops the stale admitted file from the charge list.
+Older than this series. (A failed unlink of the admitted record in `complete`
+is not part of this item: the code states that the durable terminal record takes
+precedence over a stale active file.)
 
-The window is older than this series and it is not narrower than the write
-it guards: `_atomic_new_json` (`admission.py:737-755`) already treats one failure
-as two facts — a write that did not land is rolled back, and a rollback that
-cannot be confirmed unlinks nothing and raises "its charge is retained" — but
-`complete` makes no such statement. A crash between the unlink and the fsync
-leaves the admitted record on disk beside the terminal record, which
-`admitted_job_records` (`admission.py:1128-1148`) skips because it filters by
-terminal name, so the stale charge-bearing record stays and nothing revisits it.
+Close when: a test failing both steps shows the retry confirming the terminal
+record's durability (or refusing) before the charge is dropped.
 
-Close when: `complete` reports, or refuses, when the admitted record cannot be
-proven removed and its directory fsynced, proven by a test that fails both steps.
+Source: FD-105 series re-checks (2026-11-30 first item; 2026-12-01 L-1).
 
-Source: FD-105 series re-check (2026-11-30, "4. Earlier items", third minor
-item).
+## FD-116 — An interrupt after a pre-lane completion publishes the wrong state and reason
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+A `KeyboardInterrupt` that the book's close raises after a pre-lane
+`book.complete` leaves `terminal_completed` false and is re-raised
+(`executor_worker.py:3911-3926`). `_settle_worker_interruption` then retries
+through `_finish_unstarted` with the interrupt's own exit code and text
+(`:2184-2187`): `RUNNER_FAILURE` and `worker interrupted before lane start:
+KeyboardInterrupt: ...`. The terminal record comes from `terminal-pending.json`
+(`:4172-4174`), but `final_state` and `reason` come from those new arguments
+(`:4162-4163` and `:4187`), so a job the book completed as `CANCELLED` ends with
+state `failed` while its verdict stays `CANCELLED`, and an `ERROR` job loses its
+own reason. The charge, the book's record and `result.json` are right. The lane
+path is not affected: `_finalize_lane` derives the state from the terminal's
+verdict (`:4113-4116`).
+
+Close when: a test shows the original final state and reason after such an
+interrupt.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-2).
+
+## FD-117 — A stuck final state save and two publication errors leave no reason in `job.log`
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+`_retry_state_save` (`executor_worker.py:2549-2582`) retries every `OSError` and
+every `AdmissionError` that is not the state-record size refusal for ever, with
+no log line; an unreadable `state.json` or a bad `state.lock` after completion
+therefore leaves no reason anywhere. `_settle_interruption_before_run`
+(`:2199-2226`) also swallows a publication error its early `_finish_unstarted`
+call raises, without a log line. The same holds for an ordinary exception from
+the book's close that reads back successfully: `_complete_admission` returns
+without one (`:3926-3927`).
+
+Close when: each of the three leaves a reason in `job.log`, once.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-3).
+
+## FD-118 — An interrupt in the completion record leaves a stale descriptor number
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+A `BaseException` raised between `book.complete` returning and
+`completion_unconfirmed = True` (`executor_worker.py:3907-3931`) leaves `lock_fd`
+holding a number the book has already closed. Every retry then fails `fstat`
+(`:3892-3895`), or, if the number has been reused, closes an unrelated
+descriptor. Plausible, from reading; not observed.
+
+Close when: a test with that interrupt shows the job finishing and the number
+never used again.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-4).
+
+## FD-119 — Two false comments and three assertions that cannot fail around the completion
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-105.
+
+The `elif` comment in `_publish_terminal` (`executor_worker.py:3840-3847`) names
+a recovery-created completion, but nothing in recovery sets a worker's
+`terminal_completed`, so only a test reaches that branch
+(`tests/test_agent_executor.py:11597-11599`). The `_completion_durable` docstring
+(`:3945-3952`) says the name check raises raw `OSError` where `_validate_name`
+raises `AdmissionError` (`admission.py:350-353`). In the tests, the pre-close test
+takes `live` from `worker.lock_fd >= 0` (`:16156-16157`, used at `:16191`) where
+the held flock is meant (`book.is_live`);
+`test_the_pre_lane_retry_does_not_rewrite_a_completed_state` (`:16349-16352`) reads
+`job.log` once before the second call, so its "logged twice" assertion cannot
+fail; and the final `saved ... after_fsync` block of the publication test
+(`:16305-16319`) checks that the result file was renamed, never that an fsync ran.
+
+Close when: comments are true and each assertion can fail.
+
+Source: FD-105 series re-check 2 (2026-12-01, L-5 and L-6).
 
