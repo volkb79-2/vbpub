@@ -99,7 +99,20 @@ Configuration (flags or environment; nothing is hard-coded):
   --budget-tokens / CTX_READBACK_BUDGET_TOKENS
                                    30000 (the controller profile).
   --tail-prose-tokens / CTX_READBACK_TAIL_PROSE_TOKENS
-                                   10000.
+                                   10000. This and the two goal options below
+                                   exist only on a newer nyxloom-harness: they
+                                   are passed ONLY when `extract --help` of the
+                                   INSTALLED tool lists them (never a version
+                                   number), and a probe that cannot run, times
+                                   out or exits non-zero passes none of them,
+                                   because the command without them works on
+                                   both versions. What was left out is recorded
+                                   as `dropped` in the readback log record and
+                                   in the session's readback state; the stored,
+                                   printed and by-hand command shows what was
+                                   really used. `--preset`, `--budget-tokens`,
+                                   `--since`, `--no-color` and every
+                                   `--redact-pattern` are always passed.
   --goal-file / CTX_READBACK_GOAL_FILE
                                    pin the readback's goal anchor from this file.
   --session-kind / CTX_SESSION_KIND
@@ -128,6 +141,8 @@ Configuration (flags or environment; nothing is hard-coded):
                                    anchor. Implied by session kind `spawned`;
                                    a controller (anchor: plan.yaml) never gets it
                                    unless asked. --goal-file wins over it.
+                                   Dropped, like the tail, when the installed
+                                   extract does not list the option.
   --redact-pattern / CTX_READBACK_REDACT_PATTERNS
                                    regex forwarded to the extract as
                                    `--redact-pattern` (flag: repeatable; env: one
@@ -136,7 +151,12 @@ Configuration (flags or environment; nothing is hard-coded):
                                    stored or printed (a pattern can be a secret);
                                    an invalid one makes the extract refuse, so
                                    the build fails closed.
-  --timeout / CTX_READBACK_TIMEOUT 15 seconds (capped at 20).
+  --timeout / CTX_READBACK_TIMEOUT 15 seconds (capped at 20). ONE budget for the
+                                   whole build: the `extract --help` probe gets
+                                   at most 5 s of it, the extract what is left;
+                                   nothing left is the existing
+                                   `timeout after ...` failure. The SessionStart
+                                   probe is bounded the same way.
   --log / CTX_HOOK_LOG             default `<state dir>/hooks/hook-log.jsonl`
                                    (the per-session pressure files live there too).
   CTX_MAIN_CONTROLLER              the main controller's session name in the
@@ -173,6 +193,13 @@ PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long
 STALE_FROM = 200_000   # a controller past this fill is warned about a stale HANDOFF.md
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
+PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build timeout
+# Options only a NEWER nyxloom-harness knows. The installed 0.13.0 lists none of
+# them and refuses an unknown option with exit 2, so they are passed ONLY when
+# `extract --help` names them (a version string records what the tool was; the
+# help text records what it does). Order matters: it is the pass order and the
+# order of the `dropped` list.
+NEWER_OPTIONS = ("--tail-prose-tokens", "--goal-file", "--goal-prompt")
 READ_ORDER_LIMIT = 9_000  # hook stdout/additionalContext cap is 10,000 chars
 HANDOFF_TAIL_BYTES = 400_000  # the newest handover block is read from the file's tail
 TAIL_BYTES = 400_000   # the transcript tail the fill and the compact_boundary are read from
@@ -188,8 +215,7 @@ REALITY_CHECK = (
 
 MANUAL = (
     "BUILD IT BY HAND (the automatic build did not produce a readback):\n"
-    "  {extract} extract {transcript} --preset readback --budget-tokens {budget} "
-    "--tail-prose-tokens {tail}{since}{goal} > {state}/readback-{sid}-N.md"
+    "  {command} > {state}/readback-{sid}-N.md"
 )
 
 RESUME_RE = re.compile(r"^## RESUME HERE #\d+", re.MULTILINE)
@@ -730,40 +756,115 @@ def readback_command(
     extract: list[str],
     transcript: str,
     budget: int,
-    tail: int,
+    tail: int | None,
     marker: str | None,
     flags: list[str],
 ) -> list[str]:
+    """The extract argv. `tail` is None when the installed extract does not list
+    `--tail-prose-tokens`; `flags` is the goal and redaction part that was found
+    to be allowed (see `readback_commands`)."""
     command = [
         *extract, "extract", transcript,
         "--preset", "readback",
         "--budget-tokens", str(budget),
-        "--tail-prose-tokens", str(tail),
-        "--no-color",
     ]
+    if tail is not None:
+        command += ["--tail-prose-tokens", str(tail)]
+    command.append("--no-color")
     if marker:
         command += ["--since", marker]
     return command + flags
 
 
+def option_listed(name: str, text: str) -> bool:
+    """Whether a help text lists THIS option, whole: `--tail-prose-tokens` never
+    matches inside `--tail-prose-tokens-extra` or `--tail-prose-tokens=N`."""
+    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
+
+
+def probe_extract(extract: list[str], timeout: float) -> tuple[frozenset[str], float]:
+    """Ask the INSTALLED extract which of the newer options it takes, by running
+    `extract --help` (never a version number: a version records what the tool
+    was, a help text records what it does). Returns (offered option names,
+    seconds left for the real call). A probe that cannot run, times out or exits
+    non-zero offers NOTHING -- the command without those three options works on
+    both versions -- and the time it spent is still taken out of the build
+    timeout, so a hanging probe cannot buy the build a second budget. Never
+    raises."""
+    budget = min(PROBE_TIMEOUT, float(timeout))
+    started = time.monotonic()
+    offered: frozenset[str] = frozenset()
+    try:
+        completed = subprocess.run(
+            [*extract, "extract", "--help"], capture_output=True, text=True,
+            timeout=budget, check=False,
+        )
+        if completed.returncode == 0:
+            text = (completed.stdout or "") + "\n" + (completed.stderr or "")
+            offered = frozenset(name for name in NEWER_OPTIONS if option_listed(name, text))
+    except Exception:
+        offered = frozenset()
+    return offered, max(0.0, float(timeout) - (time.monotonic() - started))
+
+
 def extra_flags(
     goal_file: str | None, goal_prompt: bool, patterns: list[str],
-) -> tuple[list[str], list[str]]:
-    """The optional extract flags: (real, shown). `shown` is what is logged,
-    stored and printed -- a redaction pattern can itself be a secret (a literal
-    token), so only a placeholder ever leaves this process."""
-    real: list[str] = []
-    shown: list[str] = []
+) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    """The optional extract flags: (goal_real, goal_shown, rest_real, rest_shown,
+    newer). `goal` is a NEWER nyxloom's goal anchor (at most one flag); `newer`
+    names the newer options this call asks for, only the goal one today (the tail
+    is always asked for). `rest` is what is ALWAYS passed -- today only the
+    redaction patterns, whose values must never be logged, stored or printed
+    (a pattern can itself be a secret), so `rest_shown` carries a `<REGEX>`
+    placeholder."""
+    goal_real: list[str] = []
+    goal_shown: list[str] = []
+    newer: list[str] = []
     if goal_file:
-        real += ["--goal-file", goal_file]
-        shown += ["--goal-file", goal_file]
+        goal_real = ["--goal-file", goal_file]
+        goal_shown = ["--goal-file", goal_file]
+        newer = ["--goal-file"]
     elif goal_prompt:
-        real.append("--goal-prompt")
-        shown.append("--goal-prompt")
+        goal_real = ["--goal-prompt"]
+        goal_shown = ["--goal-prompt"]
+        newer = ["--goal-prompt"]
+    rest_real: list[str] = []
+    rest_shown: list[str] = []
     for pattern in patterns:
-        real += ["--redact-pattern", pattern]
-        shown += ["--redact-pattern", "<REGEX>"]
-    return real, shown
+        rest_real += ["--redact-pattern", pattern]
+        rest_shown += ["--redact-pattern", "<REGEX>"]
+    return goal_real, goal_shown, rest_real, rest_shown, newer
+
+
+def readback_commands(
+    extract: list[str],
+    transcript: str,
+    budget: int,
+    tail: int,
+    marker: str | None,
+    flags: tuple[list[str], list[str], list[str], list[str], list[str]],
+    offered: frozenset[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """(real, shown, dropped): the extract argv, the same command safe to log,
+    store and print, and the newer option names LEFT OUT because the installed
+    extract does not list them (`--tail-prose-tokens` first, then the goal
+    anchor). `--preset`, `--budget-tokens`, `--since`, `--no-color` and every
+    `--redact-pattern` are always passed: a redaction must never be dropped, so
+    an extract that refuses the pattern has to fail the build instead."""
+    goal_real, goal_shown, rest_real, rest_shown, newer = flags
+    requested = ["--tail-prose-tokens", *newer]
+    dropped = [name for name in requested if name not in offered]
+    tail_ok = "--tail-prose-tokens" in offered
+    goal_ok = all(name in offered for name in newer)
+    real = readback_command(
+        extract, transcript, budget, tail if tail_ok else None, marker,
+        (goal_real if goal_ok else []) + rest_real,
+    )
+    shown = readback_command(
+        extract, transcript, budget, tail if tail_ok else None, marker,
+        (goal_shown if goal_ok else []) + rest_shown,
+    )
+    return real, shown, dropped
 
 
 def truthy(raw: str | None) -> bool:
@@ -778,30 +879,39 @@ def build_readback(
     tail: int,
     timeout: float,
     log_path: Path | None,
-    flags: tuple[list[str], list[str]],
+    flags: tuple[list[str], list[str], list[str], list[str], list[str]],
     session: str = "x",
 ) -> dict:
     """Build `<state>/readback-<session>-N.md` and record its marker in this
-    session's own state file. Never raises. `flags` is `extra_flags(...)`: the
-    real optional flags and their shown form."""
+    session's own state file. Never raises. `flags` is `extra_flags(...)`. The
+    probe and the extract share the ONE `timeout`: the probe gets at most
+    PROBE_TIMEOUT seconds, the extract what is left of it."""
     stored = load_readback_state(state, session)
     marker = stored.get("marker") or None
     if isinstance(marker, str) and marker in ("", "none"):
         marker = None
     number = readback_number(state, int(stored.get("n") or 0), session)
     target = state / f"readback-{session}-{number}.md"
-    command = readback_command(extract, transcript, budget, tail, marker, flags[0])
-    shown = readback_command(extract, transcript, budget, tail, marker, flags[1])
     result = {
         "ok": False, "n": number, "path": str(target), "marker": marker,
-        "command": shown, "reason": "",
+        "command": [], "reason": "", "dropped": [],
     }
     if not os.path.isfile(transcript):
+        # No command is built (and nothing is probed): the manual command of the
+        # next session probes then.
         result["reason"] = f"no readable transcript at {transcript}"
+        return _failed(state, log_path, result, None, session)
+    offered, left = probe_extract(extract, timeout)
+    real, shown, dropped = readback_commands(
+        extract, transcript, budget, tail, marker, flags, offered,
+    )
+    result.update(command=shown, dropped=dropped)
+    if left <= 0:
+        result["reason"] = f"timeout after {timeout:g}s"
         return _failed(state, log_path, result, None, session)
     try:
         completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout, check=False,
+            real, capture_output=True, text=True, timeout=left, check=False,
         )
     except subprocess.TimeoutExpired:
         result["reason"] = f"timeout after {timeout:g}s"
@@ -838,7 +948,7 @@ def build_readback(
                   estimated_tokens=max(1, len(text) // 4))
     write_state(readback_state_path(state, session), {
         "n": number, "path": str(target), "marker": new_marker,
-        "bytes": len(text), "ok": True, "command": shown,
+        "bytes": len(text), "ok": True, "command": shown, "dropped": dropped,
     })
     log(log_path, {"ev": "readback", **result, "rc": 0})
     return result
@@ -852,6 +962,7 @@ def _failed(state: Path, log_path: Path | None, result: dict, rc: int | None, se
         "n": int(load_readback_state(state, session).get("n") or 0),
         "path": result["path"], "marker": result.get("marker"), "ok": False,
         "reason": result.get("reason", ""), "command": result.get("command", []),
+        "dropped": result.get("dropped", []),
     })
     return result
 
@@ -944,12 +1055,19 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
 
 def session_start_text(
     state: Path, log_path: Path | None, extract: list[str], transcript: str,
-    budget: int, tail: int, flags: tuple[list[str], list[str]], session_name: str,
+    budget: int, tail: int, flags: tuple[list[str], list[str], list[str], list[str], list[str]],
+    session_name: str,
     handoff: Path | None = None, session: str = "x", repo: Path | None = None,
+    timeout: float = 15.0,
 ) -> str:
     """The read order, THIS session's readback (only when its own last build
     succeeded) and -- otherwise -- the failure and the manual command. Capped so
-    the harness's 10,000-character hook cap never truncates the read order."""
+    the harness's 10,000-character hook cap never truncates the read order.
+
+    The manual command is built for the INSTALLED extract: only when it is about
+    to be printed is `extract --help` probed (bounded like the build: at most
+    PROBE_TIMEOUT, and only where `timeout` leaves room), so the command a
+    controller pastes works on the version that is really installed."""
     stored = load_readback_state(state, session)
     lines = [read_order(handoff, state, repo)]
     newest = None
@@ -964,13 +1082,13 @@ def session_start_text(
             f"{stored.get('marker') or 'unknown'}). Read it IN FULL after the list above."
         )
     else:
-        since = ""
-        if stored.get("marker"):
-            since = f" --since {stored['marker']}"
+        offered, _left = probe_extract(extract, timeout)
+        _real, shown, _dropped = readback_commands(
+            extract, transcript or "<session.jsonl>", budget, tail,
+            stored.get("marker") or None, flags, offered,
+        )
         manual = MANUAL.format(
-            extract=" ".join(extract), transcript=transcript or "<session.jsonl>", sid=session,
-            budget=budget, tail=tail, since=since, state=state,
-            goal=(" " + " ".join(flags[1])) if flags[1] else "",
+            command=" ".join(shown), sid=session, state=state,
         )
         reason = stored.get("ok") is False and stored.get("reason")
         if reason:
@@ -1294,7 +1412,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # The settings matcher (`compact`) decides which events fire at all.
         print(session_start_text(
             state, log_path, extract, transcript, budget, tail, flags, source, handoff,
-            safe_id(hook.get("session_id")), repo,
+            safe_id(hook.get("session_id")), repo, timeout,
         ))
         return 0
 
@@ -1347,7 +1465,7 @@ def main(argv: list[str]) -> int:
                 print(
                     "The controller hook failed unexpectedly; build the readback by hand: "
                     "nyxloom-harness extract <session.jsonl> --preset readback "
-                    "--budget-tokens 30000 --tail-prose-tokens 10000 > readback-N.md"
+                    "--budget-tokens 30000 > readback-N.md"
                 )
         except Exception:
             pass
