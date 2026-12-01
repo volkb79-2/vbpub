@@ -3908,6 +3908,9 @@ class HostJobWorker:
                 field: terminal_details[field]
                 for field in TERMINAL_RESULT_FIELDS if field in terminal_details
             })
+            self.completion_unconfirmed = True
+            self.lock_fd = -1
+            self._confirm_completion()
         except BaseException as exc:
             if handle.live:
                 # The book never took this handle: the charge and the lock are
@@ -3924,10 +3927,7 @@ class HostJobWorker:
             self._confirm_completion()
             if not isinstance(exc, Exception):
                 raise
-            return
-        self.completion_unconfirmed = True
-        self.lock_fd = -1
-        self._confirm_completion()
+        return
 
     def _confirm_completion(self) -> None:
         """Settle a completion the book accepted by reading its terminal record back."""
@@ -3953,7 +3953,7 @@ class HostJobWorker:
             record = AdmissionBook(
                 self.state_dir, clock=time.time, waiter=time.sleep,
             ).status(self.job_id, self.group)
-        except (AdmissionError, OSError):
+        except (AdmissionError, AttributeError):
             return False
         return bool(
             isinstance(record, Mapping)
