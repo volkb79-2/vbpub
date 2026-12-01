@@ -532,6 +532,14 @@ from `run()` to the durable terminal record: the admitted record and its charge
 are gone, `result.json` is published, the job state is `done`, `failed` or
 `cancelled`, and `AgentAdmission.status` answers the terminal verdict
 (FD-105).
+The completion holds what the book took: once `book.complete` accepted the job's
+handle, the worker never reuses that descriptor number, records the completion as
+unconfirmed and settles it by reading that job's own durable terminal record back
+on this attempt and on every later retry, so a single failed readback or an
+interrupt from the book's own close still ends in a published result (the
+interrupt is recorded and re-raised). A publication that keeps failing after the
+durable terminal record leaves the recorded state, reason and exit code alone
+and writes its deferral reason to `job.log` once per distinct reason.
 A live host run is still unverified (FD-097). Check FD-109 as well: a cancel
 may not stop a running lane (guard presence true or unknown).
 
