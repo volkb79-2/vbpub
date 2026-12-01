@@ -976,6 +976,10 @@ class HostJobWorker:
         self.terminal_record: Mapping[str, object] | None = None
         self.terminal_final_state: str | None = None
         self.terminal_reason: str | None = None
+        # The book accepted the job's handle: the completion is recorded only when
+        # this worker has also published its terminal values (FD-105 L-A/L-C).
+        self.completion_unconfirmed = False
+        self.completion_failure = ""
         self.deferral_reasons_logged: set[str] = set()
         self.interruption_settled = False
         self.memory_lock_fd = -1
@@ -3819,10 +3823,10 @@ class HostJobWorker:
             while True:
                 try:
                     self._complete_admission(terminal)
-                    self.terminal_completed = True
                     self.terminal_record = dict(terminal)
                     self.terminal_final_state = final_state
                     self.terminal_reason = reason
+                    self.terminal_completed = True
                     break
                 except AdmissionError as exc:
                     try:
@@ -3834,9 +3838,10 @@ class HostJobWorker:
                         pass
                     self.waiter(1)
         elif self.terminal_record is None:
-            # The book completed this admission at an earlier step of this run (a
-            # book-side completion whose record this worker never held): the
-            # caller's values are the only ones for this one publication.
+            # The book had already completed this admission when this worker took
+            # the lock, and no earlier step of this run recorded the terminal
+            # values (a recovery-created completion): the caller's values are the
+            # only ones for this one publication.
             self.terminal_record = dict(terminal)
             self.terminal_final_state = final_state
             self.terminal_reason = reason
@@ -3870,6 +3875,18 @@ class HostJobWorker:
             pass
 
     def _complete_admission(self, terminal_details: Mapping[str, object]) -> None:
+        """Complete the admission, or finish what an accepted completion left open.
+
+        The book takes the job's handle as soon as `complete` accepts it, so from
+        that moment this worker must record the completion itself: a fault after
+        the book closed the descriptor number is settled by reading the book's
+        own durable terminal record back, on this call and on every later retry
+        (FD-105 L-A/L-C).
+        """
+
+        if self.completion_unconfirmed:
+            self._confirm_completion()
+            return
         if not self.group or not self.request_digest or self.lock_fd < 0:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "executor has no inherited live admission lock")
         try:
@@ -3893,23 +3910,42 @@ class HostJobWorker:
             })
         except BaseException as exc:
             if handle.live:
+                # The book never took this handle: the charge and the lock are
+                # still this worker's, and the caller's retry owns the outcome.
                 raise
             # The book closed the handle it had already accepted, so this
-            # descriptor number must never be used again. The job counts as
-            # completed only if the book's durable terminal record for this job,
-            # group and digest reads back; otherwise today's refusal stands with
-            # its visible reason (FD-105 L5).
+            # descriptor number must never be used again. The completion is
+            # recorded only once the readback sees the book's durable terminal
+            # record; a non-`Exception` (an interrupt from the close) is handed
+            # back to the caller after the job is settled (FD-105 L-A/L-C).
+            self.completion_unconfirmed = True
             self.lock_fd = -1
-            if not self._completion_durable():
-                raise AdmissionError(
-                    ExitCode.QUEUED_WITHDRAWN,
-                    "inherited admission lock is unavailable and no durable terminal record reads back: "
-                    f"{type(exc).__name__}: {exc}",
-                ) from exc
+            self.completion_failure = f"{type(exc).__name__}: {exc}"
+            self._confirm_completion()
+            if not isinstance(exc, Exception):
+                raise
+            return
+        self.completion_unconfirmed = True
         self.lock_fd = -1
+        self._confirm_completion()
+
+    def _confirm_completion(self) -> None:
+        """Settle a completion the book accepted by reading its terminal record back."""
+
+        if not self._completion_durable():
+            raise AdmissionError(
+                ExitCode.QUEUED_WITHDRAWN,
+                "inherited admission lock is unavailable and no durable terminal record reads back: "
+                f"{self.completion_failure}",
+            )
 
     def _completion_durable(self) -> bool:
-        """Report whether this job's own durable terminal record is readable (FD-105 L5)."""
+        """Report whether this job's own durable terminal record is readable (FD-105 L5).
+
+        `AdmissionBook.status` wraps the admission lock it opens into an
+        `AdmissionError`, but its name check, its record path and `Path.exists()`
+        raise raw `OSError`, so both are caught here (FD-105 L-A).
+        """
 
         if not self.group or not self.request_digest:
             return False
@@ -3917,7 +3953,7 @@ class HostJobWorker:
             record = AdmissionBook(
                 self.state_dir, clock=time.time, waiter=time.sleep,
             ).status(self.job_id, self.group)
-        except AdmissionError:
+        except (AdmissionError, OSError):
             return False
         return bool(
             isinstance(record, Mapping)
@@ -4109,7 +4145,7 @@ class HostJobWorker:
                 reason="lane process start could not be confirmed stopped", retry_required=True,
             )
             return int(ExitCode.QUEUED_WITHDRAWN)
-        if not self.group or not self.request_digest or self.lock_fd < 0:
+        if not self.group or not self.request_digest or (self.lock_fd < 0 and not self.completion_unconfirmed):
             self._save_state(
                 state="stopping", exit_code=ExitCode.QUEUED_WITHDRAWN,
                 reason=f"terminal completion requires the inherited admission lock and request identity: {reason}",
@@ -4123,6 +4159,12 @@ class HostJobWorker:
         final_state = "cancelled" if verdict == "CANCELLED" else "failed"
         while True:
             try:
+                completed = self._terminal_completed_exit_code()
+                if completed is not None:
+                    # A retry that reaches here after the admission completed must
+                    # publish the recorded terminal, never recompute the result or
+                    # run teardown and collection a second time (FD-105 L-B).
+                    return completed
                 pending_path = self.job_dir / "terminal-pending.json"
                 if pending_path.is_file():
                     terminal = self._read_pending_terminal()
