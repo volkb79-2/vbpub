@@ -2011,9 +2011,10 @@ def _faulted_start(tmp_path, monkeypatch, fault):
         guard_presence=lambda: False,
         clock=lambda: "2026-12-01T00:00:00Z",
     )
+    counted = _CountedExecutor(executor)
     raised: dict[str, BaseException] = {}
     try:
-        agent.submit(request, identity, executor)
+        agent.submit(request, identity, counted)
     except BaseException as exc:
         raised["exc"] = exc
     else:
@@ -2022,7 +2023,8 @@ def _faulted_start(tmp_path, monkeypatch, fault):
     assert handle is not None
     return SimpleNamespace(
         agent=agent, identity=identity, policy=policy, state_dir=state_dir, request=request,
-        job_id=job_id, job_dir=job_dir, scope=scope, executor=executor, raised=raised["exc"],
+        job_id=job_id, job_dir=job_dir, scope=scope, executor=counted, inner=executor,
+        raised=raised["exc"],
         handle=handle,
     )
 
@@ -2069,6 +2071,34 @@ def _bounded_waiter(limit, name="the worker's retry waiter"):
     return give_up, calls
 
 
+class _CountedExecutor:
+    """A delegating executor that counts every executor start it is asked to perform.
+
+    The retried submits assert that a second worker never starts, so the count
+    is bound to the start that actually happened: `start` delegates unchanged
+    and records it. Every start after the first raises, so a retried submit that
+    reached `executor.start` fails on its own rather than only on the assertion.
+    """
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.starts = 0
+
+    def start(self, request, admission):
+        self.starts += 1
+        if self.starts > 1:
+            raise AssertionError(
+                f"a retried submit asked the executor to start the job again (start #{self.starts})"
+            )
+        return self.inner.start(request, admission)
+
+    def request_stop(self, job_id, reason):
+        return self.inner.request_stop(job_id, reason)
+
+    def read_state(self, job_id):
+        return self.inner.read_state(job_id)
+
+
 @pytest.mark.parametrize("fault", _UNCONFIRMED_FAULTS)
 def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_path, monkeypatch, fault):
     """FD-104 a-d: a confirmed start never happens, so the charge is retained to the end."""
@@ -2100,7 +2130,7 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     assert retried_before_cancel["job_id"] == job_id
     assert retried_before_cancel["state"] == "starting"
     assert "start_error" in retried_before_cancel
-    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
 
     answer = scenario.agent.status(job_id, scenario.identity, scenario.executor)
     assert answer["job_id"] == job_id
@@ -2120,7 +2150,7 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     repeated = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
     assert repeated["state"] == "stopping"
     assert repeated == _durable_state(job_dir)
-    assert len(scenario.scope.calls) == 1, "a repeated submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a repeated submit launched the scope a second time"
 
     worker_lock_fd = os.dup(scenario.handle.fileno())
     worker = HostJobWorker(
@@ -2171,7 +2201,7 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
         )
         assert while_worker_holds["job_id"] == job_id
         assert while_worker_holds["state"] == "stopping"
-        assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+        assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
     finally:
         try:
             os.close(worker_lock_fd)
@@ -2186,7 +2216,7 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     # the whole answer. It is a success carrying this job's current state.
     without_a_holder = recovered_agent.submit(scenario.request, scenario.identity, scenario.executor)
     assert without_a_holder["state"] == "stopping"
-    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
 
     # A cancel with the lock free still releases nothing: only a record whose start
     # request provably never happened may be released, and this one requested it.
@@ -2218,7 +2248,7 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     # still starts no second worker.
     after_recovery = recovered_agent.submit(scenario.request, scenario.identity, scenario.executor)
     assert after_recovery["state"] == "stopping"
-    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
 
 
 def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_lock(tmp_path, monkeypatch):
@@ -2257,7 +2287,7 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     assert before_cancel["job_id"] == job_id
     assert before_cancel["state"] == "running"
     assert before_cancel["start_confirmed"] is True
-    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
 
     cancelled = scenario.agent.cancel(job_id, "operator request", scenario.identity, scenario.executor)
     assert cancelled["cancel_requested"] is True
@@ -2269,7 +2299,7 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     # Retry 2 for case e: after a cancel the same request answers `stopping`.
     after_cancel = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
     assert after_cancel["state"] == "stopping"
-    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
 
     # Who holds the job lock: the agent's own handle and the descriptor this test
     # duplicated below are two descriptors of one open file description, as
@@ -2363,7 +2393,7 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     assert completing_answers[0]["state"] == "completed"
     assert completing_answers[0]["verdict"] == "NOT_RUN"
     assert result_was_published == [False], "this case no longer answers before result.json is published"
-    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
 
     # Retry 3 for case e, after completion: the durable terminal record answers,
     # and no second worker starts even though the agent's handle is still open.
@@ -2372,7 +2402,7 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     assert completed_reply["state"] == "completed"
     assert completed_reply["verdict"] == "NOT_RUN"
     assert completed_reply["exit_code"] == int(ExitCode.PREREQUISITE_MISSING)
-    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    assert scenario.executor.starts == 1, "a retried submit launched the scope a second time"
     # After completion the terminal record decides liveness: the charge is
     # released while this process still holds an open descriptor, so `is_live`
     # and the listed charges are already empty before `close()`. `close()` then
