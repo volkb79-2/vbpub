@@ -864,42 +864,64 @@ driver, an invalid name, action or text); `3` the driver answered `rejected` or
 `--wait` seconds, and the command STAYS QUEUED, so a later `state` observes its
 effect.
 
-The run's records are `<runs-dir>/<run>.control.jsonl` (one object per line, keys
-sorted: `phase`, `id`, `from`, `action`, `ok`, `detail`, and the `text` of a
-`steer` or `compact`, where the phase is `received`, `sent`, `result`,
-`delivered`, `undelivered`, `rejected` or `ui-cancelled`) and the directory
-`<runs-dir>/<run>.ctl/` with `inbox/` (command files), `results/<id>.json`
+The run's records are `<runs-dir>/<run>.control.journal` (one JSON object per
+line, keys sorted: `ts`, `phase`, `id`, `from`, `action`, `ok`, `detail`, and the
+`text` of a `steer` or `compact`, where the phase is `received`, `sent`,
+`result`, `delivered`, `undelivered`, `rejected` or `ui-cancelled`) and the
+directory `<runs-dir>/<run>.ctl/` with `inbox/` (command files), `results/<id>.json`
 (the answer: `id, ok, status` = `done|queued|rejected|failed`, `detail`, `data`),
 `lock` (the driver's exclusive `flock`) and `open` (present while the driver is
-inside a run). Both are run records: a forced name reuse retires them with the
-rest of the set. The driver takes one command at a time and answers it, so
-`state`/`steer` data is a filtered read of pi's own state (the session id, the
-streaming and compacting flags, message, tool-call, token and context counts,
-the thinking level and the model provider/id) and never the raw `get_state` or
+inside a run). The journal is deliberately NOT a `*.jsonl`: `ctl-status.sh`,
+`resume-usage-limited.sh` and `pi-impl.sh`'s session scan glob `runs/*.jsonl`
+for run streams, and a second match per run would list it twice and take one of
+`ctl-status.sh`'s 20 slots. Both records retire with the rest of the set on a
+forced name reuse. Each pass takes EVERY command file in `inbox/`; only
+`steer` and `compact` are held while a compaction cycle is open, and `abort` is
+held while such a cycle's resume prompt is still unanswered. `state` answers
+are a filtered read of pi's own state (the session id, the streaming and
+compacting flags, message, tool-call, token and context counts, the thinking
+level and the model provider/id) and never the raw `get_state` or
 `get_session_stats` response, which can carry headers. A `steer` answers
-`queued`, which is not delivery: the log records `delivered` when the text is
-seen as a user message.
+`queued`, which is not delivery: the result carries pi's own steer answer
+(`disposition`), and the log records `delivered` when the text is seen as a user
+message.
 
 `abort` sends `clear_queue` and then `abort`, so queued notes are dropped with
 the same answer, and the run ends `INCOMPLETE`. `compact` is different: pi aborts
 the running agent first, so the current tool call is interrupted and
 `agent_settled` with `aborted` is emitted before the compact response; the
-driver then sends a resume prompt that says why the run was interrupted and
-repeats the run's continuation text, so a compaction does not end the run. In
-implementer runs the context extension sees that compaction and forces a yield
-from it (`pi-ctx-extension.js`): the run gets 8 more tool calls, then only a
-write, edit or read of its priming brief and a read-only `git status|log|diff|
-rev-parse` or `wc -c` still work; once more than 8 calls were blocked the
-extension terminates the batch, and `pi-impl.sh` classifies a guard-ended run
-as `CONTEXT-BLOCKED` (`pi-impl.sh:1630`), so a compacted implementer stops
-there instead of continuing into a summary of lost detail. An `abort` sent
-while a compaction cycle is running therefore prevents the resume prompt and
-ends the run as settled.
+driver then sends the compaction's own resume prompt (the controller-note label,
+then one sentence naming whether the compaction succeeded or failed, then
+"Continue the task"), so a compaction does not end the run. An abort that arrives
+during a cycle ends it without a resume prompt: the driver waits for BOTH the
+abort and the compact answer (in either order, also when both commands are taken
+in one inbox pass), and then ends the run itself at the settle that cycle saw —
+or waits for the next settle when the cycle carried none. Once an abort was
+taken, a later `steer` or `compact` is rejected with detail `abort requested`
+until pi answers the abort (`success:false` clears the flag again).
+
+In implementer runs the context extension reacts to the compaction
+(`pi-ctx-extension.js`): its `session_compact` handler puts the agent into the
+forced-yield state, whose note the next tool result carries. From then on
+`hard_grace_calls` calls pass, afterwards only a write, edit or read of the
+run's priming brief and a read-only `git status|log|diff|rev-parse` or
+`wc -c` still pass; every other call is blocked with a note, and once more than
+`hard_max_blocked` calls were blocked the batch is terminated. `pi-impl.sh`'s
+`classify_run` reports `CONTEXT-BLOCKED` only for a run that ENDED on such a
+blocked tool call (`guard_ended`), not for every compacted run: a run that
+compacted and then finished normally keeps its normal class. A FAILED compaction
+forces nothing — the extension reacts to `session_compact`, which a failed
+compaction does not emit — so the run simply continues with its resume prompt.
 
 The trust boundary is the runs directory, not a credential. Anyone with the same
 user identity who can write it can queue a command, the running agent included:
 that is BY DESIGN, the same boundary as `<run>.done` and the pi-ctl inbox. The
 control journal is an audit trail, not a tamper boundary.
+
+Everything above is proven against a FAKE pi in `tests/test-pi-rpc.sh`: argv,
+stream, journal, answer and refusal behaviour, including the abort and
+compaction rules. A real compaction, a real abort during one, real steer
+delivery and a real dialog are owed to the live proof (CTL-95 stays open).
 
 ### Pi sub-controllers (`pi-ctl-launch.sh`)
 
