@@ -555,8 +555,12 @@ a cancel the charge stays held while that worker lives, after a ceiling stop alo
 the job finalizes as ERROR and releases it (test-proven by
 `tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`,
 run through the real worker `run()` and the real `AdmissionBook` with guard
-presence unknown and, as its second case, true; and by
-`::test_finalize_lane_without_a_cancel_ignores_guard_presence`; FD-129 F3), a cancel before the
+presence unknown and, as its second case, true (with the production wiring, no
+thrashguard client, so in both cases nothing is deregistered and no TERM is
+sent); and by
+`::test_finalize_lane_without_a_cancel_ignores_guard_presence`, a unit-level test
+that stubs publication and so proves the finalization, not the release; FD-129
+F3), a cancel before the
 lane starts
 releases it, and a deferred worker that dies releases it through recovery. FD-110 (a
 completion refusal with no attempt limit), FD-112 (a `completed` job whose
@@ -703,9 +707,11 @@ error and releases the charge (test-proven: `_finalize_lane` reads the guard onl
 when `cancel_requested` is true, `executor_worker.py:4021`, and
 `tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`
 runs the whole worker `run()` against the real `AdmissionBook` with guard presence
-unknown and, as its second case, true, asserting the ERROR terminal record and the
-removed admitted record; `::test_finalize_lane_without_a_cancel_ignores_guard_presence`
-pins the finalization for both values; FD-129 F3). A cancel before the lane starts completes and
+unknown and, as its second case, true (production wiring: no thrashguard client,
+so no deregister and no TERM in either case), asserting the ERROR terminal record
+and the removed admitted record; `::test_finalize_lane_without_a_cancel_ignores_guard_presence`
+is a unit-level test that stubs publication, so it pins the finalization for both
+values and proves no release; FD-129 F3). A cancel before the lane starts completes and
 releases the charge for any presence value. If the deferred worker dies,
 recovery completes the job as ERROR and releases the charge after the scope and
 container proofs (`recovery.py:177-250`), which read no guard fact. Presence is

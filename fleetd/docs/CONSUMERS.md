@@ -1269,10 +1269,13 @@ recorded lane error and releases the charge. That is test-proven:
 `tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`
 runs a lane whose only stop request is a ceiling, with guard presence unknown and,
 as its second case, true, through the real worker `run()` and the real
-`AdmissionBook`, and asserts the ERROR terminal record and the removed admitted
+`AdmissionBook`, with the production wiring (no thrashguard client, so in both
+cases nothing is deregistered and nothing is TERMed), and asserts the ERROR
+terminal record and the removed admitted
 record with its charge; the unit-level test
 `::test_finalize_lane_without_a_cancel_ignores_guard_presence` pins the same
-finalization with both presence values (FD-129 F3).
+finalization with both presence values, but it stubs publication, so it proves
+no release (FD-129 F3).
 A cancel before the lane starts completes and releases the charge for any
 presence value (`_cancel_checkpoint`, `:1378-1381`, then `_finish_unstarted`,
 `:4132-4180`, which reads no guard fact;
