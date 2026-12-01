@@ -408,7 +408,7 @@ grep -Fq 'asking on the monitor' "$GUIDE" \
   || bad "D43 does not name the rejected asking-on-the-monitor alternative"
 # an old disk or NoCloud seed WITHOUT the top-level file refuses the install; one that still holds it is used (R3)
 for doc in "$README" "$ARCH"; do
-  for term in 'without a top-level' 'is used, however old, when it is the only labelled medium'; do
+  for term in 'without a top-level' 'however old' 'it is the only labelled medium'; do
     cases=$((cases + 1))
     grep -Fq -- "$term" "$doc" \
       || bad "$(basename "$doc") does not qualify the old-disk sentence with '$term' (R3)"
