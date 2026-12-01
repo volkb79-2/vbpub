@@ -2440,10 +2440,12 @@ The value is a snapshot, not a live reading. `HostJobExecutor.start` calls
 the worker (`executor.py:415-439`). Every later decision reads that record
 (`executor_worker.py:2603`, `:4027`), so a guard configuration that appears on
 the host after the value was read does not change a job already running, and
-nothing re-reads host facts for it. The new record is not rejected: a job started
-after that records true, or unknown, and `_check_guard` still admits it when its
-recorded
-guard state is `off` or `report` (`admission.py:405-413`).
+nothing re-reads host facts for it. The new record is not rejected: a new job
+whose admission collection sees true is admitted when its recorded guard state is
+`off` or `report`, unknown at admission is refused (75, `admission.py:405-413`),
+and the second collection at start can still record unknown for an admitted job.
+A running lane of a job recording true or unknown cannot be stopped by a cancel
+or a ceiling stop.
 
 `_worker_main` builds its worker with `HostJobWorker(args.state_dir, policy,
 args.job_id, args.lock_fd)` (`executor_worker.py:4731`) and passes no
