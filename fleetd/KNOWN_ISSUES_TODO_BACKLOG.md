@@ -129,6 +129,7 @@
 | FD-126 | An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent` | P2 | FIXED (NO LIVE HOST RUN) | 2026-12-01 |
 | FD-127 | Ruling D is enforced by documents only, and nothing refuses a start on a presence that is not false | P2 | OPEN | 2026-12-01 |
 | FD-128 | The job record loses the guard reason, no verb shows the block, the start call has no time bound, and a FIFO can hang the content read | P3 | OPEN | 2026-12-01 |
+| FD-129 | The FD-109 series re-check's remaining wording follow-ups (F3 to F9) in the FD-109 documents | P3 | OPEN | 2026-12-01 |
 
 ## FD-001 Lite campaign lifecycle
 
@@ -3072,6 +3073,64 @@ bounded, and a non-regular path (a FIFO included) can neither hang nor exhaust
 a content read.
 
 Source: FD-109 series review (2026-12-01, "Beyond the questions").
+
+## FD-129 — The FD-109 series re-check's remaining wording follow-ups (F3 to F9) in the FD-109 documents
+
+**State:** OPEN. **Priority:** P3. **Filed:** 2026-12-01. **Links:** FD-109,
+FD-126, FD-127.
+
+The FD-109 series re-check
+(`.controller-state/core/reviews/fd109-series-recheck-20261201.md`) closed B1
+and F1 to F2 in a documents-only run; these are its remaining follow-ups, none
+blocking, each as the report words it:
+
+- **F3** (`docs/CONSUMERS.md:824-828`; also cited in `docs/SPEC.md` and
+  `CHANGES.md`): the ceiling-stop test
+  `test_a_ceiling_stop_alone_binds_error_without_a_cancel_even_with_unknown_presence`
+  (`tests/test_agent_executor.py:996-1019`) presets `lane_error` and calls only
+  `_bind_verdict`, so it pins only the ERROR binding; it never requests the stop,
+  calls `_finalize_lane` or checks the release, and would still pass if
+  finalization started deferring ceiling-only stops. The documents now mark the
+  release after a ceiling stop alone as `code-read`
+  (`executor_worker.py:4021`). Close with a real finalize-and-release test: a
+  ceiling-stop-only lane that runs to its own end, finalizes as ERROR and releases
+  its admission charge.
+- **F4** (`KNOWN_ISSUES_TODO_BACKLOG.md:2427-2434`): the FD-109 ruling paragraph
+  puts new facts into the ruling's mouth. Close by keeping the ruling's sentence as
+  ruled and adding "Source check after the ruling: the charge stays held only after
+  a cancel, while that worker lives; ...".
+- **F5** (`docs/CONSUMERS.md` Cancel section and the FD-109 entry): the list of
+  recovery proofs was incomplete. Close with: recovery also requires
+  `start_confirmed`, a recoverable job state and no ambiguous lane start
+  (`recovery.py:180-186`); the status comparison applies only when a status was
+  recorded (`:375`); a recorded container that no longer exists passes; in exec mode
+  the recorded persistent runner may still be running (`:441-451`); and replace
+  "every recorded id that is not running or restarting" accordingly.
+- **F6** (`docs/CONSUMERS.md` Cancel section, `:830-838`): the section cited
+  `test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled`
+  for "any presence value", while its docstring says presence false. Close by
+  saying "(tested with presence false; for other values this is from source)".
+- **F7** (`CHANGES.md:41`, and `docs/CONSUMERS.md` FD-126 passages and the
+  `{"v": false}` table row): "read as absent there" points at 3.11-3.13, which
+  raised, so say "on Python 3.14"; "Symbols are followed" should be
+  "Symbolic links are followed"; "keeps `present: null` and admits the job"
+  should say "and starts the job"; "The one difference from FD-126's predecessor"
+  should be "What changed with FD-126", with the dangling parent link added to its
+  list; and the `{"v": false}` table row should add "and no parent is a dangling
+  link" and "only with the path check below".
+- **F8** (`KNOWN_ISSUES_TODO_BACKLOG.md:3118-3124`): FD-126's run 3 red record
+  overstates the red run: only the dangling-parent test failed on behaviour
+  (`assert False is None`); the other two failed with `KeyError: 'reason'` from a
+  wrong assertion, which `586856cf0` corrected. Close by adding that sentence.
+- **F9** (`docs/SPEC.md`, `CHANGES.md`, `docs/DESIGN-FD-067-short-lane-observation.md`,
+  `docs/CONSUMERS.md:767`): the enable lists say only "recorded false". Close by
+  adding "measured on thrashguard's own config path (see the guard-presence
+  section)" to each.
+
+Close when every bullet is closed in the documents and F3 has a real
+finalize-and-release test that would fail if a ceiling stop alone deferred.
+
+Source: FD-109 series re-check (2026-12-01, follow-ups F3 to F9).
 
 ## FD-126 — An unreadable or unstattable guard config read as absent, so `guard_present` was false and `frozen_units` said `thrashguard-absent`
 
