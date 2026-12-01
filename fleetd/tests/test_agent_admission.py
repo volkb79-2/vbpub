@@ -2106,8 +2106,11 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
 
     scenario = _faulted_start(tmp_path, monkeypatch, _CONFIRMED_AFTER_RENAME)
     job_id, job_dir = scenario.job_id, scenario.job_dir
-    assert isinstance(scenario.raised, OSError)
-    assert "simulated directory fsync failure after the rename" in str(scenario.raised)
+    assert isinstance(scenario.raised, AdmissionError)
+    assert scenario.raised.exit_code == ExitCode.RUNNER_FAILURE
+    # `_atomic_json` renames first and fsyncs the directory after, so its own
+    # `except OSError` wraps the failing fsync into this exit-70 refusal.
+    assert "simulated directory fsync failure after the rename" in scenario.raised.reason
 
     # `start` raised, but the confirmed record landed before the failing fsync.
     durable = _durable_state(job_dir)
