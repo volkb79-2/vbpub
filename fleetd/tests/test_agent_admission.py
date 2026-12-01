@@ -2154,15 +2154,31 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     assert scenario.agent.book.resume_job(job_id, scenario.identity.group).handle is None
 
     worker_lock_fd = os.dup(scenario.handle.fileno())
+
+    class _NoContainers:
+        """The Docker CLI boundary: this fake scope started no container."""
+
+        def job_containers(self, _job_id):
+            return ()
+
+        def inspect(self, _container_id):
+            return None
+
+        def remove_stopped(self, _container_id):
+            raise AssertionError("no container was started for this job")
+
     worker = HostJobWorker(
         scenario.state_dir, scenario.policy, job_id, worker_lock_fd,
         user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
         runner_factory=lambda _identity: SimpleNamespace(),
+        docker=_NoContainers(),
+        # The procfs/cgroup boundary of proof: the fake scope holds this process.
+        scope_process_reader=lambda _unit: (os.getpid(),),
         run_gate_finder=lambda _name: None, waiter=lambda _seconds: None,
     )
     try:
-        # The start is confirmed, so the worker proceeds and finishes this
-        # cancellation itself: the charge is released with a CANCELLED record.
+        # The start is confirmed, so the worker proceeds past the start gate and
+        # finishes the recorded cancellation itself: the charge is released.
         assert worker.run() == int(ExitCode.CANCELLED)
     finally:
         try:
