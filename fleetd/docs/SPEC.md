@@ -527,14 +527,40 @@ the retained charge, the worker's 70, the recovery reason `worker start was not
 confirmed`, and the after-rename case in which the charge IS released — is
 stated beside the completion tests below. No live host run shows it (FD-097).
 The enable lists also require FD-104, FD-097 and FD-109; they do not keep those
-checks only, and FD-067 and the run-gate release are required too. FD-109 is the
+checks only, and FD-067 and the run-gate release are required too. **The one
+exception to keeping the key false until FD-067 is closed and FD-097 has passed
+is the acceptance run on one named test host, under the conditions in "First
+enablement of the executor on one test host" (`docs/CONSUMERS.md`): the key goes
+true there for the length of that run and is false again at its end whatever the
+result, and no second host is enabled. FD-067 is still OPEN during that run and
+is closed only by the release, the deploy and the close-out after it; FD-104's
+retention (a requested-but-unconfirmed start keeps its charge with no supported
+release) is accepted for that first enablement on that one test host, and the
+operator may override that acceptance; FD-104 stays OPEN for the host confirm,
+and before enablement beyond one test host the supported release path filed as
+FD-130 is required too, and until it exists a held charge keeps a job's RAM
+charge and planned cores charged against admission capacity, plus the
+`admitted/<job_id>.json` record and the job directory on disk
+(`admission.py:1031`, `:1224-1237`, `:1346-1355`), and while that job is not
+terminal none of its group's `in.bundle` objects can be collected
+(`agent_verbs.py:1027-1036`, `:315-324`), so the upload store can fill and refuse
+later `put`s.** FD-109 is the
 guard-presence case: with presence true or unknown, a cancel, the log ceiling and
 the checkout ceiling cannot stop a running lane, and the
 executor must not be enabled there — first enablement is allowed only on a host
-whose recorded `guard_present` is false (main controller ruling 2026-12-01): after
+whose recorded `guard_present` is false, measured on thrashguard's own config
+path (see the guard-presence section in `docs/CONSUMERS.md`) (main controller
+ruling 2026-12-01): after
 a cancel the charge stays held while that worker lives, after a ceiling stop alone
-the job finalizes as ERROR and releases it (`code-read`, not test-proven: the
-ceiling-stop test pins only the ERROR binding, FD-129 F3), a cancel before the
+the job finalizes as ERROR and releases it (test-proven by
+`tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`,
+run through the real worker `run()` and the real `AdmissionBook` with guard
+presence unknown and, as its second case, true (with the production wiring, no
+thrashguard client, so in both cases nothing is deregistered and no TERM is
+sent); and by
+`::test_finalize_lane_without_a_cancel_ignores_guard_presence`, a unit-level test
+that stubs publication and so proves the finalization, not the release; FD-129
+F3), a cancel before the
 lane starts
 releases it, and a deferred worker that dies releases it through recovery. FD-110 (a
 completion refusal with no attempt limit), FD-112 (a `completed` job whose
@@ -586,7 +612,9 @@ a deferral reported through `_note_deferred_finalization` or
 `_save_post_start_retry` after completion is written to `job.log` once per
 distinct reason, and a final state save that keeps failing is not logged (FD-117).
 A live host run is still unverified (FD-097). Check FD-109 as well: first
-enablement is allowed only on a host whose recorded `guard_present` is false;
+enablement is allowed only on a host whose recorded `guard_present` is false,
+measured on thrashguard's own config path (see the guard-presence section in
+`docs/CONSUMERS.md`);
 with presence true or unknown a cancel, the log ceiling and the checkout ceiling
 cannot stop a running lane, and the executor must not be enabled there.
 
@@ -675,10 +703,15 @@ same and no TERM is sent (`executor_worker.py:2584-2626`, `:4029-4050`), and the
 log ceiling and checkout ceiling stop requests take the same path
 (`:1054-1066`, `:1198-1218`). Only a cancel defers: after a ceiling stop alone
 the lane runs to its own end, the job finalizes as ERROR from the recorded lane
-error and releases the charge (that release is `code-read`, not test-proven:
-`_finalize_lane` reads the guard only when `cancel_requested` is true,
-`executor_worker.py:4021`, and the ceiling-stop test pins only the ERROR
-binding, FD-129 F3). A cancel before the lane starts completes and
+error and releases the charge (test-proven: `_finalize_lane` reads the guard only
+when `cancel_requested` is true, `executor_worker.py:4021`, and
+`tests/test_agent_executor.py::test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error`
+runs the whole worker `run()` against the real `AdmissionBook` with guard presence
+unknown and, as its second case, true (production wiring: no thrashguard client,
+so no deregister and no TERM in either case), asserting the ERROR terminal record
+and the removed admitted record; `::test_finalize_lane_without_a_cancel_ignores_guard_presence`
+is a unit-level test that stubs publication, so it pins the finalization for both
+values and proves no release; FD-129 F3). A cancel before the lane starts completes and
 releases the charge for any presence value. If the deferred worker dies,
 recovery completes the job as ERROR and releases the charge after the scope and
 container proofs (`recovery.py:177-250`), which read no guard fact. Presence is
