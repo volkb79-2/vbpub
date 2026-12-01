@@ -113,6 +113,7 @@ if [[ ${2:-} == --help ]]; then
     --tail-prose-tokens --goal-file --goal-prompt
   exit 0
 fi
+printf '%s\n' "$*" >> "$FAKE_EXTRACT_LOG"
 sleep 60
 printf 'never\n'
 SH
