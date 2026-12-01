@@ -623,6 +623,7 @@ RUN=$1
 CONFIG=$2
 CONFIG_ORIG=$2
 say() { :; }
+marker() { :; }
 refuse() { printf 'REFUSED %s\n' "$*"; exit 3; }
 # shellcheck disable=SC1091  # the function is extracted from the script under test
 . "$3"
