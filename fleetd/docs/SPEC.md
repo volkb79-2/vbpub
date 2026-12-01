@@ -523,12 +523,15 @@ here, and what the tests then show — the submit's exit 70, the `start_error`,
 the retained charge, the worker's 70, the recovery reason `worker start was not
 confirmed`, and the after-rename case in which the charge IS released — is
 stated beside the completion tests below. No live host run shows it (FD-097).
-The enable lists keep the FD-104, FD-097 and FD-109 checks only: FD-110 (a
+The enable lists also require FD-104, FD-097 and FD-109; they do not keep those
+checks only, and FD-067 and the run-gate release are required too. FD-110 (a
 completion refusal with no attempt limit), FD-112 (a `completed` job whose
 `result.json` never gets published, with no repair available: FD-081 is OPEN and
-unmerged) and FD-120 (exit 70 "charge retained" although the job runs) are
-OPEN known limits an operator must read, and whether FD-120 blocks enablement is
-not decided here.
+unmerged), FD-120 (exit 70 "charge retained" although the job runs) and FD-121
+(a charged job with no `state.json`, whose cause is visible only in the submit
+reply) are
+OPEN known limits an operator must read, and whether FD-120 or FD-121 blocks
+enablement is not decided here.
 
 A job a worker admitted through the real `AdmissionBook` now completes through
 that book: the worker builds it with a real `clock` and `waiter` and passes
