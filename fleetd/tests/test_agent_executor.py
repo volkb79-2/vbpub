@@ -16132,26 +16132,28 @@ def test_a_completion_whose_close_is_interrupted_completes_and_keeps_the_interru
 def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(tmp_path, monkeypatch):
     """FD-105 L-C: an `OSError` before the book closes the handle keeps the charge and the reason.
 
-    The fault is the book's own `handle.close`, raised before the descriptor is
-    released, so the descriptor is still live and stays usable; the fault arms
-    itself on the first close of this job, so no earlier failure has to precede it.
+    The fault is the book's own terminal-record write, raised before `handle.close`
+    and before the admitted record is unlinked, so the descriptor, the charge and
+    the retry ownership all stay with this worker.
     """
 
-    real_close = admission_module.AdmissionHandle.close
+    real_new_json = admission_module._atomic_new_json
     fault = {"left": 1}
     completed = []
     observed = {}
     holder = {}
+    terminal_path = {}
 
-    def failing_close(handle):
+    def failing_new_json(path, value):
         # The handle keeps its descriptor: this is an `OSError` raised before the
         # book released the lock, so the charge and the lock both survive it.
-        if fault["left"] and handle.record.get("job_id") == holder.get("job_id"):
+        if fault["left"] and terminal_path.get("path") is not None and path == terminal_path["path"]:
             fault["left"] -= 1
             raise OSError(errno.EIO, "simulated terminal write failure before the close")
-        real_close(handle)
-        if handle.record.get("job_id") == holder.get("job_id"):
-            completed.append(handle.record.get("job_id"))
+        written = real_new_json(path, value)
+        if path == terminal_path.get("path"):
+            completed.append(path)
+        return written
 
     def worker_lock_fd():
         return holder["context"].worker.lock_fd >= 0
@@ -16172,9 +16174,11 @@ def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(
             completions=len(completed),
         )
 
-    monkeypatch.setattr(admission_module.AdmissionHandle, "close", failing_close)
+    monkeypatch.setattr(admission_module, "_atomic_new_json", failing_new_json)
     context = _admitted_lane_job(tmp_path, waiter_hook=snapshot_when_the_reason_is_visible)
-    holder.update(book=context.book, job_id=context.request["job_id"], context=context)
+    job_id = context.request["job_id"]
+    holder.update(book=context.book, job_id=job_id, context=context)
+    terminal_path["path"] = context.book._terminal_path(job_id)
     try:
         _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
         assert observed, "the terminal write fault never ran: " + _diagnosis(context)
@@ -16182,14 +16186,16 @@ def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(
         assert "simulated terminal write failure before the close" in observed["reason"], observed["reason"]
         assert observed["terminal"] is False, "a terminal record existed while its write was failing"
         assert observed["completions"] == 0, "the completion had already run when the reason was visible"
-        # The charge is still held: the job lock this worker owns is live, so the
-        # admission was never released by the faulting completion attempt.
+        # The charge is still held: the admitted record is still in place and the
+        # job lock this worker owns is live, so the admission was never released
+        # by the faulting completion attempt.
+        assert observed["charge"] is True, "the admitted record (the charge) was released by a failed write"
         assert observed["live"] is True, "the job lock was released while the completion was failing"
-        assert completed == [holder["job_id"]], f"the job completed {len(completed)} times: {completed}"
         assert fault["left"] == 0, "the pre-close fault never ran"
-        terminal = context.book.status(holder["job_id"], context.identity.group)
+        assert len(completed) == 1, f"the job's terminal record was written {len(completed)} times"
+        terminal = context.book.status(job_id, context.identity.group)
         assert terminal["schema"] == "fleet-admission-terminal/1" and terminal["verdict"] == "PASS"
-        assert not context.book._record_path(holder["job_id"]).exists()
+        assert not context.book._record_path(job_id).exists()
     finally:
         _close_chains(context)
 
@@ -16395,11 +16401,13 @@ def test_a_pre_lane_final_state_save_that_fails_once_does_not_republish_the_resu
         return real_save_state(**updates)
 
     def recording_collect(*args, **kwargs):
-        collected.append(1)
+        # The fixture's own transient archive failure makes `_collect` run twice
+        # before the fault; what this records is whether it runs again after it.
+        collected.append(bool(faults))
         return real_collect(*args, **kwargs)
 
     def recording_remove_checkout(*args, **kwargs):
-        removed.append(1)
+        removed.append(bool(faults))
         return real_remove_checkout(*args, **kwargs)
 
     monkeypatch.setattr(worker, "_save_state", failing_save_state)
@@ -16414,8 +16422,8 @@ def test_a_pre_lane_final_state_save_that_fails_once_does_not_republish_the_resu
         result = (context.job_dir / "result.json").read_bytes()
         assert hashlib.sha256(result).hexdigest() == terminal["result_sha256"], _diagnosis(context)
         assert len(result) == terminal["result_size"], len(result)
-        assert collected == [1], ("collection ran again after the publication: " + _diagnosis(context), collected)
-        assert removed == [1], ("checkout removal ran again after the publication: " + _diagnosis(context), removed)
+        assert not any(collected), ("collection ran again after the publication: " + _diagnosis(context), collected)
+        assert not any(removed), ("checkout removal ran again after the publication: " + _diagnosis(context), removed)
         assert not (context.job_dir / "terminal-pending.json").exists(), _diagnosis(context)
     finally:
         _close_chains(context)
