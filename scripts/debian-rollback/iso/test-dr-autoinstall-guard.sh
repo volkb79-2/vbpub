@@ -470,7 +470,7 @@ else
 #!/bin/sh
 printf 'lsblk %s\n' "$*" >>"$STUB_ARGS"
 case "$*" in
-  '-nrp -o NAME,LABEL') cat "$STUB_DEVICES" 2>/dev/null; exit "${STUB_DEVLIST_RC:-0}" ;;
+  '-nrp -o NAME,LABEL') [ -z "${STUB_DEVLIST_FAIL:-}" ] || exit 1; cat "$STUB_DEVICES" 2>/dev/null; exit "${STUB_DEVLIST_RC:-0}" ;;
   '-dno TYPE'*) printf 'part\n'; exit 0 ;;
   '-no PKNAME'*) printf 'sdb\n'; exit 0 ;;
   *) exit 0 ;;
@@ -491,8 +491,19 @@ EOF
   cat >"$WORK/cm-bin/udevadm" <<'EOF'
 #!/bin/sh
 printf 'udevadm %s\n' "$*" >>"$STUB_ARGS"
-exit 0
+exit "${STUB_UDEVADM_RC:-0}"
 EOF
+  # stubs that FAIL, each in a directory of its own so the other cases keep the real tool: a filter that fails must
+  # refuse, because a selection built from a failed filter could silently yield no medium (or the wrong one)
+  for failing in awk sort; do
+    mkdir -p "$WORK/cm-bin/fail-$failing"
+    cat >"$WORK/cm-bin/fail-$failing/$failing" <<'EOF'
+#!/bin/sh
+printf 'FAILING-TOOL %s\n' "$*" >>"$STUB_ARGS"
+exit 1
+EOF
+    chmod +x "$WORK/cm-bin/fail-$failing/$failing"
+  done
   chmod +x "$WORK/cm-bin/lsblk" "$WORK/cm-bin/mount" "$WORK/cm-bin/umount" "$WORK/cm-bin/udevadm"
   cat >"$WORK/config-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
@@ -515,6 +526,31 @@ DRIVER
     : >"$WORK/cm.log"
     rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
     STUB_ARGS=$WORK/cm.log STUB_DEVICES=$WORK/cm.devices STUB_DEVLIST_RC=$2 STUB_MOUNT_RC=$3 STUB_MEDIUM=$4 \
+      STUB_DEVLIST_FAIL='' STUB_UDEVADM_RC=0 \
+      PATH="$WORK/cm-bin:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" >"$WORK/cm.out" 2>&1
+    CM_RC=$?
+    CM_OUT=$(cat "$WORK/cm.out")
+    CM_LOG=$(cat "$WORK/cm.log")
+  }
+  # run_devlist DEVLIST_FILE MOUNT_RC MEDIUM [FAILING_TOOL]: the same run with an explicit `lsblk -nrp -o NAME,LABEL`
+  # fixture, and optionally with a stub that fails (awk or sort) in front of the real one.
+  run_devlist() {
+    : >"$WORK/cm.log"
+    rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
+    STUB_ARGS=$WORK/cm.log STUB_DEVICES=$1 STUB_DEVLIST_RC=0 STUB_MOUNT_RC=$2 STUB_MEDIUM=$3 \
+      STUB_DEVLIST_FAIL='' STUB_UDEVADM_RC=0 \
+      PATH="$WORK/cm-bin${4:+:$WORK/cm-bin/fail-$4}:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" \
+      >"$WORK/cm.out" 2>&1
+    CM_RC=$?
+    CM_OUT=$(cat "$WORK/cm.out")
+    CM_LOG=$(cat "$WORK/cm.log")
+  }
+  # run_settle UDEVADM_RC DEVLIST_RC DEVLIST_FAIL: the settle and listing failure paths (the device fixture is case 1's)
+  run_settle() {
+    : >"$WORK/cm.log"
+    rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
+    STUB_ARGS=$WORK/cm.log STUB_DEVICES=$WORK/cm.devices STUB_DEVLIST_RC=$2 STUB_MOUNT_RC=0 STUB_MEDIUM=$MEDIUM_DEFAULT \
+      STUB_DEVLIST_FAIL=$3 STUB_UDEVADM_RC=$1 \
       PATH="$WORK/cm-bin:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" >"$WORK/cm.out" 2>&1
     CM_RC=$?
     CM_OUT=$(cat "$WORK/cm.out")
@@ -576,14 +612,72 @@ DRIVER
   printf '/dev/sda\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
   run_config x 1 0 "$MEDIUM_DEFAULT"
   cm_case device-listing-fails-REFUSES 3 'cannot list block devices'
-  # 7. two config media: the first by device name is used, and a WARNING names it
-  printf '/dev/sdb1 CIDATA\n/dev/sdc1 CIDATA\n' >"$WORK/cm.devices"
+  # 7. TWO config media are REFUSED before any mount (review X2). The old rule took the first by device name, so an old
+  # disk labelled cidata could beat the operator's stick and its config could name another disk. The fixture lists the
+  # later name (sdc1) FIRST and writes one label in lower case, so "first as listed" and "upper-case only" are caught too.
+  printf '/dev/sdc1 cidata\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
   run_config x 0 0 "$MEDIUM_DEFAULT"
-  cm_case two-media-first-by-name 0 'CONFIG_SRC=cidata:/dev/sdb1'
-  printf '%s\n' "$CM_LOG" | grep -Fq 'WARNING: more than one' \
-    || { echo "FAIL config-medium-two-media-first-by-name: no WARNING about several media: $CM_LOG"; fail=1; }
-  # 8. a stick that appears late must not be missed: `udevadm settle` runs BEFORE the label listing
+  cm_case two-media-REFUSES 3 'more than one CIDATA medium'
+  for dev in /dev/sdb1 /dev/sdc1; do
+    printf '%s\n' "$CM_OUT" | grep -Fq -- "$dev" \
+      || { echo "FAIL config-medium-two-media-REFUSES: the refusal does not name $dev: $CM_OUT"; fail=1; }
+  done
+  printf '%s\n' "$CM_OUT" | grep -Fq 'leave exactly one' \
+    || { echo "FAIL config-medium-two-media-REFUSES: the refusal does not say to leave exactly one medium: $CM_OUT"; fail=1; }
+  if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
+    echo "FAIL config-medium-two-media-REFUSES: a medium was mounted although the selection was ambiguous: $CM_LOG"; fail=1
+  fi
+  # 8. ONE device listed TWICE (lsblk prints a node under each of its parents) is still ONE medium: the names are
+  # deduplicated, so the several-media rule does not fire on a single stick
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices-twice"
+  run_devlist "$WORK/cm.devices-twice" 0 "$MEDIUM_DEFAULT"
+  cm_case one-device-listed-twice-is-used 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  # 9. a label padded with blanks COUNTS (review X4): `lsblk -r` writes a leading or trailing blank as the four
+  # characters \x20 and a tab as \x09, so the label reaches the filter as `\x20cidata` / `CIDATA\x20`, not as an
+  # inner blank. An inner blank (`CI DATA`) is NOT padding and is not the medium (case 10).
+  n=0
+  for padded in 'CIDATA\x20' '\x20cidata' '\x09CIDATA\x09'; do
+    n=$((n + 1))
+    printf '/dev/sdb\n/dev/sdb1 %s\n' "$padded" >"$WORK/cm.devices-padded"
+    run_devlist "$WORK/cm.devices-padded" 0 "$MEDIUM_DEFAULT"
+    cm_case "blank-padded-label-$n-is-used" 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  done
+  # 10. an INNER blank is not padding: `CI DATA` is not the config medium (and nothing else is)
+  printf '/dev/sdb\n/dev/sdb1 CI\\x20DATA\n' >"$WORK/cm.devices-inner"
+  run_devlist "$WORK/cm.devices-inner" 0 "$MEDIUM_DEFAULT"
+  cm_case inner-blank-is-not-the-medium 0 'CONFIG_SRC=none'
+  if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
+    echo "FAIL config-medium-inner-blank-is-not-the-medium: a medium was mounted for the label CI DATA: $CM_LOG"; fail=1
+  fi
+  # 11. a filter that FAILS refuses (review n2): a selection built from a failed `awk` or `sort` is empty, so the
+  # operator's medium would be skipped with no refusal at all
+  for failing in awk sort; do
+    printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+    run_devlist "$WORK/cm.devices" 0 "$MEDIUM_DEFAULT" "$failing"
+    cm_case "selection-$failing-fails-REFUSES" 3 'cannot select the config medium'
+    grep -Fq 'FAILING-TOOL' "$WORK/cm.log" \
+      || { echo "FAIL config-medium-selection-$failing-fails-REFUSES: the failing $failing was never called, so this case proves nothing: $CM_LOG"; fail=1; }
+  done
+  # 12. every refusal AFTER a successful mount unmounts the medium first (review n1): a rerun with the same stick would
+  # otherwise mount the same device on the same directory again (EBUSY) and the console would say "cannot mount" after
+  # the operator had just added the missing file
   printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 0 "$MEDIUM_NOCONF"
+  cm_case no-config-medium-REFUSES 3 'has no dr-install.conf'
+  printf '%s\n' "$CM_LOG" | grep -Fq 'umount ' \
+    || { echo "FAIL config-medium-no-config-medium-unmounts-first: the medium was left mounted: $CM_LOG"; fail=1; }
+  # 13. `udevadm settle` is BOUNDED and its failure is NOT a refusal: it only waits for pending udev events, so a
+  # failing settle can leave a stick out of the ONE listing, and that is what the line says (nothing is hidden)
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_settle 1 0 ''
+  cm_case settle-failure-is-not-refused 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  printf '%s\n' "$CM_OUT" | grep -Fq 'udevadm settle failed' \
+    || { echo "FAIL config-medium-settle-failure-is-not-refused: a failing settle said nothing: $CM_OUT"; fail=1; }
+  printf '%s\n' "$CM_LOG" | grep -Fq 'udevadm settle --timeout=30' \
+    || { echo "FAIL config-medium-settle-call-is-bounded: the settle call carries no --timeout=30: $CM_LOG"; fail=1; }
+  # 14. (numbering continues below) the settle runs BEFORE the single label listing
+  # A stick that appears AFTER that listing is not seen at all (DR-174): the installer makes the plan again minutes
+  # later and does not look for media then, so `udevadm settle` is a best effort, not a guarantee.
   run_config x 0 0 "$MEDIUM_DEFAULT"
   settle=$(grep -n 'udevadm settle' "$WORK/cm.log" | head -n1 | cut -d: -f1)
   listing=$(grep -n 'lsblk -nrp -o NAME,LABEL' "$WORK/cm.log" | head -n1 | cut -d: -f1)
