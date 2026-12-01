@@ -16134,26 +16134,27 @@ def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(
     `handle.close`, so the descriptor is still live and stays usable.
     """
 
-    real_new_json = admission_module._atomic_new_json
-    fault = {"armed": False, "left": 1}
-    completed_writes = []
+    real_close = admission_module.AdmissionHandle.close
+    fault = {"left": 1}
+    completed = []
     observed = {}
     holder = {}
 
-    def failing_new_json(path, value):
-        target = Path(path)
-        if fault["armed"] and fault["left"] and target.parent == holder.get("completed_dir"):
+    def failing_close(handle):
+        # The handle keeps its descriptor: this is an `OSError` raised before the
+        # book released the lock, so the charge and the lock both survive it.
+        if fault["left"] and handle.record.get("job_id") == holder.get("job_id"):
             fault["left"] -= 1
             raise OSError(errno.EIO, "simulated terminal write failure before the close")
-        if target.parent == holder.get("completed_dir"):
-            completed_writes.append(target.name)
-        return real_new_json(path, value)
+        real_close(handle)
+        if handle.record.get("job_id") == holder.get("job_id"):
+            completed.append(handle.record.get("job_id"))
 
     def snapshot_when_the_reason_is_visible(_calls, job_dir):
         if observed:
             return
         reason = _reason(job_dir) or ""
-        if "lane finalization deferred" not in reason:
+        if "simulated terminal write failure before the close" not in reason:
             return
         book, job_id = holder["book"], holder["job_id"]
         observed.update(
@@ -16163,21 +16164,18 @@ def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(
             live=book.is_live(job_id),
         )
 
-    monkeypatch.setattr(admission_module, "_atomic_new_json", failing_new_json)
+    monkeypatch.setattr(admission_module.AdmissionHandle, "close", failing_close)
     context = _admitted_lane_job(tmp_path, waiter_hook=snapshot_when_the_reason_is_visible)
-    holder.update(
-        book=context.book, job_id=context.request["job_id"], completed_dir=context.book.completed_dir,
-    )
-    fault["armed"] = True
+    holder.update(book=context.book, job_id=context.request["job_id"])
     try:
         _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
         assert observed, "the terminal write fault never ran: " + _diagnosis(context)
         assert observed["reason"].startswith("lane finalization deferred"), observed["reason"]
         assert "simulated terminal write failure before the close" in observed["reason"], observed["reason"]
-        assert observed["charge"] is True, "the charge was released without a durable terminal record"
+        assert observed["charge"] is True, "the charge was released while its writer held the lock"
         assert observed["terminal"] is False, "a terminal record existed while its write was failing"
-        assert observed["live"] is True, "the job lock was released before a terminal record existed"
-        assert completed_writes == [f"{holder['job_id']}.json"], completed_writes
+        assert observed["live"] is True, "the job lock was released while the completion was failing"
+        assert completed == [holder["job_id"]], f"the job completed {len(completed)} times: {completed}"
         terminal = context.book.status(holder["job_id"], context.identity.group)
         assert terminal["schema"] == "fleet-admission-terminal/1" and terminal["verdict"] == "PASS"
         assert not context.book._record_path(holder["job_id"]).exists()
