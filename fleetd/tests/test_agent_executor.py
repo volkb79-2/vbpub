@@ -1010,7 +1010,7 @@ def test_a_ceiling_stop_alone_binds_error_without_a_cancel_even_with_unknown_pre
         bound = worker._bind_verdict([event], 0, [])
         assert bound["verdict"] == "ERROR"
         assert bound["exit_code"] == int(ExitCode.IDENTITY_OR_TRANSPORT)
-        assert "checkout-storage-limit-exceeded: bytes" in bound["binding"]["reasons"]
+        assert "checkout-storage-limit-exceeded: bytes" in bound["binding_reasons"]
     finally:
         os.close(worker.checkout_fd)
         worker.checkout_fd = -1
