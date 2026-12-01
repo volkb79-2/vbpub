@@ -108,7 +108,13 @@ controller_run_record_extensions() {
   # A successor of the SAME name must not read the previous run's position as its
   # own, so it is an evidence record like the rest: a new-mode launch refuses it
   # and CONTROLLER_RUN_FORCE=1 retires it instead of overwriting it.
-  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md'
+  # 'ctl' (a DIRECTORY) and 'control.journal' are the pi RPC transport's control
+  # channel (P-plat-3B(a)): the inbox and results a running pi accepts commands
+  # from, and its audit journal. A name reused for a NEW run must not inherit the
+  # previous run's queued commands or their answers, so both are retired like the
+  # other records; `mv` moves the directory whole, which is why the two readers
+  # below test existence (`-e`) rather than `-f`.
+  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
 }
 
 controller_pid_start_ticks() {
@@ -243,7 +249,10 @@ controller_run_owner_pid() {
 controller_run_retire_records() {
   # Move one run name's whole record set into retired/<name>/<utc-stamp>/ so the
   # name can be reused deliberately. Nothing is deleted: a retired record stays
-  # readable, and the caller prints the identity it retired.
+  # readable, and the caller prints the identity it retired. One record extension
+  # is a DIRECTORY (`ctl`, the pi RPC control channel), so every test here is an
+  # existence test and the move is `mv` without `-f`: a directory moves whole and
+  # a second `mv` into the same archive would nest instead of fail.
   local name=${1:-} runs=${CONTROLLER_RUNS_DIR:-} stamp archive extension found=0
   [[ -n $name && -n $runs ]] || return 2
   stamp=$(date -u +%Y%m%dT%H%M%S)

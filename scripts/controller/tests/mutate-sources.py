@@ -1287,9 +1287,12 @@ mutant("scripts/controller/pi-impl.sh", "pi-github2-key-guard.sh",
 mutant("scripts/controller/pi-impl.sh", "pi-session-sidecar.sh",
        '  printf \'%s\\n\' "$thread_id" > "$out/$name.thread"',
        '  : # omit the pi session sidecar')
+# The print first-run branch is pinned by its EXEC line as well: the RPC
+# branch of `invoke_pi` carries the same redirection shape, so the bare
+# redirection is two mutation targets now, not one (P-plat-3B(a)).
 mutant("scripts/controller/pi-impl.sh", "pi-stdin-closed.sh",
-       '    < /dev/null > "$stream" 2> "$out/$name.err")',
-       '    > "$stream" 2> "$out/$name.err")')
+       'nice pi "${argv[@]}" -- "$prompt_text" \\\n      < /dev/null > "$stream" 2> "$out/$name.err")',
+       'nice pi "${argv[@]}" -- "$prompt_text" \\\n      > "$stream" 2> "$out/$name.err")')
 mutant("scripts/controller/pi-impl.sh", "pi-402-outcome.sh",
        'if [[ $stop_reason == error && $usage_limited == 1 ]]; then',
        'if false; then')
