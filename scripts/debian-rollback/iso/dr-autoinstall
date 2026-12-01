@@ -6,10 +6,9 @@
 # The ISO build fixes the target bootloader and where the installed system's root password comes from
 # (/dr/target-bootloader, /dr/root-password-mode, and for `fixed` the crypt hash in /dr/root-password-hash). Install
 # configuration cannot override the bootloader, and it wins over the password choice only by setting one itself.
-# Order: network (DHCP) -> config (a medium labelled cidata in ANY letter case -- leading/trailing blanks padded in too --
-#        is used, and REFUSES the install when it cannot be mounted or has no top-level dr-install.conf; EXACTLY ONE such
-#        medium may be attached, two refuse before any mount; else ISO-embedded /dr/dr-install.conf, else
-#        dr.config=https://URL; a config that sets nothing is refused by dr-plan, --check-config included)
+# Order: network (DHCP) -> config (a medium labelled cidata in ANY letter case is used, and REFUSES the install when it
+#        cannot be mounted or has no top-level dr-install.conf; else ISO-embedded /dr/dr-install.conf, else
+#        dr.config=https://URL)
 #        -> disk decision (dr-plan: refuses when unsure) -> tools via apt -> install-btrfs.sh -> poweroff|reboot|none.
 # Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -ROOT-PASSWORD,
 # -DONE rc=N, and DR-AUTOINSTALL-HOSTKEY <type> <base64> per target host public key (printed by install-btrfs.sh
@@ -217,7 +216,7 @@ if [ -n "$stick" ]; then
     CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
     umount "$RUN/cidata" 2>/dev/null || true
   else
-    refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it, then install again (a medium labelled cidata without a top-level dr-install.conf is refused as well; one that holds the file is used, however old, when it is the only labelled medium)"
+    refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it (an old disk or a cloud-init NoCloud seed labelled cidata, without a dr-install.conf, is refused as well), then install again"
   fi
 fi
 # END config medium
