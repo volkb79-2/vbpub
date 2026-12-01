@@ -15,7 +15,6 @@
 # Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -ROOT-PASSWORD,
 # -DONE rc=N, and DR-AUTOINSTALL-HOSTKEY <type> <base64> per target host public key (printed by install-btrfs.sh
 # itself, so the NoCloud seed path without this script prints the same lines; parse them with dr-parse-hostkeys).
-# MUTATION: one added comment line, so every pinned anchor below shifts by one
 # No password, hash or key is ever printed: DR-AUTOINSTALL-ROOT-PASSWORD names only where the password comes from.
 # It never writes to any device other than the one dr-plan returned, and it re-checks that device right before.
 #
