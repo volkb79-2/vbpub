@@ -5,8 +5,8 @@
 # dr-install.conf. For a physical host, write it to a USB stick yourself (`dd`, careful with the device name: this script
 # never writes to a device and refuses a /dev path). For the guest tests it is attached read-only as a virtio disk
 # (`vm-lab start --plain-host --config-disk`). ISO9660 (Rock Ridge) is used so that no root and no mount are needed to build it;
-# dr-autoinstall mounts any device labelled cidata read-only, whatever its filesystem, and the label counts in any letter
-# case (CIDATA, cidata, CiData): a medium so labelled is USED or the install is REFUSED (D41), see
+# dr-autoinstall mounts any device labelled cidata read-only, whatever its filesystem. The label counts in any letter case
+# (CIDATA, cidata, CiData): a medium so labelled is USED or the install is REFUSED (D41), see
 # docs/INSTALLATION-ARCHITECTURE.md.
 # The config is validated with dr-plan --check-config first (unknown keys, bad characters and duplicates are refused).
 #
