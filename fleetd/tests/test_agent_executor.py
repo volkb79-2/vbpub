@@ -15850,24 +15850,32 @@ def test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled(
 
 
 class _CeilingProcess:
-    """A lane process that is still running until the worker stops it (FD-129 F3).
+    """A lane still running when its ceiling fires, which then ends on its own (FD-129 F3).
 
     Its stdout is a real pipe, so the worker's own drain thread applies the lane
-    log ceiling to it. `poll` answers `None` while the lane runs, so the ceiling
-    reason reaches the worker's own stop path; the fake signal stops the lane.
+    log ceiling to it. `poll` answers `None` until the ceiling has fired, so that
+    reason reaches the worker's own stop path, and then the lane ends by itself,
+    as a Run-Gate lane whose verdict is already written does.
     """
 
     pid = 917
 
     def __init__(self, observed, lane_output):
         self.observed = observed
+        self.polls = 0
         read_fd, write_fd = os.pipe()
         os.write(write_fd, lane_output.encode())
         os.close(write_fd)
         self.stdout = os.fdopen(read_fd, "rb", buffering=0)
 
     def poll(self):
-        return 0 if self.observed.get("termed") else None
+        self.polls += 1
+        if self.observed.get("termed") or self.polls > 3:
+            # A stop request that reaches `terminate_group` ends the lane there;
+            # a refused one leaves it to end on its own.
+            self.observed["ended"] = self.polls
+            return 0
+        return None
 
     def wait(self):
         return self.poll()
@@ -15987,13 +15995,24 @@ def test_a_really_admitted_job_stopped_at_a_ceiling_completes_as_error(tmp_path,
             context, verdict="ERROR", exit_code=int(ExitCode.IDENTITY_OR_TRANSPORT),
             final_state="failed", reasons=["lane-log-limit-exceeded"],
         )
+        job_id = context.request["job_id"]
         assert state["guard"]["present"] is guard_present, state["guard"]
         assert state.get("cancel_requested") is False, state
+        # The ceiling stop is the only stop request, and it is not a cancel: the
+        # terminal record is the ERROR one, never a `stopping` deferral.
         assert observed["stops"] == [
             {"cancel_requested": False, "lane_error": "lane-log-limit-exceeded"},
         ], observed["stops"]
-        assert len(context.waits) < 200, context.waits
-        job_id = context.request["job_id"]
+        if guard_present is True:
+            # Presence true: the guard is deregistered, then the lane is signalled.
+            assert observed["deregisters"] == [job_id], observed["deregisters"]
+            assert observed["termed"] == 917, observed
+        else:
+            # Presence unknown refuses the stop itself, so the lane ends on its
+            # own; the finalization is still never deferred (FD-109 M2).
+            assert observed.get("termed") is None, observed
+            assert observed["deregisters"] == [], observed["deregisters"]
+        assert observed.get("ended", 0) >= 1, observed
         assert not context.book._record_path(job_id).exists(), "the admitted record (the charge) survived"
         assert context.book.is_live(job_id) is not True
         assert terminal["verdict"] == "ERROR" and published["verdict"] == "ERROR"
