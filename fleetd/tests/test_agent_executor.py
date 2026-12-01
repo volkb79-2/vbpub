@@ -13016,6 +13016,66 @@ def test_finish_unstarted_skips_collection_without_checkout(tmp_path):
                 os.close(fd)
 
 
+@pytest.mark.parametrize("guard_present", [None, True])
+def test_finalize_lane_without_a_cancel_ignores_guard_presence(tmp_path, guard_present):
+    """FD-129 F3: the guard deferral belongs to a cancel, never to a ceiling stop.
+
+    A lane stopped only at its ceiling records no cancel, so `_finalize_lane`
+    must not read the guard for it: with presence unknown or true the job still
+    finalizes ERROR with the ceiling reason instead of looping in `stopping`.
+    """
+
+    worker, _runner, job_dir, checkout = _ready_worker(tmp_path)
+    worker.request.update(sha=SHA, project=".", lane="r0-r1")
+    (checkout / "run-gate.toml").write_text(
+        "[lanes.r0-r1]\nenvironment='host'\n[environments.host]\nmode='host'\n",
+        encoding="utf-8",
+    )
+    worker._save_state(
+        lane_mode="host", runner_name=None, checkout={"ready": True, "sha": SHA},
+        cancel_requested=False, guard={"present": guard_present},
+    )
+    (job_dir / "job.log").write_text(
+        f"2026-11-27T00:00:00Z checkout {worker.repo_root / worker.checkout_rel} at {SHA}\n",
+        encoding="utf-8",
+    )
+    (job_dir / "lane.log").write_text(
+        "run-gate: lane 'r0-r1' verdict PASS; exit_code 0\n", encoding="utf-8",
+    )
+    event = {
+        "api": "fleet-host-agent/1", "job_id": worker.job_id, "event": "lane-verdict",
+        "lane": "r0-r1", "verdict": "PASS", "exit_code": 0, "lane_exit_code": 0,
+    }
+    worker._read_events = lambda **_kwargs: [event]
+    worker._ensure_scope_is_only_worker = lambda: None
+    worker._ensure_job_containers_stopped = lambda **_kwargs: None
+    worker._bind_container_events = lambda *_args, **_kwargs: []
+
+    def collect():
+        worker._save_state(collection={"collected_at": "2026-11-27T00:00:00Z"})
+        return worker._state()["collection"]
+
+    worker._collect = collect
+    worker._teardown_containers = lambda *_args, **_kwargs: None
+    worker._remove_checkout = lambda: None
+    published = []
+    worker._publish_terminal = lambda value, **kwargs: published.append((dict(value), kwargs))
+    worker.lane_error = "lane-log-limit-exceeded"
+    try:
+        assert worker._finalize_lane(0) == int(ExitCode.IDENTITY_OR_TRANSPORT)
+        state = worker._state()
+        assert state["state"] != "stopping", state
+        assert "lane-log-limit-exceeded" in state["reason"], state.get("reason")
+        result = json.loads((job_dir / "result-pending.json").read_text(encoding="utf-8"))
+        assert result["verdict"] == "ERROR"
+        assert "lane-log-limit-exceeded" in result["binding"]["reasons"]
+        assert published[0][1]["final_state"] == "failed"
+    finally:
+        for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
 @pytest.mark.parametrize("damage,expected", [
     ("broken-config", "run-gate-config-invalid-after-lane"),
     ("assay-symlink", "assay-directory-symlink-after-lane"),
