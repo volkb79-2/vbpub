@@ -273,23 +273,37 @@ cases=$((cases + 1))
 grep -Fq 'ignores the umask' "$GUIDE" \
   || bad "docs/DESIGN-GUIDE.md does not say that a writer that ignores the umask is not turned into a refusal"
 
-# --- a config medium that announces itself is USED or the install is REFUSED (D41) ----------------------------------------
+# --- a config medium that announces itself is USED or the install is REFUSED (D41, D42) ----------------------------------
 # The label counts in any letter case, a medium so labelled that cannot be mounted or has no top-level dr-install.conf
-# REFUSES the install (it is not skipped in favour of the embedded or URL config), a cloud-init NoCloud seed (also
-# labelled cidata) or an old disk with that label refuses it too and must be removed, and with several such media the
-# first by device name is used.
+# REFUSES the install (it is not skipped in favour of the embedded or URL config), more than one such medium REFUSES the
+# install (exactly one may be attached), a cloud-init NoCloud seed (also labelled cidata) or an old disk with that label
+# refuses it too unless it still holds the top-level file (an old medium that has it IS USED, however old, when it is the
+# only labelled one), and a config that sets nothing is refused as well (D42).
 for doc in "$ARCH" "$README"; do
-  for term in 'in any letter case' 'refuses the install' 'first by device name' 'NoCloud seed'; do
+  for term in 'in any letter case' 'refuses the install' 'exactly one' 'NoCloud seed' 'however old' 'sets nothing'; do
     cases=$((cases + 1))
     grep -Fq -- "$term" "$doc" \
-      || bad "$(basename "$doc") lacks '$term' (the config medium is used or the install is refused, D41)"
+      || bad "$(basename "$doc") lacks '$term' (the config medium is used or the install is refused, D41/D42)"
   done
+done
+# the rule that was superseded must be gone everywhere: a warning-then-first-by-name claim is false now
+for doc in "$README" "$ARCH" "$GUIDE"; do
+  cases=$((cases + 1))
+  grep -Fq 'first by device name' "$doc" \
+    && bad "$(basename "$doc") still says the first medium by device name is used (D41 superseded that rule)"
 done
 cases=$((cases + 1))
 grep -Fq 'in any letter case' "$ROOT/iso/build-cidata.sh" \
   || bad "iso/build-cidata.sh does not say that the label counts in any letter case (D41)"
 cases=$((cases + 1))
 grep -Fq 'D41' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D41 decision for the config medium"
+cases=$((cases + 1))
+grep -Fq 'D42' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D42 decision for a config that sets nothing"
+# `udevadm settle` only drains what the kernel has already queued; a stick that appears after the single listing is not
+# seen, and the documents must not promise otherwise (review m4)
+cases=$((cases + 1))
+grep -Fq 'appears after' "$GUIDE" \
+  || bad "docs/DESIGN-GUIDE.md does not say that a stick appearing after the listing is not seen (D41)"
 cases=$((cases + 1))
 grep -q 'cannot mount the CIDATA medium' "$ROOT/iso/dr-autoinstall" \
   || bad "iso/dr-autoinstall no longer refuses with 'cannot mount the CIDATA medium', which the documents describe"
