@@ -1065,6 +1065,40 @@ def test_guard_symlink_whose_target_cannot_be_checked_records_unknown_not_absent
     assert guard["frozen_units"]["reason"] != "thrashguard-absent"
 
 
+def test_guard_path_below_a_dangling_parent_symlink_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    os.symlink("/nonexistent/cgprofile", root / "etc/cgprofile")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_below_a_parent_symlink_to_existing_directory_stays_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    target = root / "alt/cgprofile"
+    target.mkdir(parents=True)
+    os.symlink(target, root / "etc/cgprofile")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is False
+    assert guard["guard_present"]["reason"] is None
+    assert guard["frozen_units"]["reason"] == "thrashguard-absent"
+
+
+def test_guard_symlink_to_regular_file_records_present(tmp_path):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    target = root / "etc/cgprofile/guard-real.toml"
+    path.rename(target)
+    os.symlink("guard-real.toml", path)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is True
+    assert guard["guard_present"]["reason"] is None
+
+
 def test_guard_regular_file_with_unreadable_content_is_still_present(tmp_path, monkeypatch):
     from fleetd import facts as facts_module
 
