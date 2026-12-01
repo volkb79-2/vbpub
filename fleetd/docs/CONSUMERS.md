@@ -240,10 +240,10 @@ is still held: the admitted record stays, no terminal record is written, so the
 job id never reads `completed`. **No verb releases it.** `cancel` answers the
 same `stopping` state and only records `cancel_requested` (`agent_admission.py`
 `cancel`); for a job whose marker is `start_requested: true` it releases nothing
-(the one release an agent verb makes needs exactly `false`, `:557-566`); and
-before a lane has run it is accepted at all — once a lane has run,
-`request_stop` refuses that cancel with exit 2, "lane ... has exited and is
-being finalized" (`executor.py:514-515`). `fetch` answers only the closed
+(the one release an agent verb makes needs exactly `false`, `:557-566`); once
+the lane has EXITED, `request_stop` refuses that cancel with exit 2, "lane ...
+has exited and is being finalized" (`executor.py:514-515`), so a cancel is
+accepted only while no lane has exited. `fetch` answers only the closed
 artifact set (`agent_protocol.py:28-31`),
 which has no record artifact. The operator can read `job.log` and the snapshot
 in `status`.
@@ -252,17 +252,23 @@ Stopping the worker is **not neutral**. Copy `result-pending.json` and `job.log`
 out of the job directory first, then stop the worker with
 `systemctl stop fleetd-job-<job_id>.scope` — the unit name `start` created
 (`executor.py:414`) — and file the case. The next `serve` reconciliation run
-(`agent_server.py:114-121`) then runs the recovery pass on this job, and when
-its proofs pass — the durable record still matches the request digest and
-group, the scope is proved stopped and this job's containers are proved — it
-removes the retained containers, renames `result-pending.json` to
-`result-superseded.json`, writes an `ERROR` result with the detail
-`recovered-dead-worker: scoped worker died after lane completion`, completes the
-admission and so **releases the charge** (`recovery.py:196-228`). That result
-replaces whatever the real lane produced. A record or digest mismatch, or a
-proof that does not pass, instead retains the job with its reason and changes
-nothing (`recovery.py:182-209`). The charge is not releasable from the agent
-side either way.
+(`agent_server.py:114-121`) runs one recovery pass, which examines a single
+dead-worker job per pass and then rotates to the next one; this job is examined
+once its turn comes. When its proofs pass — the durable record still matches the
+request digest and group, the scope is proved stopped and this job's containers
+are proved — the pass removes the retained containers, renames
+`result-pending.json` to `result-superseded.json`, writes an `ERROR` result with
+the detail `recovered-dead-worker: scoped worker died after lane completion`,
+completes the admission and so **releases the charge** (`recovery.py:196-228`).
+That result replaces whatever the real lane produced, and the retained
+containers are removed with it, so anything only they held is lost. A record or
+digest mismatch, or a proof that does not pass, instead retains the job: the pass
+writes its reason into `state.json` and appends it to `job.log`
+(`recovery.py:170-175`), and looks at the job again on a later pass
+(`recovery.py:196-209`). One refusal comes after `result-pending.json` was
+already renamed to `result-superseded.json`: `_remove_retained` can refuse
+(`recovery.py:285-300`), and the job then keeps only that superseded copy of the
+pending result. No agent verb releases this charge.
 
 **FD-112, a `completed` job with no `result.json`.** A worker that dies between
 the durable terminal record and the publication rename leaves the book reading
