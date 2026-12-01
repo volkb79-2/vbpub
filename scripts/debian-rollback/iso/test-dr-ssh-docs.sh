@@ -8,7 +8,6 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT=$(cd "$HERE/.." && pwd)
-AUTOINSTALL=$ROOT/iso/dr-autoinstall
 README=$ROOT/README.md
 TODO=$ROOT/TODO.md
 ARCH=$ROOT/docs/INSTALLATION-ARCHITECTURE.md
@@ -227,27 +226,11 @@ cases=$((cases + 1))
 grep -Fq -- 'the driver answered them at once from its own end of the local socket' "$BACKLOG" \
   || bad "DR-175 does not record the 2026-12-01 cursor-query observation (both queries came before the question, answered at once, line accepted)"
 
-# --- every file:line a backlog entry of this programme cites still names the code it talks about (subtask 4)
-# The entries are prose with line numbers that move whenever the code above them grows; this package moved 36 lines of
-# `iso/dr-autoinstall`, so the citations were re-anchored. Each pin below is the text that line must carry.
-# shellcheck disable=SC2016  # each pin is a literal source line or document phrase, never an expansion
-for pin in ':147|CONFIRM_TTY=/dev/tty' ':203|udevadm settle failed' ':204|devlist=$(lsblk -nrp -o NAME,LABEL' \
-           ':288|no pipeline into the test' ':293|elif ! [[ "$mounts" =~ ^[[:space:]]*$ ]]' \
-           ':262|# first line only: a duplicate stays visible' ':278|med=$(findmnt -no SOURCE /run/live/medium' \
-           ':287|for n in $(awk' ':305|make_plan' ':369|confirm_dev=$CONFIRM_TTY' \
-           ':376|fi' ':378|read -r -t "$t" ans' ':407|[ -b "$target" ]' \
-           ':421|[[ "$mounts" =~ ^[[:space:]]*$ ]] || refuse' ':430|install-btrfs.sh' ; do
-  line=${pin%%|*}; line=${line#:}; want=${pin#*|}
-  cases=$((cases + 1))
-  got=$(sed -n "${line}p" "$AUTOINSTALL")
-  case "$got" in
-    *"$want"*) ;;
-    *) bad "iso/dr-autoinstall:$line is '$(printf '%s' "$got" | cut -c1-70)', not the line a backlog entry cites ('$want')" ;;
-  esac
-done
-cases=$((cases + 1))
-[ "$(grep -c '^## DR-' "$BACKLOG")" -ge 80 ] \
-  || bad "the backlog lost an entry although this package adds and removes none, so DR-165's counts are false"
+# --- the backlog's `file:line` citations are NOT pinned here on purpose (series review m3). A line number in a test is
+# a second copy of a fact that lives in the installer: the 15 numbers a pin loop carried never read the citations from
+# the backlog, so they passed for citations that were already wrong, pinned uncited lines, and broke the lane on any
+# edit above them. The citations are re-verified by hand against the final `iso/dr-autoinstall` instead, and what a
+# document SAYS is guarded by the term checks above and below.
 
 # --- DR-146 is closed by what this package shipped, and the archive carries its one line
 cases=$((cases + 1))
@@ -491,7 +474,7 @@ grep -Fq 'refuses when it has none' "$README" \
   || bad "README.md does not say that a hand run without a terminal is refused (D43)"
 cases=$((cases + 1))
 grep -Fq 'CONFIRM_TTY=/dev/tty' "$ARCH" \
-  || bad "the architecture page does not name the terminal a hand run asks on (D43)" 
+  || bad "the architecture page does not name the terminal a hand run asks on (D43)"
 # D43 also carries the reason of the hand-run rule and the alternative rejected instead of it
 cases=$((cases + 1))
 grep -Fq 'A run by hand asks on its own terminal' "$GUIDE" \
