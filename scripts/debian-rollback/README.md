@@ -101,12 +101,13 @@ rollback controller default 2026-12-01). Still unobserved: a killed installer, o
 restore that fails, leaving that login prompt off until the next boot, a monitor
 console, and a real serial line.
 **A run by hand** — the script started from a shell, for example under `sudo` from a
-login — asks on the terminal it was started from, not on that console, and reads the
-answer there; it stops no login prompt and touches no console. It refuses when it has
-no terminal instead of falling back to the console. No guest run has shown that answer
-yet: in the 2026-12-01 guest run the code before this change, started with `sudo` from
-a serial login, did not receive the typed line. After a refusal, reboot to be asked
-again.
+login — asks on the terminal it was started from and reads the answer there (in a
+root shell on the serial console that terminal is the console); it stops no login prompt
+and opens no other device for the question. It refuses when it has
+no terminal instead of falling back to the console. No guest run has shown a run by hand
+receiving the typed answer: in the 2026-12-01 guest run the code before this change,
+started with `sudo` from a serial login, did not receive the typed line.
+After a refusal, reboot to be asked again.
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)

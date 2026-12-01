@@ -470,7 +470,7 @@ cases=$((cases + 1))
 grep -Fq 'asking on the monitor' "$GUIDE" \
   || bad "D43 does not name the rejected asking-on-the-monitor alternative"
 # each page states the HAND-RUN rule in its own words, so removing it from one page fails: the README names the refusal,
-# the architecture page names the device a hand run asks on and what `sudo` does with the typed line
+# the architecture page names the device a hand run asks on and marks what `sudo` does with the typed line as inferred
 cases=$((cases + 1))
 grep -Fq 'It refuses when it has' "$README" \
   || bad "README.md does not say that a hand run without a terminal is refused (D43)"
