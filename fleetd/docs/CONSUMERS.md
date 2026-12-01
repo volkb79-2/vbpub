@@ -596,8 +596,12 @@ This changes the host.
 
 1. Edit `/etc/fleetd/agent.toml` and set `executor_enabled = false` (or remove
    the key: absent is false, `agent_policy.py:233-234`, `:249-251`), and restore
-   `upload_collection_enabled` to the value recorded before e. Nothing else in
-   the file changes.
+   `upload_collection_enabled` to the value recorded before e. In
+   `/etc/fleetd/facts.toml`, restore `policy.max_upload_store_bytes` to the value
+   recorded at the start of e. Nothing else in either file changes.
+   `upload_collection_enabled` refuses a non-boolean (`agent_policy.py:251-253`)
+   and the store limit is `facts.py:265-270`; both files are read at the next
+   process start, not on change.
 2. Each process reads that key once, at its own start: the `serve` process in
    `_service` (`agent_entry.py:81`), every forced-command invocation likewise
    (`agent_entry.py:80-112`, `:126-131`), and a job's worker when it starts
