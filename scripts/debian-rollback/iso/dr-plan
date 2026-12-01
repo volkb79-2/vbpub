@@ -23,6 +23,9 @@
 #   * TARGET_DISK unset: the only qualifying disk. Two or more qualifying disks: refuse (a multi-disk host must name
 #     its target).
 #   * no config at all: never unattended; `confirm` for the only qualifying disk, refuse with several.
+#   * a config that sets nothing (no known key with a non-empty value: an empty file, comments and blank lines only,
+#     or only keys like `TARGET_DISK=`) is refused, by --check-config too, so the ISO and config-medium builds refuse it.
+#     It would otherwise install unattended on a one-disk host with none of the operator's settings.
 #   * config hygiene: only known KEYs, KEY=VALUE with a restricted character set, no duplicates, no unknown keys.
 set -uo pipefail
 
@@ -84,6 +87,15 @@ if [ "$NOCONFIG" = 0 ]; then
   done <"$CONFIG"
   case "${CFG[REINSTALL]:-no}" in yes|no) ;; *) refuse "REINSTALL must be yes or no" ;; esac
   [ -z "${CFG[ROOT_PASSWORD]:-}" ] || [ -z "${CFG[ROOT_PASSWORD_HASH]:-}" ] || refuse "set ROOT_PASSWORD or ROOT_PASSWORD_HASH, not both"
+  # A config in which NO known key has a non-empty value sets nothing (an empty or comment-only file, or only keys like
+  # `TARGET_DISK=`). Such a config passes every other rule, and on a one-disk host it then installs unattended with none
+  # of the operator's settings: no target, no root password, no key, and no typed confirmation. It is refused here, before
+  # the --check-config output, so the ISO build and the config-medium build refuse it too. An empty value stays "unset"
+  # wherever the settings are read; this rule is about a config with no non-empty value at all.
+  sets_nothing=1
+  for k in $KNOWN; do [ -z "${CFG[$k]:-}" ] || { sets_nothing=0; break; }; done
+  [ "$sets_nothing" = 0 ] \
+    || refuse "the config sets nothing: $CONFIG has no known key with a value. Set at least one setting (for example TARGET_DISK, HOSTNAME, ROOT_PASSWORD or ROOT_SSH_AUTHORIZED_KEY), or remove the config (the medium, or --config) and install again without it"
 fi
 
 if [ "$CHECK" = 1 ]; then
@@ -96,7 +108,7 @@ if [ "$CHECK" = 1 ]; then
 fi
 
 # every qualifying disk, in preference order (dr-pick-disk owns the qualification rules)
-if [ "$LSBLK" = - ]; then input=$(cat); else [ -r "$LSBLK" ] || refuse "lsblk file $LSBLK is not readable"; input=$(cat "$LSBLK"); fi
+if [ "$LSBLK" = - ]; then input=$(cat) || refuse "cannot read the lsblk listing from stdin"; else [ -r "$LSBLK" ] || refuse "lsblk file $LSBLK is not readable"; input=$(cat "$LSBLK") || refuse "cannot read the lsblk listing $LSBLK"; fi
 declare -a PICK_EXCLUDE=("${EXCLUDE_ARGS[@]}")   # excluded + busy: neither can be a target
 for b in "${BUSY_NAMES[@]}"; do
   [[ "$b" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "--busy value '$b' is not a disk name"

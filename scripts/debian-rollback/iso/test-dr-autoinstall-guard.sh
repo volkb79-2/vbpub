@@ -328,6 +328,13 @@ DRIVER
       fail=1
     fi
   }
+  # The test must refuse unless "free" is POSITIVELY shown (review m1). A listing of one invalid UTF-8 byte (0xFF) is NOT
+  # whitespace, so both sites must treat it as mounted / busy. Probe on a scratch file (1 byte 0xFF, en_US.UTF-8):
+  # `[[ "$s" =~ [^[:space:]] ]]` returns 1 (no match) — the OLD form reads that as "not mounted" and passes the disk,
+  # while the anchored `[[ "$s" =~ ^[[:space:]]*$ ]]` also returns 1 (no match) but its polarity makes that a REFUSAL.
+  # That difference is what the fix pins, and the red run of this case shows both readings in one lane run.
+  printf '\377\n' >"$WORK/one-odd-byte"
+  mount_case odd-byte-listing-is-not-free "$WORK/one-odd-byte" 0 3 'has mounted partitions' 'cannot read the mount state'
   : >"$WORK/empty-listing"
   : >"$WORK/one-mount"
   printf '/mnt/dr-install\n' >"$WORK/one-mount"
@@ -420,7 +427,10 @@ DRIVER
   # ... and fails AFTER printing a mount point: the check that matched must not read as "nothing mounted"
   free_disks; printf '/mnt/dr-config\n' >"$WORK/mvdb"
   busy_case vdb-mount-state-unreadable-after-output 0 0 1 '--busy vdb '
-  # a mounted listing far larger than a pipe buffer: grep -q exits early, the producer is still writing
+  # a mount state of one invalid UTF-8 byte: not whitespace, so the disk is in use (see the note at the mount cases)
+  free_disks; printf '\377\n' >"$WORK/mvdb"
+  busy_case vdb-odd-byte-listing-is-busy 0 0 0 '--busy vdb '
+
   free_disks; cp "$WORK/mount-huge" "$WORK/mvdb"
   busy_case vdb-mount-listing-huge 0 0 0 '--busy vdb '
   # one mounted partition: the reading this test pins ("mounted means busy")
@@ -443,6 +453,297 @@ DRIVER
   if [ -s "$WORK/plan-args" ]; then
     echo "FAIL busy-list-disk-listing-unreadable: dr-plan was called although no disk could be listed: $(cat "$WORK/plan-args")"; fail=1
   fi
+fi
+
+# --- the config medium: a medium that announces itself as the config medium is USED or the install is REFUSED --------
+# The block is extracted between its BEGIN/END comments and run in a generated driver: the runner's `refuse` records and
+# exits 3, `say`/`marker` record, RUN is a work directory, and lsblk, mount, umount and udevadm are stubs on PATH. A stick
+# whose mount fails, or whose label is written `cidata`, used to be skipped silently and the ISO-embedded (or URL, or no)
+# config was installed instead: the operator's settings were lost and another disk could be chosen.
+# shellcheck disable=SC2016  # the single-quoted sed range is literal source lines, never expansions
+sed -n '/^# BEGIN config medium/,/^# END config medium/p' "$HERE/dr-autoinstall" >"$WORK/config-medium.sh"
+if [ ! -s "$WORK/config-medium.sh" ] || ! grep -Fq 'dr-install.conf' "$WORK/config-medium.sh"; then
+  echo "FAIL config-medium: the BEGIN/END config medium block is gone from dr-autoinstall"; fail=1
+else
+  mkdir -p "$WORK/cm-bin"
+  cat >"$WORK/cm-bin/lsblk" <<'EOF'
+#!/bin/sh
+printf 'lsblk %s\n' "$*" >>"$STUB_ARGS"
+case "$*" in
+  '-nrp -o NAME,LABEL') [ -z "${STUB_DEVLIST_FAIL:-}" ] || exit 1; cat "$STUB_DEVICES" 2>/dev/null; exit "${STUB_DEVLIST_RC:-0}" ;;
+  '-dno TYPE'*) printf 'part\n'; exit 0 ;;
+  '-no PKNAME'*) printf 'sdb\n'; exit 0 ;;
+  *) exit 0 ;;
+esac
+EOF
+  cat >"$WORK/cm-bin/mount" <<'EOF'
+#!/bin/sh
+printf 'mount %s\n' "$*" >>"$STUB_ARGS"
+[ "${STUB_MOUNT_RC:-0}" = 0 ] || exit "$STUB_MOUNT_RC"
+dest=""; for a in "$@"; do dest=$a; done
+cp -R "$STUB_MEDIUM/." "$dest/"
+EOF
+  cat >"$WORK/cm-bin/umount" <<'EOF'
+#!/bin/sh
+printf 'umount %s\n' "$*" >>"$STUB_ARGS"
+exit 0
+EOF
+  cat >"$WORK/cm-bin/udevadm" <<'EOF'
+#!/bin/sh
+printf 'udevadm %s\n' "$*" >>"$STUB_ARGS"
+exit "${STUB_UDEVADM_RC:-0}"
+EOF
+  # stubs that FAIL, each in a directory of its own so the other cases keep the real tool: a filter that fails must
+  # refuse, because a selection built from a failed filter could silently yield no medium (or the wrong one)
+  for failing in awk sort; do
+    mkdir -p "$WORK/cm-bin/fail-$failing"
+    cat >"$WORK/cm-bin/fail-$failing/$failing" <<'EOF'
+#!/bin/sh
+printf 'FAILING-TOOL %s\n' "$*" >>"$STUB_ARGS"
+exit 1
+EOF
+    chmod +x "$WORK/cm-bin/fail-$failing/$failing"
+  done
+  chmod +x "$WORK/cm-bin/lsblk" "$WORK/cm-bin/mount" "$WORK/cm-bin/umount" "$WORK/cm-bin/udevadm"
+  cat >"$WORK/config-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+RUN=$1
+say() { printf 'SAY %s\n' "$*" >>$STUB_ARGS; }
+marker() { printf 'MARKER %s\n' "$*" >>$STUB_ARGS; }
+refuse() { printf 'REFUSED %s\n' "$*" >>$STUB_ARGS; printf 'REFUSED %s\n' "$*"; exit 3; }
+# shellcheck disable=SC1091  # the block is extracted from the script under test
+. "$2"
+printf 'CONFIG=%s\nCONFIG_SRC=%s\nCONFIG_DISK=%s\n' "$CONFIG" "$CONFIG_SRC" "$CONFIG_DISK"
+DRIVER
+  # a medium holding dr-install.conf, and one holding only user-data
+  MEDIUM_DEFAULT=$WORK/medium-conf; mkdir -p "$MEDIUM_DEFAULT"
+  printf 'TARGET_DISK=/dev/sda\nHOSTNAME=from-the-stick\n' >"$MEDIUM_DEFAULT/dr-install.conf"
+  MEDIUM_NOCONF=$WORK/medium-noconf; mkdir -p "$MEDIUM_NOCONF"
+  printf 'instance-id: iid\n' >"$MEDIUM_NOCONF/user-data"
+  # run_config LABEL DEVLIST_RC MOUNT_RC MEDIUM : sets CM_RC, CM_OUT, CM_LOG
+  run_config() {
+    : >"$WORK/cm.log"
+    rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
+    STUB_ARGS=$WORK/cm.log STUB_DEVICES=$WORK/cm.devices STUB_DEVLIST_RC=$2 STUB_MOUNT_RC=$3 STUB_MEDIUM=$4 \
+      STUB_DEVLIST_FAIL='' STUB_UDEVADM_RC=0 \
+      PATH="$WORK/cm-bin:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" >"$WORK/cm.out" 2>&1
+    CM_RC=$?
+    CM_OUT=$(cat "$WORK/cm.out")
+    CM_LOG=$(cat "$WORK/cm.log")
+  }
+  # run_devlist DEVLIST_FILE MOUNT_RC MEDIUM [FAILING_TOOL]: the same run with an explicit `lsblk -nrp -o NAME,LABEL`
+  # fixture, and optionally with a stub that fails (awk or sort) in front of the real one.
+  run_devlist() {
+    : >"$WORK/cm.log"
+    rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
+    STUB_ARGS=$WORK/cm.log STUB_DEVICES=$1 STUB_DEVLIST_RC=0 STUB_MOUNT_RC=$2 STUB_MEDIUM=$3 \
+      STUB_DEVLIST_FAIL='' STUB_UDEVADM_RC=0 \
+      PATH="$WORK/cm-bin${4:+:$WORK/cm-bin/fail-$4}:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" \
+      >"$WORK/cm.out" 2>&1
+    CM_RC=$?
+    CM_OUT=$(cat "$WORK/cm.out")
+    CM_LOG=$(cat "$WORK/cm.log")
+  }
+  # run_settle UDEVADM_RC DEVLIST_RC DEVLIST_FAIL: the settle and listing failure paths (the device fixture is case 1's)
+  run_settle() {
+    : >"$WORK/cm.log"
+    rm -rf "$WORK/cm-run"; mkdir -p "$WORK/cm-run"
+    STUB_ARGS=$WORK/cm.log STUB_DEVICES=$WORK/cm.devices STUB_DEVLIST_RC=$2 STUB_MOUNT_RC=0 STUB_MEDIUM=$MEDIUM_DEFAULT \
+      STUB_DEVLIST_FAIL=$3 STUB_UDEVADM_RC=$1 \
+      PATH="$WORK/cm-bin:$PATH" bash "$WORK/config-driver.sh" "$WORK/cm-run" "$WORK/config-medium.sh" >"$WORK/cm.out" 2>&1
+    CM_RC=$?
+    CM_OUT=$(cat "$WORK/cm.out")
+    CM_LOG=$(cat "$WORK/cm.log")
+  }
+  # cm_case LABEL WANT_RC WANT_TEXT [FORBIDDEN_TEXT]   (the device list and mount state are set by the caller)
+  cm_case() {
+    [ "$CM_RC" = "$2" ] || { echo "FAIL config-medium-$1: want rc $2, got $CM_RC ($CM_OUT)"; fail=1; }
+    printf '%s\n' "$CM_OUT" | grep -Fq -- "$3" \
+      || { echo "FAIL config-medium-$1: the outcome does not say '$3': $CM_OUT"; fail=1; }
+    if [ -n "${4:-}" ] && printf '%s\n' "$CM_OUT" | grep -Fq -- "$4"; then
+      echo "FAIL config-medium-$1: the outcome also says '$4': $CM_OUT"; fail=1
+    fi
+  }
+  # 1. label CIDATA, the medium mounts and holds dr-install.conf: the config is the stick's own bytes
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 0 "$MEDIUM_DEFAULT"
+  cm_case labelled-medium-is-used 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  [ -f "$WORK/cm-run/config" ] || { echo "FAIL config-medium-labelled-medium-is-used: no $WORK/cm-run/config was written"; fail=1; }
+  if ! cmp -s "$MEDIUM_DEFAULT/dr-install.conf" "$WORK/cm-run/config"; then
+    echo "FAIL config-medium-labelled-medium-is-used: the copied config is not the medium's own bytes"; fail=1
+  fi
+  printf '%s\n' "$CM_OUT" | grep -qx "CONFIG=$WORK/cm-run/config" \
+    || { echo "FAIL config-medium-labelled-medium-is-used: CONFIG is not $WORK/cm-run/config: $CM_OUT"; fail=1; }
+  printf '%s\n' "$CM_OUT" | grep -qx 'CONFIG_DISK=sdb' \
+    || { echo "FAIL config-medium-labelled-medium-is-used: CONFIG_DISK is not sdb: $CM_OUT"; fail=1; }
+  # 2. the label counts in ANY letter case: `cidata` and `CiData` are the same config medium
+  for variant in cidata CiData; do
+    printf '/dev/sdb\n/dev/sdb1 %s\n' "$variant" >"$WORK/cm.devices"
+    run_config "$variant" 0 0 "$MEDIUM_DEFAULT"
+    cm_case "labelled-medium-$variant-is-used" 0 'CONFIG_SRC=cidata:/dev/sdb1'
+    [ -f "$WORK/cm-run/config" ] \
+      || { echo "FAIL config-medium-labelled-medium-$variant-is-used: no config was copied from the $variant medium"; fail=1; }
+  done
+  # 3. a medium labelled like the config medium that cannot be mounted REFUSES (no fallback, no silent skip)
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 32 "$MEDIUM_DEFAULT"
+  cm_case mounted-medium-cannot-mount-REFUSES 3 'cannot mount the CIDATA medium /dev/sdb1' 'CONFIG_SRC=iso-embedded'
+  printf '%s\n' "$CM_LOG" | grep -Fq 'mount -o ro /dev/sdb1' \
+    || { echo "FAIL config-medium-mounted-medium-cannot-mount-REFUSES: the medium was never mounted: $CM_LOG"; fail=1; }
+  # 4. a mounted medium without a top-level dr-install.conf REFUSES; a directory of that name is not the file either
+  run_config x 0 0 "$MEDIUM_NOCONF"
+  cm_case mounted-medium-without-config-REFUSES 3 'has no dr-install.conf' 'CONFIG_SRC=iso-embedded'
+  MEDIUM_DIRCONF=$WORK/medium-dirconf; mkdir -p "$MEDIUM_DIRCONF/dr-install.conf"
+  run_config x 0 0 "$MEDIUM_DIRCONF"
+  cm_case mounted-medium-config-is-a-directory-REFUSES 3 'has no dr-install.conf'
+  # 5. no medium announces itself: no refusal, no config, and mount is never called for a disk that is not one
+  for devices in '/dev/sda\n/dev/sdb\n' '/dev/sda\n/dev/sdb1 CIDATA2\n' '/dev/sda\n/dev/sdb1 xcidata\n'; do
+    printf '%s' "$devices" >"$WORK/cm.devices"
+    run_config x 0 0 "$MEDIUM_DEFAULT"
+    cm_case no-medium-is-not-refused 0 'CONFIG='
+    printf '%s\n' "$CM_OUT" | grep -qx 'CONFIG_SRC=none' \
+      || { echo "FAIL config-medium-no-medium-is-not-refused: CONFIG_SRC is not none: $CM_OUT"; fail=1; }
+    if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
+      echo "FAIL config-medium-no-medium-is-not-refused: mount was called although no medium is labelled cidata: $CM_LOG"; fail=1
+    fi
+  done
+  # 6. the listing itself fails: the medium cannot be told apart from a target, so nothing is installed
+  printf '/dev/sda\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 1 0 "$MEDIUM_DEFAULT"
+  cm_case device-listing-fails-REFUSES 3 'cannot list block devices'
+  # 7. TWO config media are REFUSED before any mount (review X2). The old rule took the first by device name, so an old
+  # disk labelled cidata could beat the operator's stick and its config could name another disk. The fixture lists the
+  # later name (sdc1) FIRST and writes one label in lower case, so "first as listed" and "upper-case only" are caught too.
+  printf '/dev/sdc1 cidata\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 0 "$MEDIUM_DEFAULT"
+  cm_case two-media-REFUSES 3 'more than one CIDATA medium'
+  for dev in /dev/sdb1 /dev/sdc1; do
+    printf '%s\n' "$CM_OUT" | grep -Fq -- "$dev" \
+      || { echo "FAIL config-medium-two-media-REFUSES: the refusal does not name $dev: $CM_OUT"; fail=1; }
+  done
+  printf '%s\n' "$CM_OUT" | grep -Fq 'Leave exactly one' \
+    || { echo "FAIL config-medium-two-media-REFUSES: the refusal does not say to leave exactly one medium: $CM_OUT"; fail=1; }
+  if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
+    echo "FAIL config-medium-two-media-REFUSES: a medium was mounted although the selection was ambiguous: $CM_LOG"; fail=1
+  fi
+  # 8. ONE device listed TWICE (lsblk prints a node under each of its parents) is still ONE medium: the names are
+  # deduplicated, so the several-media rule does not fire on a single stick
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices-twice"
+  run_devlist "$WORK/cm.devices-twice" 0 "$MEDIUM_DEFAULT"
+  cm_case one-device-listed-twice-is-used 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  # 9. a label padded with blanks COUNTS (review X4): `lsblk -r` writes a leading or trailing blank as the four
+  # characters \x20 and a tab as \x09, so the label reaches the filter as `\x20cidata` / `CIDATA\x20`, not as an
+  # inner blank. An inner blank (`CI DATA`) is NOT padding and is not the medium (case 10).
+  n=0
+  for padded in 'CIDATA\x20' '\x20cidata' '\x09CIDATA\x09'; do
+    n=$((n + 1))
+    printf '/dev/sdb\n/dev/sdb1 %s\n' "$padded" >"$WORK/cm.devices-padded"
+    run_devlist "$WORK/cm.devices-padded" 0 "$MEDIUM_DEFAULT"
+    cm_case "blank-padded-label-$n-is-used" 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  done
+  # 10. an INNER blank is not padding: `CI DATA` is not the config medium (and nothing else is)
+  printf '/dev/sdb\n/dev/sdb1 CI\\x20DATA\n' >"$WORK/cm.devices-inner"
+  run_devlist "$WORK/cm.devices-inner" 0 "$MEDIUM_DEFAULT"
+  cm_case inner-blank-is-not-the-medium 0 'CONFIG_SRC=none'
+  if printf '%s\n' "$CM_LOG" | grep -Fq 'mount '; then
+    echo "FAIL config-medium-inner-blank-is-not-the-medium: a medium was mounted for the label CI DATA: $CM_LOG"; fail=1
+  fi
+  # 11. a filter that FAILS refuses (review n2): a selection built from a failed `awk` or `sort` is empty, so the
+  # operator's medium would be skipped with no refusal at all
+  for failing in awk sort; do
+    printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+    run_devlist "$WORK/cm.devices" 0 "$MEDIUM_DEFAULT" "$failing"
+    cm_case "selection-$failing-fails-REFUSES" 3 'cannot select the config medium'
+    grep -Fq 'FAILING-TOOL' "$WORK/cm.log" \
+      || { echo "FAIL config-medium-selection-$failing-fails-REFUSES: the failing $failing was never called, so this case proves nothing: $CM_LOG"; fail=1; }
+  done
+  # 12. every refusal AFTER a successful mount unmounts the medium first (review n1): a rerun with the same stick would
+  # otherwise mount the same device on the same directory again (EBUSY) and the console would say "cannot mount" after
+  # the operator had just added the missing file
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_config x 0 0 "$MEDIUM_NOCONF"
+  cm_case no-config-medium-REFUSES 3 'has no dr-install.conf'
+  printf '%s\n' "$CM_LOG" | grep -Fq 'umount ' \
+    || { echo "FAIL config-medium-no-config-medium-unmounts-first: the medium was left mounted: $CM_LOG"; fail=1; }
+  # 13. `udevadm settle` is BOUNDED and its failure is NOT a refusal: it only waits for pending udev events, so a
+  # failing settle can leave a stick out of the ONE listing, and that is what the line says (nothing is hidden)
+  printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
+  run_settle 1 0 ''
+  cm_case settle-failure-is-not-refused 0 'CONFIG_SRC=cidata:/dev/sdb1'
+  printf '%s\n' "$CM_LOG" | grep -Fq 'SAY udevadm settle failed' \
+    || { echo "FAIL config-medium-settle-failure-is-not-refused: a failing settle said nothing: $CM_LOG"; fail=1; }
+  printf '%s\n' "$CM_LOG" | grep -Fq 'udevadm settle --timeout=30' \
+    || { echo "FAIL config-medium-settle-call-is-bounded: the settle call carries no --timeout=30: $CM_LOG"; fail=1; }
+  # 14. (numbering continues below) the settle runs BEFORE the single label listing
+  # A stick that appears AFTER that listing is not seen at all (DR-174): the installer makes the plan again minutes
+  # later and does not look for media then, so `udevadm settle` is a best effort, not a guarantee.
+  run_config x 0 0 "$MEDIUM_DEFAULT"
+  settle=$(grep -n 'udevadm settle' "$WORK/cm.log" | head -n1 | cut -d: -f1)
+  listing=$(grep -n 'lsblk -nrp -o NAME,LABEL' "$WORK/cm.log" | head -n1 | cut -d: -f1)
+  if [ -z "$settle" ] || [ -z "$listing" ] || [ "$settle" -ge "$listing" ]; then
+    echo "FAIL config-medium-udevadm-settle-before-listing: settle at line '$settle', listing at '$listing': $CM_LOG"; fail=1
+  fi
+fi
+
+# --- resolve_target: an UNWRITABLE resolved-config write must refuse (B2) -------------------------------------------------
+# `sed ... >"$RUN/config.resolved"` threw the write's status away: an empty or cut result drops TARGET_DISK, and the plan
+# then falls back to the only-disk rule. resolve_target is extracted whole and run in a driver; $RUN/config.resolved is
+# pre-made as a DIRECTORY so the redirection fails (the shape of a tmpfs write failure), and the `[ -b "$real" ]` test is
+# rewritten to `[ -e "$real" ]` (the lane has no block device) with readlink stubbed. Exactly one source line of the
+# extracted copy may change, and that line is asserted.
+# shellcheck disable=SC2016  # the sed program is a literal source line, never an expansion
+sed -n '/^resolve_target() {$/,/^}$/p' "$HERE/dr-autoinstall" >"$WORK/resolve-target.sh"
+if [ ! -s "$WORK/resolve-target.sh" ] || ! grep -Fq 'config.resolved' "$WORK/resolve-target.sh"; then
+  echo "FAIL resolve-target-write: resolve_target is gone from dr-autoinstall"; fail=1
+else
+  # shellcheck disable=SC2016  # a literal source line of the extracted copy, never an expansion
+  sed -i 's@\[ -b "$real" \]@[ -e "$real" ]@' "$WORK/resolve-target.sh"
+  # shellcheck disable=SC2016  # the two searched texts are literal source lines, never expansions
+  if [ "$(grep -c -- '-e "$real"' "$WORK/resolve-target.sh")" != 1 ] || grep -Fq -- '-b "$real"' "$WORK/resolve-target.sh"; then
+    echo "FAIL resolve-target-write-control: the extraction rewrote more or less than the one block-device test"; fail=1
+  fi
+  mkdir -p "$WORK/rt-bin"
+  cat >"$WORK/rt-bin/readlink" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$STUB_REAL"
+EOF
+  chmod +x "$WORK/rt-bin/readlink"
+  cat >"$WORK/rt-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+set -uo pipefail
+RUN=$1
+CONFIG=$2
+CONFIG_ORIG=$2
+say() { :; }
+marker() { :; }
+refuse() { printf 'REFUSED %s\n' "$*"; exit 3; }
+# shellcheck disable=SC1091  # the function is extracted from the script under test
+. "$3"
+resolve_target
+printf 'CONFIG=%s\n' "$CONFIG"
+DRIVER
+  mkdir -p "$WORK/rt-run"
+  printf 'TARGET_DISK=/dev/disk/by-id/usb-stick-0:0\nHOSTNAME=h1\n' >"$WORK/rt.conf"
+  : >"$WORK/rt-device"   # so `[ -e ... ]` is true without a block device
+  PATH="$WORK/rt-bin:$PATH" STUB_REAL=$WORK/rt-device bash "$WORK/rt-driver.sh" "$WORK/rt-run" "$WORK/rt.conf" \
+    "$WORK/resolve-target.sh" >"$WORK/rt.out" 2>&1
+  RT_RC=$?
+  # the positive control: with a writable $RUN the resolved config exists and CONFIG points at it
+  if [ "$RT_RC" != 0 ] || ! grep -qx "CONFIG=$WORK/rt-run/config.resolved" "$WORK/rt.out" \
+     || ! grep -qx "TARGET_DISK=$WORK/rt-device" "$WORK/rt-run/config.resolved"; then
+    echo "FAIL resolve-target-write-control: the writable control run failed (rc=$RT_RC, out '$(tr '\n' ' ' <"$WORK/rt.out"))', so the unwritable case below proves nothing"; fail=1
+  fi
+  mkdir -p "$WORK/rt-run-dir"; rm -rf "$WORK/rt-run-dir/config.resolved"
+  mkdir -p "$WORK/rt-run-dir/config.resolved"   # the write target is a directory: the redirection fails
+  PATH="$WORK/rt-bin:$PATH" STUB_REAL=$WORK/rt-device bash "$WORK/rt-driver.sh" "$WORK/rt-run-dir" "$WORK/rt.conf" \
+    "$WORK/resolve-target.sh" >"$WORK/rt-dir.out" 2>&1
+  RT_DIR_RC=$?
+  if [ "$RT_DIR_RC" != 3 ]; then
+    echo "FAIL resolve-target-write-unwritable-REFUSES: want rc 3, got $RT_DIR_RC ($(tr '\n' ' ' <"$WORK/rt-dir.out")): the config.TARGET_DISK was silently dropped"; fail=1
+  fi
+  grep -q 'cannot write the resolved config' "$WORK/rt-dir.out" \
+    || { echo "FAIL resolve-target-write-unwritable-REFUSES: the refusal does not say 'cannot write the resolved config': $(tr '\n' ' ' <"$WORK/rt-dir.out")"; fail=1; }
 fi
 
 # The generated-password plaintext and its marker must not come back (DR-146).
