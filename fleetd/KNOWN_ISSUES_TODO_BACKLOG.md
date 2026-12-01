@@ -2072,6 +2072,13 @@ reclaim a bundle against a record a **live** worker finished.
 Close when: such a run on a host has passed. It is needed after the Run-Gate
 release that carries the retain flag, and before `executor_enabled = true`.
 
+The one exception to keeping the key false until FD-067 is closed and FD-097 has
+passed is the acceptance run of `docs/CONSUMERS.md` "First enablement of the
+executor on one test host": one named test host only, the key false again at its
+end whatever the result, FD-067 still closed only by the release, the deploy and
+the close-out after that run, and FD-130's supported release path required before
+enablement beyond that one host.
+
 ## FD-098 — An oversized error frame is dropped, so the request gets no reply
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-30. **Links:** FD-093.
