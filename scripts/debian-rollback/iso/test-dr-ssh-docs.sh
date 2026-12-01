@@ -178,6 +178,13 @@ DR-163 — A directory at `--out` receives the file, and the build reports succe
 DR-164 — A failed base listing hides why it failed
 DR-165 — `INDEX.md` is stale: it lists no entry newer than DR-132
 DR-166 — The target fingerprint compares equal when `lsblk` fails
+DR-167 — A listing with exit 0 and no rows, or with empty mount columns, reads as free
+DR-168 — dr-plan matches TARGET_DISK as a regex, and the final refusal omits busy and unreadable disks
+DR-169 — `chmod 700` on the private build directory may refuse every build on a default vfat mount
+DR-170 — install-btrfs.sh keeps the slow (quadratic) mount-state substitution
+DR-171 — Installer guard test gaps: an extracted block's POSITION is never pinned, and several assertions never went red
+DR-172 — Unchecked steps in the disk exclusion: an `awk` over the disk list, and a booted-medium fallback to a partition name
+DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's sentence
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
