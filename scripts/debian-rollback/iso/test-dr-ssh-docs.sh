@@ -393,14 +393,23 @@ grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$README" || bad "README.md does not lin
 cases=$((cases + 1))
 grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$ARCH" \
   || bad "the architecture page's evidence map does not link the 2026-12-01 VM results page"
-# where the question appears, and what it does while it waits (D43)
-for doc in "$README" "$ARCH"; do
-  for term in 'on the console named LAST' '115200' 'does not see the question' 'stops that console' \
-              'run by hand' 'reboot to be asked again'; do
-    cases=$((cases + 1))
-    grep -Fq -- "$term" "$doc" \
-      || bad "$(basename "$doc") lacks '$term' (where the typed confirmation appears and what it does, D43)"
-  done
+# where the question appears, and what it does while it waits (D43). Each page carries the sentence in its own words,
+# so each page's terms name a phrase ONLY that page has: a term both pages share (or one a page already carried before
+# this package, such as the `115200` of the installed kernel command line, or `run by hand` in step 5) is satisfied by a
+# place the rule is not about, and removing the sentence from ONE page then leaves the test green (series review F3).
+for term in 'only on the console named LAST on the boot line' 'the question lives on the serial console' \
+            '**does not see the question**' "stops that console's login prompt and brings it back" \
+            'run by hand it does not touch it' 'reboot to be asked again'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$README" \
+    || bad "README.md lacks '$term' (where the typed confirmation appears, and what it does, D43)"
+done
+for term in 'on the console named LAST on the kernel' 'serial console at 115200 baud' \
+            '**does not see the question**' "stops that console's login prompt" \
+            '**run by hand** it stops nothing' 'reboot to be asked again'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" \
+    || bad "the architecture page lacks '$term' (where the typed confirmation appears, and what it does, D43)"
 done
 cases=$((cases + 1))
 grep -Fq 'D43' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D43 decision for the typed confirmation"
@@ -410,13 +419,23 @@ grep -Fq 'the getty can start later' "$GUIDE" \
 cases=$((cases + 1))
 grep -Fq 'asking on the monitor' "$GUIDE" \
   || bad "D43 does not name the rejected asking-on-the-monitor alternative"
-# an old disk or NoCloud seed WITHOUT the top-level file refuses the install; one that still holds it is used (R3)
+# an old disk or NoCloud seed WITHOUT the top-level file refuses the install; one that still holds it is used (R3).
+# Each of the three places carries its own qualification, so each gets its own term, present in ONE place only: a term
+# shared by two places covers for the other one, so removing the qualification from either leaves the test green (F3).
 for doc in "$README" "$ARCH"; do
   for term in 'without a top-level' 'however old' 'it is the only labelled medium'; do
     cases=$((cases + 1))
     grep -Fq -- "$term" "$doc" \
       || bad "$(basename "$doc") does not qualify the old-disk sentence with '$term' (R3)"
   done
+done
+for entry in "$README|without a top-level \`dr-install.conf\` therefore refuses the install too" \
+             "$ARCH|carrying that label **without a top-level" \
+             "$ARCH|with that label **without a top-level"; do
+  doc=${entry%%|*}; term=${entry#*|}
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$doc" \
+    || bad "$(basename "$doc") does not carry its own old-disk qualification '$term' (R3: one term per place, so removing it from this place fails)"
 done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
