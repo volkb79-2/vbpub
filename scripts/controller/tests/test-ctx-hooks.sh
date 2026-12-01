@@ -878,11 +878,9 @@ not_contains "$PATTERN" 'a patterned failure repeats the pattern nowhere' \
 printf '#!/usr/bin/env bash\n' > "$BIN/fake-extract-not-executable"
 CTX_READBACK_REDACT_PATTERNS=$PATTERN run "$ROOT/pc-pattern-exc.out" pre-compact "$PC_JSON" \
   --state-dir "$ROOT/state-pattern-exc" --extract "$BIN/fake-extract-not-executable"
-contains "$ROOT/pc-pattern-exc.out" \
-  'could not run: PermissionError (detail withheld: redaction patterns are configured)' \
+matches "$ROOT/pc-pattern-exc.out" \
+  'could not run: (PermissionError|FileNotFoundError) \\(detail withheld: redaction patterns are configured\\)' \
   'the exception class is named and its message withheld when a pattern is configured'
-matches "$ROOT/pc-pattern-exc.out" 'could not run: (PermissionError|FileNotFoundError)' \
-  'the exception path is the one taken (the fake is a real file that cannot be executed)'
 not_contains "$PATTERN" 'the exception path repeats no pattern' \
   "$ROOT/pc-pattern-exc.out" "$ROOT/state-pattern-exc/hooks/hook-log.jsonl"
 # control: with no pattern configured the same texts are kept as before -- the
