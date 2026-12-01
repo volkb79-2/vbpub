@@ -9479,14 +9479,6 @@ def test_worker_complete_admission_checks_and_transfers_the_inherited_lock(tmp_p
             captured["handle"] = handle
             captured["terminal"] = terminal_details
 
-        def status(self, job_id, authenticated_group):
-            # The readback settles the completion that this book accepted (FD-105 L-A).
-            captured["readback"] = (job_id, authenticated_group)
-            return {
-                "schema": "fleet-admission-terminal/1", "job_id": job_id,
-                "digest": "digest-value", "state": "completed",
-            }
-
     monkeypatch.setattr(executor_worker_module, "AdmissionBook", _Book)
     monkeypatch.setattr(executor_worker_module, "AdmissionHandle", lambda *args: args)
     try:
@@ -9503,9 +9495,7 @@ def test_worker_complete_admission_checks_and_transfers_the_inherited_lock(tmp_p
             "job_id": worker.job_id, "group": "controller", "digest": "digest-value",
         }
         assert captured["terminal"] == {"verdict": "PASS"}
-        assert captured["readback"] == (worker.job_id, "controller")
         assert worker.lock_fd == -1
-        assert worker.completion_unconfirmed is True
         os.fstat(descriptor)
     finally:
         os.close(descriptor)
@@ -15921,10 +15911,11 @@ def test_a_second_completion_of_a_finished_job_refuses_and_changes_nothing(tmp_p
         terminal, _published, _state = _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
         durable = context.book._terminal_path(job_id).read_bytes()
         assert context.worker.lock_fd == -1
-        assert context.worker.completion_unconfirmed is True
-        # A second completion of the same run settles the recorded terminal again:
-        # it neither re-reads a lock nor changes any durable record (FD-105 L-A).
-        context.worker._complete_admission(terminal)
+        # A second completion of a finished job finds no inherited live lock and
+        # changes nothing durable: the recorded terminal is already settled (FD-105 L-A).
+        with pytest.raises(AdmissionError, match="no inherited live admission lock") as refused:
+            context.worker._complete_admission(terminal)
+        assert refused.value.exit_code == int(ExitCode.QUEUED_WITHDRAWN)
         assert context.book._terminal_path(job_id).read_bytes() == durable
         assert not context.book._record_path(job_id).exists()
         assert [path.name for path in context.book.completed_dir.iterdir()] == [f"{job_id}.json"]
@@ -16141,12 +16132,13 @@ def test_a_completion_whose_close_is_interrupted_completes_and_keeps_the_interru
 def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(tmp_path, monkeypatch):
     """FD-105 L-C: an `OSError` before the book closes the handle keeps the charge and the reason.
 
-    The write fault is the book's own terminal-record write, raised before
-    `handle.close`, so the descriptor is still live and stays usable.
+    The fault is the book's own `handle.close`, raised before the descriptor is
+    released, so the descriptor is still live and stays usable; the fault arms
+    itself on the first close of this job, so no earlier failure has to precede it.
     """
 
     real_close = admission_module.AdmissionHandle.close
-    fault = {"left": 1, "armed": False}
+    fault = {"left": 1}
     completed = []
     observed = {}
     holder = {}
@@ -16154,7 +16146,7 @@ def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(
     def failing_close(handle):
         # The handle keeps its descriptor: this is an `OSError` raised before the
         # book released the lock, so the charge and the lock both survive it.
-        if fault["armed"] and fault["left"] and handle.record.get("job_id") == holder.get("job_id"):
+        if fault["left"] and handle.record.get("job_id") == holder.get("job_id"):
             fault["left"] -= 1
             raise OSError(errno.EIO, "simulated terminal write failure before the close")
         real_close(handle)
@@ -16169,11 +16161,6 @@ def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(
             return
         book, job_id = holder["book"], holder["job_id"]
         reason = _reason(job_dir) or ""
-        if not fault["armed"] and "simulated terminal write failure before the close" in reason:
-            # The retry note is already durable: the next attempt of `complete` is
-            # the one this test faults.
-            fault["armed"] = True
-            return
         if "simulated terminal write failure before the close" not in reason:
             return
         observed.update(
