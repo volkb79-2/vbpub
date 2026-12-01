@@ -406,7 +406,11 @@ and the charge by the existing sweep and the §3.4 proof, never by a timer.
    FD-105); check FD-109 as well (first enablement is allowed only on a host
    whose recorded `guard_present` is false; with presence true or unknown a
    cancel, the log ceiling and the checkout ceiling cannot stop a running lane, so
-   the executor must not be enabled there), and the release
+   the executor must not be enabled there); the one exception to the FD-097 rule
+   is the acceptance run on one named test host under `docs/CONSUMERS.md` "First
+   enablement of the executor on one test host", whose key is false again at its
+   end and which enables no second host; before enablement beyond that one test
+   host, FD-104's supported release path (FD-130) is also required; and the release
    carrying FD-s1..FD-s4 is deployed on every host
    (`fleetd/docs/SPEC.md:428-436`).
 
