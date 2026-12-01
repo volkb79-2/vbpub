@@ -296,17 +296,26 @@ retained: <cause>` although `state.json` already holds `start_confirmed: true`,
 and its directory fsync fails afterwards (`executor.py:237-260`), and the agent
 answers from the exception, not from the record (`agent_admission.py:453-461`).
 The worker then passes its start gate and can run the lane, complete the job,
-publish `result.json` and release the charge — while the caller was told nothing
-started. `start_error` is absent from that record, and the reply carries no
+publish `result.json` and release the charge — while the caller was told the start
+failed. `start_error` is absent from that record, and the reply carries no
 `start_error` at all, so a failed start and a running job can look alike on the
 wire. The unit is `fleetd-job-<job_id>.scope`; what to do is: copy
-`result-pending.json` and `job.log` before anything else, do **not** run the same
-work under a new job id (`status` and, after completion, `fetch` are the only
-supported reads), and file the case — the worker's completion releases the
-charge, and a worker that dies first leaves the charge to the recovery pass
-described under FD-110. `handoff()` dropping the agent's descriptor is the safe
-release; `close()` on the retained handle would unlock a live worker's lock
-(`admission.py:782-791`). FD-120 is OPEN and P2, with a filing in
+`result-pending.json` and `job.log` before anything else — the worker removes its
+retained containers when it completes, so copy from a live worker first — do
+**not** run the same work under a new job id, and file the case. `status` answers
+the job snapshot; `progress` reads the lane's progress stream — `lane.log` for a
+non-assay lane, the assay progress file for an assay lane
+(`agent_verbs.py:2043-2069`); and `fetch` serves `job.log` and `lane.log` while
+the job runs, as well as the closed artifact set after it, so none of the three
+alone is the whole view. The worker's completion
+releases the charge. A worker that dies first leaves the charge to the recovery
+pass described under FD-110 — and only after the agent is restarted, because the
+agent's descriptor keeps the job lock while it lives and the pass therefore
+skips a live owner (`recovery.py:133-136`); the restarted agent's `handoff()`
+drops that descriptor without unlocking, and `close()` on the retained handle
+would unlock a live worker's lock (`admission.py:782-791`). Whether the job ran
+before that worker died is `code-read` in the after-rename case, not shown by a
+test. FD-120 is OPEN and P2, with a filing in
 `KNOWN_ISSUES_TODO_BACKLOG.md`; whether it blocks enablement is not decided.
 
 #### Completion, cancellation and the enable checks
