@@ -275,7 +275,7 @@ The one difference from FD-126's predecessor: a directory or other non-regular
 path, a dangling symbolic link, a link loop and a path below a non-directory used
 to record false and now record unknown. A failing `stat` such as permission
 denied or an I/O error recorded false on Python 3.14 and raised on 3.11 to 3.13;
-it now records unknown (`tests/test_facts.py:996-1065`).
+it now records unknown (`tests/test_facts.py:996-1100`).
 
 To read the value before enabling, on the host, as the agent's user and with the
 agent's installed fleetd:
