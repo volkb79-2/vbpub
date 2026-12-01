@@ -338,7 +338,7 @@ guard_reinstall
 # that way of starting a hand run was tried, on the code before this change; a run from another terminal, a monitor
 # included, is untested. That terminal belongs to the operator's login session, so nothing about it is stopped or
 # normalised and the kernel's console list is not read at all. Without a terminal to ask on (a service, or ssh without a
-# tty) the run is refused before the question: it does not fall back to the console, where the operator cannot answer it.
+# tty) the run is refused before the question: it does not fall back to the console.
 if [ "$decision" = confirm ]; then
   t=$(cmdline_param dr.confirm-timeout || echo 120)
   marker "CONFIRM target=$target"
