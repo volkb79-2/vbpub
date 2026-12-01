@@ -237,7 +237,7 @@ for pin in ':147|CONFIRM_TTY=/dev/tty' ':203|udevadm settle failed' ':204|devlis
            ':287|for n in $(awk' ':305|make_plan' ':369|confirm_dev=$CONFIRM_TTY' \
            ':376|fi' ':378|read -r -t "$t" ans' ':407|[ -b "$target" ]' \
            ':421|[[ "$mounts" =~ ^[[:space:]]*$ ]] || refuse' ':430|install-btrfs.sh' ; do
-  line=${pin%%|*}; want=${pin#*|}
+  line=${pin%%|*}; line=${line#:}; want=${pin#*|}
   cases=$((cases + 1))
   got=$(sed -n "${line}p" "$AUTOINSTALL")
   case "$got" in
