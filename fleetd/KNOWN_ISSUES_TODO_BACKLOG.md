@@ -2199,8 +2199,14 @@ keeps its admission handle in that case
 
 Now tested against the real book (`tests/test_agent_admission.py`, branch
 `core-fd104`, driven through `AgentAdmission.submit` with a real
-`HostJobExecutor`; only the OS boundaries are faked and each fault patches one
-delegating function):
+`HostJobExecutor`). What the tests fake or patch: the scope launcher, the user
+resolver, the runner factory, the waiter (`_bounded_waiter`, whose limit is
+paired with a test worker whose `_settle_worker_interruption` re-raises instead
+of retrying, so a regression fails instead of hanging), the clock, the guard,
+the Docker boundary, the procfs scope reader, the finder, the executor's
+write/fsync functions, the capacity stub (`_queue_capacity`) and the publisher
+wrapper (`_publish_completed_result`); every fake delegates or stands in for an
+operating-system boundary):
 
 - `test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end`, six
   faults: `launch` raises (`launch-raises`); `launch` answers an inactive scope
@@ -2694,11 +2700,14 @@ Retrying the identical request (same job id; every field but
 case either: `submit` returns the existing record with no handle and answers
 the job's state document — `running` before the cancel, `stopping` after it,
 `completed` once the terminal record exists — without `start_error` on the
-wire. `tested` for those three replies (the test's retries 1, 2, 3 and 5: a
-repeat before the cancel, after it, after completion and while the worker is
-publishing); `code-read` for a repeated submit while the worker holds the lock
-and before it starts, and for any reply from a job with no `state.json` (the 75
-answers, FD-121). Do not run the same work under a new job id after this exit
+wire. `tested` for those replies (the test's retries: a repeat before the cancel,
+after it, while the worker is publishing and after completion:
+`tests/test_agent_admission.py:2305`, `:2318`, `:2411`, `:2420`);
+`code-read` for a repeated submit while the worker holds the lock and before it
+starts, for a submit through a restarted agent with the lock still held, and for
+the 75 answers from a job with no `state.json` except the submit one, which
+`test_a_missing_executor_state_record_answers_seventy_five_three_times` asserts
+(FD-121). Do not run the same work under a new job id after this exit
 70: the first job may be running or already done, so that is a second run.
 
 `cancel` in this state writes `stopping` and the worker then records a
