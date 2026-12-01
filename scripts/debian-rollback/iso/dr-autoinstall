@@ -351,10 +351,10 @@ if [ "$decision" = confirm ]; then
       || say "could not stop the getty $getty_unit for the question: it may still take part of what is typed here (the answer is still read)"
     # a getty stopped while it reads a login name can leave the line in raw mode, where Enter never ends `read`
     # (read from code knowledge, not observed): normalise the line, and ignore its status like the mask's
-    stty sane <"$CONFIRM_CONSOLE" 2>/dev/null || true
   fi
   printf '\nNo install config was found. ERASE ALL DATA on %s ? Type exactly "ERASE %s" within %s s: ' "$target" "${target#/dev/}" "$t" >>"$CONFIRM_CONSOLE"
   ans=""; read -r -t "$t" ans <"$CONFIRM_CONSOLE" || true
+  stty sane <"$CONFIRM_CONSOLE" 2>/dev/null || true
   if [ "${DR_AUTOINSTALL_UNIT:-}" = 1 ] && [ -n "$getty_unit" ]; then
     # back in every outcome, before the answer is judged: the operator's login prompt is theirs again either way
     systemctl unmask --runtime "$getty_unit" 2>/dev/null \
