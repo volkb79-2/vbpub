@@ -2381,7 +2381,10 @@ covered by a test.
 
 Must be checked before `executor_enabled = true`, in addition to FD-097, the
 FD-104 check and the FD-109 check (recorded `guard_present` false, measured on
-trashguard's own config path; otherwise do not enable).
+thrashguard's own config path; otherwise do not enable). No live host run has
+shown this cancel path: the tests run it through the real worker `run()` and the
+real book, and the one-host acceptance run of `docs/CONSUMERS.md` does not close
+it.
 
 Source: FD-100 series re-check (2026-11-30, findings H1, L2 and B2); fixed in
 branch `core-fd105` (FD-105 series).
