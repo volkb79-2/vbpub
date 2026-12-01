@@ -1953,25 +1953,35 @@ _START_ERRORS = {
 
 
 def _confirmed_write_fault(monkeypatch, fault, job_dir):
-    """Fail the confirmed `state.json` write before or after its rename, delegating otherwise."""
+    """Fail the confirmed `state.json` write before or after its rename, delegating otherwise.
+
+    The after-rename fault fires only while the confirmed write is running: `start`
+    is the one caller that raises `start_confirmed` to true, so every later write of
+    an ordinary confirmed record (a cancel, a repeated submit, the worker) reaches
+    the real `_atomic_json`.
+    """
 
     real_atomic = executor_module._atomic_json
     real_fsync = executor_module._fsync_directory
+    armed = {"confirmed": False}
 
     def atomic_json(path, document):
         if document.get("start_confirmed") is True and fault in _WRITE_FAULTS:
             if fault == "write-interrupted":
                 raise KeyboardInterrupt(_START_ERRORS[fault])
             raise AdmissionError(ExitCode.RUNNER_FAILURE, _START_ERRORS[fault])
+        if document.get("start_confirmed") is True and fault == _CONFIRMED_AFTER_RENAME:
+            armed["confirmed"] = True
         return real_atomic(path, document)
 
     def fsync_directory(path):
-        if fault == _CONFIRMED_AFTER_RENAME and path == job_dir:
+        if armed["confirmed"] and fault == _CONFIRMED_AFTER_RENAME and path == job_dir:
             try:
                 landed = json.loads((path / "state.json").read_text(encoding="utf-8"))
             except OSError:
                 landed = {}
             if landed.get("start_confirmed") is True:
+                armed["confirmed"] = False
                 raise OSError("simulated directory fsync failure after the rename")
         return real_fsync(path)
 
