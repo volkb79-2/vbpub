@@ -375,6 +375,7 @@ if [ "$decision" = confirm ]; then
     fi
   fi
   printf '\nNo install config was found. ERASE ALL DATA on %s ? Type exactly "ERASE %s" within %s s: ' "$target" "${target#/dev/}" "$t" >>"$confirm_dev"
+  printf 'ERASE ALL DATA\n' >>"$CONFIRM_TTY" 2>/dev/null || true
   ans=""; read -r -t "$t" ans <"$confirm_dev" || true
   if [ "${DR_AUTOINSTALL_UNIT:-}" = 1 ] && [ -n "$getty_unit" ]; then
     # back in every outcome, before the answer is judged: the operator's login prompt is theirs again either way
