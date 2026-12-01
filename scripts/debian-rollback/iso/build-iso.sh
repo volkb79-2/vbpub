@@ -370,7 +370,7 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   echo "refused by the installer's config check as not a crypt hash."
   echo "The install is REFUSED instead of falling back to the embedded config when a medium labelled CIDATA"
   echo "cannot be mounted or has no top-level dr-install.conf, when more than one labelled medium is attached,"
-  echo "and when the config it carries sets nothing (no known key with a non-empty value)."
+  echo "and when it carries a config that sets nothing (no known key with a non-empty value)."
 } >"$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot write the credentials document"; }
 rm -f -- "$CRED" || { rm -f "$CRED_TMP"; die "cannot remove the previous credentials document $CRED"; }
 mv "$OUT_PART" "$OUT" || { rm -f "$CRED_TMP"; die "cannot move the ISO from $OUT_PART into place"; }
