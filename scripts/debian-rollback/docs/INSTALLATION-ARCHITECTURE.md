@@ -622,7 +622,8 @@ The target bootloader changes how each OS state is made bootable:
    someone already opened on that console is ended by that stop, and if the
    installer is killed, or the restore fails, the console's login prompt stays off
    until the next boot (both read from code, not observed, and not proven in a VM);
-   **run by hand** it stops nothing. After a refusal, reboot to be asked again (D43). A guest run on 2026-12-01
+   **run by hand** it stops nothing, because that login prompt is the operator's own
+   session. After a refusal, reboot to be asked again (D43). A guest run on 2026-12-01
    showed the typed ANSWER being split by the login prompt, so this question could
    not be answered at all before D43; that fix came after the run and is not proven
    in a guest yet (see

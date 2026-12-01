@@ -95,7 +95,8 @@ and brings it back afterwards, in every outcome; a login someone already opened 
 that console is ended by that stop, and if the installer is killed, or the restore
 itself fails, the console's login prompt stays off until the next boot (both read
 from code, not observed, and not proven in a VM). After a refusal, reboot to be
-asked again (D43).
+asked again; run by hand it does not touch it, because that would end the operator's
+own session (D43).
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
