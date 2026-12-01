@@ -185,8 +185,12 @@ DR-170 — install-btrfs.sh keeps the slow (quadratic) mount-state substitution
 DR-171 — Installer guard test gaps: an extracted block's POSITION is never pinned, and several assertions never went red
 DR-172 — Unchecked steps in the disk exclusion: an `awk` over the disk list, and a booted-medium fallback to a partition name
 DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's sentence
-DR-174 — Media are listed once: an old labelled medium or a stick that appears later is never seen
-DR-175 — Review text nits: a blank-line timing figure measured an empty string, and assertions that cannot fail
+DR-174 — Media are listed once: a medium that appears after the listing is never seen, and a label whose probe is not done reads as empty
+DR-175 — Review text nits: timing figures that measured another input, and an assertion that cannot fail
+DR-176 — A monitor and keyboard cannot see or answer the typed confirmation
+DR-177 — A line typed on the console before the question appears is read as the answer
+DR-178 — Run by hand, the installer leaves the console's getty running and can still race it
+DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -360,6 +364,78 @@ done
 for term in 'kept simple on purpose' 'REFUSED instead of cleaned'; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$GUIDE" || bad "docs/DESIGN-GUIDE.md lacks '$term' (D40, the override and the base /dr refusal)"
+done
+
+# --- the typed confirmation: where the question appears, and the VM run that showed it could not be answered --------
+# With no install config the installer asks `ERASE <disk>` on the console named LAST on its boot line, and a getty for
+# that same line reads what is typed. The 2026-12-01 VM run showed the login prompt swallowing
+# part of the answer; the fix stops that getty for the question. The page records the run, the documents say where the
+# question appears and that a monitor user does not see it, and neither claims the fix was proven in a guest.
+VM_PAGE=$ROOT/docs/RESULTS-VM-ISO-2026-12-01.md
+cases=$((cases + 1))
+[ -f "$VM_PAGE" ] || bad "docs/RESULTS-VM-ISO-2026-12-01.md is missing (the 2026-12-01 VM run is not recorded)"
+for term in '2026-12-01' '3377adb1e' '96d665e6ebd59147844210ccfe747c60881da237976ce5e7cce64002d2510b4a' \
+            'TCG' 'OVMF' 'not proven in a VM' 'ERASE vda'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$VM_PAGE" 2>/dev/null \
+    || bad "docs/RESULTS-VM-ISO-2026-12-01.md lacks '$term' (the 2026-12-01 VM run)"
+done
+# the page must not carry anything about the host it ran on or anything that is a credential
+for stale in '/home/' '/srv/' '/workspaces/' 'rollback-vm' 'dev-background.slice' 'dev-gates.slice' \
+             'credentials.md' 'id_ed25519' 'BEGIN OPENSSH'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$stale" "$VM_PAGE" 2>/dev/null \
+    && bad "docs/RESULTS-VM-ISO-2026-12-01.md names '$stale': the page must carry no host path, name, address, user, key path or credential"
+done
+# it is linked from both places an adopter looks
+cases=$((cases + 1))
+grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$README" || bad "README.md does not link the 2026-12-01 VM results page"
+cases=$((cases + 1))
+grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$ARCH" \
+  || bad "the architecture page's evidence map does not link the 2026-12-01 VM results page"
+# where the question appears, and what it does while it waits (D43). Each page carries the sentence in its own words,
+# so each page's terms name a phrase ONLY that page has: a term both pages share (or one a page already carried before
+# this package, such as the `115200` of the installed kernel command line, or `run by hand` in step 5) is satisfied by a
+# place the rule is not about, and removing the sentence from ONE page then leaves the test green (series review F3).
+for term in 'only on the console named LAST on the boot line' 'the question lives on the serial console' \
+            '**does not see the question**' "stops that console's login prompt" \
+            'run by hand it does not touch it' 'After a refusal, reboot to be'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$README" \
+    || bad "README.md lacks '$term' (where the typed confirmation appears, and what it does, D43)"
+done
+for term in 'on the console named LAST on the kernel' 'serial console at 115200 baud' \
+            '**does not see the question**' "installer stops that console's" \
+            'because that login prompt is the operator' 'reboot to be asked again'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ARCH" \
+    || bad "the architecture page lacks '$term' (where the typed confirmation appears, and what it does, D43)"
+done
+cases=$((cases + 1))
+grep -Fq 'D43' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D43 decision for the typed confirmation"
+cases=$((cases + 1))
+grep -Fq 'the getty can start later' "$GUIDE" \
+  || bad "D43 does not name the rejected single-early-stop alternative (the getty can start later)"
+cases=$((cases + 1))
+grep -Fq 'asking on the monitor' "$GUIDE" \
+  || bad "D43 does not name the rejected asking-on-the-monitor alternative"
+# an old disk or NoCloud seed WITHOUT the top-level file refuses the install; one that still holds it is used (R3).
+# Each of the three places carries its own qualification, so each gets its own term, present in ONE place only: a term
+# shared by two places covers for the other one, so removing the qualification from either leaves the test green (F3).
+for doc in "$README" "$ARCH"; do
+  for term in 'without a top-level' 'however old' 'it is the only labelled medium'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") does not qualify the old-disk sentence with '$term' (R3)"
+  done
+done
+for entry in "$README|without a top-level \`dr-install.conf\` therefore refuses the install too" \
+             "$ARCH|carrying that label **without a top-level" \
+             "$ARCH|with that label **without a top-level"; do
+  doc=${entry%%|*}; term=${entry#*|}
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$doc" \
+    || bad "$(basename "$doc") does not carry its own old-disk qualification '$term' (R3: one term per place, so removing it from this place fails)"
 done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
