@@ -545,7 +545,8 @@ big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
 
 1. FD-097's retain-and-removal job: submit one `ephemeral` lane that starts a
    lane container; if that job needs a bundle, `put in.bundle` first, while
-   `policy.max_upload_store_bytes` still holds the recorded old value. The worker itself passes `--retain-lane-container` with
+   `policy.max_upload_store_bytes` still holds the recorded old value. The
+   worker itself passes `--retain-lane-container` with
    `--event-file` and `--job-id` (`executor_worker.py:2378`) and removes the
    retained containers after the strict proof, before the terminal completion
    (`:4088-4092`). Record: the submit reply's `job_id`, the `status` replies, and
@@ -569,13 +570,12 @@ big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
    `policy.max_upload_store_bytes` in `/etc/fleetd/facts.toml` to a value the
    next `put` exceeds (`facts.py:265-270`, read on every `put`,
    `agent_verbs.py:479-500`, `:1428`) and put an object that exceeds it. Pass: the
-   bundle is gone; everything gone was unreferenced, went oldest first across
-   all groups, and only until the new put fitted; other groups' unreferenced
+   bundle is gone; everything gone was unreferenced; other groups' unreferenced
    uploads on this host can go too, and deletion is oldest first across all
-   groups and can remove e.1's own bundle once its job is terminal; if the
-   candidates cannot cover the need, nothing is deleted
-   (`agent_verbs.py:1289-1327`: oldest first, across all groups, and a shortfall
-   deletes nothing).
+   groups and only until the new put fitted, so it can remove e.1's own bundle
+   once its job is terminal; if the candidates cannot cover the need, nothing is
+   deleted (`agent_verbs.py:1289-1327`: oldest first, across all groups, and a
+   shortfall deletes nothing).
    Record: the `put` reply, both listings and the terminal `status` of every job
    in the group. Failure: go to step f.
 3. Evidence that the removal happened has two halves: the terminal
