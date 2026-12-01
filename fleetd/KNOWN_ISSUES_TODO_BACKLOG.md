@@ -2642,7 +2642,7 @@ ran, so the parent keeps its descriptor.
 The job lock itself is one open file description shared with the worker: `start`
 passes the agent's descriptor to the scope (`pass_fds=(lock_fd, handshake_write_fd)`,
 `executor.py:104-112`), the worker's `flock` succeeds on that same description
-(`executor_worker.py:4730-4732`), and both descriptors therefore hold one lock.
+(`executor_worker.py:4730-4731`), and both descriptors therefore hold one lock.
 The worker needs no transfer of it: its evidence is the durable confirmed
 record, which it reads at its start gate (`executor_worker.py:1383-1398`).
 When the book completes the job it calls `_unlock_close`
