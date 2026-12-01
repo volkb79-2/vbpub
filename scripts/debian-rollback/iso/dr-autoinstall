@@ -180,31 +180,43 @@ dhcpcd -4 -w -t 60 >/dev/null 2>&1 || say "dhcpcd returned non-zero (continuing;
 CONFIG=""; CONFIG_SRC=none; CONFIG_DISK=""
 # A medium that announces itself as the config medium is USED or the install is REFUSED: the operator's settings (target
 # disk, root password, SSH key) must never be silently replaced by the ISO-embedded or URL config, which may name
-# another disk. The label counts in ANY letter case, so a cloud-init NoCloud seed (also labelled cidata) or an old disk
-# carrying that label refuses the install too and must be removed. With several such media the first by device name is
-# used. Fail closed: a stick that cannot be seen or placed on its disk would not be excluded and could be planned as the
-# target.
+# another disk. The label counts in ANY letter case, and one padded with leading or trailing blanks counts too (`lsblk -r`
+# writes those as the four characters \x20, a tab as \x09); a label that only contains cidata (CIDATA2, xcidata, CI DATA)
+# is not the medium. Exactly ONE such device is used: with two, nothing can tell the operator's stick from an old disk
+# or a cloud-init NoCloud seed, so the install is refused before anything is mounted and the operator is told to leave
+# exactly one. The selection is checked: a failed listing or filter refuses instead of quietly finding no medium. The
+# medium is also the only source of the config when it is present, and a medium that cannot be mounted or has no top-level
+# dr-install.conf refuses the install (see below).
 udevadm settle --timeout=30 2>/dev/null \
-  || say "udevadm settle failed (continuing: a stick or disk may still be missing from the first listing)"
+  || say "udevadm settle failed (continuing: a stick or disk may still be missing from the first listing; a stick that appears after this listing is NOT seen, because media are listed once here and the plan made later does not list them again)"
 devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null) || refuse "cannot list block devices (lsblk failed): the config stick could not be told apart from a target"
-stick=$(awk 'tolower($2)=="cidata" {print $1}' <<<"$devlist" | sort | sed -n 1p)
-[ "$(awk 'tolower($2)=="cidata"' <<<"$devlist" | wc -l)" -le 1 ] || say "WARNING: more than one CIDATA medium; using $stick"
+# One checked pipeline: the label is trimmed of leading and trailing blanks (\x20 / \x09 as `lsblk -r` escapes them) and
+# compared case-insensitively, the matches are sorted with LC_ALL=C (a locale cannot make the comparison locale-dependent)
+# and deduplicated, because lsblk lists one node under each of its parents. A failure anywhere in it refuses: an empty or
+# partial selection would silently drop the operator's config.
+stick=$(awk '{ l=$2; while (l ~ /^[[:space:]]/ || l ~ /^\\x(20|09)/) l=(l ~ /^[[:space:]]/) ? substr(l,2) : substr(l,5); while (l ~ /[[:space:]]$/ || l ~ /\\x(20|09)$/) l=(l ~ /[[:space:]]$/) ? substr(l,1,length(l)-1) : substr(l,1,length(l)-4); if (tolower(l)=="cidata") print $1 }' <<<"$devlist" \
+  | LC_ALL=C sort -u) \
+  || refuse "cannot select the config medium (the label filter over the lsblk listing failed): the config stick could not be told apart from a target"
+sticks=$(wc -l <<<"$stick") || refuse "cannot count the config media selected from the lsblk listing"
+[ "$sticks" -le 1 ] \
+  || refuse "more than one CIDATA medium: $(tr '\n' ' ' <<<"$stick"). An old disk or a cloud-init NoCloud seed can carry this label too, so nothing can tell the operator's stick from it. Leave exactly one medium labelled CIDATA attached (remove the other one), then install again"
 if [ -n "$stick" ]; then
   mkdir -p "$RUN/cidata"
+  # every refusal after a successful mount unmounts the medium first: else a rerun with the same stick mounts it again on
+  # the same directory (EBUSY) and the console blames the mount instead of the cause.
   if mount -o ro "$stick" "$RUN/cidata" 2>/dev/null; then
-    [ -f "$RUN/cidata/dr-install.conf" ] \
-      || refuse "the CIDATA medium $stick has no dr-install.conf: put the install config in the medium's top level or remove the medium, then install again"
+    [ -f "$RUN/cidata/dr-install.conf" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "the CIDATA medium $stick has no dr-install.conf: put the install config in the medium's top level or remove the medium, then install again"; }
     stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
     case "$stype" in
       part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
       disk|rom) CONFIG_DISK=${stick#/dev/} ;;
     esac
-    [ -n "$CONFIG_DISK" ] || refuse "cannot tell which disk the CIDATA medium $stick is on"
-    cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy the config from $stick"
+    [ -n "$CONFIG_DISK" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "cannot tell which disk the CIDATA medium $stick is on"; }
+    cp "$RUN/cidata/dr-install.conf" "$RUN/config" || { umount "$RUN/cidata" 2>/dev/null || true; refuse "cannot copy the config from $stick"; }
     CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
     umount "$RUN/cidata" 2>/dev/null || true
   else
-    refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it (an old disk or a cloud-init NoCloud seed labelled cidata is refused as well), then install again"
+    refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it (an old disk or a cloud-init NoCloud seed labelled cidata, without a dr-install.conf, is refused as well), then install again"
   fi
 fi
 # END config medium
