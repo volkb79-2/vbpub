@@ -366,8 +366,6 @@ if [ "$decision" = confirm ]; then
       stty sane <"$confirm_dev" 2>/dev/null || true
     fi
   else
-    console_active=$(cat -- "$CONSOLE_ACTIVE" 2>/dev/null) || console_active=""
-    [ -n "$console_active" ] || say "cannot read the console list $CONSOLE_ACTIVE"
     confirm_dev=$CONFIRM_TTY
     # /dev/tty exists as a node even when the run has no controlling terminal, and the OPEN is what fails then. The open
     # is tested in a subshell, which opens and closes it and leaves no descriptor behind; a path whose directory is
@@ -385,7 +383,7 @@ if [ "$decision" = confirm ]; then
     systemctl start --no-block "$getty_unit" 2>/dev/null \
       || say "could not start the getty $getty_unit again: reboot to get the login prompt back on the console"
   fi
-  [ "${DR_AUTOINSTALL_UNIT:-}" != 1 ] || [ "$ans" = "ERASE ${target#/dev/}" ] || refuse "no confirmation typed for $target"
+  [ "$ans" = "ERASE ${target#/dev/}" ] || refuse "no confirmation typed for $target"
 elif [ "$decision" != install ]; then
   refuse "unexpected decision '$decision'"
 fi
