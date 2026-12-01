@@ -627,7 +627,10 @@ This changes the host.
    `serve` in the sense that matters: each is its own transient
    `fleetd-job-<job_id>.scope` (`executor.py:102`, `:414`) and holds the
    admission flock, so restarting `serve` does not stop one. All jobs are
-   terminal already (step f).
+   terminal already (step f). After set-back no `serve` runs recovery, because
+   the executor is not wired: a charge still held then stays held (FD-130), and
+   so does the block its non-terminal job puts on every `in.bundle` of its group
+   (`agent_verbs.py:1027-1036`).
 4. Read back the refusal with the driver, not with an assertion. First the
    `ps` check from d.4 shows only the new `serve`; only then `submit`. A
    not-wired `serve` answers exit 2 with `executor unavailable` before it
