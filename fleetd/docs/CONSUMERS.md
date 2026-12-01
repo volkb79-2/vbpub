@@ -219,9 +219,164 @@ live agent, worker and Run-Gate run on a host has shown a retained lane
 container being removed (FD-097; needed after the Run-Gate release). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release,
-and the whole path with `start_confirmed` false is not verified. Check
+and what the tests then show is stated under "Completion, cancellation and the
+enable checks" (a live host run is still unverified). Check
 FD-109 as well: a cancel may not stop a running lane (guard presence true or
 unknown).
+
+#### Known limits before enabling the executor: FD-110, FD-112, FD-120 and FD-121
+
+Four failure windows leave an operator without a supported verb, or with an
+answer that hides a running job. All four are OPEN and must be read beside the
+enable list above. The main controller ruled on 2026-12-01 that neither FD-120
+nor FD-121 blocks first enablement; neither is added to an enable list, and both
+stay open with their priority. FD-104 stays OPEN.
+
+**Rule for an exit 70 or exit 75 in this block**: query or retry only the SAME
+job id, and never submit that work again under a new job id. A same-id retry
+answers the job's current state or the same refusal and starts no second worker,
+while a new job id is either a second run of work that may already be running
+(FD-120's after-rename case) or a fresh charge for work the old id never started
+(FD-121).
+
+**FD-110, a completion refusal that never becomes a result.** The worker retries
+every `AdmissionError` from the book's completion, a permanent `REFUSAL`
+included, in a loop with no attempt limit (`executor_worker.py:3812-3857`, the
+`while True` retry at `:3823-3840`). `status` then answers state `stopping` with a reason
+`terminal record persistence deferred: <the refusal>`, and the admission charge
+is still held: the admitted record stays, no terminal record is written, so the
+job id never reads `completed`. **No verb releases it.** While no lane has
+exited, `cancel` answers `stopping` and only records `cancel_requested`
+(`agent_admission.py` `cancel`); for a job whose marker is
+`start_requested: true` it releases nothing (the one release an agent verb makes
+needs exactly `false`, `:557-566`); once the lane has exited it refuses that
+cancel with exit 2, "lane ... has exited and is being finalized"
+(`executor.py:514-515`), so a cancel is accepted only while no lane has exited. `fetch` answers only the closed
+artifact set (`agent_protocol.py:28-31`),
+which has no record artifact. The operator can read `job.log` and the snapshot
+in `status`.
+
+Stopping the worker is **not neutral**. Copy `result-pending.json` and `job.log`
+out of the job directory first, then stop the worker with
+`systemctl stop fleetd-job-<job_id>.scope` — the unit name `start` created
+(`executor.py:414`) — and file the case. The next `serve` reconciliation run
+(`agent_server.py:114-121`) runs one recovery pass, which examines a single
+dead-worker job per pass and then rotates to the next one; this job is examined
+once its turn comes. When its proofs pass — the durable record still matches the
+request digest and group, the scope is proved stopped and this job's containers
+are proved — the pass removes the retained containers, renames
+`result-pending.json` to `result-superseded.json`, writes an `ERROR` result with
+the detail `recovered-dead-worker: scoped worker died after lane completion`,
+completes the admission and so **releases the charge** (`recovery.py:196-228`).
+That result replaces whatever the real lane produced, and the retained
+containers are removed with it, so anything only they held is lost. A record or
+digest mismatch, or a proof that does not pass, instead retains the job: the pass
+writes its reason into `state.json` and appends it to `job.log`
+(`recovery.py:170-175`), and looks at the job again on a later pass: each pass
+examines at most sixteen jobs and then rotates through the sorted admitted
+records from the last one examined (`recovery.py:102-118`). One refusal comes after `result-pending.json` was
+already renamed to `result-superseded.json`: `_remove_retained` can refuse
+(`recovery.py:285-300`), and the job then keeps only that superseded copy of the
+pending result. No agent verb releases this charge.
+
+**FD-112, a `completed` job with no `result.json`.** A worker that dies between
+the durable terminal record and the publication rename leaves the book reading
+`completed` at once (the completion released the charge), while
+`result-pending.json` stays in the job directory unpublished
+(`executor_worker.py:3859-3875`). `status` answers the terminal record
+(`state: completed` with `result_sha256` and `result_size`, both always present:
+`admission.py` `TERMINAL_RESULT_FIELDS`), but `fetch artifact=result.json`
+refuses with exit 2 `requested file 'result.json' is missing`
+(`agent_verbs.py:1878`). The recovery pass does not repair it: a completed job
+is normally not listed for recovery at all (`admission.py:1139`), and a job a
+race still lists with a terminal record is skipped (`recovery.py:135`). The pending document is
+`result-pending.json` in the job directory, and the terminal record's
+`result_sha256` and `result_size` are what an operator compares it against.
+**No supported verb publishes or repairs it today, and no repair exists**:
+the recovery-side repair (`finish_publications`) is FD-081, which is OPEN,
+unmerged and unreviewed, so no released build has it.
+Renaming or editing the file by hand is not a supported path, and the terminal
+record's hash is the only thing that would make a manual rename verifiable.
+
+**FD-120, exit 70 "charge retained" although the job runs.** A start can
+return exit 70 `executor start failed; durable request and admission charge are
+retained: <cause>` although `state.json` already holds `start_confirmed: true`,
+`state: running` and the worker pid: the confirmed record is renamed into place
+and its directory fsync fails afterwards (`executor.py:237-260`), and the agent
+answers from the exception, not from the record (`agent_admission.py:453-461`).
+The worker then passes its start gate and can run the lane, complete the job,
+publish `result.json` and release the charge — while the caller was told the start
+failed. `start_error` is absent from that record, and the reply carries no
+`start_error` at all, so a failed start and a running job can look alike on the
+wire. The unit is `fleetd-job-<job_id>.scope`. What to do: do **not** stop the worker
+or its unit. While it lives, copy what you need: `job.log`,
+`result-pending.json` if one exists, and the artifacts `fetch` serves; the
+worker removes its retained containers when it completes, so an artifact only a
+container holds survives only while that container lives. Then let the worker
+complete, do **not** run the same work under a new job id, and file the case.
+`status` answers
+the job snapshot; `progress` reads the lane's progress stream — `lane.log` for a
+non-assay lane, the assay progress file for an assay lane
+(`agent_verbs.py:2043-2069`); and `fetch` serves `job.log` and `lane.log` while
+the job runs, as well as the closed artifact set after it, so none of the three
+alone is the whole view. The worker's completion
+releases the charge. A worker that dies first leaves the charge to the recovery
+pass described under FD-110 — and only after the agent is restarted, because the
+agent's descriptor keeps the job lock while it lives and the pass therefore
+skips a live owner (`recovery.py:133-136`). Restarting the agent closes its
+descriptor without unlocking it, so a live worker keeps the job lock. FD-120
+is OPEN and P2, with a filing in `KNOWN_ISSUES_TODO_BACKLOG.md`; it does not
+block first enablement (main controller ruling, 2026-12-01).
+
+**FD-121, a charged job with no `state.json` at all.** `HostJobExecutor.start`
+resolves the runner user, creates and checks the job directory, opens the
+durable request record and reads the guard before it writes the first
+`state.json` (`executor.py:397-439`), and the agent has already marked
+`start_requested: true` and taken the charge by then
+(`agent_admission.py:439-453`). A failure in any of those steps — the likeliest
+one is an unknown `runner_user`, which refuses at `executor.py:378-389` —
+therefore leaves the job charged with **no `state.json`**, and no worker ever
+runs. Later reads answer exit 75 only while the job directory itself passes
+that check: when the failing step was the job-directory check — a job directory
+that is a symlink, not a directory, or accessible by other users
+(`executor.py:339-352`) — every later verb answers exit 2 with that refusal
+instead, so this is exit 75 only for the other steps. From then on every verb
+that reads the `state.json` answers exit 75: `submit`
+(`agent_admission.py:429-435`), `status` (`:497-499`) and `cancel`
+(`agent_admission.py:566-570`, through `executor.py:502-511`). The recovery pass
+cannot record a reason either, because `_blocked` needs the state file
+(`recovery.py:170-175`) and `_state()` raises without it
+(`executor_worker.py:1220-1228`), so the pass only reports the wrapper reason
+`recovery proof or finalization failed: cannot open state.json: ...` and writes
+nothing (`recovery.py:139-147`). The cause is visible **only in the submit
+reply**: its exit 70 reason is `executor start failed; durable request and
+admission charge are retained: <cause>` (`agent_admission.py:453-461`), and no
+later verb repeats it. There is no `job.log` to read, because only the worker
+writes that file (`executor_worker.py:1244`). **The charge stays held and
+nothing releases it**: the record's `start_requested` is already `true` and the
+one release an agent verb makes needs exactly `false`
+(`agent_admission.py:557-566`), and the recovery pass refuses for the same
+missing state file. What the operator does: keep the submit reply, record the
+job id, and file the case — no supported verb or maintenance command releases
+this charge today: the only release in the agent code is
+`_release_never_started`, and it needs a durable `start_requested` of exactly
+`false` (`agent_admission.py:502-530`), which this failure has already set to
+`true`; the recovery pass would complete the job, but it needs the `state.json`
+this failure never wrote, so it writes nothing (`recovery.py:139-147`, `:177-179`).
+No recovery reason is recorded or shown, before or after an agent restart;
+the submit reply is the only place the cause appears (`agent_server.py:117`
+discards the pass's result, so the wrapper reason reaches nobody). Correct the
+cause (for example `runner_user`, then restart the agent, because the setting
+is read once at startup, `agent_policy.py:266-271` / `agent_entry.py:81`)
+before submitting any other job (this work is not resubmitted); every further
+job whose submit fails this way holds another charge. A same-id retry of that request answers exit 75 and launches
+nothing, so the work does not start that way either. The rule above still
+applies: query or retry only this job id, and do not resubmit the work under a
+new one. FD-121 is OPEN and P2, with a filing in
+`KNOWN_ISSUES_TODO_BACKLOG.md`; it does not block first enablement (main
+controller ruling, 2026-12-01).
+
+#### Completion, cancellation and the enable checks
 
 A job a worker admitted through the real `AdmissionBook` now completes through
 that book: the worker builds the book with a real `clock` and `waiter`, and
@@ -234,6 +389,71 @@ record and its charge are gone, `result.json` is published, the job state is
 `done`, `failed` or `cancelled`, and `AgentAdmission.status` answers the
 terminal verdict (FD-105). These are tests against the real book in the
 worker's state directory, not a live host run (FD-097).
+
+A start that was requested and never confirmed is also tested against the real
+book, from the agent's own `submit` path with the real `HostJobExecutor`:
+`test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end`
+(six faults: `launch` raises; `launch` answers an inactive scope, a wrong unit
+or pid 0; the confirmed `state.json` write fails before its rename; a
+`KeyboardInterrupt` at the same point) and
+`test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_lock`
+(`tests/test_agent_admission.py`). Five of the first six answer exit 70 with
+`executor start failed; durable request and admission charge are
+retained: <cause>`; the sixth, `write-interrupted`, propagates the
+`KeyboardInterrupt` with that same handle filed, so the caller sees an interrupt,
+not an exit code. In all six the durable state keeps `start_confirmed: false`
+with `start_error`, the admitted record and its charge stay listed, `status`
+answers that state document (the reply carries neither `start_confirmed` nor
+`start_error`; those two fields exist only in the host's `state.json`), `cancel`
+answers `stopping` and releases nothing (before any lane has run, which is every
+case here), a repeated submit launches no second worker (`scenario.executor.starts
+== 1` over the real `HostJobExecutor`), and the real worker's `run()`
+returns 70 without writing a result; the recovery pass then retains the job with
+the reason `worker start was not confirmed` (`recovery.py:182-183`) once the
+agent's handle is gone and the worker is dead, and the charge stays held. Here
+the caller and the book agree:
+the start failed and the charge is retained. The after-rename case is the one the
+book and the caller disagree about: the confirmed record landed, so the worker
+passes its start gate and can complete the job and release the charge, while
+`submit` still answered exit 70 "charge retained" and the agent holds a live but
+stale handle. A worker that dies while that agent still lives leaves the job
+charged until the agent restarts, because the agent's descriptor keeps the lock
+and recovery skips a live owner (FD-120) — this state is **`code-read`**, not
+shown by a test: the after-rename test submits before the cancel,
+after it, while the worker publishes and after completion, never through a
+restarted agent and never with the job lock free before the worker completes
+(`tests/test_agent_admission.py:2299-2319`, `:2365-2421`). No live host run has
+shown any of this (FD-097).
+
+Retrying the identical request (the same job id, every field but
+`requested_by.version` equal; any other difference is refused with exit 2,
+`admission.py:846-879`) starts no second worker in any state tested here: the book
+returns an existing admitted or terminal record with no handle
+(`admission.py:1053-1079`), and `submit` answers success with that job's current
+state — `starting` or `stopping` for an unconfirmed start (without
+`start_error` on the wire, possibly for ever), `running`, `stopping`,
+`lane-starting` or `collecting` while a confirmed job is unfinished, and
+`completed` afterwards — or exit 75 when
+`state.json` is missing or unreadable (`agent_admission.py:429-435`). `tested`:
+a-d before and after the cancel (the `starting` answer at
+`tests/test_agent_admission.py:2146` and the `stopping` one at `:2166`), while
+the worker's descriptor holds the lock (`:2220`), through a restarted agent
+while that worker still holds the lock (the same test, `:2210-2222`), with the
+lock free (`:2235`), after the recovery pass (`:2267`), and the three 75 answers
+of a job with no `state.json`
+(`test_a_missing_executor_state_record_answers_seventy_five_three_times`, whose
+submit retry, status and cancel each assert the exit code and reason); case e
+before the cancel (`:2305`), after it
+(`:2318`), while the worker is finishing (`:2411`) and after completion (`:2420`),
+in the two tests named above. `code-read`: a
+`lane-starting` or
+`collecting` answer from an unfinished confirmed job, the after-rename case's
+repeated submit through a restarted agent while the worker holds the lock (the
+a-d answer above is the tested one), and
+the terminal-record race. **Do not run
+the same work under a new job id after this exit 70 (or exit 75 in the cases
+above)**: in the after-rename case
+the first job may be running or already done, so that is a second run.
 
 After completion, `status` answers `state: completed` and so does a repeated
 `submit` of the same request: the terminal record's answer is `job_id`, `state`
@@ -437,7 +657,9 @@ directory in its place cannot be opened ("cannot lock durable job state"), and a
 job path (or the `jobs` path) that is not a directory fails the directory
 creation and exits 70 the same way. After the release the job id reads `completed` (from the
 durable terminal record, without a verdict) to status and to a repeated submit,
-and running the work again needs a new job id.
+and running the work again needs a new job id: this is the one case where that
+is right, because the released job id holds a terminal record and will never
+start the work, unlike the exit 70 case and FD-121 above.
 
 All the other 75 answers above show something else: agent submit creates the
 directory itself, so a missing directory of a job it admitted was removed and
@@ -465,8 +687,13 @@ C3b-2a wires the legacy-job and Docker providers. Keep the key false until
 FD-067 is closed, run-gate 25.11.0 or later is released and deployed, and a live
 retain and removal run on a host has passed (FD-097), and check FD-104 first:
 a job whose start was requested and never confirmed keeps its charge and has no
-supported release, and the whole path with `start_confirmed` false is not
-verified. FD-109 must be checked too: a cancel may not stop a running
+supported release, and what the tests then show for it (the submit's exit 70, the
+retained charge, the worker's 70 and the recovery reason) is stated under
+"Completion, cancellation and the enable checks"; the known limits FD-110,
+FD-112, FD-120 and FD-121 are stated under "Known limits before enabling the
+executor", with no live
+host run. FD-109 must be checked
+too: a cancel may not stop a running
 lane (guard presence true or unknown). The
 worker refuses `exec` and `host` lanes, and lanes whose member modes it cannot
 determine, before runner start (FD-068, FD-069, FD-070). An ephemeral lane
