@@ -67,6 +67,15 @@ staged. `iso/build-cidata.sh` creates the `CIDATA` config image owner-only
 (`0600`) the same way, in a fresh `.dr-cidata.*` directory beside `--out`: the
 config it carries may hold a clear-text password.
 
+**A medium labelled as the config medium is used, or the install is refused.**
+The label counts in any letter case (`CIDATA`, `cidata`, `CiData`). A medium so
+labelled that cannot be mounted, or that has no top-level `dr-install.conf`,
+refuses the install instead of falling back to the ISO-embedded or URL config
+(which may name another disk). A cloud-init NoCloud seed (also labelled `cidata`)
+or an old disk carrying that label therefore refuses the install too and must be
+removed. With several such media the first by device name is used, with a
+warning (D41).
+
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
 `chmod` does not apply: the secret bytes lie under the mount's protection while
