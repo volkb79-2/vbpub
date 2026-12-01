@@ -15911,11 +15911,9 @@ def test_a_second_completion_of_a_finished_job_refuses_and_changes_nothing(tmp_p
         terminal, _published, _state = _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
         durable = context.book._terminal_path(job_id).read_bytes()
         assert context.worker.lock_fd == -1
-        # A second completion of a finished job finds no inherited live lock and
-        # changes nothing durable: the recorded terminal is already settled (FD-105 L-A).
         with pytest.raises(AdmissionError, match="no inherited live admission lock") as refused:
             context.worker._complete_admission(terminal)
-        assert refused.value.exit_code == int(ExitCode.QUEUED_WITHDRAWN)
+        assert refused.value.exit_code == ExitCode.QUEUED_WITHDRAWN
         assert context.book._terminal_path(job_id).read_bytes() == durable
         assert not context.book._record_path(job_id).exists()
         assert [path.name for path in context.book.completed_dir.iterdir()] == [f"{job_id}.json"]
