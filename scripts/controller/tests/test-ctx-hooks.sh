@@ -60,10 +60,35 @@ with open(sys.argv[1], "w", encoding="utf-8") as handle:
 PY
 
 # Fake extract: honours --since and prints a readback document with a marker.
+# It also answers `extract --help` the way the installed tool does: the options it
+# OFFERS come from FAKE_EXTRACT_OFFERS (unset: all three newer ones; set-but-empty:
+# none, which is the shipped nyxloom 0.13.0 shape), and a real call that carries one
+# it does not offer exits 2 with the real tool's "unrecognized arguments" message.
+# Help calls go to their own log, so FAKE_EXTRACT_LOG holds REAL calls only.
 cat > "$BIN/fake-extract" <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
+offers=${FAKE_EXTRACT_OFFERS-"--tail-prose-tokens --goal-file --goal-prompt"}
+if [[ ${2:-} == --help ]]; then
+  printf '%s\n' "$*" >> "${FAKE_EXTRACT_HELP_LOG:-/dev/null}"
+  printf 'usage: fake-extract extract SESSION [options]\n'
+  for name in --preset --budget-tokens --since --redact-pattern --no-color $offers; do
+    printf '  %s\n' "$name"
+  done
+  exit "${FAKE_EXTRACT_HELP_RC:-0}"
+fi
 printf '%s\n' "$*" >> "$FAKE_EXTRACT_LOG"
+unknown=''
+for name in --tail-prose-tokens --goal-file --goal-prompt; do
+  if [[ " $offers " != *" $name "* && " $* " == *" $name "* ]]; then
+    unknown=${unknown:+$unknown }$name
+  fi
+done
+if [[ -n $unknown ]]; then
+  printf '[ERROR] fake-extract extract: unrecognized arguments: %s\n' "$unknown" >&2
+  printf 'usage: fake-extract extract SESSION [options]\n' >&2
+  exit 2
+fi
 payload=$(cat <<'TX'
 <!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->
 ## Goal of the session (anchor -- included once per read-back, never truncated)
@@ -78,15 +103,36 @@ payload=${payload//fake-marker-7/${FAKE_MARKER:-fake-marker-7}}
 printf '%s\n' "$payload"
 exit "${FAKE_EXTRACT_RC:-0}"
 SH
-# A fake extract that hangs, for the timeout case.
+# A fake extract that answers --help at once and hangs on a real call, for the
+# timeout case.
 cat > "$BIN/fake-extract-slow" <<'SH'
 #!/usr/bin/env bash
+if [[ ${2:-} == --help ]]; then
+  printf 'usage: fake-extract extract SESSION [options]\n'
+  printf '  %s\n' --preset --budget-tokens --since --redact-pattern --no-color \
+    --tail-prose-tokens --goal-file --goal-prompt
+  exit 0
+fi
 sleep 60
 printf 'never\n'
 SH
-chmod +x "$BIN/fake-extract" "$BIN/fake-extract-slow"
+# A fake extract that hangs only on --help: the probe runs out of its share of the
+# build timeout, so the build must neither wait for it nor pass a newer option.
+cat > "$BIN/fake-extract-hang-help" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+if [[ ${2:-} == --help ]]; then
+  sleep 60
+fi
+printf '%s\n' "$*" >> "$FAKE_EXTRACT_LOG"
+printf 'quick readback\n[readback marker: help-hang-1]\n'
+exit 0
+SH
+chmod +x "$BIN/fake-extract" "$BIN/fake-extract-slow" "$BIN/fake-extract-hang-help"
 export FAKE_EXTRACT_LOG=$ROOT/extract-argv.log
+export FAKE_EXTRACT_HELP_LOG=$ROOT/extract-help-argv.log
 : > "$FAKE_EXTRACT_LOG"
+: > "$FAKE_EXTRACT_HELP_LOG"
 
 hook() { # hook <mode> <json> [extra args...]
   local mode=$1 payload=$2
@@ -195,12 +241,16 @@ assert state["ok"] is False and "extract exited 2" in state["reason"], state
 PY
 
 # 5. timeout: the 20 s hard cap keeps the hook responsive.
+: > "$FAKE_EXTRACT_LOG"
 start=$SECONDS
 run "$ROOT/pc-slow.out" pre-compact \
   '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
   --state-dir "$STATE" --extract "$BIN/fake-extract-slow" --timeout 1
 (( SECONDS - start <= 5 )) || fail 'the hook did not return quickly on a slow extract'
 contains "$ROOT/pc-slow.out" 'timeout' 'a slow extract is reported as a timeout'
+# The slow fake answers --help at once, so the probe lists the newer options and
+# the build still passes them: this is the tool that HAS the options.
+contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 10000' 'a tool whose --help lists the option still gets the tail'
 python3 - "$HOOKS" <<'PY' || fail 'the 20 s hard cap is not enforced'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
@@ -1167,4 +1217,134 @@ contains "$ROOT/state-default/hooks/hook-log.jsonl" 'unknown-mode' 'a call witho
 not_contains 'secret-token-fixture' 'the hook must not leak extract output into the log' \
   "$ROOT/pc1.out" "$STATE/hooks/hook-log.jsonl"
 
-echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune'
+# 21. the newer extract options are probed, never assumed. The shipped
+#     nyxloom-harness 0.13.0 lists none of --tail-prose-tokens, --goal-file and
+#     --goal-prompt and refuses an unknown option with exit 2, so every
+#     automatic build and the printed by-hand command must work there too.
+#  21a. an extract whose --help lists NONE of them: the build succeeds, the real
+#       call carries none of the three, and each one that was asked for is named
+#       in `dropped`; a redaction pattern is still passed.
+mkdir -p "$ROOT/state-old"
+: > "$FAKE_EXTRACT_LOG"
+: > "$FAKE_EXTRACT_HELP_LOG"
+FAKE_EXTRACT_OFFERS='' CTX_READBACK_REDACT_PATTERNS='' run "$ROOT/pc-old.out" pre-compact "$(pc_json sess-old)" \
+  --state-dir "$ROOT/state-old" --extract "$BIN/fake-extract" --tail-prose-tokens 7000 \
+  --goal-prompt --redact-pattern old-tool-pattern-secret
+contains "$ROOT/pc-old.out" "session's ORIGINAL goal" 'the old tool still yields a readback'
+[[ -f $ROOT/state-old/readback-sess-old-1.md ]] || fail 'the old tool wrote no readback file'
+[[ -s $FAKE_EXTRACT_HELP_LOG ]] || fail 'the old tool was never asked for its --help'
+for name in --tail-prose-tokens --goal-prompt --goal-file; do
+  not_contains "$name" "an option the installed tool does not offer must not be passed" "$FAKE_EXTRACT_LOG"
+done
+contains "$FAKE_EXTRACT_LOG" '--redact-pattern old-tool-pattern-secret' 'redaction is never dropped'
+contains "$FAKE_EXTRACT_LOG" '--preset readback' 'the preset is still passed'
+contains "$FAKE_EXTRACT_LOG" '--budget-tokens 30000' 'the budget is still passed'
+contains "$FAKE_EXTRACT_LOG" '--no-color' 'the no-color switch is still passed'
+python3 - "$ROOT/state-old/hooks/readback-state-sess-old.json" "$ROOT/state-old/hooks/hook-log.jsonl" <<'PY' || fail 'the dropped options are not recorded'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert state["dropped"] == ["--tail-prose-tokens", "--goal-prompt"], state
+assert "--tail-prose-tokens" not in " ".join(state["command"]), state["command"]
+records = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8") if line.strip()]
+builds = [r for r in records if r.get("ev") == "readback"]
+assert builds and builds[-1]["dropped"] == ["--tail-prose-tokens", "--goal-prompt"], builds[-1]
+PY
+not_contains 'old-tool-pattern-secret' 'a pattern is still never stored or logged' \
+  "$ROOT/state-old/hooks/readback-state-sess-old.json" "$ROOT/state-old/hooks/hook-log.jsonl" "$ROOT/pc-old.out"
+
+#  21b. the by-hand command of that tool carries none of the three and keeps the
+#       rest, including --since once a marker is stored.
+run "$ROOT/pc-old2.out" pre-compact "$(pc_json sess-old)" --state-dir "$ROOT/state-old" \
+  --extract "$BIN/fake-extract"
+python3 - "$ROOT/state-old/hooks/readback-state-sess-old.json" <<'PY' || fail 'the old tool stored no marker'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert state["ok"] is True and state["marker"], state
+PY
+export FAKE_EXTRACT_OFFERS=''
+FAKE_EXTRACT_RC=2 run "$ROOT/pc-old-fail.out" pre-compact "$(pc_json sess-old)" \
+  --state-dir "$ROOT/state-old" --extract "$BIN/fake-extract" --tail-prose-tokens 7000
+unset FAKE_EXTRACT_RC
+run "$ROOT/ss-old.out" session-start "$(ss_json sess-old)" --state-dir "$ROOT/state-old" \
+  --extract "$BIN/fake-extract" --tail-prose-tokens 7000
+contains "$ROOT/ss-old.out" 'BUILD IT BY HAND' 'a failed build still prints the by-hand command'
+contains "$ROOT/ss-old.out" '--preset readback' 'the by-hand command keeps the preset'
+contains "$ROOT/ss-old.out" '--budget-tokens 30000' 'the by-hand command keeps the budget'
+contains "$ROOT/ss-old.out" "$TRANSCRIPT" 'the by-hand command keeps the transcript'
+contains "$ROOT/ss-old.out" '--since fake-marker-7' 'the by-hand command keeps the stored marker'
+for name in --tail-prose-tokens --goal-prompt "--goal-file $GOAL"; do
+  not_contains "$name" 'the by-hand command of the old tool carries a newer option' "$ROOT/ss-old.out"
+done
+
+#  21c. an extract that offers only some of them gets exactly those (--goal-file
+#       is asked for and offered here; the tail is asked for and not offered).
+export FAKE_EXTRACT_OFFERS='--goal-file --goal-prompt'
+: > "$FAKE_EXTRACT_LOG"
+run "$ROOT/pc-some.out" pre-compact "$(pc_json sess-some)" --state-dir "$ROOT/state-some" \
+  --extract "$BIN/fake-extract" --tail-prose-tokens 7000 --goal-file "$GOAL"
+contains "$FAKE_EXTRACT_LOG" "--goal-file $GOAL" 'an offered goal file is passed'
+not_contains '--tail-prose-tokens' 'an unoffered tail is dropped' "$FAKE_EXTRACT_LOG"
+python3 - "$ROOT/state-some/hooks/readback-state-sess-some.json" <<'PY' || fail 'the partial tool dropped list is wrong'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert state["dropped"] == ["--tail-prose-tokens"], state
+PY
+
+#  21d. a probe that cannot answer (non-zero exit) drops all three and still
+#       builds the base command.
+: > "$FAKE_EXTRACT_LOG"
+FAKE_EXTRACT_HELP_RC=3 run "$ROOT/pc-probe-rc.out" pre-compact "$(pc_json sess-probe-rc)" \
+  --state-dir "$ROOT/state-probe-rc" --extract "$BIN/fake-extract" --tail-prose-tokens 7000 --goal-prompt
+[[ -f $ROOT/state-probe-rc/readback-sess-probe-rc-1.md ]] || fail 'a failing probe blocked the build'
+[[ " $(cat "$FAKE_EXTRACT_LOG") " == *' --tail-prose-tokens '* ]] && fail 'a failing probe still passed the tail'
+[[ " $(cat "$FAKE_EXTRACT_LOG") " == *' --goal-prompt '* ]] && fail 'a failing probe still passed the goal prompt'
+python3 - "$ROOT/state-probe-rc/hooks/readback-state-sess-probe-rc.json" <<'PY' || fail 'a failing probe did not record what it dropped'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert state["dropped"] == ["--tail-prose-tokens", "--goal-prompt"], state
+PY
+unset FAKE_EXTRACT_OFFERS
+
+#  21e. a probe that hangs is bounded by its share of the ONE build timeout: the
+#       hook returns quickly and the build carries the base command.
+: > "$FAKE_EXTRACT_LOG"
+start=$SECONDS
+run "$ROOT/pc-probe-hang.out" pre-compact "$(pc_json sess-probe-hang)" \
+  --state-dir "$ROOT/state-probe-hang" --extract "$BIN/fake-extract-hang-help" --timeout 1 --tail-prose-tokens 7000
+(( SECONDS - start <= 5 )) || fail 'a hanging --help probe held the hook'
+[[ -f $ROOT/state-probe-hang/readback-sess-probe-hang-1.md ]] || fail 'a hanging probe blocked the build'
+contains "$ROOT/pc-probe-hang.out" "session's ORIGINAL goal" 'the summariser note is printed after a hanging probe'
+not_contains '--tail-prose-tokens' 'a probe that never answered must drop the newer options' "$FAKE_EXTRACT_LOG"
+#  the other half of that rule: a tool that answers --help at once and hangs on the
+#  real call is still a timeout, and the probe must not eat the whole budget.
+start=$SECONDS
+run "$ROOT/pc-slow-help.out" pre-compact "$(pc_json sess-slow-help)" \
+  --state-dir "$ROOT/state-slow-help" --extract "$BIN/fake-extract-slow" --timeout 1
+(( SECONDS - start <= 5 )) || fail 'a hanging extract held the hook past its timeout'
+contains "$ROOT/pc-slow-help.out" 'timeout after 1s' 'a hanging real call is still a timeout'
+
+#  21f. the modes that build nothing start no extract process at all, probe
+#       included: statusline, post-tool-use, pre-tool-use and stop.
+: > "$FAKE_EXTRACT_LOG"
+: > "$FAKE_EXTRACT_HELP_LOG"
+run "$ROOT/no-start-status.out" statusline "$(ss_json sess-N)" --extract "$BIN/fake-extract"
+run "$ROOT/no-start-post.out" post-tool-use "$(pc_json sess-N)" --extract "$BIN/fake-extract"
+run "$ROOT/no-start-pre.out" pre-tool-use "$(pc_json sess-N)" --extract "$BIN/fake-extract"
+run "$ROOT/no-start-stop.out" stop "$(ss_json sess-N)" --extract "$BIN/fake-extract"
+[[ ! -s $FAKE_EXTRACT_LOG ]] || fail 'a non-building mode ran the extract'
+[[ ! -s $FAKE_EXTRACT_HELP_LOG ]] || fail 'a non-building mode probed the extract --help'
+
+#  21g. the crash fallback text names no newer option: a newer nyxloom has the
+#       tail default itself.
+python3 - "$HOOKS" <<'PY' || fail 'the crash fallback still names an option the installed tool may lack'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+marker = "failed unexpectedly; build the readback by hand:"
+start = text.index(marker)
+fallback = text[start:text.index(")", start)]
+assert "--preset readback" in fallback, fallback
+for name in ("--tail-prose-tokens", "--goal-file", "--goal-prompt", "--redact-pattern"):
+    assert name not in fallback, (name, fallback)
+PY
+
+echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune, extract option probe'
