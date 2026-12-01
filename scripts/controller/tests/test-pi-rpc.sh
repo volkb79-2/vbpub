@@ -1240,6 +1240,10 @@ argv_has -p 'precedence: the value of controller.local.env did not reach the lau
 argv_has_pair --mode json 'precedence: the print launch did not name --mode json'
 sed -i '$d' "$CONTROLLER_ROOT/controller.local.env"
 # No transport in the file check below? The file is back to its own content.
+# The precedence block above emptied TRANSPORT_ENV to prove the file's value
+# reaches an unset caller: halting here left every case below in PRINT mode,
+# where a run has no control directory at all. Restore the suite's default.
+TRANSPORT_ENV=(PI_TRANSPORT=rpc)
 
 # --- 5b. an end leaves nothing behind and loses no record -------------------
 # H2/M2: a command file that is still in the inbox when a run ends is removed
