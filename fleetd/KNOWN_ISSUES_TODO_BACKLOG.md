@@ -3081,10 +3081,12 @@ Source: FD-109 series review (2026-12-01, "Beyond the questions").
 `_guard_facts` decided presence with `present = config_path.is_file()`
 (`fleetd/src/fleetd/facts.py:910` before this fix). `Path.is_file()` answers
 `False` when its `stat` fails with `EACCES` on Python 3.14 (measured here with an
-injected fault) and raises on other Python versions, so a guard configuration
-that is installed but cannot be checked, or cannot be stat'ed at all, was
+injected fault), and on Python 3.11 to 3.13 the same call raised; either way a
+guard configuration that is installed but cannot be checked, or cannot be
+stat'ed at all, was
 recorded as `guard_present: false` and `guard.frozen_units` as
-`thrashguard-absent`. That is the "absence for emptiness" shape: the consumer
+`thrashguard-absent` (or, on the versions that raised, made collection fail).
+That is the "absence for emptiness" shape: the consumer
 cannot tell "there is no guard config" from "I could not tell". A wrong `false`
 is the one value that permits first executor enablement under ruling D, so the
 fold was a false certification in the direction that matters.
