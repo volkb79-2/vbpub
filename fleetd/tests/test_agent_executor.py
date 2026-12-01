@@ -15926,6 +15926,9 @@ def _ceiling_stopped_lane_job(tmp_path, *, ceiling, guard_present, observed):
     `_request_worker_stop`, which is also where a cancel's guard deferral lives.
     """
 
+    observed.setdefault("stops", [])
+    observed.setdefault("deregisters", [])
+
     def policy_edit(policy):
         # The two checkout ceilings are a bound on the checkout, never a stop
         # request: a generous pair leaves the lane-log ceiling as the only one.
