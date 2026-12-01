@@ -2052,10 +2052,13 @@ def _bounded_waiter(limit, name="the worker's retry waiter"):
     """A worker waiter that gives up instead of spinning until the lane limit.
 
     The worker's retry loops (`_finish_unstarted`, `_publish_terminal`,
-    `_retry_state_save`) retry on `AdmissionError`/`OSError`/`ValueError` and
-    settle a `BaseException` through `_settle_worker_interruption`, so no retry
-    loop catches this exception and no settle path can swallow it and loop
-    again: a regression that reaches a retry in a test fails there, quickly.
+    `_retry_state_save`) retry on `AdmissionError`/`OSError`/`ValueError`, so a
+    waiter that gives up leaves them. A `BaseException` does not stop the worker
+    by itself: `_handle_run_error` settles it through
+    `_settle_worker_interruption`, which catches `BaseException` and retries. Each
+    test worker therefore replaces that one error-handling method with
+    `_reraising_settle`: a regression that reaches a retry in a test then fails
+    there, quickly, instead of hanging until the lane limit (FD-104 M1).
     """
 
     calls = []
@@ -2069,6 +2072,18 @@ def _bounded_waiter(limit, name="the worker's retry waiter"):
             )
 
     return give_up, calls
+
+
+def _reraising_settle(interrupted):
+    """Re-raise a settled exception instead of retrying it.
+
+    This replaces a worker's `_settle_worker_interruption` on the test workers
+    only, so that a regression fails instead of hanging: the real method catches
+    `BaseException`, retries, and would swallow the bounded waiter's failure and
+    loop until the lane limit.
+    """
+
+    raise interrupted
 
 
 class _CountedExecutor:
@@ -2161,9 +2176,10 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
         # the start gate reaches, is bounded here: the Docker and procfs
         # boundaries answer "no container, this process is the scope", so that
         # path reaches its own publication and fails an assertion instead of
-        # retrying a scope read that raises. `_settle_worker_interruption`
-        # swallows every exception its retry raises and loops, so the waiter
-        # alone cannot bound it (FD-104 M5). Neither fake is used while the
+        # retrying a scope read that raises. The waiter alone cannot bound it
+        # (FD-104 M5): `_settle_worker_interruption` catches every exception its
+        # retry raises and loops, so this worker's copy of that method re-raises
+        # instead (see the assignment below). Neither fake is used while the
         # gate refuses the request.
         docker=SimpleNamespace(
             job_containers=lambda _job_id: (),
@@ -2173,6 +2189,7 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
         scope_process_reader=lambda _unit: (os.getpid(),),
         run_gate_finder=lambda _name: None, waiter=_bounded_waiter(3)[0],
     )
+    worker._settle_worker_interruption = _reraising_settle
     try:
         # The confirmed write never landed, so the worker refuses to consume
         # the request: exit 70, no result, nothing released.
@@ -2339,6 +2356,7 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
         scope_process_reader=lambda _unit: (os.getpid(),),
         run_gate_finder=lambda _name: None, waiter=_bounded_waiter(3)[0],
     )
+    worker._settle_worker_interruption = _reraising_settle
 
     # Retry 5 for case e: a submit that arrives while the worker is finishing. The
     # wrapper delegates to the real publisher and submits first, so the answer is
