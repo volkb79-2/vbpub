@@ -58,8 +58,9 @@ The run took place 2026-12-01 between 05:23 and 05:48 UTC, one guest at a time.
 it was started from and reads the answer there, and refuses when it has none
 (D43, `iso/dr-autoinstall`). The offline test
 `iso/test-dr-autoinstall-guard.sh` pins the terminal file it asks on, the right,
-the wrong and the missing answer it reads there, the refusal without a terminal,
-and that the unattended entry never touches the terminal file. It cannot pin what
+the wrong and the missing answer it reads there, the refusal without a terminal
+(and with one it cannot open), and that the unattended entry leaves an existing
+terminal file byte for byte as it was. It cannot pin what
 `sudo`'s relay does with a real serial line; a guest run of the fixed ISO is still
 owed. Nothing here shows that a hand run was impossible: one way of starting it,
 `sudo` from a serial login, was tried, on the code before the fix.

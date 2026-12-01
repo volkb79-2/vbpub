@@ -629,8 +629,9 @@ The target bootloader changes how each OS state is made bootable:
    boot, a monitor console, and a real serial line. A **run by hand** — the script
    started from a shell, for example under `sudo` from a login — asks on the terminal it was started from
    (`CONFIRM_TTY=/dev/tty`, a plain assignment beside the console) and reads the
-   answer there; it stops no login prompt and does not touch the console, and it
-   refuses, asking the operator to run the installer from a terminal, when that
+   answer there; it stops no login prompt and opens no other device (a login on the
+   serial console has that console as its terminal), and it refuses, asking the
+   operator to run the installer from a terminal, when that
    terminal cannot be opened (a service, or ssh without a tty), instead of falling
    back to the console. In the same guest run the command started under `sudo` from a
    serial login ran on its own pseudo-terminal (`/dev/pts/0`) while the installer read
