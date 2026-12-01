@@ -2692,8 +2692,8 @@ faked or patched, and every fake delegates or stands in for an operating-system
 boundary). The test asserts the reply, `start_confirmed` with no `start_error`,
 the retained lock, the repeated submits it makes (before the cancel, after it,
 while the worker is publishing and after completion), the worker's completion
-and the recovery pass afterwards. It does not submit through a restarted agent:
-that reply is `code-read`, and so is the lock still held before completion.
+and the recovery pass afterwards. It does not submit through a restarted agent,
+and it does not free the lock before completion: both replies are `code-read`.
 
 Retrying the identical request (same job id; every field but
 `requested_by.version` equal, else exit 2) starts no second worker in this
@@ -2705,6 +2705,7 @@ after it, while the worker is publishing and after completion:
 `tests/test_agent_admission.py:2305`, `:2318`, `:2411`, `:2420`);
 `code-read` for a repeated submit while the worker holds the lock and before it
 starts, for a submit through a restarted agent with the lock still held, and for
+a submit with the lock free before the worker completes; and for
 the 75 answers from a job with no `state.json` except the submit one, which
 `test_a_missing_executor_state_record_answers_seventy_five_three_times` asserts
 (FD-121). Do not run the same work under a new job id after this exit
@@ -2776,6 +2777,15 @@ A later fix worth considering: resolve the runner user before
 `mark_start_requested` (`agent_admission.py:439-442`), or at policy load, so a
 bad `runner_user` refuses before the charge is taken. Source changes belong to a
 later series.
+
+What a caller's retry of the same request does: it is not a second launch. The
+book returns the existing record with no handle, so `_submit_locked` never
+reaches `executor.start` (`agent_admission.py:415-434`) and the reply is exit 75
+(`executor has no state for job ...`, `:429-435`); `status` and `cancel` answer
+the same 75. That submit answer is `tested`
+(`test_a_missing_executor_state_record_answers_seventy_five_three_times`); the
+status and cancel answers are `code-read`. Running the same work under a new job
+id is therefore the only path that would start it, and it is a separate run.
 
 Close when: a failure before the first state write either answers a reason that
 names the failed step and releases or states the retention, or recovery can
