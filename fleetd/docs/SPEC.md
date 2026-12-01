@@ -519,8 +519,20 @@ refusal described here, and until a live agent, worker and Run-Gate run on a
 host has shown a retained lane container being removed (FD-097). Check the
 start-requested-but-unconfirmed case first as well (FD-104): a job whose start
 was requested and never confirmed keeps its charge and has no supported release
-here, and the whole path of a `start_confirmed` false job (the worker, the
-retained charge and the record a caller then sees) is not verified.
+here, and what the tests then show — the submit's exit 70, the `start_error`,
+the retained charge, the worker's 70, the recovery reason `worker start was not
+confirmed`, and the after-rename case in which the charge IS released — is
+stated beside the completion tests below. No live host run shows it (FD-097).
+The enable lists also require FD-104, FD-097 and FD-109; they do not keep those
+checks only, and FD-067 and the run-gate release are required too. FD-110 (a
+completion refusal with no attempt limit), FD-112 (a `completed` job whose
+`result.json` never gets published, with no repair available: FD-081 is OPEN and
+unmerged), FD-120 (exit 70 "charge retained" although the job runs) and FD-121
+(a charged job with no `state.json`, whose cause is visible only in the submit
+reply) are
+OPEN known limits an operator must read. The main controller ruled on 2026-12-01
+that neither FD-120 nor FD-121 blocks first enablement; both stay open, neither
+is added to an enable list, and FD-104 stays OPEN.
 
 A job a worker admitted through the real `AdmissionBook` now completes through
 that book: the worker builds it with a real `clock` and `waiter` and passes
@@ -531,7 +543,22 @@ lane starts, a setup failure before the lane starts and a pre-lane cancellation
 from `run()` to the durable terminal record: the admitted record and its charge
 are gone, `result.json` is published, the job state is `done`, `failed` or
 `cancelled`, and `AgentAdmission.status` answers the terminal verdict
-(FD-105).
+(FD-105). The requested-but-unconfirmed start is tested the same way, from the
+agent's own `submit` with the real `HostJobExecutor`:
+`test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end`
+(six faults, from a raising or unconfirmed `launch` to a confirmed write that
+fails before its rename and an interrupt at the same point) and
+`test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_lock`
+(`tests/test_agent_admission.py`). Five of the six answer exit 70 with the
+charge and `start_confirmed: false` retained; `write-interrupted` propagates the
+`KeyboardInterrupt` instead. Either way there is no terminal record, a
+`stopping` cancel releases nothing, no second launch (`executor.start` is called
+once), a worker `run()` of 70 and the recovery reason `worker start was
+not confirmed` once the agent's handle is gone and the worker is dead; the
+after-rename case lands the confirmed record, so the worker
+passes its gate and completes the job and releases the charge while the caller
+was told the charge is retained (FD-120). Neither case has a live host run
+(FD-097).
 The completion holds what the book took: once `book.complete` accepted the job's
 handle, the worker never reuses that descriptor number and records the
 completion as unconfirmed. A normal return of `book.complete` needs no readback:
