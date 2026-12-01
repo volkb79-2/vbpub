@@ -15695,7 +15695,7 @@ def _terminal_fields(record):
     }
 
 
-def _assert_completed(context, *, verdict, exit_code, final_state, reasons=None):
+def _assert_completed(context, *, verdict, exit_code, final_state, reasons=None, interrupted=None):
     """The one durable outcome every real-book completion must leave behind (FD-105)."""
 
     job_id = context.request["job_id"]
@@ -15705,8 +15705,15 @@ def _assert_completed(context, *, verdict, exit_code, final_state, reasons=None)
         "run() looped instead of completing; the job state reason is: "
         + repr(context.stuck or context.outcome)
     )
-    assert "error" not in context.outcome, context.outcome["error"]
-    assert context.outcome["status"] == exit_code, _diagnosis(context)
+    if interrupted is None:
+        assert "error" not in context.outcome, context.outcome["error"]
+        assert context.outcome["status"] == exit_code, _diagnosis(context)
+    else:
+        # A non-`Exception` stays a live interrupt: the worker settles the job and
+        # re-raises it, it never swallows it (FD-105 L-C).
+        assert isinstance(context.outcome.get("error"), interrupted), context.outcome
+        if "status" in context.outcome:
+            assert context.outcome["status"] == exit_code, _diagnosis(context)
     terminal = context.book.status(job_id, context.identity.group)
     assert terminal["schema"] == "fleet-admission-terminal/1", terminal
     assert terminal["state"] == "completed"
@@ -16048,6 +16055,136 @@ def test_a_completion_whose_handle_closed_without_a_record_keeps_its_refusal(tmp
                 os.close(fd)
 
 
+def test_a_completion_whose_readback_fails_once_completes_after_it_heals(tmp_path, monkeypatch):
+    """FD-105 L-A: a readback that fails once after the book closed the handle is retried."""
+
+    real_close = admission_module.AdmissionHandle.close
+    real_status = admission_module.AdmissionBook.status
+    faults = {"close": 1, "status": 1}
+    holder = {}
+
+    def failing_close(handle):
+        real_close(handle)
+        if faults["close"] and handle.record.get("job_id") == holder.get("job_id"):
+            faults["close"] -= 1
+            raise OSError(errno.EIO, "simulated unlock failure after the admission lock closed")
+
+    def failing_status(book, job_id, authenticated_group):
+        if faults["status"] and holder.get("armed") and job_id == holder.get("job_id"):
+            faults["status"] -= 1
+            raise OSError(errno.EIO, "simulated admission queue read failure")
+        return real_status(book, job_id, authenticated_group)
+
+    monkeypatch.setattr(admission_module.AdmissionHandle, "close", failing_close)
+    monkeypatch.setattr(admission_module.AdmissionBook, "status", failing_status)
+    context = _admitted_lane_job(tmp_path)
+    holder.update(job_id=context.request["job_id"], armed=True)
+    try:
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        assert faults == {"close": 0, "status": 0}, ("a fault never ran: " + _diagnosis(context), faults)
+        # The stranded descriptor number is never reused, and the readback is
+        # what finishes the job once it can read the book's terminal record.
+        assert context.worker.lock_fd == -1
+        assert context.book._terminal_path(holder["job_id"]).is_file()
+        assert not context.book._record_path(holder["job_id"]).exists()
+    finally:
+        _close_chains(context)
+
+
+def test_a_completion_whose_close_is_interrupted_completes_and_keeps_the_interrupt(tmp_path, monkeypatch):
+    """FD-105 L-C: an interrupt from the book's close is recorded and re-raised, never swallowed."""
+
+    real_close = admission_module.AdmissionHandle.close
+    faults = []
+    holder = {}
+
+    def interrupted_close(handle):
+        real_close(handle)
+        if not faults and handle.record.get("job_id") == holder.get("job_id"):
+            faults.append(handle.record.get("job_id"))
+            raise KeyboardInterrupt("simulated interrupt after the admission lock closed")
+
+    monkeypatch.setattr(admission_module.AdmissionHandle, "close", interrupted_close)
+    context = _admitted_lane_job(tmp_path)
+    holder["job_id"] = context.request["job_id"]
+    recorded = []
+    real_post_start = context.worker._save_post_start_retry
+
+    def recording_post_start(reason):
+        recorded.append(reason)
+        return real_post_start(reason)
+
+    context.worker._save_post_start_retry = recording_post_start
+    try:
+        _assert_completed(
+            context, verdict="PASS", exit_code=0, final_state="done", interrupted=KeyboardInterrupt,
+        )
+        assert faults == [context.request["job_id"]], faults
+        assert context.worker.interruption_settled is True
+        assert any("worker interrupted: KeyboardInterrupt" in reason for reason in recorded), recorded
+        assert context.worker.lock_fd == -1
+    finally:
+        _close_chains(context)
+
+
+def test_a_terminal_write_that_raises_oserror_before_the_close_keeps_the_charge(tmp_path, monkeypatch):
+    """FD-105 L-C: an `OSError` before the book closes the handle keeps the charge and the reason.
+
+    The write fault is the book's own terminal-record write, raised before
+    `handle.close`, so the descriptor is still live and stays usable.
+    """
+
+    real_new_json = admission_module._atomic_new_json
+    fault = {"armed": False, "left": 1}
+    completed_writes = []
+    observed = {}
+    holder = {}
+
+    def failing_new_json(path, value):
+        target = Path(path)
+        if fault["armed"] and fault["left"] and target.parent == holder.get("completed_dir"):
+            fault["left"] -= 1
+            raise OSError(errno.EIO, "simulated terminal write failure before the close")
+        if target.parent == holder.get("completed_dir"):
+            completed_writes.append(target.name)
+        return real_new_json(path, value)
+
+    def snapshot_when_the_reason_is_visible(_calls, job_dir):
+        if observed:
+            return
+        reason = _reason(job_dir) or ""
+        if "lane finalization deferred" not in reason:
+            return
+        book, job_id = holder["book"], holder["job_id"]
+        observed.update(
+            reason=reason,
+            charge=book._record_path(job_id).exists(),
+            terminal=book._terminal_path(job_id).exists(),
+            live=book.is_live(job_id),
+        )
+
+    monkeypatch.setattr(admission_module, "_atomic_new_json", failing_new_json)
+    context = _admitted_lane_job(tmp_path, waiter_hook=snapshot_when_the_reason_is_visible)
+    holder.update(
+        book=context.book, job_id=context.request["job_id"], completed_dir=context.book.completed_dir,
+    )
+    fault["armed"] = True
+    try:
+        _assert_completed(context, verdict="PASS", exit_code=0, final_state="done")
+        assert observed, "the terminal write fault never ran: " + _diagnosis(context)
+        assert observed["reason"].startswith("lane finalization deferred"), observed["reason"]
+        assert "simulated terminal write failure before the close" in observed["reason"], observed["reason"]
+        assert observed["charge"] is True, "the charge was released without a durable terminal record"
+        assert observed["terminal"] is False, "a terminal record existed while its write was failing"
+        assert observed["live"] is True, "the job lock was released before a terminal record existed"
+        assert completed_writes == [f"{holder['job_id']}.json"], completed_writes
+        terminal = context.book.status(holder["job_id"], context.identity.group)
+        assert terminal["schema"] == "fleet-admission-terminal/1" and terminal["verdict"] == "PASS"
+        assert not context.book._record_path(holder["job_id"]).exists()
+    finally:
+        _close_chains(context)
+
+
 def _after_the_result_rename(path):
     """True for the job directory once the pending result has become result.json (FD-105)."""
 
@@ -16217,6 +16354,58 @@ def test_the_pre_lane_retry_does_not_rewrite_a_completed_state(tmp_path):
         for fd in (worker.project_fd, worker.checkout_fd, worker.repo_root_fd):
             if fd >= 0:
                 os.close(fd)
+
+
+def test_a_pre_lane_final_state_save_that_fails_once_does_not_republish_the_result(tmp_path, monkeypatch):
+    """FD-105 L-B: a retried pre-lane finalization keeps the published result bytes.
+
+    The fault is the final state save that carries `ended_utc`. A raw `OSError`
+    there is absorbed by the worker's own `_retry_state_save`, so the only way a
+    final state save reaches the outer retry loop is the permanent record-limit
+    refusal it raises; the retry must then publish the recorded terminal, never
+    recompute the result, rerun teardown or collect a second time.
+    """
+
+    context = _admitted_lane_job(tmp_path, kind="dev")
+    worker = context.worker
+    real_save_state = worker._save_state
+    faults = []
+    collected = []
+    removed = []
+    real_collect = worker._collect
+    real_remove_checkout = worker._remove_checkout
+
+    def failing_save_state(**updates):
+        if not faults and "ended_utc" in updates:
+            faults.append(dict(updates))
+            raise AdmissionError(ExitCode.RUNNER_FAILURE, "executor JSON record exceeds 1048576 bytes")
+        return real_save_state(**updates)
+
+    def recording_collect(*args, **kwargs):
+        collected.append(1)
+        return real_collect(*args, **kwargs)
+
+    def recording_remove_checkout(*args, **kwargs):
+        removed.append(1)
+        return real_remove_checkout(*args, **kwargs)
+
+    monkeypatch.setattr(worker, "_save_state", failing_save_state)
+    monkeypatch.setattr(worker, "_collect", recording_collect)
+    monkeypatch.setattr(worker, "_remove_checkout", recording_remove_checkout)
+    try:
+        terminal, _published, _state = _assert_completed(
+            context, verdict="ERROR", exit_code=int(ExitCode.REFUSAL), final_state="failed",
+            reasons=["outside the C3b-1 lane executor"],
+        )
+        assert faults, "the final state save fault never ran: " + _diagnosis(context)
+        result = (context.job_dir / "result.json").read_bytes()
+        assert hashlib.sha256(result).hexdigest() == terminal["result_sha256"], _diagnosis(context)
+        assert len(result) == terminal["result_size"], len(result)
+        assert collected == [1], ("collection ran again after the publication: " + _diagnosis(context), collected)
+        assert removed == [1], ("checkout removal ran again after the publication: " + _diagnosis(context), removed)
+        assert not (context.job_dir / "terminal-pending.json").exists(), _diagnosis(context)
+    finally:
+        _close_chains(context)
 
 
 def test_a_finished_lane_job_completes_when_the_terminal_pending_unlink_fails_once(tmp_path, monkeypatch):
