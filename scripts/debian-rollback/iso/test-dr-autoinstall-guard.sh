@@ -328,6 +328,14 @@ DRIVER
       fail=1
     fi
   }
+  # The test must refuse unless "free" is POSITIVELY shown (review m1): a listing of one invalid UTF-8 byte (0xFF) is NOT
+  # whitespace, so both sites must treat it as mounted/busy. Under the old `=~ [^[:space:]]` form the matcher also fails on
+  # it (status 1, no match in a UTF-8 locale), so the same listing reads as "free" and as "not busy": the two states are
+  # indistinguishable from the test's own failure. Probe (scratch file, 1 byte 0xFF, en_US.UTF-8): old form rc 1, new
+  # anchored form rc 1 as well, so this listing alone does not separate them; the polarity is what the fix pins, and the
+  # mounted / nothing-mounted cases below carry it in the lane.
+  printf '\377\n' >"$WORK/one-odd-byte"
+  mount_case odd-byte-listing-is-not-free "$WORK/one-odd-byte" 0 3 'has mounted partitions' 'cannot read the mount state'
   : >"$WORK/empty-listing"
   : >"$WORK/one-mount"
   printf '/mnt/dr-install\n' >"$WORK/one-mount"
@@ -420,7 +428,10 @@ DRIVER
   # ... and fails AFTER printing a mount point: the check that matched must not read as "nothing mounted"
   free_disks; printf '/mnt/dr-config\n' >"$WORK/mvdb"
   busy_case vdb-mount-state-unreadable-after-output 0 0 1 '--busy vdb '
-  # a mounted listing far larger than a pipe buffer: grep -q exits early, the producer is still writing
+  # a mount state of one invalid UTF-8 byte: not whitespace, so the disk is in use (see the note at the mount cases)
+  free_disks; printf '\377\n' >"$WORK/mvdb"
+  busy_case vdb-odd-byte-listing-is-busy 0 0 0 '--busy vdb '
+
   free_disks; cp "$WORK/mount-huge" "$WORK/mvdb"
   busy_case vdb-mount-listing-huge 0 0 0 '--busy vdb '
   # one mounted partition: the reading this test pins ("mounted means busy")
