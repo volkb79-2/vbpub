@@ -2487,11 +2487,11 @@ on one test host": it too needs a recorded presence of `false`, measured on
 thrashguard's own config path (see the guard-presence section there), checked
 and written down before the key goes true.
 
-no live host run has shown that path either: the cancel tests run through the
-real worker `run()` and the real `AdmissionBook`, and this acceptance run does
-not close it. FD-132 asks the operator to decide before the host session whether
-that session also does one live cancel of a running lane on a host with guard
-presence false.
+FD-105's cancel path: no live host run has shown that path either: the cancel
+calls run through the real worker `run()` and the real `AdmissionBook`, and
+this acceptance run does not close it. FD-132 asks the operator to decide before
+the host session whether that session also does one live cancel of a running
+lane on a host with guard presence false.
 
 The value is a snapshot, not a live reading. `HostJobExecutor.start` calls
 `agent_entry.guard_presence()` (which collects host facts, `:93-101`) and writes
@@ -3226,22 +3226,23 @@ ruling requires next: **a supported release path for a requested but unconfirmed
 start, required before enablement beyond one test host.**
 
 What a held charge costs the host meanwhile, read from source and not guessed.
-Each admitted record keeps its whole admission charge: `charge_bytes` and
+Each admitted record keeps its whole admission charge: `charged_bytes` and
 `planned_cores` per record become one `Charge` in the book's charge list
-(`admission.py:1224-1237` record fields, `:1346-1355` `_book_charges`), and the
+(`admission.py:195` the `Charge` fields, `:1224-1237` record fields,
+`:1346-1355` `_book_charges`), and the
 admission decision sums those charges against the host's capacity, so a charge
 that is never released reduces the RAM bytes and the cores later candidates may
-use (`:1424`, `fits = remaining_bytes >= charge_bytes and remaining_cores >=
-planned_cores`). On disk the job keeps two things: its admitted record
+use (`admission.py:1424`, `fits = remaining_bytes >= eligibility.charge_bytes
+and remaining_cores >= float(candidate["planned_cores"])`). On disk the job keeps two things: its admitted record
 `<state-dir>/admission/admitted/<job_id>.json` (`admission.py:1029-1031`) and
 its job directory `<state-dir>/jobs/<job_id>` with `request.json`, `state.json`
 and `job.log` (`executor.py:330`, `:339-344`). No checkout was created: the
 worker waits for its start confirmation (`executor_worker.py:4197-4202`) and
 only then reads the request and creates the checkout (`:4207`, `:4216`), and a
-start that is never confirmed never reaches that point; it also holds no
-systemd unit of its own (`executor.py:102`,
-`systemd-run --scope --collect` with `--collect` drops the unit when the process
-exits). While the job is not terminal, none of its group's `in.bundle` objects
+start that is never confirmed never reaches that point; no unit of its own
+remains once the worker exits (`executor.py:102`,
+`systemd-run --scope --collect`, whose `--collect` drops the unit when the
+process exits). While the job is not terminal, none of its group's `in.bundle` objects
 can be collected either: one non-terminal job of a group protects every bundle
 of that group from collection (`agent_verbs.py:1027-1036`, `:315-324`), so the
 upload store can fill and refuse later `put`s. Nothing in the repository

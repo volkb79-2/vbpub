@@ -387,7 +387,7 @@ changed.
    `:166-200`); any other UID/GID is refused (`"unknown local socket peer
    UID/GID"`). Check which rows can answer:
    ```sh
-   grep -n 'transport' /etc/fleetd/agent.toml              # read as root
+   awk '/^\[\[identities\]\]/{print; inside=1; next} /^\[/{inside=0} inside' /etc/fleetd/agent.toml   # read as root
    ```
    Pass: every peer row is an account named in the record as a permitted
    submitter. There is also an inherited-listener transport: `fleetd-agent serve
@@ -412,8 +412,7 @@ changed.
    ```sh
    getent passwd                                           # every login account
    sshd -T -C user=<u>,host=<h>,addr=<a> | grep -i -E \
-     'authorizedkeysfile|authorizedkeyscommand|trustedusercakeys|\
-      authorizedprincipalsfile|passwordauthentication|permitrootlogin|forcecommand'
+     'authorizedkeysfile|authorizedkeyscommand|trustedusercakeys|authorizedprincipalsfile|passwordauthentication|permitrootlogin|forcecommand'
    cat <each key and principals file the record names>      # whole, as root
    ```
    (`sshd -T` ignores `Match` blocks without `-C`, so every account is asked by
@@ -428,18 +427,25 @@ changed.
    getent passwd | awk -F: '$3==0'                         # every uid 0 account
    getent group sudo wheel                                # privileged groups
    cat /etc/sudoers /etc/sudoers.d/*                      # read as root, whole
-   grep -n 'transport' /etc/fleetd/agent.toml             # any uid 0 row
+   awk '/^\[\[identities\]\]/{print; inside=1; next} /^\[/{inside=0} inside' /etc/fleetd/agent.toml   # any uid 0 row, whole table
    ```
    Pass: only the named operator can become root, and every uid 0 account or
-   peer row is named in the record. Failure: stop; the key has not been
-   changed.
+   peer row is named in the record. The whole table, not its `transport` line,
+   is what makes that judgeable: a row's `uid` and `gid` are on the lines after
+   its `transport` line (`agent_policy.py:181-188`).
+   The driver that performs step e is one of those peers: `serve` runs as root
+   (the socket is bound `root:root` with mode `0660`, `agent_server.py:263-276`,
+   so a non-root peer cannot connect), and the driver runs as root too, which
+   needs a uid 0 peer row named per d.3; any `chgrp` or `chmod` of the socket is
+   a host change that must be recorded and added to the d.1 check. Failure:
+   stop; the key has not been changed.
 4. Running processes, which the socket and sshd checks do not list:
    ```sh
    ps -eo pid=,user=,lstart=,args= | grep '[f]leetd-agent'
    ```
    Pass before the enable edit: no process. Pass after the launch below: only
-   the operator's `serve`. Failure: stop (before the edit) or go to step g
-   (after the launch).
+   the operator's `serve`. Failure: stop (before the edit) or go to step f and
+   then step g (after the launch).
 5. The other in-process paths are `agent_server.py:263-276` (the socket path
    itself, absolute, real parent, `0660`) and `agent_entry.py:62-131` (the two
    parsers and `serve`); there is no third in-process path into
@@ -480,7 +486,8 @@ repository ships no unit that would restart one (C3c).
 the one `serve` as root, in the operator's own foreground session:
 
 ```sh
-CGROUP_PARENT_DEV_GATES=<the loaded slice> PATH=<the PATH that holds run-gate> \
+CGROUP_PARENT_DEV_GATES=<the loaded slice> \
+PATH=<the full PATH, including the directory that holds run-gate> \
   fleetd-agent serve --socket-path <path> [--policy <file>] [--state-dir <dir>]
 ```
 
@@ -503,9 +510,11 @@ if the launch refused because the file does not load, then go to step f and then
 step g.
 
 **e. The acceptance run (this changes the host).** First record the old
-`policy.max_upload_store_bytes` from `/etc/fleetd/facts.toml` and set a value
-the test uploads below will exceed (`facts.py:265-270`, read by
-`agent_verbs.py:501`, `:1428`; e.2 needs it). Then perform two jobs. There is no
+`policy.max_upload_store_bytes` from `/etc/fleetd/facts.toml` and leave it set
+(`facts.py:265-270`; it is read on every `put`, `agent_verbs.py:479-500`,
+`:1428`). Its new value is set in e.2, after every job of the group is
+`completed`, so neither job's own bundle upload is refused by a limit set first
+here. Then perform two jobs. There is no
 shipped client, so the driver is operator-supplied: use an operator-written
 driver over `fleetd.agent_client.AgentClient(<socket>, <installed version>).request(...)`
 (`agent_client.py:157-221`; errors are raised as `AdmissionError` with the wire
@@ -535,7 +544,8 @@ big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
    host already holds that repository.
 
 1. FD-097's retain-and-removal job: submit one `ephemeral` lane that starts a
-   lane container. The worker itself passes `--retain-lane-container` with
+   lane container; if that job needs a bundle, `put in.bundle` first, while
+   `policy.max_upload_store_bytes` still holds the recorded old value. The worker itself passes `--retain-lane-container` with
    `--event-file` and `--job-id` (`executor_worker.py:2378`) and removes the
    retained containers after the strict proof, before the terminal completion
    (`:4088-4092`). Record: the submit reply's `job_id`, the `status` replies, and
@@ -546,17 +556,26 @@ big-endian length prefix, and the `fetch` artifact set is closed (`job.log`,
    `docker inspect <that id>` now reports no such object; and the label filter
    is empty. Failure: go to step f.
 2. Bundle-upload collection after a worker-completed job, in the lane's own
-   group. `put in.bundle` first, while no job of that group exists, so the
-   record of the jobs that predate it is empty
-   (`agent_verbs.py:876-899`); then submit the job that uses it and wait until
-   every job of the group is `completed`. List the store before, as root:
+   group. `put in.bundle`, then submit the job that uses it and
+   wait until every job of the group is `completed`. The bundle's record lists
+   the jobs that predate its `put`; a job submitted after it that is terminal
+   makes it collectable (`agent_verbs.py:876-899` writes that record and
+   `:1329-1332` reads it). List the store before, as root, both directories the
+   state holds (`agent_verbs.py:354`):
    ```sh
-   find <state-dir>/uploads -type f -printf '%T@ %s %p\n'   # uploads/, .upload-submissions/
+   find <state-dir>/uploads <state-dir>/.upload-submissions -type f -printf '%T@ %s %p\n'
    ```
-   Put an object that exceeds the limit. Pass: the bundle is gone; everything
-   gone was unreferenced, went oldest first, and only until the new put fitted;
-   if the candidates cannot cover the need, nothing is deleted
-   (`agent_verbs.py:1289-1327`: oldest first, and a shortfall deletes nothing).
+   Now, with every job of the group `completed`, edit
+   `policy.max_upload_store_bytes` in `/etc/fleetd/facts.toml` to a value the
+   next `put` exceeds (`facts.py:265-270`, read on every `put`,
+   `agent_verbs.py:479-500`, `:1428`) and put an object that exceeds it. Pass: the
+   bundle is gone; everything gone was unreferenced, went oldest first across
+   all groups, and only until the new put fitted; other groups' unreferenced
+   uploads on this host can go too, and deletion is oldest first across all
+   groups and can remove e.1's own bundle once its job is terminal; if the
+   candidates cannot cover the need, nothing is deleted
+   (`agent_verbs.py:1289-1327`: oldest first, across all groups, and a shortfall
+   deletes nothing).
    Record: the `put` reply, both listings and the terminal `status` of every job
    in the group. Failure: go to step f.
 3. Evidence that the removal happened has two halves: the terminal
@@ -602,8 +621,8 @@ This changes the host.
    `/etc/fleetd/facts.toml`, restore `policy.max_upload_store_bytes` to the value
    recorded at the start of e. Nothing else in either file changes.
    `upload_collection_enabled` refuses a non-boolean (`agent_policy.py:251-253`)
-   and the store limit is `facts.py:265-270`; both files are read at the next
-   process start, not on change.
+   and the store limit is `facts.py:265-270`; `agent.toml` is read at the next
+   process start, `facts.toml` on every `put`.
 2. Each process reads that key once, at its own start: the `serve` process in
    `_service` (`agent_entry.py:81`), every forced-command invocation likewise
    (`agent_entry.py:80-112`, `:126-131`), and a job's worker when it starts
@@ -623,7 +642,7 @@ This changes the host.
    `serve` removes it itself (`agent_server.py:232-261`); the operator removes
    no file. That restart ends the process that owns the reconcile tick
    (`agent_server.py:107-121` → `agent_verbs.py:446-458`), so dead-worker
-   recovery pauses until a `serve` runs again; recovery itself is skipped
+   recovery stops for good; recovery itself is skipped
    whenever the executor is not wired (`agent_verbs.py:448-450`), i.e. in a
    `serve` started with the false key. Running job workers are not children of
    `serve` in the sense that matters: each is its own transient
@@ -634,7 +653,9 @@ This changes the host.
    so does the block its non-terminal job puts on every `in.bundle` of its group
    (`agent_verbs.py:1027-1036`).
 4. Read back the refusal with the driver, not with an assertion. First the
-   `ps` check from d.4 shows only the new `serve`; only then `submit`. A
+   `ps` check from d.4 shows only the new `serve`; if that `ps` check shows a
+   `forced-command` process, wait until it exits before reading back. Only then
+   `submit`. A
    not-wired `serve` answers exit 2 with `executor unavailable` before it
    reads any record, whatever the job id (`agent_verbs.py:1558-1562`), so the
    request used here is the identical request of a job that already completed
