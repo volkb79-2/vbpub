@@ -545,6 +545,17 @@ wait_gone() { # $1 path, $2 description -- the path disappears (bounded, event-d
 STDIN_BASE=1
 stdin_mark() { STDIN_BASE=$(( $(wc -l < "$STDIN_LOG") + 1 )); }
 stdin_window() { tail -n "+$STDIN_BASE" "$STDIN_LOG"; }
+# A case that asserts a command did NOT reach pi must read its OWN window: the
+# log is shared by every case of this suite, so a whole-log search matches a
+# line of the same id shape from another run (the fixed ids used here are
+# identical across cases). `absent_from_window` names that window explicitly.
+absent_from_window() { # $1 needle, $2 description
+  if stdin_window | grep -qF -- "$1"; then
+    printf -- '--- the window this case covers (%s) ---\n' "${STDIN_LOG#"$ROOT"/}" >&2
+    stdin_window >&2 || :
+    fail "$2"
+  fi
+}
 
 argv_elements() { # fills ARGV with the LAST invocation's argv elements
   local i last=-1
@@ -1003,7 +1014,7 @@ ctl_cmd "$ROOT/$run.state.out" --from tester "$run" state \
   || fail 'abort-in-cycle: the state command during the held cycle failed'
 [[ -f $RUNS/$run.ctl/inbox/$abort_id.json ]] \
   || fail 'abort-in-cycle: the abort did not stay in the inbox while the resume answer was held'
-absent "$STDIN_LOG" "ctl-$abort_id" 'abort-in-cycle: the abort reached pi before the resume was answered'
+absent_from_window "ctl-$abort_id" 'abort-in-cycle: the abort reached pi before the resume was answered'
 : > "$ROOT/$run.resume-go"
 HOLD_RESUME_MARKER=''
 wait_bg "$run" 0 || run_failed "$run" 'abort-in-cycle: the run did not end after the abort'
@@ -1033,7 +1044,7 @@ contains "$CTL_OUT" '"status":"done"' 'compact-steer: the state result during th
 # The steer file is there BEFORE the cycle ends: it may only reach pi after it.
 [[ -f $RUNS/$run.ctl/inbox/$base-000000000004.json ]] \
   || fail 'compact-steer: the steer did not stay in the inbox during the cycle'
-absent "$STDIN_LOG" "\"id\":\"ctl-$base-000000000004\"" 'compact-steer: the held steer reached the fake pi during the cycle'
+absent_from_window "\"id\":\"ctl-$base-000000000004\"" 'compact-steer: the held steer reached the fake pi during the cycle'
 : > "$ROOT/$run.resume-go"
 HOLD_RESUME_MARKER=''
 wait_bg "$run" 0 || run_failed "$run" 'compact-steer: the run did not end'
@@ -1266,7 +1277,7 @@ contains "$RUNS/$run.control.journal" '"from":"tester"' 'exit-held: the journal 
 [[ -f $RUNS/$run.ctl/inbox/.$tmp_id.json.tmp ]] || fail "L5: the sender's temporary file was removed by the driver"
 [[ ! -e $RUNS/$run.ctl/results/.$tmp_id.json ]] || fail 'L5: a dot-prefixed temporary was answered'
 absent "$RUNS/$run.control.journal" "$tmp_id" 'L5: a dot-prefixed temporary reached the journal'
-absent "$STDIN_LOG" "ctl-$held_id" 'exit-held: a file the driver never took was executed'
+absent_from_window "ctl-$held_id" 'exit-held: a file the driver never took was executed'
 contains "$RUNS/$run.err" 'pi exited' 'exit-held: the driver does not say the child exited'
 [[ $(done_outcome "$run") == ERROR ]] || fail "exit-held: outcome is $(done_outcome "$run"), expected ERROR"
 
@@ -1318,7 +1329,7 @@ contains "$RUNS/$run2.ctl/results/$stale_id.json" '"detail":"stale"' \
 contains "$RUNS/$run2.control.journal" '"from":"tester"' 'stale-start: the stale journal line carries no sender'
 contains "$RUNS/$run2.control.journal" 'queued before the run' 'stale-start: the stale journal line carries no text'
 contains "$RUNS/$run2.control.journal" '"action":"compact"' 'stale-start: the stale journal line carries no action'
-absent "$STDIN_LOG" "ctl-$stale_id" 'stale-start: a stale file was executed'
+absent_from_window "ctl-$stale_id" 'stale-start: a stale file was executed'
 [[ $(done_outcome "$run2") == SUCCESS ]] || fail "stale-start: outcome is $(done_outcome "$run2"), expected SUCCESS"
 
 # A resume prompt pi REFUSES ends the run there, without losing the run's own
