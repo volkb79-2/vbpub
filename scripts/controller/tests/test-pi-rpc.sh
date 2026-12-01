@@ -1361,8 +1361,10 @@ run=ctl-reject-resume
 base=20260101T000000Z
 start_bg "$run" reject-resume
 wait_open "$run"
-queue_command "$run" "$base-000000000050" \
-  "{\"id\":\"$base-000000000050\",\"action\":\"compact\",\"from\":\"tester\",\"created\":\"2026-01-01T00:00:00Z\"}"
+# The compact is sent through the real `send` path (no hand-written file):
+# `queue_command` here would add a SECOND command the check then sends, and
+# that one arrives after the refused resume has already ended the run -- it is
+# swept `stale` and `send` reports exit 3 for a run it never got to join.
 ctl_cmd "$ROOT/$run.compact.out" --from tester "$run" compact || fail 'reject-resume: the compact command failed'
 wait_bg "$run" 1 || run_failed "$run" 'reject-resume: a refused resume prompt did not fail the run'
 stdin_window > "$ROOT/$run.stdin"
