@@ -728,13 +728,15 @@ DRIVER
 fi
 
 # --- the typed confirmation can be answered where it is asked -----------------------------------------------
-# With no config the installer asks on /dev/console, which the kernel makes the LAST `console=` of its boot line, and
+# The UNATTENDED entry asks on /dev/console, which the kernel makes the LAST `console=` of its boot line, and
 # serial-getty@ttyS0 reads that same line: a VM run (docs/RESULTS-VM-ISO-2026-12-01.md) showed the login prompt echoing
-# part of the answer, the installer refusing after 120 s and nothing being erased. The installer stops that console's
-# getty for the duration of the question, in every outcome, and only when the unit the hook started marks itself. A run
-# by hand is different: `sudo` hands the typed line to its own pseudo-terminal while the installer read the serial
-# console (R3b/R3d of docs/RESULTS-VM-CONFIRM-2026-12-01.md, nothing written), so a hand run asks on the terminal it was
-# started from and refuses when it has none. The block is extracted and run in a driver whose systemctl and stty are
+# part of the answer, the installer refusing after 120 s and nothing being erased. For that entry the installer stops
+# that console's getty for the duration of the question, in every outcome, and only when the unit the hook started marks
+# itself. A run by hand is different: it asks on the terminal it was started from and refuses when it has none. Observed
+# in the 2026-12-01 guest run: the command under `sudo`, from a serial login, ran on /dev/pts/0 while the installer read
+# the serial console, and the answer was not received (R3b/R3d of docs/RESULTS-VM-CONFIRM-2026-12-01.md, nothing
+# written); that `sudo`'s relay took the typed line is INFERRED, not observed, and only that one way of starting a hand
+# run was tried, on the code before this change. The block is extracted and run in a driver whose systemctl and stty are
 # stubs on PATH; the console and the terminal are regular files, so the answer is their FIRST line and the question is
 # appended after it.
 # the console, the caller's terminal and the kernel's console list are PLAIN assignments in the script, not
@@ -799,6 +801,7 @@ DRIVER
   # a terminal path that cannot be opened: /dev/tty exists as a node even without a controlling terminal, and the OPEN is
   # what fails; a path whose directory does not exist fails it the same way and creates nothing
   TC_NONE=$WORK/tc-no-such-dir/tty
+  TC_SCRATCH=$WORK/tc-scratch-tty
   printf 'tty0 ttyS0\n' >"$TC_ACTIVE"
   # tc_exec ACTIVE_FILE TTY_PATH [UNIT] : runs the extracted block with the console and terminal files as they are NOW;
   # sets TC_RC, TC_OUT, TC_LOG. Without a UNIT argument the variable is REMOVED from the environment, which is what a hand
@@ -816,19 +819,21 @@ DRIVER
     TC_LOG=$(cat "$WORK/tc.log")
   }
   # tc_run ANSWER ACTIVE_FILE [UNIT] : the unattended entry. The answer is the console file's first line (an empty
-  # argument writes an empty line: the operator pressed Enter and typed nothing); the terminal path is one whose
-  # directory does not exist, so a unit run that opened or created it would fail loudly.
+  # argument writes an empty line: the operator pressed Enter and typed nothing); the terminal path is one nothing can
+  # create (its directory does not exist), and a unit path that opened it would only fail, so case 11 gives the unit path
+  # an existing terminal file with its own content and asserts it is unchanged.
   tc_run() {
     printf '%s\n' "$1" >"$TC_CONSOLE"
     tc_exec "$2" "$TC_NONE" "${3-unset}"
   }
   # tc_hand TTY_ANSWER CONSOLE_ANSWER [UNIT] : a run by hand. The answer goes to the terminal file and the prompt is
-  # appended to it; the console file keeps its own text, and the tests put a DIFFERENT (usually the right) answer there,
-  # so a read of the wrong device cannot pass.
+  # appended to it; the console file keeps its own text, and the tests put a DIFFERENT answer there, the right one, so a
+  # fallback to the console shows up as an accepted answer. The console-list path has no file behind it, so a hand run
+  # that read the kernel's console list anyway warns about it and fails tc_no_getty.
   tc_hand() {
     printf '%s\n' "$1" >"$TC_TTY"
     printf '%s\n' "$2" >"$TC_CONSOLE"
-    tc_exec "$TC_ACTIVE" "$TC_TTY" "${3-unset}"
+    tc_exec "$WORK/tc-no-such-active" "$TC_TTY" "${3-unset}"
   }
   # tc_no_getty LABEL : a hand run calls neither systemctl nor stty, and does not read the kernel's console list at all
   tc_no_getty() {
@@ -934,6 +939,17 @@ DRIVER
   tc_tty_prompt hand-run-asks-on-the-terminal
   [ "$(cat "$TC_CONSOLE")" = 'ERASE vdb' ] \
     || { echo "FAIL typed-confirmation-hand-run-asks-on-the-terminal: the console file changed: $(cat "$TC_CONSOLE")"; fail=1; }
+  # 4b. a hand run with a WRONG answer, and one with NOTHING typed, are both refused. The console file holds the RIGHT
+  # answer in both, so a script that falls back to the console after a wrong terminal answer, or that accepts any answer
+  # on a hand run, passes neither case: the wipe is refused whatever the terminal answered.
+  tc_hand 'ERASE vdb' 'ERASE vda'
+  tc_case hand-run-wrong-answer-REFUSES 3 'no confirmation typed for /dev/vda' 'CONFIRMED'
+  tc_no_getty hand-run-wrong-answer-REFUSES
+  tc_tty_prompt hand-run-wrong-answer-REFUSES
+  tc_hand '' 'ERASE vda'
+  tc_case hand-run-nothing-typed-REFUSES 3 'no confirmation typed for /dev/vda' 'CONFIRMED'
+  tc_no_getty hand-run-nothing-typed-REFUSES
+  tc_tty_prompt hand-run-nothing-typed-REFUSES
   # 5. a mask that FAILS is reported and never changes the decision: stty still runs, the right answer is accepted
   STUB_MASK_RC=1
   tc_run 'ERASE vda' "$TC_ACTIVE" 1
@@ -990,10 +1006,15 @@ DRIVER
     && { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the question was written although there is no terminal: $TC_OUT"; fail=1; }
   [ "$(cat "$TC_CONSOLE")" = 'ERASE vda' ] \
     || { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the console file changed: $(cat "$TC_CONSOLE")"; fail=1; }
-  [ ! -e "$TC_NONE" ] \
-    || { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the unopenable path was created"; fail=1; }
-  [ ! -s "$TC_TTY" ] \
-    || { echo "FAIL typed-confirmation-hand-run-without-a-terminal-REFUSES: the terminal file was written: $(cat "$TC_TTY")"; fail=1; }
+  # 9b. a terminal path that EXISTS but cannot be opened: a directory, for which `-r` and `-w` both hold. Only the OPEN
+  # fails, so a hand path that tested readability with `[ -r ] && [ -w ]` instead of opening it goes on, writes the
+  # question into the directory and refuses with the wrong message (the read fails, so it still writes no disk)
+  printf 'ERASE vda\n' >"$TC_CONSOLE"
+  mkdir -p "$WORK/tc-dir"
+  tc_exec "$TC_ACTIVE" "$WORK/tc-dir"
+  tc_case hand-run-unopenable-terminal-REFUSES 3 'no terminal to ask on /dev/vda' 'CONFIRMED'
+  [ "$(cat "$TC_CONSOLE")" = 'ERASE vda' ] \
+    || { echo "FAIL typed-confirmation-hand-run-unopenable-terminal-REFUSES: the console file changed: $(cat "$TC_CONSOLE")"; fail=1; }
   # 10. `DR_AUTOINSTALL_UNIT` is exactly `1` or nothing: `0`, `yes` and any other value are a HAND RUN (the marker is
   # the unit's, not a general on/off switch), so they ask on the terminal and touch no getty
   for unit in 0 yes; do
@@ -1002,9 +1023,15 @@ DRIVER
     tc_no_getty "marker-$unit-is-a-hand-run"
     tc_tty_prompt "marker-$unit-is-a-hand-run"
   done
-  # 11. the unattended entry never touches the terminal path: every unit case above ran with one that cannot be opened
-  [ ! -e "$TC_NONE" ] \
-    || { echo "FAIL typed-confirmation-unit-run-does-not-touch-the-terminal: the unit path opened or created the terminal path"; fail=1; }
+  # 11. the unattended entry never touches the terminal path: it is given an existing terminal file with its own content
+  # and must leave it byte for byte as it was, which a unit path that writes the prompt or the answer there cannot do
+  printf 'scratch terminal line\n' >"$TC_SCRATCH"
+  cp "$TC_SCRATCH" "$WORK/tc-scratch-want"
+  printf 'ERASE vda\n' >"$TC_CONSOLE"
+  tc_exec "$TC_ACTIVE" "$TC_SCRATCH" 1
+  tc_case unit-run-does-not-touch-the-terminal 0 'CONFIRMED'
+  cmp -s "$TC_SCRATCH" "$WORK/tc-scratch-want" \
+    || { echo "FAIL typed-confirmation-unit-run-does-not-touch-the-terminal: the unit path changed the terminal file: $(cat "$TC_SCRATCH")"; fail=1; }
 fi
 
 # --- resolve_target: an UNWRITABLE resolved-config write must refuse (B2) -------------------------------------------------
