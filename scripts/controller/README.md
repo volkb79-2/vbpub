@@ -920,8 +920,12 @@ control journal is an audit trail, not a tamper boundary.
 
 Everything above is proven against a FAKE pi in `tests/test-pi-rpc.sh`: argv,
 stream, journal, answer and refusal behaviour, including the abort and
-compaction rules. A real compaction, a real abort during one, real steer
-delivery and a real dialog are owed to the live proof (CTL-95 stays open).
+compaction rules. Real steer delivery, a real abort on a running agent, a real
+abort during a real compaction and a real successful compaction were shown
+live against real pi on 2026-12-01, so those are no longer owed; a real dialog
+and an abort plus a compaction taken in one inbox pass are still unshown, and
+the tests still prove behaviour against a fake pi only (CTL-95 stays open
+because `print` is still the default transport).
 
 ### Pi sub-controllers (`pi-ctl-launch.sh`)
 
