@@ -218,7 +218,10 @@ reconciliation around this accounting API.
 Only an enforce guard requires `frozen_units`: a known positive count holds
 admission with 75, unknown count returns 75, and zero permits admission. An
 absent guard (`guard_present` false), `off`, and `report` do not block; an
-unknown guard state returns 75. This applies to jobs and leases.
+unknown guard state returns 75. An **unknown `guard_present` (null with a reason)
+returns 75** and is not read as an absent guard (`admission.py:402-408`,
+`tests/test_admission.py::test_unknown_guard_presence_refuses_admission`); only a
+proven "does not exist" records false (FD-126). This applies to jobs and leases.
 
 The closed exit-code table assigns 79 to prerequisite-missing; 73 is reserved
 by fleetd's runner. Code 75 is a missing required fact, a held admission, or a
@@ -524,7 +527,11 @@ the retained charge, the worker's 70, the recovery reason `worker start was not
 confirmed`, and the after-rename case in which the charge IS released — is
 stated beside the completion tests below. No live host run shows it (FD-097).
 The enable lists also require FD-104, FD-097 and FD-109; they do not keep those
-checks only, and FD-067 and the run-gate release are required too. FD-110 (a
+checks only, and FD-067 and the run-gate release are required too. FD-109 is the
+guard-presence case: with presence true or unknown, a cancel, the log ceiling and
+the checkout ceiling cannot stop a running lane, the charge stays held, and the
+executor must not be enabled there — first enablement is allowed only on a host
+whose recorded `guard_present` is false (main controller ruling 2026-12-01). FD-110 (a
 completion refusal with no attempt limit), FD-112 (a `completed` job whose
 `result.json` never gets published, with no repair available: FD-081 is OPEN and
 unmerged), FD-120 (exit 70 "charge retained" although the job runs) and FD-121
@@ -655,7 +662,12 @@ that label. The worker retries transient store, Docker, removal and completion
 failures without an overall deadline. Cancellation on a guard-absent host
 records that fact before TERM. When guard presence is true but the merged
 `deregister` callable is unavailable, cancellation remains `stopping` with the
-checkout and charge retained. With `exec` mode enabled (the production worker
+checkout and charge retained; when it is unknown (null), the worker does the
+same and no TERM is sent (`executor_worker.py:2584-2626`, `:4025-4050`), and the
+log ceiling and checkout ceiling stop requests take the same path
+(`:1054-1066`, `:1198-1218`). Presence is read from the job's own `state.json`
+`guard` block, written once by `HostJobExecutor.start` before the first record
+(`executor.py:415-439`); a later facts change does not reach a running job. With `exec` mode enabled (the production worker
 refuses it before start), cancellation or an unproved end in persistent `exec`
 mode would also remain `stopping`, because the in-runner process cannot be
 proven stopped (FD-068). A store archive pack failure is recorded as
@@ -934,12 +946,16 @@ count. It accepts measured Geekbench 6/7 records with their matching reference
 score, and never uses a table fallback. Guard configuration is merged lexically
 from the main TOML file and its drop-ins. `guard_present` is the measured
 presence of the configured guard file; it is a known boolean when that path can
-be checked. `config_digest` is the SHA-256 digest of the configuration bytes,
+be checked, false only when its own `stat` reports that it does not exist, and
+otherwise null with a reason naming the failure (FD-126: an unreadable,
+unstattable, non-regular or dangling-symlink path is unknown, never absent; a
+regular file whose content cannot be read or parsed is still present).
+`config_digest` is the SHA-256 digest of the configuration bytes,
 including drop-ins. The guard runtime state is read from the owner's configured
 runtime-state source, never inferred from rule validation. The freeze-event
 source is not available yet, so `frozen_units` is null with a reason
-(`thrashguard-absent` if no guard config is present, otherwise
-`not-collected`). KSM opt-in shim facts stay null unless their paths are
+(`thrashguard-absent` only when presence is false, `guard-presence-unknown:`
+when it is unknown, otherwise `not-collected`). KSM opt-in shim facts stay null unless their paths are
 configured. `memory.total_bytes` is raw `MemTotal`; load averages come from
 `/proc/loadavg`. Gate-slice warm memory is `memory.current` minus
 `memory.stat[inactive_file]`. The collector reads the parent control-plane
