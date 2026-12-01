@@ -1404,6 +1404,29 @@ Configuration is flags or environment (`CTX_STATE_DIR`,
 state directory defaults to the nearest `.controller-state` at or above the hook
 input's `cwd`, so no checkout path is hard-coded.
 
+**What is passed to the extract depends on what the installed one offers.**
+`--tail-prose-tokens`, `--goal-file` and `--goal-prompt` exist only on a newer
+`nyxloom-harness`; the installed 0.13.0 does not have them and refuses an
+unknown option with exit 2, which made every automatic build fail. The hook
+therefore runs `extract --help` once before building (and once before printing
+the by-hand command) and passes each of those three only when its help lists
+that exact option name; a probe that cannot run, times out or exits non-zero
+passes none of them. `--preset`, `--budget-tokens`, `--since`, `--no-color` and
+every `--redact-pattern` are always passed: a redaction is never dropped, so a
+tool that refuses a pattern fails the build instead of leaving text unredacted.
+The options that were asked for and left out are recorded as `dropped` in the
+readback log record and in the session's readback state, and the stored,
+printed and by-hand command shows only what was really used. The probe and the
+extract share the ONE build timeout (default 15 s, hard cap 20 s): the probe
+gets at most 5 s, the extract what is left.
+
+On nyxloom 0.13.0 that means a readback still builds, but a pinned goal and the
+recent-prose tail are not applied (the tool has no such options; it applies its
+own defaults), and the output carries no `[readback marker: ...]` line, so the
+hook keeps the previous marker: each build covers the whole session (bounded by
+the token budget) instead of the delta since the last readback. On a newer
+`nyxloom-harness` that lists them, all three are passed exactly as before.
+
 The pressure ladder (`post-tool-use`) notes every 50k from 100k on; the growth line
 counts "calls to the 300k forced yield" (no ceiling, no `autoCompactWindow`). A
 controller below 200k is told to persist and plan a voluntary stop; at 200k

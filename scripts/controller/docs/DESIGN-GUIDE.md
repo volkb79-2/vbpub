@@ -744,6 +744,30 @@ the session's highest number ON DISK, not one past a counter in a state file, so
 a crash cannot make a later readback overwrite an earlier one. The previous
 readback's marker is read from state and passed as `--since`, which is what
 makes two consecutive readbacks never duplicate each other.
+- **What is passed is probed, not versioned.** A newer `nyxloom-harness` takes
+`--tail-prose-tokens`, `--goal-file` and `--goal-prompt`; the installed 0.13.0 lists
+none of them and refuses an unknown option with exit 2, which made every automatic
+build fail. The hook asks `extract --help` and passes each of those three only when
+its help lists that exact option NAME (whole name: a longer option that merely
+contains it does not count), over stdout and stderr; a probe that cannot run, times
+out or exits non-zero offers nothing, because the command without them works on
+both versions. A version number was rejected as the source: it records what the
+tool was, while the help text records what it does today. The probe runs only
+where a command is built or printed (`pre-compact`/`build_readback`, and
+`session-start` when it is about to print the by-hand command); `statusline`,
+`post-tool-use`, `pre-tool-use` and `stop` build nothing and start no process.
+The probe and the extract share the ONE build budget (15 s default, 20 s hard cap):
+the probe gets at most 5 s, the extract what is left, and nothing left is the
+existing timeout failure, so a hanging probe cannot buy the build a second budget.
+- **A redaction is never dropped.** `--preset`, `--budget-tokens`, `--since`,
+`--no-color` and every `--redact-pattern` are always passed, whatever the probe
+says: leaving a pattern out would produce a readback with unredacted secret text,
+while a refused pattern fails the build loudly. The alternatives -- dropping
+patterns for an old tool, or refusing to build at all -- were rejected because one
+leaks and the other loses the readback for a fixable reason. The options that were
+asked for and left out are recorded as `dropped` (option names only) in the hook
+log record and in the readback state, and the stored, printed and by-hand command
+shows what was really used; no pattern value is ever logged, stored or printed.
 - **A subagent's own transcript is used.** Inside a subagent the hook input's
 `transcript_path` is the PARENT's transcript (measured 2026-11-14); reporting
 the parent's fill caused a false "past 200k" note that made a subagent stop
