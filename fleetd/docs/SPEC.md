@@ -528,18 +528,23 @@ confirmed`, and the after-rename case in which the charge IS released — is
 stated beside the completion tests below. No live host run shows it (FD-097).
 The enable lists also require FD-104, FD-097 and FD-109; they do not keep those
 checks only, and FD-067 and the run-gate release are required too. **The one
-exception to keeping the key false until FD-097 has passed is the acceptance run
-on one named test host, under the conditions in "First enablement of the executor
-on one test host" (`docs/CONSUMERS.md`): the key goes true there for the length of
-that run and is false again at its end whatever the result, and no second host is
-enabled. FD-104's retention (a requested-but-unconfirmed start keeps its charge
-with no supported release) is accepted for that first enablement on that one test
-host, with the main controller's standing override; FD-104 stays OPEN for the
-host confirm, and before enablement beyond one test host the supported release
-path filed as FD-130 is required too, and until it exists a held charge keeps a
-job's RAM charge and planned cores charged against admission capacity, plus the
+exception to keeping the key false until FD-067 is closed and FD-097 has passed
+is the acceptance run on one named test host, under the conditions in "First
+enablement of the executor on one test host" (`docs/CONSUMERS.md`): the key goes
+true there for the length of that run and is false again at its end whatever the
+result, and no second host is enabled. FD-067 is still OPEN during that run and
+is closed only by the release, the deploy and the close-out after it; FD-104's
+retention (a requested-but-unconfirmed start keeps its charge with no supported
+release) is accepted for that first enablement on that one test host, and the
+operator may override that acceptance; FD-104 stays OPEN for the host confirm,
+and before enablement beyond one test host the supported release path filed as
+FD-130 is required too, and until it exists a held charge keeps a job's RAM
+charge and planned cores charged against admission capacity, plus the
 `admitted/<job_id>.json` record and the job directory on disk
-(`admission.py:1031`, `:1224-1237`, `:1346-1355`).** FD-109 is the
+(`admission.py:1031`, `:1224-1237`, `:1346-1355`), and while that job is not
+terminal none of its group's `in.bundle` objects can be collected
+(`agent_verbs.py:1027-1036`, `:315-324`), so the upload store can fill and refuse
+later `put`s.** FD-109 is the
 guard-presence case: with presence true or unknown, a cancel, the log ceiling and
 the checkout ceiling cannot stop a running lane, and the
 executor must not be enabled there — first enablement is allowed only on a host
