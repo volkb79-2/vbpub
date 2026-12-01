@@ -50,7 +50,7 @@ All notable changes to this project are recorded here.
 
 ### Known issues (open; check for FD-109 before executor enablement)
 - FD-109: a cancel does not stop a running lane and its finalization defers, because the worker has no deregister client. `_worker_main` passes no `thrashguard_client` (`executor_worker.py:4731`), so `_request_worker_stop` (`:2584-2633`) records `cancel_refused` without sending TERM when guard presence is `true` with no `deregister` callable, or is neither `true` nor `false`; the lane runs to its own end and the cancelled lane then defers in `_finalize_lane` (`:4029-4050`). FD-109 is named by every enable list above.
-- Not named by any enable list, so filed rather than blocking: FD-110, FD-111 and FD-112 are filed: a permanent completion refusal is retried for ever, a second completion silently drops different result details, and nothing finishes `result.json` after a worker death between the terminal record and the rename.
+- Not named by any enable list, so filed rather than blocking: FD-110, FD-111 and FD-112 are filed: a permanent completion refusal is retried for ever, a second completion silently drops different result details, and nothing finishes `result.json` after a worker death between the terminal record and the rename. FD-120 is filed beside them and is not named by any enable list either: a start whose confirmed record landed answers exit 70 "charge retained" while the worker can complete and release the job; whether it blocks enablement is not decided.
 
 <!-- cmru: release history -->
 
