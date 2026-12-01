@@ -328,12 +328,11 @@ DRIVER
       fail=1
     fi
   }
-  # The test must refuse unless "free" is POSITIVELY shown (review m1): a listing of one invalid UTF-8 byte (0xFF) is NOT
-  # whitespace, so both sites must treat it as mounted/busy. Under the old `=~ [^[:space:]]` form the matcher also fails on
-  # it (status 1, no match in a UTF-8 locale), so the same listing reads as "free" and as "not busy": the two states are
-  # indistinguishable from the test's own failure. Probe (scratch file, 1 byte 0xFF, en_US.UTF-8): old form rc 1, new
-  # anchored form rc 1 as well, so this listing alone does not separate them; the polarity is what the fix pins, and the
-  # mounted / nothing-mounted cases below carry it in the lane.
+  # The test must refuse unless "free" is POSITIVELY shown (review m1). A listing of one invalid UTF-8 byte (0xFF) is NOT
+  # whitespace, so both sites must treat it as mounted / busy. Probe on a scratch file (1 byte 0xFF, en_US.UTF-8):
+  # `[[ "$s" =~ [^[:space:]] ]]` returns 1 (no match) — the OLD form reads that as "not mounted" and passes the disk,
+  # while the anchored `[[ "$s" =~ ^[[:space:]]*$ ]]` also returns 1 (no match) but its polarity makes that a REFUSAL.
+  # That difference is what the fix pins, and the red run of this case shows both readings in one lane run.
   printf '\377\n' >"$WORK/one-odd-byte"
   mount_case odd-byte-listing-is-not-free "$WORK/one-odd-byte" 0 3 'has mounted partitions' 'cannot read the mount state'
   : >"$WORK/empty-listing"
