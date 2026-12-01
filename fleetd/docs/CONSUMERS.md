@@ -260,11 +260,13 @@ any other path says nothing about a running guard. The operator also confirms on
 the host, with read-only commands only, whether a thrashguard unit or process exists
 and, if so, which configuration it uses; `guard_config` must name that file (the
 default path when no `--config` is given). Do not stop, remove or reconfigure
-thrashguard to change the result, for example:
+thrashguard to change the result.
+
+For example:
 
 ```sh
-systemctl show -p LoadState -p ExecStart thrashguard.service
 ps -C thrashguard -o pid=,args=
+systemctl show -p LoadState -p ExecStart thrashguard.service
 ```
 
 A `false` also cannot prove absence of a guard by itself: thrashguard merges its
