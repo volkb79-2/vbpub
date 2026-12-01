@@ -2206,7 +2206,8 @@ of retrying, so a regression fails instead of hanging), the clock, the guard,
 the Docker boundary, the procfs scope reader, the finder, the executor's
 write/fsync functions, the capacity stub (`_queue_capacity`) and the publisher
 wrapper (`_publish_completed_result`); every fake delegates or stands in for an
-operating-system boundary):
+operating-system boundary, except the hang guard (`_reraising_settle`, which
+replaces a worker error handler so a regression fails instead of hanging):
 
 - `test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end`, six
   faults: `launch` raises (`launch-raises`); `launch` answers an inactive scope
@@ -2692,7 +2693,8 @@ guard, the Docker boundary, the procfs scope reader, the finder, the two
 executor write/fsync functions, the capacity stub `_queue_capacity` and the
 publisher wrapper `_publish_completed_result` are
 faked or patched, and every fake delegates or stands in for an operating-system
-boundary). The test asserts the reply, `start_confirmed` with no `start_error`,
+boundary except the hang guard, `_reraising_settle`, which replaces a worker
+error handler). The test asserts the reply, `start_confirmed` with no `start_error`,
 the retained lock, the repeated submits it makes (before the cancel, after it,
 while the worker is publishing and after completion), the worker's completion
 and the recovery pass afterwards. It does not submit through a restarted agent,
@@ -2707,9 +2709,10 @@ wire. `tested` for those replies (the test's retries: a repeat before the cancel
 after it, while the worker is publishing and after completion:
 `tests/test_agent_admission.py:2305`, `:2318`, `:2411`, `:2420`);
 `code-read` for a repeated submit while the worker holds the lock and before it
-starts, for a submit through a restarted agent with the lock still held, and for
+starts, for a submit through a restarted agent with the lock still held in the
+after-rename case, and for
 a submit with the lock free before the worker completes; and for
-the 75 answers from a job with no `state.json` except the submit one, which
+all three 75 answers from a job with no `state.json`, which
 `test_a_missing_executor_state_record_answers_seventy_five_three_times` asserts
 (FD-121). Do not run the same work under a new job id after this exit
 70: the first job may be running or already done, so that is a second run.
@@ -2789,10 +2792,12 @@ What a caller's retry of the same request does: it is not a second launch. The
 book returns the existing record with no handle, so `_submit_locked` never
 reaches `executor.start` (`agent_admission.py:415-434`) and the reply is exit 75
 (`executor has no state for job ...`, `:429-435`); `status` and `cancel` answer
-the same 75. That submit answer is `tested`
-(`test_a_missing_executor_state_record_answers_seventy_five_three_times`); the
-status and cancel answers are `code-read`. Running the same work under a new job
-id is therefore the only path that would start it, and it is a separate run.
+the same 75. All three 75 answers are `tested`
+(`test_a_missing_executor_state_record_answers_seventy_five_three_times` asserts
+each of them). A same-id retry therefore answers 75 and launches nothing: the
+work does not start that way either. Running the same work under a new job id
+would start it, and that is exactly what the caller must not do — it is a
+separate run that takes its own charge while this one stays held.
 
 Close when: a failure before the first state write either answers a reason that
 names the failed step and releases or states the retention, or recovery can
