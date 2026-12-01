@@ -165,7 +165,9 @@ expect_err() {
     || { echo "FAIL $1: the refusal does not say '$2': $(head -c 200 "$WORK/err" | tr '\n' ' ')"; fail=1; }
 }
 EMPTYCONF=$WORK/conf-empty; : >"$EMPTYCONF"                       # a zero-length file
-COMMENTCONF=$WORK/conf-comments; printf '%s\n' '#' '# only comments' '' '   ' >"$COMMENTCONF"   # comments and blanks only
+# comments and blank lines only. (A line of spaces is NOT a blank line to dr-plan's parse loop: it is refused as
+# `config line N is not KEY=VALUE`, which is loud and safe, so it is not part of this fixture.)
+COMMENTCONF=$WORK/conf-comments; printf '%s\n' '#' '# only comments' '' '' >"$COMMENTCONF"
 BAREKEYCONF=$WORK/conf-barekey; printf '%s\n' 'TARGET_DISK=' >"$BAREKEYCONF"   # a key with an empty value
 for which in empty comments bare-key; do
   case "$which" in
