@@ -1789,7 +1789,7 @@ Source: FD-055 fix review (2026-11-29).
 
 **State:** OPEN. **Priority:** P3. **Filed:** 2026-11-29. **Links:** FD-084.
 
-- In `_prerequisites` (`executor_worker.py:1886`) the `admission show` query
+- In `_prerequisites` (`executor_worker.py:1908-1915`) the `admission show` query
   catches only `OSError` and `subprocess.SubprocessError`, so the real runner's
   `AdmissionError` (`executor_worker.py:261-262`) exits 75 instead of
   `PREREQUISITE_MISSING`.
@@ -2178,7 +2178,7 @@ is retained for a different reason: `_recover_one` reads the state before it
 looks at `start_confirmed`, that read raises "cannot open state.json: ...", and
 the caller wraps it as "recovery proof or finalization failed: cannot open
 state.json: ..." (`recovery.py:139-146,178-179`,
-`executor_worker.py:491-495,1216-1218`, FD-108).
+`executor_worker.py:491-495,1220-1228`, FD-108).
 
 Recovery retains such a job unless `start_confirmed` is true: `_recover_one`
 (`recovery.py`) reasons "worker start was not confirmed" and leaves the charge
