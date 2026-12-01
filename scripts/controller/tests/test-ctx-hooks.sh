@@ -107,8 +107,8 @@ payload=${payload//fake-marker-7/${FAKE_MARKER:-fake-marker-7}}
 rc=${FAKE_EXTRACT_RC:-0}
 if [[ -n ${FAKE_EXTRACT_STDERR:-} ]]; then printf '%s\n' "$FAKE_EXTRACT_STDERR" >&2; fi
 if [[ -n ${FAKE_EXTRACT_ECHO_PATTERNS:-} ]]; then
-  # $# counts $0..${!#}, so the last real argument carries the value pair.
-  for ((i = 0; i + 2 <= $#; i++)); do
+  # $# counts $0, so a pair that ends the command is flag ${!#} - 1, value ${!#}.
+  for ((i = 1; i < $#; i++)); do
     [[ ${!i} == --redact-pattern ]] || continue
     j=$((i + 1))
     if [[ $rc != 0 ]]; then
