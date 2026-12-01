@@ -311,9 +311,11 @@ alone is the whole view. The worker's completion
 releases the charge. A worker that dies first leaves the charge to the recovery
 pass described under FD-110 — and only after the agent is restarted, because the
 agent's descriptor keeps the job lock while it lives and the pass therefore
-skips a live owner (`recovery.py:133-136`); the restarted agent's `handoff()`
-drops that descriptor without unlocking, and `close()` on the retained handle
-would unlock a live worker's lock (`admission.py:782-791`). Whether the job ran
+skips a live owner (`recovery.py:133-136`). The restarted agent needs no
+special call: a confirming reply uses the internal `handoff()` rather than
+`close()`, so the agent's descriptor is dropped without unlocking the live
+worker's lock (`admission.py:782-791`); that internal detail is in FD-120's
+filing, and no verb an operator types is involved. Whether the job ran
 before that worker died is `code-read` in the after-rename case, not shown by a
 test. FD-120 is OPEN and P2, with a filing in
 `KNOWN_ISSUES_TODO_BACKLOG.md`; whether it blocks enablement is not decided.
