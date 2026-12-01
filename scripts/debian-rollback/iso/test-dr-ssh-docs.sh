@@ -362,5 +362,58 @@ for term in 'kept simple on purpose' 'REFUSED instead of cleaned'; do
   grep -Fq -- "$term" "$GUIDE" || bad "docs/DESIGN-GUIDE.md lacks '$term' (D40, the override and the base /dr refusal)"
 done
 
+# --- the typed confirmation: where the question appears, and the VM run that showed it could not be answered --------
+# With no install config the installer asks `ERASE <disk>` on the console named LAST on its boot line, and a getty for
+# that same line reads what is typed. The 2026-12-01 VM run showed the login prompt swallowing
+# part of the answer; the fix stops that getty for the question. The page records the run, the documents say where the
+# question appears and that a monitor user does not see it, and neither claims the fix was proven in a guest.
+VM_PAGE=$ROOT/docs/RESULTS-VM-ISO-2026-12-01.md
+cases=$((cases + 1))
+[ -f "$VM_PAGE" ] || bad "docs/RESULTS-VM-ISO-2026-12-01.md is missing (the 2026-12-01 VM run is not recorded)"
+for term in '2026-12-01' '3377adb1e' '96d665e6ebd59147844210ccfe747c60881da237976ce5e7cce64002d2510b4a' \
+            'TCG' 'OVMF' 'not proven in a VM' 'ERASE vda'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$VM_PAGE" 2>/dev/null \
+    || bad "docs/RESULTS-VM-ISO-2026-12-01.md lacks '$term' (the 2026-12-01 VM run)"
+done
+# the page must not carry anything about the host it ran on or anything that is a credential
+for stale in '/home/' '/srv/' '/workspaces/' 'rollback-vm' 'dev-background.slice' 'dev-gates.slice' \
+             'credentials.md' 'id_ed25519' 'BEGIN OPENSSH'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$stale" "$VM_PAGE" 2>/dev/null \
+    && bad "docs/RESULTS-VM-ISO-2026-12-01.md names '$stale': the page must carry no host path, name, address, user, key path or credential"
+done
+# it is linked from both places an adopter looks
+cases=$((cases + 1))
+grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$README" || bad "README.md does not link the 2026-12-01 VM results page"
+cases=$((cases + 1))
+grep -Fq 'RESULTS-VM-ISO-2026-12-01.md' "$ARCH" \
+  || bad "the architecture page's evidence map does not link the 2026-12-01 VM results page"
+# where the question appears, and what it does while it waits (D43)
+for doc in "$README" "$ARCH"; do
+  for term in 'on the console named LAST' '115200' 'does not see the question' 'stops that console' \
+              'run by hand' 'reboot to be asked again'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") lacks '$term' (where the typed confirmation appears and what it does, D43)"
+  done
+done
+cases=$((cases + 1))
+grep -Fq 'D43' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D43 decision for the typed confirmation"
+cases=$((cases + 1))
+grep -Fq 'the getty can start later' "$GUIDE" \
+  || bad "D43 does not name the rejected single-early-stop alternative (the getty can start later)"
+cases=$((cases + 1))
+grep -Fq 'asking on the monitor' "$GUIDE" \
+  || bad "D43 does not name the rejected asking-on-the-monitor alternative"
+# an old disk or NoCloud seed WITHOUT the top-level file refuses the install; one that still holds it is used (R3)
+for doc in "$README" "$ARCH"; do
+  for term in 'without a top-level' 'is used, however old, when it is the only labelled medium'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") does not qualify the old-disk sentence with '$term' (R3)"
+  done
+done
+
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
 exit "$fail"
