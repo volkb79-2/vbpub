@@ -219,7 +219,7 @@ dupes=$(grep -o '^## DR-[0-9]*' "$BACKLOG" | sort | uniq -d)
 # so deleting the sentence fails here (the other doc terms cannot cover for it).
 # shellcheck disable=SC2016  # literal backlog phrases with backticks, never expansions
 for term in "A run by hand asks on the caller's terminal, and that is not proven in a guest" \
-            'any `DR_AUTOINSTALL_UNIT` value other than exactly' 'on that pseudo-terminal carry a typed line' ; do
+            'any `DR_AUTOINSTALL_UNIT` value other than exactly' 'on the new pseudo-terminal carry a typed line' ; do
   cases=$((cases + 1))
   grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (DR-178 says what remains of a run by hand)"
 done
