@@ -2686,6 +2686,18 @@ boundary). The test asserts the reply, `start_confirmed` with no `start_error`,
 the retained lock, a repeated submit in each state, the worker's completion and
 the recovery pass afterwards.
 
+Retrying the identical request (same job id; every field but
+`requested_by.version` equal, else exit 2) starts no second worker in this
+case either: `submit` returns the existing record with no handle and answers
+the job's state document — `running` before the cancel, `stopping` after it,
+`completed` once the terminal record exists — without `start_error` on the
+wire. `tested` for those three replies (the test's retries 1, 2, 3 and 5: a
+repeat before the cancel, after it, after completion and while the worker is
+publishing); `code-read` for a repeated submit while the worker holds the lock
+and before it starts, and for any reply from a job with no `state.json` (the 75
+answers, FD-121). Do not run the same work under a new job id after this exit
+70: the first job may be running or already done, so that is a second run.
+
 `cancel` in this state writes `stopping` and the worker then records a
 cancellation, so the charge is released either way — but only if the worker is
 still alive to finalize: the named test ends `failed`/`NOT_RUN`, not
