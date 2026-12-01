@@ -188,8 +188,9 @@ DR-173 — Review text nits: two SIGPIPE comments, DR-166's example, DR-165's se
 DR-174 — Media are listed once: a medium that appears after the listing is never seen, and a label whose probe is not done reads as empty
 DR-175 — Review text nits: timing figures that measured another input, and an assertion that cannot fail
 DR-176 — A monitor and keyboard cannot see or answer the typed confirmation
-DR-177 — A line typed on the console before the question is read as the answer
+DR-177 — A line typed on the console before the question appears is read as the answer
 DR-178 — Run by hand, the installer leaves the console's getty running and can still race it
+DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
