@@ -266,6 +266,27 @@ cases=$((cases + 1))
 grep -Fq 'ignores the umask' "$GUIDE" \
   || bad "docs/DESIGN-GUIDE.md does not say that a writer that ignores the umask is not turned into a refusal"
 
+# --- a config medium that announces itself is USED or the install is REFUSED (D41) ----------------------------------------
+# The label counts in any letter case, a medium so labelled that cannot be mounted or has no top-level dr-install.conf
+# REFUSES the install (it is not skipped in favour of the embedded or URL config), a cloud-init NoCloud seed (also
+# labelled cidata) or an old disk with that label refuses it too and must be removed, and with several such media the
+# first by device name is used.
+for doc in "$ARCH" "$README"; do
+  for term in 'in any letter case' 'refuses the install' 'first by device name' 'NoCloud seed'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") lacks '$term' (the config medium is used or the install is refused, D41)"
+  done
+done
+cases=$((cases + 1))
+grep -Fq 'in any letter case' "$ROOT/iso/build-cidata.sh" \
+  || bad "iso/build-cidata.sh does not say that the label counts in any letter case (D41)"
+cases=$((cases + 1))
+grep -Fq 'D41' "$GUIDE" || bad "docs/DESIGN-GUIDE.md has no D41 decision for the config medium"
+cases=$((cases + 1))
+grep -q 'cannot mount the CIDATA medium' "$ROOT/iso/dr-autoinstall" \
+  || bad "iso/dr-autoinstall no longer refuses with 'cannot mount the CIDATA medium', which the documents describe"
+
 # --- the CIDATA config medium carries a config that may hold a password, so it is a credential too (DR-160) -------------
 # The operator no longer has to build it under a narrower umask by hand: the script does it, in the same way the ISO build
 # does. The document names that file, its private directory and the exact claim, and the README names the script an
