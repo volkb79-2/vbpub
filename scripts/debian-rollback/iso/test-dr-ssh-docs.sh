@@ -282,7 +282,7 @@ grep -Fq 'ignores the umask' "$GUIDE" \
 # refuses it too unless it still holds the top-level file (an old medium that has it IS USED, however old, when it is the
 # only labelled one), and a config that sets nothing is refused as well (D42).
 for doc in "$ARCH" "$README"; do
-  for term in 'in any letter case' 'refuses the install' 'exactly one' 'NoCloud seed' 'however old' 'sets nothing'; do
+  for term in 'in any letter case' 'refuses the install' 'Attach exactly one' 'NoCloud seed' 'however old' 'sets nothing'; do
     cases=$((cases + 1))
     grep -Fq -- "$term" "$doc" \
       || bad "$(basename "$doc") lacks '$term' (the config medium is used or the install is refused, D41/D42)"
