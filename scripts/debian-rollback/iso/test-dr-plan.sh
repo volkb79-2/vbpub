@@ -62,8 +62,8 @@ expect explicit-target-missing-REFUSES       refuse  ""       "$ONE" "$(conf 'TA
 expect explicit-target-partition-REFUSES     refuse  ""       "$WORK/part.lsblk" "$(conf 'TARGET_DISK=/dev/vda1')"
 expect explicit-target-injection-REFUSES     refuse  ""       "$TWO" "$(conf 'TARGET_DISK=/dev/vda;reboot')"
 expect explicit-target-dotdot-REFUSES        refuse  ""       "$TWO" "$(conf 'TARGET_DISK=/dev/../etc/passwd')"
-expect explicit-target-empty-value-two-disks  refuse  ""       "$TWO" "$(conf 'TARGET_DISK=')"      # empty = unset, and two disks need a target
-expect explicit-target-empty-value-is-unset  install /dev/vda "$ONE" "$(conf 'TARGET_DISK=')"      # empty = unset: the one-disk rule applies (not an error)
+expect explicit-target-empty-value-two-disks  refuse  ""       "$TWO" "$(conf 'TARGET_DISK=' 'HOSTNAME=h1')"   # an empty value is unset, so two disks still need a target
+expect explicit-target-empty-value-is-unset  install /dev/vda "$ONE" "$(conf 'TARGET_DISK=' 'HOSTNAME=h1')"   # empty = unset when ANOTHER key is set: the one-disk rule applies (not an error; a config that sets NOTHING is refused, see below)
 # --- the config stick / mounted disks are excluded by the caller, which can leave exactly one disk
 expect config-stick-excluded-leaves-one      install /dev/vda "$USB" "$(conf 'HOSTNAME=h1')" --exclude sdb
 # review 2026-11-18: "the only disk" means the only internal disk of any kind, not the only one that qualifies
@@ -153,6 +153,34 @@ expect unknown-key-REFUSES                   refuse  ""       "$ONE" "$(conf 'TA
 expect bad-value-char-REFUSES                refuse  ""       "$ONE" "$(conf 'HOSTNAME=a b$(id)')"
 expect comment-and-blank-lines-ok            install /dev/vda "$ONE" "$(conf '# a comment' '' 'HOSTNAME=h1')"
 expect duplicate-key-REFUSES                 refuse  ""       "$TWO" "$(conf 'TARGET_DISK=/dev/vda' 'TARGET_DISK=/dev/vdb')"
+
+# --- a config that SETS NOTHING is refused (review X1) ---------------------------------------------------------------
+# Such a config passes every other rule and then installs unattended on a one-disk host: the operator's TARGET_DISK,
+# root password and SSH key are all absent, no typed confirmation is asked, and the install repartitions that one disk.
+# A zero-length dr-install.conf (a stick pulled while the copy was being written) is the realistic cause. An empty
+# value is still "unset" wherever the settings are read; the rule is about a config with no non-empty value at all.
+# expect_err LABEL TEXT: the refusal written by the LAST `expect` carries TEXT (same $WORK/err file).
+expect_err() {
+  grep -Fq -- "$2" "$WORK/err" \
+    || { echo "FAIL $1: the refusal does not say '$2': $(head -c 200 "$WORK/err" | tr '\n' ' ')"; fail=1; }
+}
+EMPTYCONF=$WORK/conf-empty; : >"$EMPTYCONF"                       # a zero-length file
+COMMENTCONF=$WORK/conf-comments; printf '%s\n' '#' '# only comments' '' '   ' >"$COMMENTCONF"   # comments and blanks only
+BAREKEYCONF=$WORK/conf-barekey; printf '%s\n' 'TARGET_DISK=' >"$BAREKEYCONF"   # a key with an empty value
+for which in empty comments bare-key; do
+  case "$which" in
+    empty) f=$EMPTYCONF ;; comments) f=$COMMENTCONF ;; bare-key) f=$BAREKEYCONF ;;
+  esac
+  expect "sets-nothing-$which-REFUSES"      refuse  ""       "$ONE" "$f"
+  expect_err "sets-nothing-$which-REFUSES" 'the config sets nothing'
+  # the same three through --check-config, which build-iso.sh/build-cidata.sh call before remastering anything
+  out=$("$PLAN" --check-config --config "$f" 2>"$WORK/err"); rc=$?
+  [ "$rc" = 3 ] || { echo "FAIL check-config-sets-nothing-$which: rc=$rc, want 3"; fail=1; }
+  expect_err "check-config-sets-nothing-$which" 'the config sets nothing'
+  [ -z "$(sed -n 's/^CONFIG=ok$/x/p' <<<"$out")" ] \
+    || { echo "FAIL check-config-sets-nothing-$which: CONFIG=ok was printed for a config that sets nothing"; fail=1; }
+done
+expect sets-nothing-empty-value-with-another-key-ok  install /dev/vda "$ONE" "$(conf 'TARGET_DISK=' 'HOSTNAME=h1')"
 
 # the emitted settings come from the validated config only
 out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1' 'MIRROR=http://m.example/debian')" 2>/dev/null) || true
