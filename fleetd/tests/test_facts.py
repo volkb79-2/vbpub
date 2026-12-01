@@ -1084,7 +1084,7 @@ def test_guard_path_below_a_parent_symlink_to_existing_directory_stays_absent(tm
     os.symlink(target, root / "etc/cgprofile")
     guard = collect_host_facts(root)["guard"]
     assert _value(guard["guard_present"]) is False
-    assert guard["guard_present"]["reason"] is None
+    assert "reason" not in guard["guard_present"]
     assert guard["frozen_units"]["reason"] == "thrashguard-absent"
 
 
@@ -1096,7 +1096,7 @@ def test_guard_symlink_to_regular_file_records_present(tmp_path):
     os.symlink("guard-real.toml", path)
     guard = collect_host_facts(root)["guard"]
     assert _value(guard["guard_present"]) is True
-    assert guard["guard_present"]["reason"] is None
+    assert "reason" not in guard["guard_present"]
 
 
 def test_guard_regular_file_with_unreadable_content_is_still_present(tmp_path, monkeypatch):

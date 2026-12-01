@@ -911,12 +911,18 @@ def _guard_config_presence(path: Path) -> tuple[bool | None, str | None]:
 
     Only a ``stat`` that reports "does not exist" records absence. A path that
     cannot be checked (permission denied, I/O error, a path below a non-directory),
-    a symbolic link whose target is missing, or anything that is not a regular file
-    records unknown with a reason naming the failure.
+    a symbolic link whose target is missing, a path below such a link, or anything
+    that is not a regular file records unknown with a reason naming the failure.
     """
     try:
         entry = os.lstat(path)
     except FileNotFoundError:
+        for parent in path.parents:
+            if os.path.islink(parent) and not os.path.exists(parent):
+                return None, (
+                    "guard configuration presence is unknown "
+                    "(parent symbolic link target does not exist)"
+                )
         return False, None
     except OSError as exc:
         return None, f"guard configuration presence is unknown ({exc.strerror or 'I/O error'})"
