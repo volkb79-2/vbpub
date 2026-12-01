@@ -103,10 +103,10 @@ console, and a real serial line.
 **A run by hand** — the script started from a shell, for example under `sudo` from a
 login — asks on the terminal it was started from, not on that console, and reads the
 answer there; it stops no login prompt and touches no console. It refuses when it has
-no terminal instead of falling back to the console, and no guest run has shown it
-answer yet: in the 2026-12-01 guest run, the code before this change, started with
-`sudo` from a serial login, did not receive the typed line. After a refusal, reboot
-to be asked again.
+no terminal instead of falling back to the console. No guest run has shown that answer
+yet: in the 2026-12-01 guest run the code before this change, started with `sudo` from
+a serial login, did not receive the typed line. After a refusal, reboot to be asked
+again.
 
 The 0600 guarantee needs a filesystem with POSIX modes for `--out` (and, for the
 CIDATA image of `iso/build-cidata.sh`, for `$TMPDIR`). On vfat/exFAT (a stick)
