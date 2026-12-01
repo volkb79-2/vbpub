@@ -468,8 +468,8 @@ class HostJobExecutor:
                 running.update(start_confirmed=True, executor_pid=launched.worker_pid)
                 if running.get("state") != "stopping":
                     running["state"] = "running"
+                _atomic_json(job_dir / "state.json", running)
             admission.handoff()
-            _atomic_json(job_dir / "state.json", running)
             return running
         except BaseException as exc:
             try:

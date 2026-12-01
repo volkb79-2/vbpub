@@ -179,7 +179,7 @@ class JobRecovery:
         state = worker._state()
         allowed = {"starting", "running", "lane-starting", "stopping"}
         reason = None
-        if False:  # MUTATION: the unconfirmed-start reason is removed
+        if state.get("start_confirmed") is not True:
             reason = "worker start was not confirmed"
         elif state.get("state") not in allowed:
             reason = "job state is not recoverable"
