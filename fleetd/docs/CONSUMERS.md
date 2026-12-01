@@ -273,8 +273,10 @@ any host is touched.
   the real `AdmissionBook`, and no live cancel of a running lane has ever been
   shown). Both entries say "Must be checked before `executor_enabled = true`",
   and so do FD-104 and FD-109. The acceptance run does not close either of
-  them; going ahead with them unshown on a live host is part of the main
-  controller's go for the host session. Read, in the same order:
+  them. FD-100 and FD-105 stay required before `executor_enabled = true`; no
+  ruling excepts them from the one-host run. Whether to go ahead with them
+  unshown is decided for the host session, by the main controller with the
+  operator, and FD-132 records the live-cancel part. Read, in the same order:
   `KNOWN_ISSUES_TODO_BACKLOG.md` FD-100, FD-105, FD-104 and FD-109.
 - FD-132, a decision to record before the host session: does that session also
   do one live cancel of a running lane on a host with guard presence false
