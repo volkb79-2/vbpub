@@ -15589,15 +15589,20 @@ def _admitted_lane_job(
                     "event": "lane-verdict", "lane": request["lane"],
                     "verdict": verdict, "exit_code": code, "lane_exit_code": code,
                 })
-            if lane_preamble:
-                os.write(output_fd, lane_preamble.encode())
             if documents:
                 event_path.write_text(
                     "".join(json.dumps(document) + "\n" for document in documents),
                     encoding="utf-8",
                 )
-            os.write(output_fd, f"run-gate: lane '{request['lane']}' verdict {verdict}; exit_code {code}; log lane.log\n".encode())
-            return make_process(code)
+            lane_output = (lane_preamble or "") + (
+                f"run-gate: lane '{request['lane']}' verdict {verdict}; exit_code {code}; log lane.log\n"
+            )
+            if process_factory is not None:
+                # The factory owns the lane's stdout pipe, so the worker's own
+                # lane-log drain and ceiling apply to it (FD-129 F3).
+                return process_factory(lane_output)
+            os.write(output_fd, lane_output.encode())
+            return _Process(code)
 
     def _helper(argv, cwd_fd):
         helper_args = argv[6:]
@@ -15638,7 +15643,6 @@ def _admitted_lane_job(
         def terminate_group(self, pid):
             pytest.fail("a job whose lane never starts must not signal a process group")
 
-    make_process = process_factory if process_factory is not None else _Process
 
     def waiter(duration):
         waits.append(duration)
@@ -15848,14 +15852,19 @@ def test_a_really_admitted_job_cancelled_before_its_lane_completes_as_cancelled(
 class _CeilingProcess:
     """A lane process that is still running until the worker stops it (FD-129 F3).
 
-    `poll` answers `None` while the lane runs, so a ceiling reason reaches the
-    worker's own stop path; the fake signal stops it without signalling anything.
+    Its stdout is a real pipe, so the worker's own drain thread applies the lane
+    log ceiling to it. `poll` answers `None` while the lane runs, so the ceiling
+    reason reaches the worker's own stop path; the fake signal stops the lane.
     """
 
     pid = 917
 
-    def __init__(self, observed):
+    def __init__(self, observed, lane_output):
         self.observed = observed
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, lane_output.encode())
+        os.close(write_fd)
+        self.stdout = os.fdopen(read_fd, "rb", buffering=0)
 
     def poll(self):
         return 0 if self.observed.get("termed") else None
@@ -15929,7 +15938,7 @@ def _ceiling_stopped_lane_job(tmp_path, *, ceiling, guard_present, observed):
         run_observer=lambda worker: _observe_ceiling_stop(worker, observed),
         thrashguard_client=_GuardRecorder(observed),
         lane_preamble="run-gate: lane 'r0-r1' passing, still running\n" * 40,
-        process_factory=lambda: _CeilingProcess(observed),
+        process_factory=lambda lane_output: _CeilingProcess(observed, lane_output),
         process_signals=_CeilingSignals(observed),
     )
     state_path = context.job_dir / "state.json"
