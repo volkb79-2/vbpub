@@ -2234,9 +2234,10 @@ delegating function):
   releases the charge, while the caller was told the charge is retained and the
   agent keeps a live but stale handle. The agent's `handoff()` closes that
   descriptor without unlocking (the worker's descriptor of the same open file
-  description keeps the lock), and a new `AgentAdmission` then answers the
-  state document and starts nothing; `close()` there would `LOCK_UN` a live
-  worker's lock. Filed as FD-120.
+  description keeps the lock), so the job stays charged until the worker
+  completes it or dies; `close()` there would `LOCK_UN` a live worker's lock.
+  That the agent restarts and the lock stays held is `code-read`, not asserted by
+  this test. Filed as FD-120.
 
 Still unverified: no live host run (FD-097). A real scope, a real Run-Gate and a
 real runner-user worker have never shown either case.
@@ -2683,8 +2684,10 @@ the runner factory, the waiter, the clock, the guard, the Docker boundary, the
 procfs scope reader, the finder and the two executor write/fsync functions are
 faked or patched, and every fake delegates or stands in for an operating-system
 boundary). The test asserts the reply, `start_confirmed` with no `start_error`,
-the retained lock, a repeated submit in each state, the worker's completion and
-the recovery pass afterwards.
+the retained lock, the repeated submits it makes (before the cancel, after it,
+while the worker is publishing and after completion), the worker's completion
+and the recovery pass afterwards. It does not submit through a restarted agent:
+that reply is `code-read`, and so is the lock still held before completion.
 
 Retrying the identical request (same job id; every field but
 `requested_by.version` equal, else exit 2) starts no second worker in this
