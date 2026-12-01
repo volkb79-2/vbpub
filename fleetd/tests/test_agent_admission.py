@@ -2027,11 +2027,14 @@ def _faulted_start(tmp_path, monkeypatch, fault):
     )
 
 
+_ADMITTED_JOB_SCHEMAS = ("fleet-admission/1", "fleet-admission-job/1")
+
+
 def _held_charge(agent, job_id):
     """The admitted record, its listed charge and the live job lock, as an agent verb sees them."""
 
     record = agent.book.status(job_id, "controller")
-    assert record is not None and record["schema"] == "fleet-admission/1"
+    assert record is not None and record["schema"] in _ADMITTED_JOB_SCHEMAS
     assert record["start_requested"] is True
     assert agent.book._record_path(job_id).exists()
     assert not agent.book._terminal_path(job_id).exists()
@@ -2041,6 +2044,29 @@ def _held_charge(agent, job_id):
 
 def _durable_state(job_dir):
     return json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+
+
+def _bounded_waiter(limit, name="the worker's retry waiter"):
+    """A worker waiter that gives up instead of spinning until the lane limit.
+
+    The worker's retry loops (`_finish_unstarted`, `_publish_terminal`,
+    `_retry_state_save`) retry on `AdmissionError`/`OSError`/`ValueError` and
+    settle a `BaseException` through `_settle_worker_interruption`, so no retry
+    loop catches this exception and no settle path can swallow it and loop
+    again: a regression that reaches a retry in a test fails there, quickly.
+    """
+
+    calls = []
+
+    def give_up(_seconds):
+        calls.append(len(calls) + 1)
+        if len(calls) >= limit:
+            raise AssertionError(
+                f"{name} was asked to wait {len(calls)} times: a retry loop is spinning "
+                "instead of reaching its assertion"
+            )
+
+    return give_up, calls
 
 
 @pytest.mark.parametrize("fault", _UNCONFIRMED_FAULTS)
@@ -2064,13 +2090,25 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     durable = _durable_state(job_dir)
     assert durable["start_confirmed"] is False
     assert durable["start_error"] == _START_ERRORS[fault]
-    assert durable["state"] in {"starting", "running"}
+    # Nothing raises the state above `starting` before a lane runs: the start was
+    # never confirmed, so the worker refuses the request instead of rewriting it.
+    assert durable["state"] == "starting"
+
+    # Retry 1 of the report's table: the same request, agent alive, before a
+    # cancel. The reply is the durable state document and no second worker starts.
+    retried_before_cancel = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
+    assert retried_before_cancel["job_id"] == job_id
+    assert retried_before_cancel["state"] == "starting"
+    assert "start_error" in retried_before_cancel
+    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
 
     answer = scenario.agent.status(job_id, scenario.identity, scenario.executor)
     assert answer["job_id"] == job_id
     assert answer["start_confirmed"] is False
     assert answer["start_error"] == _START_ERRORS[fault]
 
+    # The cancel before any lane has run takes the ordinary stop path and answers
+    # the stopped document: no lane has exited, so `request_stop` accepts it.
     cancelled = scenario.agent.cancel(job_id, "operator request", scenario.identity, scenario.executor)
     assert cancelled["state"] == "stopping"
     assert cancelled["cancel_requested"] is True
@@ -2078,8 +2116,10 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     assert cancelled_state["start_confirmed"] is False
     _held_charge(scenario.agent, job_id)
 
+    # Retry 2: after a cancel the same request answers the cancelled document again.
     repeated = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
     assert repeated["state"] == "stopping"
+    assert repeated == _durable_state(job_dir)
     assert len(scenario.scope.calls) == 1, "a repeated submit launched the scope a second time"
 
     worker_lock_fd = os.dup(scenario.handle.fileno())
@@ -2087,7 +2127,7 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
         scenario.state_dir, scenario.policy, job_id, worker_lock_fd,
         user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
         runner_factory=lambda _identity: SimpleNamespace(),
-        run_gate_finder=lambda _name: None, waiter=lambda _seconds: None,
+        run_gate_finder=lambda _name: None, waiter=_bounded_waiter(3)[0],
     )
     try:
         # The confirmed write never landed, so the worker refuses to consume
@@ -2108,6 +2148,23 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     scenario.handle.close()
     assert scenario.agent.book.is_live(job_id) is False
     recovered_agent = AgentAdmission(scenario.state_dir, scenario.policy, lambda: {}, legacy_jobs_provider=lambda: ())
+    recovered_agent._capacity_call = scenario.agent._capacity_call
+
+    # Retry 3: the agent is gone and nothing holds the job lock, so the record is
+    # the whole answer. It is a success carrying this job's current state.
+    without_a_holder = recovered_agent.submit(scenario.request, scenario.identity, scenario.executor)
+    assert without_a_holder["state"] == "stopping"
+    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+
+    # A cancel with the lock free still releases nothing: only a record whose start
+    # request provably never happened may be released, and this one requested it.
+    cancelled_without_a_holder = recovered_agent.cancel(
+        job_id, "operator request", scenario.identity, scenario.executor,
+    )
+    assert cancelled_without_a_holder["state"] == "stopping"
+    assert recovered_agent.book._record_path(job_id).exists()
+    assert not recovered_agent.book._terminal_path(job_id).exists()
+    assert job_id in {row["job_id"] for row in recovered_agent.book.admitted_job_records()}
 
     def no_systemd(_argv, _timeout):
         # The scope proof is an out-of-process systemd query; this fake answers
@@ -2125,14 +2182,25 @@ def test_a_start_requested_and_never_confirmed_keeps_its_charge_to_the_end(tmp_p
     assert not recovered_agent.book._terminal_path(job_id).exists()
     assert job_id in {row["job_id"] for row in recovered_agent.book.admitted_job_records()}
 
+    # Retry 4: after a recovery pass retained the job, the answer is unchanged and
+    # still starts no second worker.
+    after_recovery = recovered_agent.submit(scenario.request, scenario.identity, scenario.executor)
+    assert after_recovery["state"] == "stopping"
+    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
 
-def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_handle(tmp_path, monkeypatch):
+
+def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_and_takes_the_lock(tmp_path, monkeypatch):
     """FD-104 e: `state.json` reads confirmed although `start` raised; the worker then owns the job."""
 
     scenario = _faulted_start(tmp_path, monkeypatch, _CONFIRMED_AFTER_RENAME)
     job_id, job_dir = scenario.job_id, scenario.job_dir
     assert isinstance(scenario.raised, AdmissionError)
     assert scenario.raised.exit_code == ExitCode.RUNNER_FAILURE
+    # FD-120's title: the reply the caller gets claims the request and the charge
+    # are retained, although this job's confirmed start makes it runnable.
+    assert "executor start failed; durable request and admission charge are retained" in (
+        scenario.raised.reason
+    )
     # `_atomic_json` renames first and fsyncs the directory after, so its own
     # `except OSError` wraps the failing fsync into this exit-70 refusal.
     assert "simulated directory fsync failure after the rename" in scenario.raised.reason
@@ -2149,6 +2217,16 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
 
     answer = scenario.agent.status(job_id, scenario.identity, scenario.executor)
     assert answer["start_confirmed"] is True
+    assert "start_error" not in answer
+
+    # Retry 1 for case e: the same request before a cancel answers the `running`
+    # state document and starts no second worker.
+    before_cancel = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
+    assert before_cancel["job_id"] == job_id
+    assert before_cancel["state"] == "running"
+    assert before_cancel["start_confirmed"] is True
+    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+
     cancelled = scenario.agent.cancel(job_id, "operator request", scenario.identity, scenario.executor)
     assert cancelled["cancel_requested"] is True
     cancelled_state = _durable_state(job_dir)
@@ -2156,10 +2234,14 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     assert cancelled_state["start_confirmed"] is True
     _held_charge(scenario.agent, job_id)
 
-    # Who holds the job lock: the agent's own handle, in this process. A real
-    # scope would hold the descriptor it inherited; here nothing else does, so
-    # `resume_job` finds the lock taken and recovery gets no handle. The worker
-    # needs no lock transfer: its evidence is the durable confirmed record.
+    # Retry 2 for case e: after a cancel the same request answers `stopping`.
+    after_cancel = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
+    assert after_cancel["state"] == "stopping"
+    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+
+    # Who holds the job lock: the agent's own handle and the descriptor this test
+    # duplicated below are two descriptors of one open file description, as
+    # `pass_fds` gives a real worker, so its `flock` takes the same lock.
     assert scenario.agent.book.resume_job(job_id, scenario.identity.group).handle is None
 
     worker_lock_fd = os.dup(scenario.handle.fileno())
@@ -2190,15 +2272,37 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
         user_resolver=lambda name: RunnerIdentity(name, 1001, 1001, (1001,), str(tmp_path)),
         runner_factory=lambda _identity: _NoRunGate(),
         docker=_NoContainers(),
-        # The procfs/cgroup boundary of proof: the fake scope holds this process.
+        # The procfs/cgroup proof: this fake reader reports this process as the
+        # scope's only member, standing in for a worker in its own cgroup.
         scope_process_reader=lambda _unit: (os.getpid(),),
-        run_gate_finder=lambda _name: None, waiter=lambda _seconds: None,
+        run_gate_finder=lambda _name: None, waiter=_bounded_waiter(3)[0],
     )
+
+    # Retry 5 for case e: a submit that arrives while the worker is finishing. The
+    # wrapper delegates to the real publisher and submits first, so the answer is
+    # read while the terminal record exists and `result.json` is not yet published.
+    completing_answers: list = []
+    result_was_published = []
+    publisher = worker._publish_completed_result
+
+    def publish_then_answer(*args, **kwargs):
+        try:
+            if not completing_answers:
+                result_was_published.append((job_dir / "result.json").exists())
+                completing_answers.append(
+                    scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
+                )
+        finally:
+            publisher(*args, **kwargs)
+
+    worker._publish_completed_result = publish_then_answer
     try:
         # The start is confirmed, so the worker proceeds past the start gate: it
-        # consumes the request, records the cancellation, and only this host's
-        # missing Run-Gate stops the lane. That refusal is a real completion, so
-        # the book takes the job and releases the charge.
+        # consumes the request, records the cancel request, and only this host's
+        # missing Run-Gate stops the lane. The worker then finalizes as a real
+        # completion, so the book takes the job and releases the charge; the
+        # verdict is NOT_RUN, because an unusable Run-Gate is a permanent
+        # prerequisite failure, not the cancellation the caller asked for.
         assert worker.run() == int(ExitCode.PREREQUISITE_MISSING)
     finally:
         try:
@@ -2219,12 +2323,42 @@ def test_a_confirmed_write_that_fails_after_the_rename_lets_the_worker_finish_an
     assert final["state"] == "failed"
     assert final["verdict"] == "NOT_RUN"
 
-    # The agent still holds its own copy of the lock, and the job's charge is
-    # gone: the handle is a stale view of a job the worker finished.
+    # The submit that raced the completion was answered from the book's durable
+    # terminal record, which exists before `result.json` is published: the answer
+    # is `completed` while the worker is still finishing, and nothing starts.
+    assert completing_answers, "the worker never reached the result publisher"
+    assert completing_answers[0]["job_id"] == job_id
+    assert completing_answers[0]["state"] == "completed"
+    assert completing_answers[0]["verdict"] == "NOT_RUN"
+    assert result_was_published == [False], "this case no longer answers before result.json is published"
+    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+
+    # Retry 3 for case e, after completion: the durable terminal record answers,
+    # and no second worker starts even though the agent's handle is still open.
+    completed_reply = scenario.agent.submit(scenario.request, scenario.identity, scenario.executor)
+    assert completed_reply["job_id"] == job_id
+    assert completed_reply["state"] == "completed"
+    assert completed_reply["verdict"] == "NOT_RUN"
+    assert completed_reply["exit_code"] == int(ExitCode.PREREQUISITE_MISSING)
+    assert len(scenario.scope.calls) == 1, "a retried submit launched the scope a second time"
+    # After completion the terminal record decides liveness: the charge is
+    # released while this process still holds an open descriptor, so `is_live`
+    # and the listed charges are already empty before `close()`. `close()` then
+    # only releases this process's descriptor; the lock itself went with the
+    # worker's completion, not with this handle.
     assert scenario.handle.live
+    assert scenario.agent.book.is_live(job_id) is False
+    assert scenario.agent.book.admitted_job_records() == ()
     scenario.handle.close()
     assert scenario.agent.book.is_live(job_id) is False
     recovered_agent = AgentAdmission(scenario.state_dir, scenario.policy, lambda: {}, legacy_jobs_provider=lambda: ())
-    outcomes = JobRecovery(recovered_agent.book, scenario.state_dir, scenario.policy).recover_jobs()
+    def no_systemd(_argv, _timeout):
+        # The scope proof is an out-of-process systemd query; this fake answers
+        # the refusal the real query answers off-systemd.
+        return SimpleNamespace(returncode=1, stdout=b"")
+
+    outcomes = JobRecovery(
+        recovered_agent.book, scenario.state_dir, scenario.policy, command=no_systemd,
+    ).recover_jobs()
     assert outcomes == ()
     assert recovered_agent.book.admitted_job_records() == ()
