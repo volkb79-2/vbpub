@@ -2468,7 +2468,8 @@ source line:
   anything (`thrashguard/docs/CONSUMERS.md:228`), and fleetd's own registrant is
   FD-012, unbuilt.
 - No durable record holds a registration id. Ids are client-chosen and
-  `register` needs `id` **and** `container` (`thrashguard/src/wire.rs:270-274`);
+  `register` needs `id` **and** `container` (`thrashguard/src/wire.rs:266-276`,
+  `:278-279`);
   the worker's state has only `guard: {present, reason}` (`executor.py:436`) and
   no registration field, and it would send its own `job_id`
   (`executor_worker.py:2614`, `:4037`), which is not a registered id.
@@ -2481,10 +2482,11 @@ source line:
 - Nothing installed gives the runner user access to the registrant socket.
   It is `/run/thrashguard/registrant/thrashguard.sock`, `root:thrashguard-registrant`
   `0660` with `0750` on the directory
-  (`thrashguard/deploy/systemd/thrashguard-registrant.socket:13-16`,
+  (`thrashguard/deploy/systemd/thrashguard-registrant.socket:9-16`,
   `thrashguard/deploy/tmpfiles.d/thrashguard.conf:16`); fleetd has no `deploy/`
-  directory and C3b-1 installs no host services
-  (`fleetd/docs/CONSUMERS.md:703`).
+  directory, C3b-1 installs no host services
+  (`fleetd/docs/CONSUMERS.md:741`) and fleetd never connects to this socket
+  (`thrashguard/docs/CONSUMERS.md:230`).
 
 The design assumes a deregister that thaws: `docs/design/fleetd-runner/DESIGN.md:588-597`
 ("the merged thrashguard `deregister` interface (whose server side effect thaws a
@@ -2955,11 +2957,11 @@ FD-049, FD-109.
 The `register` request's allowed-key list is `COMMON_KEYS` plus `id`,
 `container`, `score`, `priority`, `kind`, `owner`, `run` and `heartbeat_s`
 (`thrashguard/src/wire.rs:266-276`); any other key is refused `unknown-key`
-through `into_object` (`wire.rs:277`, vocabulary `thrashguard/src/socket.rs:179-197`).
+through `into_object` (`wire.rs:276`, vocabulary `thrashguard/src/socket.rs:179-197`).
 `unit` exists only in the `candidates` reply row
-(`thrashguard/src/wire.rs:570-582`).
+(`thrashguard/src/wire.rs:570-579`).
 
-`docs/design/thrashguard/DESIGN.md:385-402` (section 6a) states fleetd's contract
+`docs/design/thrashguard/DESIGN.md:399-402` (section 6a) states fleetd's contract
 as one `register` per job with
 `{unit: <job name>, container: <container id>, score, priority, owner: "fleetd", run: <campaign/job id>}`. An implementer following it
 builds a request the daemon refuses: `unit` is not a key this verb accepts.

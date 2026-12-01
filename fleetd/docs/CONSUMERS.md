@@ -233,7 +233,11 @@ A host's recorded guard presence is one of three values, not two
 |---|---|---|---|
 | `{"v": true}` | the configured `[paths] guard_config` path stats as a regular file (a symbolic link is followed once to its target); an unreadable or unparsable config *content* still stats as present and keeps its own digest reason | `not-collected: hostobs freeze events are unavailable` | presence true |
 | `{"v": false}` | the path's own `stat` reports that it does not exist — nothing else records absence | `thrashguard-absent` | presence false: first enablement is allowed |
-| `{"v": null, "reason": "guard configuration presence is unknown (<the failure>)"}` | the path cannot be checked, a symbolic link's target does not exist, or the path is not a regular file | `guard-presence-unknown: <the same failure>` | presence unknown: not false, and not an absence |
+| `{"v": null, "reason": "guard configuration presence is unknown (<the failure>)"}` | the path cannot be checked, a symbolic link's target does not exist, the path is not a regular file, or the component above it is not a directory | `guard-presence-unknown: <the same failure>` | presence unknown: not false, and not an absence |
+
+Only an absolute configured path without `..` is accepted
+(`fleetd/src/fleetd/facts.py:100-106`), so a configuration holding a relative path
+or one with `..` refuses config loading and emits no facts record.
 
 A guard configuration whose *content* cannot be read or parsed is still
 `guard_present: true`, because the stat proved the file is there; its digest is
@@ -248,7 +252,7 @@ The one difference from before FD-126: on Python 3.14 a `Path.is_file()` whose
 `stat` fails with `EACCES` answers `False`, so the old collector recorded absent
 presence and `thrashguard-absent` for a guard configuration it merely could not
 check. On other Python versions the same call raises. Both cases now record
-unknown (`tests/test_facts.py:996-1066`).
+unknown (`tests/test_facts.py:996-1065`).
 
 To read the value before enabling, on the host:
 
@@ -768,7 +772,7 @@ thrashguard interface, sends TERM and waits for the lane process itself. When
 guard presence is true or unknown (null) and no callable `deregister` is
 injected, it keeps the job in `stopping` with its charge and checkout and sends
 no TERM, so a running lane is not stopped and its finalization defers
-(`executor_worker.py:2584-2626`, `:4025-4050`; FD-109). The same refusal covers
+(`executor_worker.py:2584-2626`, `:4029-4050`; FD-109). The same refusal covers
 the lane's log ceiling and checkout ceiling stops (`:1054-1066`, `:1198-1218`),
 so those ceilings do not end a running lane on such a host either. Presence is
 the value `HostJobExecutor.start` recorded in the job's `state.json` `guard`

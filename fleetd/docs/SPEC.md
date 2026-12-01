@@ -663,7 +663,7 @@ failures without an overall deadline. Cancellation on a guard-absent host
 records that fact before TERM. When guard presence is true but the merged
 `deregister` callable is unavailable, cancellation remains `stopping` with the
 checkout and charge retained; when it is unknown (null), the worker does the
-same and no TERM is sent (`executor_worker.py:2584-2626`, `:4025-4050`), and the
+same and no TERM is sent (`executor_worker.py:2584-2626`, `:4029-4050`), and the
 log ceiling and checkout ceiling stop requests take the same path
 (`:1054-1066`, `:1198-1218`). Presence is read from the job's own `state.json`
 `guard` block, written once by `HostJobExecutor.start` before the first record
@@ -955,7 +955,11 @@ including drop-ins. The guard runtime state is read from the owner's configured
 runtime-state source, never inferred from rule validation. The freeze-event
 source is not available yet, so `frozen_units` is null with a reason
 (`thrashguard-absent` only when presence is false, `guard-presence-unknown:`
-when it is unknown, otherwise `not-collected`). KSM opt-in shim facts stay null unless their paths are
+when it is unknown, otherwise `not-collected`). The one remaining caller that
+folds unknown into `None` with reason `"not-collected"` is
+`HostJobExecutor.start` (`executor.py:415-439`), and nothing reads that reason
+string as "absent": the worker branches on the `present` value alone
+(`executor_worker.py:2584-2626`, `:4029-4050`). KSM opt-in shim facts stay null unless their paths are
 configured. `memory.total_bytes` is raw `MemTotal`; load averages come from
 `/proc/loadavg`. Gate-slice warm memory is `memory.current` minus
 `memory.stat[inactive_file]`. The collector reads the parent control-plane
