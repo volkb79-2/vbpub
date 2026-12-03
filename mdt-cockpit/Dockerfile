@@ -351,6 +351,7 @@ RUN --mount=type=bind,from=mdt-build-inputs,source=/inputs,target=/tmp/mdt-input
     install -m 0644 /tmp/mdt-inputs/customization/aliases.sh "${share_dir}/aliases.sh"; \
     install -m 0644 /tmp/mdt-inputs/customization/aliases.sh.example "${share_dir}/aliases.sh.example"; \
     install -m 0644 /tmp/mdt-inputs/customization/.env.ai.example "${share_dir}/.env.ai.example"; \
+    install -D -m 0644 /tmp/mdt-inputs/customization/claude-od.d/settings.json "${share_dir}/claude-od.d/settings.json"; \
     install -m 0644 /tmp/mdt-inputs/customization/shell.env "${share_dir}/shell.env"; \
     install -m 0644 /tmp/mdt-inputs/customization/bashrc "${share_dir}/bashrc"; \
     install -m 0644 /tmp/mdt-inputs/customization/zshrc "${share_dir}/zshrc"; \
@@ -960,7 +961,8 @@ RUN chmod 0755 /usr/local/bin/finalize_container_environment.py
 # compat alias for `mdt host-exec`/`mdt host-shell`.
 COPY customization/mdt /usr/local/bin/mdt
 COPY customization/host-escape /usr/local/bin/host-escape
-RUN chmod 0755 /usr/local/bin/mdt /usr/local/bin/host-escape
+COPY customization/claude-od /usr/local/bin/claude-od
+RUN chmod 0755 /usr/local/bin/mdt /usr/local/bin/host-escape /usr/local/bin/claude-od
 
 # Repo-owned consumer template: agents do not auto-discover files under
 # /usr/local/share, so projects explicitly copy/adapt this as AGENTS.md and use

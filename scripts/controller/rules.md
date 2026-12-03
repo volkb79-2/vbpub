@@ -63,6 +63,11 @@ review that replaces per-step reviews.
 - Do not commit host addresses, server IDs, token paths, SSH key paths, or
   private credentials. Put local values in ignored config files and commit
   placeholders only.
+- Batch evidence gathering by phase, not by question: everything independent
+  goes in one call (loops, heredocs, capture-then-parse in the same call),
+  orientation collects more than the immediate question needs, a variant matrix
+  is written up front, and a genuinely sequential step is named as such before
+  it is run (`BRIEF-TEMPLATE.md` 5a).
 - Run status and job checks are read-only. A missing value that has an
   authoritative source must be read or rejected; do not invent a fallback.
 - Tests must be deterministic under arbitrary host load. Use fake roots and

@@ -157,7 +157,9 @@ Use this order for each implementation task.
    Before it claims the run name, the launcher probes the wrapper with
    `-c true`; a missing extension or wrapper, missing bwrap, or failed
    namespace setup refuses the launch with exit 2. Every implementer prompt also
-   carries two tracked texts: `implementer-prompt-rules.md` — signal and
+   carries two tracked texts: `implementer-prompt-rules.md` — batch evidence
+   gathering by phase (one call per phase, a variant matrix written up front,
+   capture-and-parse in the same call; `BRIEF-TEMPLATE.md` 5a), and signal and
    TERM-trap tests run only inside a capped container against exact PIDs the test
    recorded itself; no shell experiments in the shared devcontainer — and, after
    it, the voluntary-yield block `implementer-yield-block.md`, rendered for this
@@ -820,8 +822,10 @@ OpenCode defaults to `opendesign_github2/deepseek-v4.1-flash-eco`. Set
 `OPENCODE_MODEL` to a full provider/model identifier. On the command line,
 choose a provider and model with `opencode run -m <provider>/<model>`.
 
-The reusable brief format is [`BRIEF-TEMPLATE.md`](BRIEF-TEMPLATE.md), and
-implementation-job constraints are in [`rules.md`](rules.md). The two
+The reusable brief format is [`BRIEF-TEMPLATE.md`](BRIEF-TEMPLATE.md) — its
+section 5a states how evidence is gathered (one call per phase, not one probe
+per turn) — and implementation-job constraints are in
+[`rules.md`](rules.md). The two
 finisher prompts live beside them, together with two reusable prompt blocks:
 [`sonnet-continuation-preamble.md`](sonnet-continuation-preamble.md) (overrides
 for a Sonnet implementer that takes over a task whose Codex run hit the usage
