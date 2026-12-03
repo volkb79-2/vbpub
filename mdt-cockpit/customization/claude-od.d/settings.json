@@ -1,6 +1,5 @@
 {
   "env": {
-    "ANTHROPIC_BASE_URL": "https://amr-link.open-design.ai",
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4.1-flash-eco",
     "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4-pro",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4-flash",
