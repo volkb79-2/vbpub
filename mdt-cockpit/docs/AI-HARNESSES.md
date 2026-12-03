@@ -48,7 +48,9 @@ the actual cause. `claude-od` refuses a base ending in `/v1` instead of letting 
 ## Claude Code
 
 One `claude-od` launcher selects the account; there is no second config directory and no second
-instance. The route facts (base URL, model aliases) live in
+instance. The launcher itself pins the base URL (`ANTHROPIC_BASE_URL=https://amr-link.open-design.ai`)
+and refuses any other value from the environment or from the settings file, so the route cannot
+silently become `api.anthropic.com`. The other route facts — the model aliases — live in
 `~/.config/claude-od/settings.json`, the image's copy is
 `/usr/local/share/mdt-cockpit/claude-od.d/settings.json` (copy it to that home path with
 `cp .../claude-od.d/settings.json ~/.config/claude-od/settings.json`), and the key stays in
@@ -75,7 +77,9 @@ would let a session grow past what the route accepts.
 Overrides that must survive a route change are refused rather than ignored: `ANTHROPIC_API_KEY`
 would be sent as `x-api-key` and shadow the bearer token, and `CLAUDE_CODE_OAUTH_TOKEN` or
 `ANTHROPIC_PROFILE` would bind the session to a claude.ai sign-in, so the launcher clears all
-three for the process it starts. `CLAUDE_OD_SETTINGS` selects another settings file.
+three for the process it starts. `CLAUDE_OD_SETTINGS` selects another settings file,
+`CLAUDE_OD_PYTHON` the interpreter that reads its env block (the read sets `-I`, so no
+`PYTHONPATH` or user site can change it).
 
 Anthropic's token-count endpoint is not implemented by the gateway; Claude Code proceeds without
 it, so the context estimate comes from the request payloads themselves.
