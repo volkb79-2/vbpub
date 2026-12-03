@@ -238,9 +238,12 @@ Enabled by default, each controlled by an `INSTALL_*` build arg:
   `PATH`, because `codex update` rewrites the package and a copy would drift. The installer
   verifies the tree in place, and the image build fails when `codex --version` fails or prints
   nothing ([why](docs/DESIGN-GUIDE.md#how-the-ai-clis-update-themselves)).
-- Codex, OpenCode, and Pi can use the OpenDesign routes for `deepseek-v4.1-flash-eco`. Their
-  model-specific default is `max`; each harness supports per-call `low` or `high` overrides.
-  See the [OpenDesign harness configuration guide](docs/AI-HARNESSES.md).
+- Claude Code, Codex, OpenCode, and Pi can use the OpenDesign routes for
+  `deepseek-v4.1-flash-eco`; `claude-od` selects the Github2 or Volker account and keeps the
+  one `~/.claude` session store ([why it is a launcher and not a second config
+  directory](docs/DESIGN-GUIDE.md#an-open-design-account-is-a-key-not-a-second-sign-in)).
+  Codex, OpenCode and Pi default to `max` and each harness supports per-call `low` or `high`
+  overrides. See the [OpenDesign harness configuration guide](docs/AI-HARNESSES.md).
 - `claude` — the official `@anthropic-ai/claude-code` npm package under `/opt/mdt/npm` (staged as the exact registry `latest`, or an explicit pin, and recorded in the manifest; user-updatable tools follow upstream and the image pins what it shipped); `claude update` and its background updater run `npm install -g` into that prefix, so an update is the `claude` on `PATH`. `antigravity` (`agy`) — an image-owned binary in `/opt/mdt/bin`.
 
 Image-managed tools live in the `mdt` group tree (`/opt/mdt`, `/srv`): group-writable, so the
@@ -912,7 +915,7 @@ production-quality. Support windows as of June 2026:
 | [host-setup/CGROUP-NOTES.md](host-setup/CGROUP-NOTES.md) | What slice units can't express; BFQ caveats |
 | [docs/CONTAINER-DOCTRINE.md](docs/CONTAINER-DOCTRINE.md) | Which concerns belong to the image, the orchestration, and the host |
 | [docs/CONSUMER-AI-GUIDANCE.md](docs/CONSUMER-AI-GUIDANCE.md) | What to put in a consumer repo's AI instruction files |
-| [docs/AI-HARNESSES.md](docs/AI-HARNESSES.md) | Configure Codex, OpenCode, and Pi for the OpenDesign DeepSeek Eco routes; defaults and per-call effort overrides |
+| [docs/AI-HARNESSES.md](docs/AI-HARNESSES.md) | Configure Claude Code, Codex, OpenCode, and Pi for the OpenDesign DeepSeek Eco routes; account selection, the per-protocol base URL, defaults and per-call effort overrides |
 | [docs/AI-AGENT-TOOL-DISCOVERY.md](docs/AI-AGENT-TOOL-DISCOVERY.md) | Cross-CLI adapter pattern; why exact versions stay in the generated inventory |
 | [docs/BUILD-ARCHITECTURE.md](docs/BUILD-ARCHITECTURE.md) | Build/repack/publication flow, cgroup boundaries, load attribution |
 | [docs/DESIGN-GUIDE.md](docs/DESIGN-GUIDE.md) | Why the Python, tester-unified, and QEMU lanes are separate; terminal session boundaries; managed socket access and host namespace access |
