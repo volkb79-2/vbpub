@@ -36,10 +36,33 @@ that merely asserts implementation shape.
 
 ## 5. Work sequence
 
-List steps in order. For each step, name its verification command and expected
-result. Add tests for each new safety guard or behavior. Hand-mutate each new
-guard once; record whether the test killed the mutation and add coverage for
-any survivor.
+List steps in order. Each step is a phase with its verification folded in, not a
+single command whose result something else waits on. For each step, name its
+verification command and expected result. Add tests for each new safety guard or
+behavior. Hand-mutate each new guard once; record whether the test killed the
+mutation and add coverage for any survivor.
+
+### 5a. Gathering evidence is a phase, not a question
+
+A round-trip costs a turn; a second command in a shell that is already running
+costs almost nothing. So read, probe, and grep generously in one call, and
+split only where work must stop.
+
+- **Orientation collects more than it needs.** Opening an unfamiliar area means
+  version, `--help`, config paths, key names, the listing, and the related doc
+  greps in ONE call. Unused output is free to ignore; a missing round-trip
+  cannot be recovered.
+- **Write the variant matrix up front.** N endpoints, bases, flag values,
+  accounts or hosts are ONE loop printing a labelled one-line verdict per case,
+  not N turns — and that is also the shape of the eventual evidence.
+- **A dependency exists only when the next command's text is unknown.** If it
+  can be written before the result arrives (capture, then parse), it belongs in
+  the same call, including the parsing (`python3 - <<'PY'`, `awk`, `jq`).
+  Summarise in that same call and print only the verdict lines.
+- **Read the status from the job, never from the pager** (`cmd | tail` reports
+  tail's status; use `pipefail` or capture the file).
+- **"Sequential" is a claim to state in one line**: name the result the next
+  command depends on, then run the dependent steps together in the next call.
 
 ## 6. Binding rules
 
@@ -47,7 +70,8 @@ any survivor.
   every implementer brief", CTL-50) verbatim here. They win over any rule
   below that disagrees, except the parts 9h replaces for a pi brief.
 - Read the repo `AGENTS.md`, the project guidance, and the controller
-  [`rules.md`](rules.md).
+  [`rules.md`](rules.md). Gather evidence per section 5a: a phase of commands
+  per call, not one probe per turn.
 - Keep external working notes as scratch. Anything reusable, cited, or decided
   belongs in the repository.
 - Use project-owned workflows. Gate evidence comes only from a registered
@@ -62,7 +86,7 @@ any survivor.
 - Code reads like its surroundings (comment density, naming, idiom), and docs
   and code agree: update CHANGES `[Unreleased]` and the tool's backlog.
 - Every Bash call carries a `description` that states its intent in plain
-  words.
+  words, and groups everything independent into that one call (section 5a).
 - Update user-facing README, DESIGN-GUIDE, and CONSUMERS docs together for a
   changed capability, config key, vocabulary, or compatibility fact.
 - Use `git commit --only -- <paths>`. Each commit, including an origin/main

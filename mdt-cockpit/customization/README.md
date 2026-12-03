@@ -37,6 +37,8 @@ What ships here and where it is wired:
 | `nvim/sysinit.vim` | `/etc/xdg/nvim/sysinit.vim`, beside the NvChad tree | redirects a starter-style tree's lazy lockfile into the state directory while the user has no `~/.config/nvim/init.lua` or `init.vim` (Neovim itself starts the tree from `$XDG_CONFIG_DIRS`) |
 | `path-hook.sh` | `/usr/local/share/mdt-cockpit/path-hook.sh`, sourced by `/etc/profile.d/50-mdt-cockpit.sh` and `/etc/zsh/zprofile` | merges the image's managed `PATH` entries (from `/usr/local/share/mdt-cockpit/path-entries`) into a login shell's `PATH`, also a cleared one; `/etc/profile` is patched to keep an inherited `PATH` |
 | `lesspipe.sh` | `LESSOPEN` in `shell.env` | syntax-highlighting preprocessor for `less` |
+| `claude-od` | `/usr/local/bin/claude-od` | Claude Code on one of the two Open Design accounts: it exports the selected account's key from `~/.env.ai` and reads route facts from `~/.config/claude-od/settings.json` |
+| `claude-od.d/settings.json` | `/usr/local/share/mdt-cockpit/claude-od.d/settings.json` | the copy-and-edit default for that file: base URL, model aliases, `autoCompactWindow`. It holds no key |
 | `*.example` | `/usr/local/share/mdt-cockpit/` | copy to `~/.config/mdt-cockpit/` and edit |
 
 `profile.sh` also prints, on interactive shells, a compact cgroup-governance
