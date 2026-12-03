@@ -748,13 +748,32 @@ troubleshooting table are in
 [How an mdt devcontainer works, end to end](DEVCONTAINER-MECHANISMS.md#8-shell-selection-and-startup).
 
 Codex reads the matching route key from the shell environment through its profile's `env_key`.
-The local user-level `opencode-od` and `pi-od` launchers load `~/.env.ai` directly (or the file
-named by `OPENDESIGN_ENV_FILE`); the cockpit image does not install these launchers. The
+The local `claude-od`, `opencode-od` and `pi-od` launchers load `~/.env.ai` directly (or the file
+named by `OPENDESIGN_ENV_FILE`). `claude-od` ships with the image
+(`/usr/local/bin/claude-od`); `opencode-od` and `pi-od` are user-level launchers the user creates
+in `~/.local/bin`. The
 [OpenDesign harness configuration guide](AI-HARNESSES.md) has the provider settings, route
 selection, and pasteable commands for `deepseek-v4.1-flash-eco`. Both routes are named
 `opendesign_github2` and `opendesign_volker` in OpenCode and Pi, and default to `max`; use
-`model_reasoning_effort="high"` in Codex, `#high` in OpenCode, or `--thinking high` in Pi to
-override one invocation.
+`model_reasoning_effort="high"` in Codex, `#high` in OpenCode, `--thinking high` in Pi, or
+`--effort high` in Claude Code to override one invocation.
+
+To run Claude Code on one of the two Open Design accounts, install the settings file once and
+keep using the one session store:
+
+```bash
+mkdir -p ~/.config/claude-od
+cp /usr/local/share/mdt-cockpit/claude-od.d/settings.json ~/.config/claude-od/settings.json
+claude-od                                  # Github2 (default), deepseek-v4.1-flash-eco
+CLAUDE_OD_ACCOUNT=volker claude-od         # the other account, same models
+claude-od --model opus --effort max         # deepseek-v4-pro at max effort
+```
+
+`claude-od` sets no `CLAUDE_CONFIG_DIR`, so Open Design sessions land in the same `~/.claude`
+store as subscription sessions and `claude --resume` reaches either. The settings file must keep
+`ANTHROPIC_BASE_URL` at the host root (`https://amr-link.open-design.ai`, no `/v1`); that base
+takes no `/v1` because Claude Code appends `/v1/messages` itself. See the
+[OpenDesign harness configuration guide](AI-HARNESSES.md#the-base-url-is-per-protocol-family-and-claude-code-is-the-exception).
 
 ## VM-backed test runners
 
