@@ -88,7 +88,7 @@ ok_case
 # default, which is what DR-154 exists to prevent) has to fail here.
 for line in 'ssh_deletekeys: false' 'ssh_pwauth: false' 'disable_root: true' \
             'datasource_list: [ NoCloud, None ]' 'growpart: {mode: off}' 'resize_rootfs: false' \
-            '  lock_passwd: true' '    shell: /bin/bash' '    name: debian'; do
+            '    lock_passwd: true' '    shell: /bin/bash' '    name: debian'; do
   ok_case
   grep -Fqx -- "$line" "$CFG" || bad "/$CLOUD_CFG does not carry '$line'"
 done
@@ -102,7 +102,13 @@ ok_case
 grep -Fq -- '99-dr.cfg' "$CFG" || grep -Fq -- 'cloud-init' "$CFG" \
   || bad "/$CLOUD_CFG does not say what it is"
 owned() { # owned PATH -> the installer asserted root:root on it (through its run/own_target helpers)
-  awk -v p="/$1" '$1 == "own_target" && index($2, p) { found = 1 } END { exit !found }' "$OWN_LOG"
+  # In this file `own_target` is the recorder, so each of its lines is the absolute path it was given, and the install
+  # path is relative to the target: the line must END with "/PATH".
+  # The long-valued assignment (`-v want=...`) is spelled out: a short form such as `-v p="/x"` makes awk split the value
+  # into two of its own arguments, and the comparison then silently matches nothing.
+  awk -v want="/$1" 'length($1) >= length(want) &&
+    substr($1, length($1) - length(want) + 1) == want { found = 1 }
+    END { exit !found }' "$OWN_LOG"
 }
 ok_case
 owned "$CLOUD_CFG" || bad "the installer did not own /$CLOUD_CFG"
@@ -110,6 +116,10 @@ ok_case
 owned "$CLOUD_REPORT_SCRIPT" || bad "the installer did not own /$CLOUD_REPORT_SCRIPT"
 ok_case
 owned "$CLOUD_REPORT_UNIT" || bad "the installer did not own /$CLOUD_REPORT_UNIT"
+
+# --- the first-boot unit: installed by its own function, and still ordered before the getty ------------------------
+install_first_boot_password "$TARGET" >/dev/null 2>&1
+assert_rc first-boot-installed-again 0 $?
 
 # --- the no-seed report: a script, a unit, and ONE line per boot ----------------------------------------------------
 ok_case
@@ -184,7 +194,7 @@ report_case none 'no seed found'
 
 report_run unreadable
 DR_CLOUD_INIT_ROOT=$REPORT_ROOT "$REPORT" >"$WORK/unreadable.out" 2>"$WORK/unreadable.err"; REPORT_RC=$?
-report_case unreadable 'cannot tell whether a seed was offered' 'no seed found'
+report_case unreadable 'cloud-init recorded no datasource' 'no seed found'
 
 # The report must not touch the first-boot flag: while it exists every boot regenerates root's password, and a second
 # producer (a seed, a unit, this script) is exactly what DR-154's warning forbids.
