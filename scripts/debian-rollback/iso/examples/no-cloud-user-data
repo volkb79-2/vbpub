@@ -7,21 +7,41 @@
 # --user-data FILE --meta-data FILE` images a copy of a seed like this one onto the config medium beside `dr-install.conf`,
 # so ONE stick serves the install and the installed system's first boot.
 #
-# ONLY RUNS ON A dr-state INSTALL. The guard below is the first thing this seed does, and it is repeated in every
-# `runcmd` item: cloud-init runs each bootcmd and each runcmd item as its own command, so a guard in `bootcmd` does not
-# stop a `runcmd` item on its own. The predicate reads `/.top/.dr-state/format`, which dr-state itself writes on the
-# top-level btrfs subvolume (`/.top`) of a system it installed; nothing else creates it. `/.top` does not exist on the
-# live ISO (its root is a squashfs overlay), so a stick left attached at the Live boot runs nothing here, and this stays
-# true across a `cloud-init clean`. It is deliberately NOT `/etc/dr-state.conf`: DR-86 removes that file in favour of the
-# ESP marker, and a rolled-back state has its own copy of it.
+# THE GUARD COVERS `bootcmd` AND `runcmd` ONLY. Every other top-level key -- `write_files`, `write_files-deferred`,
+# `packages`, `apt`, `users`, `ssh_authorized_keys`, `mounts`, `disk_setup`, `snap`, `set-passwords` -- is run by
+# cloud-init's own module on ANY cloud-init machine, before the bootcmd/runcmd stage or regardless of what that stage
+# decided, so a command inside `bootcmd` cannot gate it. That is why this example carries nothing but the two guarded keys:
+# the stick boots other machines too, and both `user-data` and `meta-data` on it are readable by anyone who mounts it.
 #
-# Add your own first-boot commands under `runcmd:` and keep the guard predicate first in each item. Keep this file
-# credential-free: cloud-init's own log, `journalctl -u cloud-config`, keeps every byte of a `write_files` entry, and the
-# installer's root password comes from `/usr/local/sbin/dr-firstboot-password`, never from a seed.
+# TWO SHELLS, ONE `/bin/sh` LIST. cloud-init writes `bootcmd` into one file and the `runcmd` list into another, so a refusal
+# in `bootcmd` does not stop `runcmd`; inside `runcmd` the WHOLE list is one `/bin/sh` script, so item 1's `exit 1` ends it
+# and no later item runs. The guard therefore belongs first in item 1 and is not repeated further down the list. This
+# example ships exactly ONE `runcmd` item, empty but guarded, so your commands go into it or after it and none runs
+# unprotected.
+#
+# THE PREDICATE READS A FILE ON THE ROOT FILESYSTEM, not a mount that appears later: `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`.
+# The installer (`poc/install-btrfs.sh`) bakes that file into the root filesystem itself, so `bootcmd` -- cloud-init-local,
+# which runs before `local-fs.target` -- already sees it, and only a system this product installed carries it: nothing else
+# creates it, and a rollback restores it with the OS state subvolume, so it also holds after a rollback. It is deliberately
+# NOT `/.top/.dr-state/format`: that stamp is dr-state's own control marker on the top-level btrfs subvolume, and `/.top`
+# only becomes a MOUNT at `local-fs.target`, after `bootcmd` -- from `bootcmd` that path resolves inside the root filesystem
+# and finds nothing, so the stamp cannot stand in for this predicate. The stamp remains the STRONGER identity check, for use
+# INSIDE a guarded command once the filesystem is up. Nor is it `/etc/dr-state.conf`: DR-86 removes that file in favour of
+# the ESP marker, and a rolled-back state carries its own copy.
+#
+# IT IS INERT ON THE LIVE BOOT. The live image this build produces stages no cloud-init and no `/etc/cloud` (it adds only
+# `files/`, one config hook and `grub.cfg` to the stock Debian live squashfs), so nothing it adds reads a seed there; and
+# the guard would refuse anyway, because that root carries no `99-dr.cfg`. A stick left attached at the Live boot therefore
+# runs nothing here, and this stays true across a `cloud-init clean`.
+#
+# Add your own first-boot commands to the `runcmd` item below, after its guard. Keep this file credential-free: cloud-init's
+# own log, `journalctl -u cloud-config`, keeps every byte of a `write_files` entry, and the installer's root password comes
+# from `/usr/local/sbin/dr-firstboot-password`, never from a seed.
 bootcmd:
-  - [ sh, -c, "test -f /.top/.dr-state/format || { echo 'dr-no-cloud: this system was not installed by dr-state (no /.top/.dr-state/format), so the seed does nothing' >&2; exit 1; }" ]
+  - [ sh, -c, "test -f /etc/cloud/cloud.cfg.d/99-dr.cfg || { echo 'dr-no-cloud: this system was not installed by dr-state (no /etc/cloud/cloud.cfg.d/99-dr.cfg), so the seed does nothing' >&2; exit 1; }" ]
 
 runcmd:
-  # Your commands go here, keeping the guard first in EVERY item:
-  #   - [ sh, -c, "test -f /.top/.dr-state/format || exit 1; your command; your command" ]
-  - [ sh, -c, "test -f /.top/.dr-state/format || exit 1; echo 'dr-no-cloud: the guard passed and no commands were added to this item'" ]
+  # The whole list below is ONE /bin/sh script: item 1's guard protects every later item, and nothing runs once it exits.
+  # Your commands go into item 1 after the guard (this file ships one item), or into items you add after it:
+  #   - [ sh, -c, "test -f /etc/cloud/cloud.cfg.d/99-dr.cfg || exit 1; your command; your command" ]
+  - [ sh, -c, "test -f /etc/cloud/cloud.cfg.d/99-dr.cfg || exit 1; echo 'dr-no-cloud: the guard passed and no commands were added to this item'" ]
