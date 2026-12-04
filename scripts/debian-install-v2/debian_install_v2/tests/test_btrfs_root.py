@@ -1237,6 +1237,49 @@ def test_btrfs_failed_table_write_still_says_the_table_is_unrestored(tmp_path):
     assert "transaction manifest" not in message
 
 
+def test_btrfs_both_halves_clean_after_an_udev_failure_claims_no_stale_state(tmp_path):
+    """A `udevadm settle` failure changes neither half, so the sentence says so.
+
+    The third state of the same `except`: the table write and the rescan both
+    succeeded, only a `udevadm settle` failed. Reporting that as a stale kernel
+    would send the operator to run `partx -u` on a kernel that is already
+    correct, so the arm reads BOTH halves back and, when both match, offers no
+    restore command at all (review, L1 fix run 7).
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    pre_change_table = host.dump()
+    settle_argv = ("/usr/bin/udevadm", "settle")
+    restore_argv = ("/usr/sbin/sfdisk", "--force", "--no-reread", "/dev/vda")
+    state = {"restored": False}
+
+    def dynamic(key, input):
+        if key == restore_argv and input:
+            # The table write goes through the model, then the settle AFTER it
+            # fails: the write and the rescan both succeeded.
+            handled, value = host_run(key, input)
+            state["restored"] = True
+            return handled, value
+        if key == settle_argv and state["restored"]:
+            raise ActionError("action failed (1): udevadm settle timed out")
+        return host_run(key, input)
+
+    actions.dynamic = dynamic
+
+    with pytest.raises(InstallerError, match="start before it") as excinfo:
+        installer._grow_root_to_plan()
+
+    message = str(excinfo.value)
+    assert host.dump() == pre_change_table
+    assert host.kernel_sectors == OLD_ROOT_SECTORS
+    assert "the pre-change partition table IS restored" in message
+    # both halves read back clean: no stale state, and no no-op restore remedy
+    assert "neither a stale table nor a stale kernel" in message
+    assert "partx -u --nr" not in message
+    assert "could NOT be restored" not in message
+
+
 def test_btrfs_grow_refusal_persisted_backup_is_planned_in_a_dry_run(tmp_path):
     """The backup write is in the dry-run trace and nothing is written for real."""
     actions = HostActions(dry_run=True)
