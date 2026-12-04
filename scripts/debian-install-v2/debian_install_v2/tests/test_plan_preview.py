@@ -197,6 +197,7 @@ def test_btrfs_plan_and_install_intro_describe_a_planned_root():
         }],
         "swap_policy": "off",
         "swap_total_gb": None,
+        "swap_achieved_mib": None,
         "swap_retained_before_root_gb": None,
         "swap_after_root_gb": None,
         "swap_partition_count": 0,

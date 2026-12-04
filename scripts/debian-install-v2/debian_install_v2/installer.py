@@ -213,6 +213,21 @@ def _is_docker_interface(name: object) -> bool:
     return isinstance(name, str) and re.fullmatch(r"docker0|br-[0-9a-f]{12}|veth[0-9a-f]+", name) is not None
 
 
+def _swap_total_clause(requested_gb: int | None, achieved_mib: int | None) -> str:
+    """The one sentence naming both the requested and the achieved swap total.
+
+    The target is split into aligned 1 MiB tail partitions and each partition
+    is floored again, so a plan can allocate less than the configured target
+    (2 GiB over 3 partitions reaches 2046 of 2048 MiB). The requested figure
+    alone therefore overstates the plan, and the achieved figure alone hides
+    what was configured. Both surfaces that show a swap total and the
+    swap-activation step detail render THIS text, so they cannot drift apart.
+    """
+    if requested_gb is None or achieved_mib is None:
+        return ""
+    return f"{achieved_mib} of {requested_gb * 1024} MiB achieved"
+
+
 def _split_for_telegram(message: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
     """Split `message` into <= `limit`-char chunks for Telegram's sendMessage.
 
@@ -427,9 +442,11 @@ class Installer:
         )
         retained_swap = ""
         tail_swap = ""
+        achieved_swap = ""
         if plan["swap_policy"] == "on":
             retained_swap = f"{plan['swap_retained_before_root_gb']:.2f} GiB kept before root"
             tail_swap = f"{plan['swap_after_root_gb']:.2f} GiB after root"
+            achieved_swap = _swap_total_clause(plan["swap_total_gb"], plan.get("swap_achieved_mib"))
         root_detail = f"-> {plan['new_root_size_sectors']} sectors"
         plan_lines = [
             "<b>Install plan</b>",
@@ -461,6 +478,7 @@ class Installer:
             plan_lines.append(
                 f"Swap allocation: {_code(retained_swap)}, {_code(tail_swap)} "
                 f"({plan['swap_partition_count']} partitions)"
+                + (f"; {_code(achieved_swap)}" if achieved_swap else "")
             )
         for swap in plan["swap_partitions"]:
             plan_lines.append(f"Swap partition: {_code(swap['device'])} ({swap['sectors']} sectors)")
@@ -937,6 +955,16 @@ class Installer:
             if self.config.swap_policy == "on"
             else None
         )
+        # The ACHIEVED total: what the planned partition table actually holds,
+        # retained pre-root swaps included. Reported beside `swap_total_gb`
+        # (the configured target) rather than in place of it, because
+        # _initial_report_message() and bootstrap._render_plan() both render
+        # swap_total_gb as the target.
+        swap_achieved_mib = (
+            sum(size for _number, _start, size, _label in planned_swaps) // 2048
+            if self.config.swap_policy == "on"
+            else None
+        )
         tail_total_gb = (
             sum(size for number, _start, size, _label in planned_swaps if number not in retained) * 512 / GIB
             if self.config.swap_policy == "on"
@@ -963,6 +991,7 @@ class Installer:
             "plan_table": table_rows,
             "swap_policy": self.config.swap_policy,
             "swap_total_gb": swap_total,
+            "swap_achieved_mib": swap_achieved_mib,
             "swap_retained_before_root_gb": retained_total_gb,
             "swap_after_root_gb": tail_total_gb,
             "swap_partition_count": len(planned_swaps),
@@ -4474,7 +4503,13 @@ MaxFileSec=1month
         self._mark_step(
             "swap_partitions",
             "planned" if self.actions.dry_run else "success",
-            f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root)",
+            f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root); "
+            + _swap_total_clause(
+                # The disk facts are already in hand above; passing them keeps
+                # this read on the same measurement the plan itself used.
+                self._effective_swap_total_gb(disk_sectors * 512),
+                sum(size for _number, _start, size, _was_retained in layout) // 2048,
+            ),
         )
 
     def _blkid_value(self, device: str, tag: str) -> str:
