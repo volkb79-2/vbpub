@@ -3685,10 +3685,6 @@ def test_written_record_carries_the_effective_window_and_its_reader_accepts_it(
             'constraint = ">=2.31.0,<3.0.0"',
             'constraint = ">=2.31.0,<3.0.0"\nage_window_days = 0',
             1,
-        ).replace(
-            '[versions.targets."pypi.requests"]',
-            '[versions.targets."pypi.own"]',
-            1,
         ),
         encoding="utf-8",
     )
@@ -3713,30 +3709,30 @@ def test_written_record_carries_the_effective_window_and_its_reader_accepts_it(
     monkeypatch.setattr(versions, "run_process", lambda *_args, **_kwargs: Process())
     assert versions.main(["resolve", "all", "--config", str(config_path)]) == 0
     document = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    written = document["versions"]["targets"]["pypi.own"]["resolved"]
+    written = document["versions"]["targets"]["pypi.requests"]["resolved"]
     # A target that DECLARED `0` records `0`, not the project's 21.
     assert written["age_window_days"] == 0
     assert written["age_cutoff"] == versions._timestamp(now)
     # The reader accepts the record the writer just produced, and the same
     # reader still accepts a record written by an older release (no key).
     loaded = parse_versions_section(
-        {"targets": {"pypi.own": {
+        {"targets": {"pypi.requests": {
             "mode": "single", "constraint": "*", "resolved": written,
             "pypi": {"name": "requests", "registry": "https://pypi.org"},
         }}}, "project",
     )
-    assert loaded["targets"]["pypi.own"]["resolved"]["age_window_days"] == 0
+    assert loaded["targets"]["pypi.requests"]["resolved"]["age_window_days"] == 0
     legacy = {key: value for key, value in written.items() if key != "age_window_days"}
     assert parse_versions_section(
-        {"targets": {"pypi.own": {
+        {"targets": {"pypi.requests": {
             "mode": "single", "constraint": "*", "resolved": legacy,
             "pypi": {"name": "requests", "registry": "https://pypi.org"},
         }}}, "project",
-    )["targets"]["pypi.own"]["resolved"].get("age_window_days") is None
+    )["targets"]["pypi.requests"]["resolved"].get("age_window_days") is None
     for bad in (-1, True, 1.5, "0"):
         with pytest.raises(ValueError, match="age_window_days must be an integer >= 0"):
             parse_versions_section(
-                {"targets": {"pypi.own": {
+                {"targets": {"pypi.requests": {
                     "mode": "single", "constraint": "*",
                     "resolved": {**written, "age_window_days": bad},
                     "pypi": {"name": "requests", "registry": "https://pypi.org"},
