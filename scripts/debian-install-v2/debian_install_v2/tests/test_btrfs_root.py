@@ -946,6 +946,59 @@ def test_btrfs_grow_refuses_to_swallow_a_partition_at_the_old_root_end(tmp_path)
     assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
 
+def test_btrfs_grow_restores_the_pre_change_table_when_it_refuses(tmp_path):
+    """A refused grow must leave the disk as it was (review finding M1).
+
+    The grow edits the table FIRST (`sfdisk -N` + `partx -u`) and only then
+    discovers that a partition sitting at the OLD root end is inside the grown
+    extent. Without a restore, every later run sees a root that already
+    overlaps its neighbour and refuses with "overlap the current root extent",
+    so the only way out is a manual `sfdisk` restore.
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    pre_change_table = host.dump()
+
+    with pytest.raises(InstallerError, match="start before it") as excinfo:
+        installer._grow_root_to_plan()
+
+    # (a) the refusal says the restore was confirmed, not merely attempted
+    assert "the pre-change partition table was restored and confirmed" in str(excinfo.value)
+    # (b) exactly one restore ran, through the one restore primitive
+    restore_writes = [
+        action for action in actions.planned
+        if tuple(action.argv[:3]) == ("/usr/sbin/sfdisk", "--force", "--no-reread")
+    ]
+    assert len(restore_writes) == 1, [action.argv for action in actions.planned]
+    # (c) it was fed the PRE-CHANGE dump, and the table read back afterwards
+    # is the pre-change one again (the fake host applies the same text a real
+    # `sfdisk --dump` would read back)
+    assert host.writes[-1] == pre_change_table
+    assert host.dump() == pre_change_table
+    assert installer.state.data["steps"]["root_resize"]["status"] != "success"
+
+
+def test_btrfs_grow_refusal_does_not_claim_a_restore_it_did_not_confirm(tmp_path, monkeypatch):
+    """The restore sentence is a read-back fact, never a constant (finding M1).
+
+    `_restore_partition_table` does not verify its own result, so a restore
+    whose write did nothing must NOT be reported as a restore.
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    monkeypatch.setattr(type(installer), "_restore_partition_table", lambda *_a, **_k: None)
+
+    with pytest.raises(InstallerError, match="start before it") as excinfo:
+        installer._grow_root_to_plan()
+
+    message = str(excinfo.value)
+    assert "was restored and confirmed" not in message
+    assert "the read-back does NOT match" in message
+    assert installer.state.data["steps"]["root_resize"]["status"] != "success"
+
+
 def test_btrfs_grow_refuses_when_the_filesystem_size_cannot_be_read(tmp_path):
     """A success that cannot be measured is not a success (the seam's own rule)."""
     host = _unreadable_show()
