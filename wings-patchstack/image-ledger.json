@@ -28,12 +28,20 @@
       "series_digest": "fbe1fcddd19c59127f45d3afb923c532a15d054dfdd23f7d3f6c398c48838dec",
       "suffix": "cgroup.1",
       "upstream": "1.13.4"
+    },
+    {
+      "built_at": "2026-12-04T00:59:28Z",
+      "image_id": "sha256:aa8af3f64dfce6908eb7c3059145337eb11c6b379238a6f40e65fdf1c773c121",
+      "image_label_series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
+      "series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
+      "suffix": "cgroup.1",
+      "upstream": "1.13.6"
     }
   ],
   "current_series": {
-    "upstream_version": "1.13.4",
-    "upstream_commit": "747bc4393daf5d95fdf61d76382f5e23749cffe9",
-    "series_digest": "fbe1fcddd19c59127f45d3afb923c532a15d054dfdd23f7d3f6c398c48838dec"
+    "upstream_version": "1.13.6",
+    "upstream_commit": "4ff4cae99a0c84c3823013ec91d381701d232a2d",
+    "series_digest": "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f"
   },
   "reservations": []
 }
