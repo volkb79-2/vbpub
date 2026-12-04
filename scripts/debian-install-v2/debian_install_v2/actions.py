@@ -217,12 +217,19 @@ class HostActions:
                 and argv[1:4] == ["filesystem", "show", "--raw"]
                 and argv[4].startswith("/dev/")
             )
+            # `max` grows the root filesystem to its (already enlarged)
+            # partition, and `/` is the one mount point the installer owns.
+            filesystem_resize = (
+                len(argv) == 5
+                and argv[1:4] == ["filesystem", "resize", "max"]
+                and argv[4] == "/"
+            )
             subvolume_show_or_create = (
                 len(argv) == 4
                 and argv[1:3] in (["subvolume", "show"], ["subvolume", "create"])
                 and re.fullmatch(r"/\.top/@[A-Za-z0-9_.+-]{1,48}", argv[3])
             )
-            if not (filesystem_show or subvolume_show_or_create):
+            if not (filesystem_show or filesystem_resize or subvolume_show_or_create):
                 raise ActionError(f"btrfs invocation is not allowlisted: {argv[1:]!r}")
         elif command == "chattr":
             if (

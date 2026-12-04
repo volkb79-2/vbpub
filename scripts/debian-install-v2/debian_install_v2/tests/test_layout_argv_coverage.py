@@ -64,6 +64,8 @@ def _literal_argvs() -> list[tuple[str, int, list[str]]]:
             # the production allowlist still checks their operation grammar.
             if rendered[:4] == ["/usr/bin/btrfs", "filesystem", "show", "--raw"]:
                 rendered[-1] = "/dev/vda2"
+            elif rendered[:4] == ["/usr/bin/btrfs", "filesystem", "resize", "max"]:
+                pass  # the mount point is the literal "/"
             elif (
                 len(rendered) == 4
                 and rendered[0] == "/usr/bin/btrfs"

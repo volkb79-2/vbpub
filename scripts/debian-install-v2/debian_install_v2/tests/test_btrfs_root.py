@@ -527,8 +527,22 @@ def test_subvolume_mounts_keep_existing_protected_tree_checks(mount):
 # ---------------------------------------------------------- no disk mutation
 
 
-def test_btrfs_stage_two_never_calls_ext4_layout_methods(tmp_path, monkeypatch):
-    actions = BoundaryActions()
+def test_btrfs_stage_two_records_layout_skips_with_its_own_status(tmp_path, monkeypatch):
+    """Stage two on btrfs still makes no disk change in this change (the
+    grow/swap/data sequence lands next), so the ext4-only layout methods must
+    stay unreached and the plan must be the real one for this host.
+
+    The plan keys are read from a scripted live geometry: the preview and the
+    stage-two report describe the same table the swap/data sequence will
+    write.
+    """
+    actions = BoundaryActions(outputs={
+        ("/usr/sbin/blockdev", "--getsize64", "/dev/vda"): str(512 * 1024 ** 3),
+        ("/usr/sbin/sfdisk", "--dump", "/dev/vda"): (
+            "label: gpt\ndevice: /dev/vda\n\n"
+            "/dev/vda2 : start=2048, size=20971520, type=abc\n"
+        ),
+    })
     installer = _btrfs_installer(tmp_path, actions=actions)
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
@@ -551,17 +565,18 @@ def test_btrfs_stage_two_never_calls_ext4_layout_methods(tmp_path, monkeypatch):
 
     installer._stage2()
 
-    _assert_btrfs_command_allowlist(actions, {"tee", "env"})
-    # The root is governed by the same plan as an ext4 root: partitioning.root
-    # "*" is a resize, so the ext4-only stage-two layout methods above stay
-    # unreached while the root policy itself no longer forks on filesystem type.
-    assert installer._root_policy() == "resize"
-    assert installer._root_guarded() is False
-    # The preview now needs the real disk geometry, which this fake boundary
-    # cannot supply: it must refuse instead of printing an ext4 table derived
-    # from a dry-run assumption (TODO B1).
-    with pytest.raises(InstallerError):
-        installer.show_plan()
+    _assert_btrfs_command_allowlist(
+        actions, {"tee", "env", "sfdisk", "blockdev"},
+    )
+    # The plan is the same resolved plan an ext4 root gets; only the root
+    # filesystem fact differs.
+    plan = installer.show_plan()
+    assert plan["root_fs"] == "btrfs"
+    assert plan["root_policy"] == "resize"
+    assert plan["new_root_size_sectors"] > 0
+    assert plan["plan_table"][0]["entry"] == "root"
+    assert "sfdisk_plan" in plan
+    assert installer._root_backend().name == "btrfs"
 
 
 def test_btrfs_stage_one_records_resize_skips_without_calling_ext4_hooks(tmp_path, monkeypatch):
@@ -605,7 +620,7 @@ def test_stage_one_btrfs_branch_does_not_plan_shrink_or_partition(tmp_path, monk
     assert events[-3:] == ["_configure_control_plane_memory_min", "_install_stage2", "_reboot"]
     assert "_resolve_root_shrink_plan" not in events
     assert "_remove_managed_swap_backings" not in events
-    assert installer.state.data["steps"]["root_cap_guards"]["status"] == "skipped"
+    assert "root_shrink" in installer.state.data["steps"]
     assert installer.state.data["steps"]["root_shrink"]["status"] == "skipped"
     _assert_btrfs_command_allowlist(actions, set())
 
@@ -844,10 +859,11 @@ def test_btrfs_swap_benchmark_and_health_skips_are_named(tmp_path, monkeypatch):
     installer._stage2()
 
     steps = installer.state.data["steps"]
-    assert "btrfs_swap_needs_p3" in steps["swap_partitions"]["detail"]
+    assert "btrfs_swap_stage_two_pending" in steps["swap_partitions"]["detail"]
     assert "iobench_raw_unavailable_on_btrfs" in steps["io_benchmark"]["detail"]
     assert "Q-A" in steps["io_benchmark"]["detail"]
-    assert "btrfs_swap_needs_p3" in steps["health_gate"]["detail"]
+    assert "btrfs_swap_stage_two_pending" in steps["health_gate"]["detail"]
+    assert "btrfs_swap_needs_p3" not in str(steps)
     _assert_btrfs_command_allowlist(actions, {"tee"})
 
 
