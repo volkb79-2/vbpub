@@ -117,7 +117,7 @@ mdt_docker_auth_note() {
     # A login exists but this shell cannot reach it. Silent when none is configured at all:
     # absence is `mdt doctor`'s line, not one per shell. The status is on stderr; stdout
     # carries nothing for `check`, so nothing here can reach an `eval`.
-    _mdt_docker_auth_note=$(mdt-docker-auth check --hook 2>&1 >/dev/null)
+    _mdt_docker_auth_note=$(mdt-docker-auth check 2>&1 >/dev/null)
     case "$_mdt_docker_auth_note" in
         docker\ auth:\ env*|docker\ auth:\ failing*) printf '  %s\n' "$_mdt_docker_auth_note" ;;
     esac

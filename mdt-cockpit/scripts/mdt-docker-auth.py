@@ -261,7 +261,9 @@ def cmd_check(args) -> int:
         record(state, detail, config_file)
     if not args.quiet and state in ("absent", "env", "failing"):
         line = f"docker auth: {state} ({detail}); {advice}"
-        print(f"  {line}" if args.hook else line, file=sys.stderr)
+        # unindented: profile.sh pattern-matches this line from column 0 and applies its
+        # own banner indent
+        print(line, file=sys.stderr)
     return {"ok": 0, "ok-inline": 0}.get(state, 1 if state == "failing" else 2)
 
 
@@ -476,7 +478,6 @@ def main(argv: list[str]) -> int:
     check = sub.add_parser("check", help="classify the docker.io credential source (list only, read-only)")
     check.add_argument("--record", action="store_true", help="write the state file the shell banner reads")
     check.add_argument("--quiet", action="store_true")
-    check.add_argument("--hook", action="store_true", help="prefix the status line like a shell banner")
     env = sub.add_parser("env", help="print the REMOTE_CONTAINERS_IPC export that makes the configured store answer")
     repair = sub.add_parser("repair", help="log in once from an estate credential file into Docker's own store")
     repair.add_argument("--source", required=True, type=Path)
