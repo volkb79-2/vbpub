@@ -91,6 +91,10 @@ class TargetResult:
     reason: str | None
     expires: str | None
     owner: str
+    # The age window actually applied to this target (KI-229): its own
+    # `age_window_days` when declared, else the project's or the root's.
+    # 0 means "no minimum age", and it is reported so a review can see it.
+    age_window_days: int = DEFAULT_AGE_WINDOW_DAYS
 
     def state(self) -> dict[str, object]:
         return {
@@ -517,6 +521,45 @@ def _target_sources(target: Mapping[str, object]) -> dict[str, Mapping[str, str]
     }
 
 
+def _target_age_window(target: Mapping[str, object], default: int) -> int:
+    """The window this target is judged by: its own value, else the inherited one.
+
+    KI-229: `age_window_days = 0` is the only way to say "no minimum age", and
+    it is declared per target on purpose. An own tool or own release is supposed
+    to be the latest, so its target opts out; an external tool keeps the
+    project's (or root's) window. A project-level 0 stays refused
+    (:func:`_age_window`), because it would exempt every external target in
+    that project at once.
+    """
+    value = target.get("age_window_days")
+    if value is None:
+        return default
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise VersionsError(
+            f"target age_window_days must be an integer >= 0 (0 = no minimum age), got {value!r}"
+        )
+    return value
+
+
+def _too_young_error(
+    target_id: str,
+    candidate: Candidate,
+    cutoff: datetime,
+    age_window_days: int,
+    *,
+    owner: str,
+    subject: str,
+) -> VersionsError:
+    """The age-window refusal, in one place, so both refusal shapes agree."""
+    warning = _age_evidence_warning(owner, target_id, candidate)
+    warning_text = f"; {warning}" if warning else ""
+    return VersionsError(
+        f"target {target_id!r} {subject} is newer than the "
+        f"{age_window_days}-day age cutoff ({_timestamp(candidate.released_at)} > "
+        f"{_timestamp(cutoff)}){warning_text}"
+    )
+
+
 def _resolve_target(
     target_id: str,
     target: Mapping[str, object],
@@ -529,7 +572,12 @@ def _resolve_target(
     if not source_tables:
         raise VersionsError(f"target {target_id!r} has no configured registry sources")
     constraint = str(target["constraint"])
-    cutoff = resolved_at - timedelta(days=age_window_days)
+    # KI-229: the window is this target's effective one (its own value, else the
+    # project's/root's). `0` is "no minimum age": the cutoff is the resolution
+    # instant, so every candidate is eligible and the record still carries a real
+    # timestamp for the uv/npm exclusion arithmetic.
+    no_minimum_age = age_window_days == 0
+    cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
     override = target.get("version")
     selected: dict[str, Candidate] = {}
     try:
@@ -542,18 +590,15 @@ def _resolve_target(
             if override is not None:
                 raise VersionsError(f"target {target_id!r} rolling OCI selection does not support exact overrides")
             candidate = oci_rolling_candidate(oci_source)
-            if candidate.released_at > cutoff:
-                warning = _age_evidence_warning(owner, target_id, candidate)
-                warning_text = f"; {warning}" if warning else ""
-                raise VersionsError(
-                    f"target {target_id!r} rolling OCI tag {candidate.tag!r} is newer than the "
-                    f"{age_window_days}-day age cutoff ({_timestamp(candidate.released_at)} > "
-                    f"{_timestamp(cutoff)}){warning_text}"
+            if not no_minimum_age and candidate.released_at > cutoff:
+                raise _too_young_error(
+                    target_id, candidate, cutoff, age_window_days,
+                    owner=owner, subject=f"rolling OCI tag {candidate.tag!r}",
                 )
             return TargetResult(
                 target_id=target_id, version=candidate.version, resolved_at=resolved_at,
                 age_cutoff=cutoff, sources={"oci": candidate}, override=False, reason=None,
-                expires=None, owner=owner,
+                expires=None, owner=owner, age_window_days=age_window_days,
             )
         if override is not None:
             version = str(override)
@@ -567,7 +612,9 @@ def _resolve_target(
                     raise VersionsError(
                         f"target {target_id!r} source {source_type} does not publish exact version {version!r}"
                     )
-            too_new = [candidate for candidate in selected.values() if candidate.released_at > cutoff]
+            too_new = [] if no_minimum_age else [
+                candidate for candidate in selected.values() if candidate.released_at > cutoff
+            ]
             reason = str(target["reason"])
             expires = target.get("expires")
             if expires is not None and str(expires) <= resolved_at.date().isoformat():
@@ -587,6 +634,7 @@ def _resolve_target(
                 target_id=target_id, version=version, resolved_at=resolved_at,
                 age_cutoff=cutoff, sources=selected, override=True, reason=reason,
                 expires=str(expires) if expires is not None else None, owner=owner,
+                age_window_days=age_window_days,
             )
 
         pools: dict[str, dict[str, Candidate]] = {}
@@ -603,7 +651,7 @@ def _resolve_target(
                 key: candidate for key, candidate in records.items()
                 if version_satisfies(candidate.version, constraint)
             }
-            eligible = {
+            eligible = compatible if no_minimum_age else {
                 key: candidate for key, candidate in compatible.items()
                 if candidate.released_at <= cutoff
             }
@@ -651,7 +699,7 @@ def _resolve_target(
         return TargetResult(
             target_id=target_id, version=version, resolved_at=resolved_at,
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
-            expires=None, owner=owner,
+            expires=None, owner=owner, age_window_days=age_window_days,
         )
     except RegistryError as exc:
         message = str(exc)
@@ -671,6 +719,7 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "version": result.version,
         "resolved_at": _timestamp(result.resolved_at),
         "age_cutoff": _timestamp(result.age_cutoff),
+        "age_window_days": result.age_window_days,
         "override": result.override,
         "reason": result.reason,
         "expires": result.expires,
@@ -699,6 +748,7 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
         age_cutoff=_parse_timestamp(record["age_cutoff"]),
         override=bool(record["override"]), reason=record["reason"], expires=record["expires"],
         owner=record["owner"],
+        age_window_days=int(record.get("age_window_days", DEFAULT_AGE_WINDOW_DAYS)),
         sources={
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
@@ -801,15 +851,19 @@ def _resolve_targets(
     for target_id, target in targets.items():
         if not isinstance(target, dict):
             raise VersionsError(f"target {target_id!r} is not a table")
+        # KI-229: the window this target is actually judged by. It is part of the
+        # resume fingerprint, so editing a target's window invalidates its cache
+        # entry instead of silently reusing a result resolved under the old one.
+        effective_window = _target_age_window(target, age_window_days)
         usable = bool(resume) and resume.reusable(target)
-        fingerprint = _ResumeStore.fingerprint(target, age_window_days, owner) if usable else ""
+        fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
         cached = resume.get(owner, target_id, fingerprint) if usable else None
         if cached is not None:
             results[target_id] = cached
             reused += 1
             continue
         results[target_id] = _resolve_target(
-            target_id, target, age_window_days=age_window_days,
+            target_id, target, age_window_days=effective_window,
             resolved_at=resolved_at, owner=owner,
         )
         if usable:
@@ -912,6 +966,7 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
         "reason": result.reason,
         "expires": result.expires,
         "resolved_at": _timestamp(result.resolved_at),
+        "age_window_days": result.age_window_days,
         "age_cutoff": _timestamp(result.age_cutoff),
         "sources": {
             source_type: {
@@ -1323,13 +1378,16 @@ def _apply_resolved_state(path: Path, results: Mapping[str, TargetResult]) -> No
 def _render_report(records: list[dict]) -> str:
     if not records:
         return "No version targets are configured. Run cmru versions init after declaring project dependencies."
-    headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE SOURCE")
+    headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE WINDOW", "AGE SOURCE")
     rows = []
     for record in records:
         age_sources = ",".join(sorted({source["age_source"] for source in record["sources"].values()}))
+        # KI-229: the window that was actually applied, so a target's own
+        # `age_window_days = 0` (no minimum age) is visible in review.
         rows.append((
             str(record["owner"]), str(record["target"]), str(record["recorded_version"] or "—"),
-            str(record["eligible_version"]), str(record["status"]), age_sources,
+            str(record["eligible_version"]), str(record["status"]),
+            f"{record['age_window_days']}d", age_sources,
         ))
     widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
     lines = ["  ".join(headers[i].ljust(widths[i]) for i in range(len(headers)))]
