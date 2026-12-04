@@ -92,15 +92,14 @@ the live image, which carries no `cloud-init` at all: no member of its ISO files
 cloud-init, and the live root's own package record (`/live/filesystem.packages`) lists no cloud-init
 package. Both are facts about surfaces this build can read — the image's tree, and the live root's dpkg
 record. Neither check looks inside the squashfs, so what is in there is the installed target's
-business. A seeded system's default account, `debian`, keeps
-Debian's own `gecos` and its own passwordless `sudo` rule, `ALL=(ALL) NOPASSWD:ALL`; the installer's
-block does not set either, so both survive. Which ACCOUNT that rule lands against is the open part:
-cloud-init writes it as `<the account being created> <rule>` into `/etc/sudoers.d/90-cloud-init-users`, and
-the account being created here is Debian's own `debian`, so reading the source says the rule names
-`debian`; but nobody has read that file back on a booted target, so the account it really names is
-unproven (DR-183, open). No build stages the pair. With no seed attached
-the installed system prints one console line saying cloud-init found no seed, so a forgotten stick is not
-mistaken for a slow boot.
+business. A seeded system's default account, `debian`, keeps Debian's own `gecos` and its own
+passwordless `sudo` rule, `ALL=(ALL) NOPASSWD:ALL`; the installer's block does not set either, so
+both survive. Which ACCOUNT that rule lands against is the open part: cloud-init writes it as `<the
+account being created> <rule>` into `/etc/sudoers.d/90-cloud-init-users`, and the account being
+created here is Debian's own `debian`, so reading the source says the rule names `debian`; but
+nobody has read that file back on a booted target, so the account it really names is unproven
+(DR-183, open). No build stages the pair. With no seed attached the installed system prints one
+console line saying cloud-init found no seed, so a forgotten stick is not mistaken for a slow boot.
 
 **A medium labelled as the config medium is used, or the install is refused.**
 The label counts in any letter case (`CIDATA`, `cidata`, `CiData`), and a label
