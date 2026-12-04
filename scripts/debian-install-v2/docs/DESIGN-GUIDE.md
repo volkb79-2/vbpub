@@ -343,7 +343,11 @@ the requested one would hide what was configured. The plan therefore publishes
 both (`swap_total_gb` stays the requested target because two surfaces render
 it as one, and `swap_achieved_mib` is the arithmetic result), and one helper
 renders the one sentence all three surfaces show, so they cannot drift into
-three copies of the same fact.
+three copies of the same fact. That sentence names the pair neutrally and adds
+`short of the target` only for the achieved-below-requested case: a retained
+pre-root swap larger than the configured total allocates MORE than was
+requested, and the earlier `N of M MiB achieved` shape read that over-delivery
+as a shortfall (review finding D3).
 
 Managed swap partitions deliberately have no GPT PARTLABEL. Their stable
 identity is the partition GUID plus the swap filesystem label written by

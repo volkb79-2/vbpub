@@ -48,7 +48,8 @@ All notable changes to debian-install-v2 are recorded here.
   of 2048 MiB); only the requested figure was shown, so the plan read as
   exactly the target. `show_plan` gained the `swap_achieved_mib` key, and the
   start report, `plan`'s rendering and the `swap_partitions` step detail each
-  append the same `"<achieved> of <requested> MiB achieved"` sentence, which
+  append the same `"achieved <achieved> MiB against a requested <requested> MiB"`
+  sentence (`short of the target` added when the plan holds less), which
   the earlier surfaces computed separately. `swap_total_gb` keeps its
   meaning (the configured target).
 

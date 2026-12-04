@@ -222,10 +222,19 @@ def _swap_total_clause(requested_gb: int | None, achieved_mib: int | None) -> st
     alone therefore overstates the plan, and the achieved figure alone hides
     what was configured. Both surfaces that show a swap total and the
     swap-activation step detail render THIS text, so they cannot drift apart.
+
+    The wording names the pair neutrally, and says "short of" only when the
+    plan really holds less than was requested: a retained pre-root swap larger
+    than the target yields MORE than the configured total (5 GiB retained
+    against a 4 GiB request), and "5120 of 4096 MiB achieved" read as a
+    shortfall clause while describing an over-delivery (review finding D3).
     """
     if requested_gb is None or achieved_mib is None:
         return ""
-    return f"{achieved_mib} of {requested_gb * 1024} MiB achieved"
+    requested_mib = requested_gb * 1024
+    if achieved_mib < requested_mib:
+        return f"achieved {achieved_mib} MiB against a requested {requested_mib} MiB, short of the target"
+    return f"achieved {achieved_mib} MiB against a requested {requested_mib} MiB"
 
 
 def _split_for_telegram(message: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
@@ -3920,7 +3929,7 @@ MaxFileSec=1month
             )
         self._run(["/usr/bin/udevadm", "settle"], "wait for udev after rollback")
 
-    def _restore_pre_change_table(self, dump: str) -> str:
+    def _restore_pre_change_table(self, dump: str, backup_path: str) -> str:
         """Roll a refused root grow back; return the sentence the refusal ends with.
 
         `sfdisk -N` edits the table BEFORE any boundary check runs, so every
@@ -3931,20 +3940,30 @@ MaxFileSec=1month
 
         `dump` is the table captured before `sfdisk -N`, so it always exists at
         a call site: the capture runs before the edit, and a failure there
-        aborts the grow before the table is touched. `_restore_partition_table`
-        does not verify its own result, so the table is read back here and the
-        sentence says which outcome happened: restored and confirmed, written
-        back but NOT confirmed, or not restored at all. A refusal never claims
-        a restore it did not confirm.
+        aborts the grow before the table is touched. ``backup_path`` is that
+        same capture persisted on disk just before the edit, so a failed
+        restore can name a file that provably exists (review finding D2).
+
+        The rollback has TWO halves and both are checked here: the TABLE is
+        read back with `sfdisk --dump`, and the KERNEL's own view of the root
+        (`blockdev --getsize64`) must be back at the pre-change size. `sfdisk
+        --no-reread` alone leaves the kernel holding the ENLARGED root -- the
+        stale-kernel hazard `_restore_partition_table`'s own docstring names --
+        so the restore passes ``update_numbers`` to `partx -u` the root, and
+        the sentence never says "restored and confirmed" unless both halves
+        are. A refusal never claims a restore it did not confirm.
         """
+        expected_kernel_sectors = self._root_sectors_of(dump)
         try:
             self._restore_partition_table(
-                dump, (), "restore the pre-change partition table after a refused root grow",
+                dump, (),
+                "restore the pre-change partition table after a refused root grow",
+                update_numbers=(self.root_number,),
             )
         except ActionError as exc:  # ActionTimeout/ActionUnreapable are ActionError subclasses
             return (
                 f"; the pre-change partition table could NOT be restored ({exc}): the growth is still "
-                "live, restore it by hand from the transaction manifest's `backup` file"
+                f"live, restore it by hand from {backup_path}"
             )
         try:
             readback = self._run(
@@ -3970,12 +3989,64 @@ MaxFileSec=1month
                 f"(expected {expected}, read back {actual}), so the restore is unconfirmed; check the live "
                 "table before re-running"
             )
-        return "; the pre-change partition table was restored and confirmed"
+        # The TABLE half is confirmed; the KERNEL half is a SEPARATE fact. An
+        # unreadable kernel size is not a confirmation either, so the root's
+        # own size falls into the "check before re-running" sentence below.
+        if expected_kernel_sectors is None:
+            return (
+                "; the pre-change partition table was written back and matches it, but the captured "
+                "table does not state the root partition's size, so the kernel half of the restore "
+                "cannot be confirmed; check the live table before re-running"
+            )
+        try:
+            kernel_sectors = self._kernel_partition_sectors()
+        except (ActionError, InstallerError) as exc:
+            return (
+                "; the pre-change partition table was written back and matches it, but the kernel's "
+                f"root size could not be read back ({exc}), so the restore is unconfirmed; check the "
+                "live table and the kernel's view before re-running"
+            )
+        if kernel_sectors != expected_kernel_sectors:
+            return (
+                "; the pre-change partition table was restored and the read-back matches it, but the "
+                f"KERNEL still reports {kernel_sectors} sectors for the root partition instead of "
+                f"{expected_kernel_sectors}, so the restore is unconfirmed; the kernel is still holding "
+                "the grown root, reboot or re-run partx -u before re-running"
+            )
+        return "; the pre-change partition table was restored and confirmed (table and kernel)"
 
     # ------------------------------------------------------------------
     # Installer benchmark: iobench temporarily uses the full tail-swap span.
     # The stage-two transaction later wipes it and restores the regular swaps.
     # ------------------------------------------------------------------
+
+    def _root_sectors_of(self, dump: str) -> int | None:
+        """The root partition's size in the given table dump, or None when unstated."""
+        try:
+            return int(self._parse_partition_entries(dump)[self.root_number]["size"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _persist_pre_change_table(self, dump: str) -> str:
+        """Write the captured pre-change table to disk; return the path.
+
+        `sfdisk -N` edits the table before any boundary check runs, so the
+        capture must be ON DISK before that edit: a run killed between the edit
+        and the check would otherwise leave the grown root live with nothing to
+        restore from. The pair (backup, `.sha256` sibling, 0600/0644) is the
+        same shape the disk transaction writes, and the path is returned rather
+        than recomputed so a refusal's remedy can only name the file that was
+        actually written (review finding D2). In a dry run `write_file` records
+        the write in `dry_run_writes`, so the planned-action trace stays honest.
+        """
+        backup_dir = Path(self.config.state_dir) / "backups"
+        backup_name = f"ptable-{time.time_ns()}.sfdisk"
+        backup_path = backup_dir / backup_name
+        content = dump.rstrip("\n") + "\n"
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        self.actions.write_file(str(backup_path), content, 0o600)
+        self.actions.write_file(str(backup_path) + ".sha256", f"{digest}  {backup_name}\n", 0o644)
+        return str(backup_path)
 
     def _current_partition_dump(self, root_start: int, root_size: int) -> str:
         if self.actions.dry_run:
@@ -4884,15 +4955,18 @@ MaxFileSec=1month
         backend.probe_growable_root(self)
         self._mark_step("root_resize", "started", f"current={current_size} target={target_size}")
         if target_size > current_size:
-            # Capture the table BEFORE `sfdisk -N` edits it. Every refusal below
-            # happens after the edit, and a table left with a grown root over a
-            # partition that starts at the OLD root end makes every later run
-            # refuse with "overlap the current root extent" (a manual `sfdisk`
-            # restore was the only way out -- review finding M1). A fresh dump
-            # is used rather than the transaction manifest because the manifest
-            # is written by stage two only, a resumed stage-one/offline path need
-            # not have one, and this read costs one command.
+            # Capture the table BEFORE `sfdisk -N` edits it, and put that capture
+            # ON DISK in the same call: every refusal below happens after the
+            # edit, and a table left with a grown root over a partition that
+            # starts at the OLD root end makes every later run refuse with
+            # "overlap the current root extent" (a manual `sfdisk` restore was
+            # the only way out -- review finding M1). The persisted copy is what
+            # a refusal's remedy can name: the transaction manifest is written
+            # by stage two only, so a resumed stage-one/offline path need not
+            # have one and the remedy could have named a file that is not there
+            # (review finding D2).
             pre_change_table = self._current_partition_dump(root_start, current_size)
+            pre_change_backup = self._persist_pre_change_table(pre_change_table)
             self._run(
                 ["/usr/sbin/sfdisk", "--no-reread", "--no-tell-kernel", "-N", str(self.root_number),
                  f"/dev/{self.root_disk}"],
@@ -4920,7 +4994,7 @@ MaxFileSec=1month
                 if "start" not in entry or "size" not in entry:
                     raise InstallerError(
                         f"cannot verify root growth boundary: partition {number} has incomplete geometry"
-                        + self._restore_pre_change_table(pre_change_table)
+                        + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                     )
                 start = int(entry["start"])
                 size = int(entry["size"])
@@ -4931,7 +5005,7 @@ MaxFileSec=1month
                 if start < original_root_end and start + size > root_start:
                     raise InstallerError(
                         f"partition {number} overlaps the original root extent; refusing root growth"
-                        + self._restore_pre_change_table(pre_change_table)
+                        + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                     )
                 if start >= original_root_end:
                     following_starts.append(start)
@@ -4950,7 +5024,7 @@ MaxFileSec=1month
                     f"the grown root extent ends at {root_start + grown_size} sectors but partition(s) "
                     f"{covering} start before it; the plan permits at most {maximum_size} sectors "
                     f"({permitted_end} on the disk); refusing to resize the filesystem over them"
-                    + self._restore_pre_change_table(pre_change_table)
+                    + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                 )
             # This exact-size check IS the end-at-plan proof: the grown root must
             # END where the plan ends it, and `root_start` is unchanged, so
@@ -4963,7 +5037,7 @@ MaxFileSec=1month
                     f"sfdisk produced root size {grown_size} sectors; the plan requires exactly "
                     f"{target_size} and the next partition/disk boundary permits at most {maximum_size}; "
                     "refusing to resize the filesystem to an unexpected boundary"
-                    + self._restore_pre_change_table(pre_change_table)
+                    + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                 )
         else:
             grown_size = current_size

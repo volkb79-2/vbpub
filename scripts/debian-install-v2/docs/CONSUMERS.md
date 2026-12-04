@@ -827,7 +827,8 @@ plan allocates slightly less than requested (2 GiB over 3 partitions holds
 2046 of 2048 MiB), so read BOTH swap figures instead of only the target:
 `swap_total_gb` is the requested target and `swap_achieved_mib` is what the
 partition table actually holds. The human-readable output prints the same
-pair as a `N of M MiB achieved` clause on the swap line. If a consumer needs
+pair as an `achieved N MiB against a requested M MiB` clause on the swap line
+(plus `, short of the target` when the plan really holds less). If a consumer needs
 the exact allocated bytes, sum `swap_partitions[].sectors` and multiply by
 512 — do not derive it from `swap_total_gb`.
 
