@@ -253,7 +253,13 @@ from that entry: `"keep"` preserves its current geometry; a size, percentage,
 or `"*"` sets the target. Shrinks use the offline ext4 hook and are refused
 when current use or the filesystem minimum plus a 256 MiB safety margin does
 not fit. Growth uses `sfdisk -N` to update only the root partition, then
-refreshes and verifies it. `swap_policy` must be `on` or `off`; `untouched` is
+refreshes and verifies it. The table captured before that edit is written to
+`<state_dir>/backups/ptable-<time_ns>.sfdisk` with its `.sha256` sibling
+BEFORE the edit, and every refusal past it restores the table AND runs the
+`partx -u` that shrinks the kernel's own view of the root back; the refusal
+says "restored and confirmed (table and kernel)" only when both read back at
+the pre-change size, and names the backup file to restore from when the
+restore itself fails. `swap_policy` must be `on` or `off`; `untouched` is
 refused because the disk plan must own its boundary.
 
 Unknown non-swap partitions after root, overlaps, and incomplete geometry are

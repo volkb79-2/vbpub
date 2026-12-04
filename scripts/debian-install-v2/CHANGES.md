@@ -30,9 +30,14 @@ All notable changes to debian-install-v2 are recorded here.
   starting at the old root end, and an exact-size guard refuses a root the
   table did not grow to the planned size (`maximum_size` is now enforced, not
   only reported). This holds for every root filesystem; the ext4 proofs are
-  unchanged. The pre-change table is captured before `sfdisk -N` and every
-  refusal past it restores that table, reading it back before the refusal says
-  whether the restore was confirmed.
+  unchanged. The pre-change table is captured before `sfdisk -N`, PERSISTED to
+  `<state_dir>/backups/ptable-<time_ns>.sfdisk` (+ its `.sha256` sibling)
+  before that edit, and every refusal past it restores that table AND passes
+  `update_numbers` to the restore's `partx -u`, so the kernel's own view of
+  the root shrinks back too; the refusal says "restored and confirmed (table
+  and kernel)" only when both are read back at the captured size, and a failed
+  restore names the persisted backup file instead of a transaction manifest a
+  resumed stage-one/offline path need not have.
 - An ext4 root's `swap_policy: "on"` with `swap_partition_count: 0` on schema 2
   changed its error contract: it used to fail at load with exit 2
   (`invalid installation configuration`); it now loads and fails during
