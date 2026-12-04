@@ -974,7 +974,7 @@ def test_btrfs_grow_restores_the_pre_change_table_when_it_refuses(tmp_path):
     # (c) it was fed the PRE-CHANGE dump, and the table read back afterwards
     # is the pre-change one again (the fake host applies the same text a real
     # `sfdisk --dump` would read back)
-    assert host.writes[-1] == pre_change_table
+    assert host.writes[-1] == pre_change_table + "\n"  # _run() strips; the restore re-terminates
     assert host.dump() == pre_change_table
     assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
