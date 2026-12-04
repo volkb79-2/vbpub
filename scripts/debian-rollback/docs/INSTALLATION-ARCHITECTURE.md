@@ -774,6 +774,7 @@ automation, where cloud-init uses it to start the builder install.
 | Snapshots, menus, boot-once, defaults, deletion, pruning | `files/usr/local/sbin/dr-state` and `files/usr/local/lib/dr-state/dr_state/` |
 | Recovery contract, destructive acceptance scenarios, and recovery boundary | [ROLLBACK-RECOVERY.md](ROLLBACK-RECOVERY.md) |
 | Cloud-image NoCloud builder | `poc/build-seed.sh`, `poc/seed/user-data`, `poc/seed/meta-data` |
+| Installed system's cloud-init identity and the seed on the CIDATA medium | `poc/install-btrfs.sh` (`# BEGIN cloud-init identity`), `iso/build-cidata.sh`, `iso/examples/no-cloud-user-data`, `iso/examples/no-cloud-meta-data`, `iso/test-no-cloud-example.sh` |
 | M2 guest evidence and limits | [RESULTS-M2-UNATTENDED-ISO-2026-11-18.md](RESULTS-M2-UNATTENDED-ISO-2026-11-18.md) |
 | Installer ISO guest acceptance run, 2026-12-01, and the unanswerable typed confirmation it found | [RESULTS-VM-ISO-2026-12-01.md](RESULTS-VM-ISO-2026-12-01.md) |
 | Typed `ERASE` confirmation in a guest, 2026-12-01: the boot entry answers it and the login prompt returns; a hand run under `sudo` from a serial login did not answer it, on the code before the fix | [RESULTS-VM-CONFIRM-2026-12-01.md](RESULTS-VM-CONFIRM-2026-12-01.md) |
