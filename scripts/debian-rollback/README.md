@@ -91,7 +91,8 @@ root filesystem, so the pair refuses to run on anything but a system this produc
 the live image, which carries no `cloud-init` at all: no member of its ISO filesystem is named after
 cloud-init, and the live root's own package record (`/live/filesystem.packages`) lists no cloud-init
 package. Both are facts about surfaces this build can read — the image's tree, and the live root's dpkg
-record. Neither check looks inside the squashfs, so what is in there is the installed target's business. A seeded system's default account, `debian`, keeps
+record. Neither check looks inside the squashfs, so what is in there is the installed target's
+business. A seeded system's default account, `debian`, keeps
 Debian's own `gecos` and its own passwordless `sudo` rule, `ALL=(ALL) NOPASSWD:ALL`; the installer's
 block does not set either, so both survive. Which ACCOUNT that rule lands against is the open part:
 cloud-init writes it as `<the account being created> <rule>` into `/etc/sudoers.d/90-cloud-init-users`, and
