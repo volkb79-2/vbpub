@@ -266,9 +266,17 @@ def parse_versions_section(raw: object, where: str, *, allow_partial: bool = Fal
             _fail(f"{target_where} must be a table")
         _keys(
             target_raw,
-            {"mode", "constraint", "version", "reason", "expires", "resolved", *SOURCE_FIELDS},
+            {"mode", "constraint", "version", "reason", "expires", "resolved", "age_window_days", *SOURCE_FIELDS},
             target_where,
         )
+        # KI-229: a target's own window overrides the project's, and 0 means "no
+        # minimum age: record the digest only". It is deliberately per-target and
+        # never inherited downwards, so one own-artifact target cannot weaken any
+        # other target's policy.
+        target_days = target_raw.get("age_window_days")
+        if target_days is not None:
+            if not isinstance(target_days, int) or isinstance(target_days, bool) or target_days < 0:
+                _fail(f"{target_where}.age_window_days must be an integer >= 0 (0 = no minimum age)")
         mode = target_raw.get("mode")
         if mode is not None and mode not in {"aligned", "single"}:
             _fail(f"{target_where}.mode must be one of: aligned, single")
@@ -317,6 +325,7 @@ def parse_versions_section(raw: object, where: str, *, allow_partial: bool = Fal
             **({"version": version} if version is not None else {}),
             **({"reason": reason} if reason is not None else {}),
             **({"expires": expires} if expires is not None else {}),
+            **({"age_window_days": target_days} if target_days is not None else {}),
         }
         for source_type in source_types:
             clean[source_type] = _source(
