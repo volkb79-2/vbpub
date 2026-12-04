@@ -352,7 +352,8 @@ the `io_benchmark` step:
 | Any other mix or geometry | any | Refuse by name without writing the table |
 
 Dry-run records both table writes. Installed-host re-benchmarking remains a
-separate follow-up, and btrfs swap and benchmark support are not implemented.
+separate follow-up; btrfs swap and the root grow ARE implemented, btrfs
+benchmark support is not.
 Known limitation DIV2-BL-23: the second span table write replaces the original disk-transaction manifest; its checksummed backup remains available.
 - **`data.kind = "partitions"`**: one GPT partition per volume `{size, fs, mount, label}`,
   `fs` is `btrfs`, `ext4`, `xfs` or `none` (a raw partition; `type: "zfs"` sets the ZFS
@@ -495,10 +496,9 @@ and every `data.kind` are accepted exactly as on ext4, including
 still needs at least one partition slot.
 A benchmark request with `iobench_raw_gb` absent or false is accepted for
 compatibility; the btrfs stage records it as skipped with
-`iobench_raw_unavailable_on_btrfs`. Swap and the root grow are planned and
-previewed on btrfs, but stage two does not apply them yet: it names that as
-`btrfs_swap_stage_two_pending` / `btrfs_root_grow_stage_two_pending` rather than
-claiming a completed layout.
+`iobench_raw_unavailable_on_btrfs`. The tail swaps and the root grow are applied
+by stage two exactly as on ext4 (`sfdisk -N` + `partx -u` for the partition, the
+root backend for the filesystem), so the applied layout is the previewed one.
 A btrfs root plan needs the live disk geometry, so `plan --dry-run` refuses it
 with `btrfs_plan_requires_real_geometry` instead of previewing an invented
 ext4-shaped table.
@@ -580,9 +580,9 @@ with it. C4's deletion of `/root/.vbpub/firstboot.json` and
 `/root/.vbpub/firstboot.started`, which live in `@root` outside every state,
 is what prevents v2's install from replaying on that rollback.
 
-Not implemented yet: applying btrfs swap activation and the btrfs root grow in
-stage two (planned and previewed, recorded as pending), and benchmarking a
-btrfs root (`iobench_raw_unavailable_on_btrfs`).
+Not implemented yet: benchmarking a btrfs root
+(`iobench_raw_unavailable_on_btrfs`), and the installed-host re-benchmark that
+follows.
 Re-benchmarking an installed ext4 host is also a later package. IC-M1b/c items
 (the dr first-boot hook and ISO netcup option, `/.top` mode 0700, the btrfs VM
 lane, and the runner's btrfs CoW mount) remain separate. The old C6 `@swap` swapfile design is

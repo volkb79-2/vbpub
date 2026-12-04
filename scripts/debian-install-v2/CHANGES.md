@@ -18,10 +18,18 @@ All notable changes to debian-install-v2 are recorded here.
 - `root_backends.py` gains `BtrfsBackend` (`btrfs filesystem resize max /`,
   verified by the backing device size from `btrfs filesystem show --raw`,
   because btrfs has no `dumpe2fs` block-count equivalent). `btrfs filesystem
-  resize` joined the argv allowlist. **Not applied yet:** stage two still
-  records `btrfs_swap_stage_two_pending` and
-  `btrfs_root_grow_stage_two_pending`; the plan and the preview are real, the
-  applied layout is not claimed.
+  resize` joined the argv allowlist.
+- Stage two now APPLIES the plan on a btrfs root: the guarded table write, the
+  root grow through the backend, the tail-swap activation (`mkswap` +
+  `swapon -p` + the shared fstab row) and the btrfs data-subvolume area, in the
+  same order as ext4. The `btrfs_swap_stage_two_pending` and
+  `btrfs_root_grow_stage_two_pending` records are gone, and the btrfs health
+  gate verifies the activated swaps (PARTUUID, active, present in fstab)
+  instead of naming a skip.
+- `_grow_root_to_plan` refuses a grown root extent that covers a partition
+  starting at the old root end, and refuses a root that ends short of the
+  planned end (`maximum_size` is now enforced, not only reported). This holds
+  for every root filesystem; the ext4 proofs are unchanged.
 - `show_plan` returns the resolved plan for both root filesystems (only
   `root_fs`/`data_subvolumes` differ). A dry-run btrfs preview refuses with
   `btrfs_plan_requires_real_geometry` instead of printing an invented table.

@@ -10,12 +10,14 @@
   then the markers are wiped and the regular swaps are restored. It creates no
   permanent `iobench-raw` partition or `@swap` swapfile. Its resume table and
   refusal rules are in `IO-BENCHMARK-DESIGN.md`.
-- Btrfs swap is planned: a btrfs config may set `swap_policy: on` with a
-  positive `swap_partition_count`, and the plan places the tail swaps exactly
-  as on ext4. **Pending:** stage two does not activate them yet
-  (`btrfs_swap_stage_two_pending`), and the planned root grow is recorded as
-  `btrfs_root_grow_stage_two_pending`; the backend that applies it is
-  registered in `root_backends.py`.
+- Btrfs swap and the root grow are **applied**: a btrfs config may set
+  `swap_policy: on` with a positive `swap_partition_count`, and stage two
+  activates the planned tail swaps and grows the root partition and
+  filesystem through `root_backends.py`'s `BtrfsBackend`. **Unproven live:**
+  `btrfs filesystem resize max /` has only been exercised against the fake
+  boundary and a dry run, so one live probe must confirm the
+  `filesystem show --raw` device line and the resize before a release note
+  claims it.
 - Btrfs benchmark support remains open. Planning retains
   `btrfs_iobench_raw_unavailable`, and stage two records
   `iobench_raw_unavailable_on_btrfs`; io.cost stays unconfigured there.
@@ -42,7 +44,7 @@
   preview refuses instead of reaching `_disk_facts()`). Build on it, do not
   re-open the invent-a-table fallback.
 - B2: `_stage2_btrfs` touches `stage2_done` without the ext4 path's dry-run guard; apply the same guard when btrfs dry-run support lands.
-- B3: the btrfs completion summary groups warned and failed steps under the "Btrfs skips" heading; rename it to "Btrfs skips/warnings".
+- B3: **closed** — the btrfs completion summary now heads the list "Btrfs skips/warnings", because a btrfs stage two really warns now (the benchmark skip) and no longer only skips.
 
 ## IMPLEMENTED (DIV2-BL-06, unreleased): bound KSM advisor work and scanner wakeups
 
