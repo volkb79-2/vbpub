@@ -361,6 +361,18 @@ Root shrinks use the offline ext4 hook after current-use and filesystem-minimum
 checks, including the 256 MiB safety margin. Growth updates only the root
 partition with `sfdisk -N`, then runs `partx -u` and checks the exact geometry;
 it cannot absorb a planned reserve. Table updates are crash-safe and verified.
+The root grow's own capture is persisted to `<state_dir>/backups/` before the
+`sfdisk -N` that edits the table, because every refusal past that edit has to
+put the table back: a grown root over a partition starting at the OLD root end
+makes every later run refuse with "overlap the current root extent". The
+restore is therefore two-sided: the table is read back AND the kernel's own
+root size (`blockdev --getsize64`) must be back at the captured size, which is
+what the restore's `partx -u` does. `sfdisk --no-reread` alone would leave the
+kernel holding the enlarged root while the table read back correct -- a check
+that compares only the table certifies a state it never looked at. The refusal
+says "restored and confirmed (table and kernel)" only when both read back,
+and the failure sentence names the persisted backup rather than the stage-two
+transaction manifest, which a resumed stage-one/offline path need not have.
 The plan orders partitions by sector extent and preserves complete partitions
 before root, including the Debian genericcloud boot partitions numbered 14
 and 15 before root partition 1. Unknown partitions after root are refused.
