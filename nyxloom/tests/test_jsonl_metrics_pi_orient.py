@@ -233,6 +233,8 @@ def test_paths_relative_to_the_stream_cwd_are_classified(metrics, tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_orient_auto_detects_a_pi_stream(metrics, monkeypatch, capsys, tmp_path):
+    """A pi stream routed through plain `orient` (no alias) must yield the pi
+    numbers, and no Claude-only wording."""
     stream = _write(tmp_path, "auto.jsonl", [
         _session(),
         _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
@@ -241,6 +243,10 @@ def test_orient_auto_detects_a_pi_stream(metrics, monkeypatch, capsys, tmp_path)
         _end("c2", "read", "b" * 40),
         _start("c3", "edit", {"path": "nyxloom/docs/x.md"}),
     ])
+    assert metrics.is_pi_stream(stream)
+    d = metrics.compute_orientation_pi(stream)
+    assert d["boundary_idx"] == 2 and d["total_tokens"] == 110
+
     out = _run_cli(metrics, monkeypatch, capsys, "orient", str(stream))
     assert "tool split: bash" in out        # the pi engine's own line
     assert "orientation ends at call #2" in out
@@ -266,6 +272,12 @@ def test_orient_keeps_the_claude_path_for_a_claude_transcript(metrics, monkeypat
              {"type": "tool_use", "id": "t2", "name": "Edit",
               "input": {"file_path": "/workspaces/dstdns/libs/x.py"}}]}},
     ])
+    assert not metrics.is_pi_stream(claude)
+    claude_d = metrics.compute_orientation(claude)
+    assert claude_d["boundary_idx"] == 1
+    assert claude_d["orientation_calls"] == 1
+    assert sum(v["chars"] for v in claude_d["per_file"].values()) == 400
+
     out = _run_cli(metrics, monkeypatch, capsys, "orient", str(claude))
     assert "tool split:" not in out                   # never routed to the pi engine
     assert "first Edit/Write/NotebookEdit" in out
