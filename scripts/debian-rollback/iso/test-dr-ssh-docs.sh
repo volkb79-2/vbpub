@@ -772,6 +772,49 @@ for pair in \
     || bad "$label does not say what the two checks do NOT reach (the squashfs' own contents), so a reader can take the package list for an inspection of the live root's files"
 done
 
+# The documents' statement of DR-183's state is DERIVED from the backlog's own `**State:**` line, not restated beside it: the
+# backlog is what makes the item open, and a passage that named DR-183 but called it settled (or closed) would tell an
+# operator a booted target had confirmed the account. Reading the state from the authority is the only way this can fail on
+# a real disagreement; a grep for "open" alone would pass on any neighbouring sentence that happened to use the word.
+dr183_state=$(awk '
+  /^## DR-183 / { on = 1; next }
+  on && /^## / { exit }
+  # The state is the WORD after the marker: the line continues with a `·`-separated list (severity, owner, links), and a
+  # match on the separator bytes would depend on which awk is installed. The first word is enough: the values are `open`
+  # and `closed`, one word each. (No apostrophe may appear in this comment: it sits inside a single-quoted awk program.)
+  on && /^\*\*State:\*\*/ { sub(/^\*\*State:\*\*[[:space:]]*/, ""); print $1; exit }
+' "$BACKLOG")
+cases=$((cases + 1))
+[ "$dr183_state" = open ] \
+  || bad "DR-183's backlog state is '$dr183_state', want 'open': a closed DR-183 asserts an account no boot has read back, and every document passage pinned below says the opposite of that state"
+for pair in \
+  "$d44:D44 row of docs/DESIGN-GUIDE.md" \
+  "$WORK/readme-dr183:README.md's seeded-default passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  flatten "$file" "$file.flat"
+  cases=$((cases + 1))
+  # The state word must be attached to the ITEM ID, not merely present in the passage: each document states the pair in its
+  # own phrasing ("recorded as open in DR-183", "unproven (DR-183, open)"), so the rule is adjacency in EITHER order within a
+  # short window. That is what a reader takes away, and it is derived from the backlog's state rather than from a spelling of
+  # the sentence - prose wording is free, the id-and-state pair is not.
+  state_ok=$(awk -v id='DR-183' -v st="$dr183_state" '{
+    line = $0
+    n = split(line, parts, id)
+    if (n < 2) { print "no"; exit }
+    # every occurrence of the id: the state word must sit within 60 characters of one of them
+    rest = line
+    found = 0
+    while ((i = index(rest, id)) > 0) {
+      near = substr(rest, (i - 60 < 1 ? 1 : i - 60), 120)
+      if (index(near, st)) { found = 1; break }
+      rest = substr(rest, i + length(id))
+    }
+    print (found ? "yes" : "no")
+  }' "$file.flat")
+  [ "$state_ok" = yes ] \
+    || bad "$label does not attach DR-183's backlog state ('$dr183_state') to the item (want the word within 60 characters of 'DR-183', in either order): a passage that says unproven while the item is closed, or an item that closes while the prose still calls it unproven, is a reader told two different things about whether a booted target confirmed the account"
+done
+
 # DR-183 and DR-184 are filed, so the two facts this package could not settle or had to decide are in the backlog too
 # shellcheck disable=SC2016  # literal id lines with backticks, never an expansion
 for term in \
