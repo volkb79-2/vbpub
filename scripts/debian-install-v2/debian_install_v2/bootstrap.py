@@ -21,7 +21,7 @@ from .config import (
     Config, ConfigError, load_config, persisted_config_data, require_notify_credentials, save_config,
 )
 from .customscript import build_customscript_bundle, describe_fetch_source, validate_repo_commit
-from .installer import Installer, InstallerError
+from .installer import Installer, InstallerError, _swap_total_clause
 from .plan_preview import PlanPreviewError, format_table, resolve_plan
 from .notify import NotifyConfigError, validate_host_label, validate_webhook_url
 from .state import StateError, StateStore
@@ -261,12 +261,14 @@ def _render_plan(plan: dict[str, Any]) -> str:
     else:
         lines = base_lines
     if plan["swap_policy"] == "on":
+        achieved = _swap_total_clause(plan["swap_total_gb"], plan.get("swap_achieved_mib"))
         lines.insert(
             3,
             "Swap capacity: "
             f"{plan['swap_total_gb']} GiB target; "
             f"{plan['swap_retained_before_root_gb']:.2f} GiB retained before root; "
-            f"{plan['swap_after_root_gb']:.2f} GiB planned after root",
+            f"{plan['swap_after_root_gb']:.2f} GiB planned after root"
+            + (f"; {achieved}" if achieved else ""),
         )
     for swap in plan["swap_partitions"]:
         lines.append(

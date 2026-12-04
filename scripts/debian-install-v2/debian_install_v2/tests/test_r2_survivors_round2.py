@@ -386,6 +386,7 @@ def _btrfs_report_plan(**overrides) -> dict:
         "plan_table": [{"entry": "root", "gib": 16.0, "start": 2048}],
         "swap_policy": "off",
         "swap_total_gb": None,
+        "swap_achieved_mib": None,
         "swap_retained_before_root_gb": None,
         "swap_after_root_gb": None,
         "swap_partition_count": 0,
@@ -412,6 +413,7 @@ def _ext4_report_plan(**overrides) -> dict:
         "plan_table": [{"entry": "root", "gib": 8.0, "start": 100}],
         "swap_policy": "on",
         "swap_total_gb": 8,
+        "swap_achieved_mib": 8192,
         "swap_retained_before_root_gb": 0.0,
         "swap_after_root_gb": 8.0,
         "swap_partition_count": 4,
@@ -515,7 +517,7 @@ def test_installer_line_457_swap_off_plans_report_no_swap_allocation(
     a real line rather than crashing).
     """
     plan = _ext4_report_plan(
-        swap_policy="off", swap_total_gb=None, swap_partition_count=0,
+        swap_policy="off", swap_total_gb=None, swap_achieved_mib=None, swap_partition_count=0,
         swap_partitions=[], swap_retained_before_root_gb=0.0, swap_after_root_gb=0.0,
     )
     message = _report_message(tmp_path, monkeypatch, plan)
