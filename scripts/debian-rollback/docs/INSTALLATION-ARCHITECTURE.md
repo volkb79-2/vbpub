@@ -259,8 +259,9 @@ install-btrfs.sh --device /dev/vdb --yes --bootloader grub \
 # and a target whose root password is generated at its first boot instead
 install-btrfs.sh --device /dev/vdb --yes --bootloader grub --root-password-first-boot
 
-# a 160 GiB btrfs root on a disk with room to spare: the root ENDS at 160 GiB and the
-# tail stays unpartitioned for debian-install-v2 to grow into
+# a root that ENDS at 160 GiB on a disk with room to spare: the ESP comes first, the root runs
+# up to 160 GiB, and everything after it stays unpartitioned for debian-install-v2 to grow
+# into (the value names the root's END, never its size)
 install-btrfs.sh --device /dev/vdb --yes --bootloader grub --root-gib 160
 ```
 

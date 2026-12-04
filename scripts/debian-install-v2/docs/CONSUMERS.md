@@ -822,6 +822,15 @@ A plan is read-only, so it does not need a synthetic dry-run mode. A plan on
 the controller would describe the controller’s own root disk, not a remote
 server.
 
+When the swap target does not divide evenly by `swap_partition_count`, the
+plan allocates slightly less than requested (2 GiB over 3 partitions holds
+2046 of 2048 MiB), so read BOTH swap figures instead of only the target:
+`swap_total_gb` is the requested target and `swap_achieved_mib` is what the
+partition table actually holds. The human-readable output prints the same
+pair as a `N of M MiB achieved` clause on the swap line. If a consumer needs
+the exact allocated bytes, sum `swap_partitions[].sectors` and multiply by
+512 — do not derive it from `swap_total_gb`.
+
 ## Install directly on a Debian host
 
 Copy the CLI/project to the Debian machine being installed, put the validated

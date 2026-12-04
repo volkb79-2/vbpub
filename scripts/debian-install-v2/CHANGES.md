@@ -42,6 +42,15 @@ All notable changes to debian-install-v2 are recorded here.
 - `show_plan` returns the resolved plan for both root filesystems (only
   `root_fs`/`data_subvolumes` differ). A dry-run btrfs preview refuses with
   `btrfs_plan_requires_real_geometry` instead of printing an invented table.
+- Swap totals now report the ACHIEVED figure beside the REQUESTED one. Each
+  tail swap partition is floored to whole MiB, so the table a plan writes can
+  hold less than the configured target (2 GiB over 3 partitions reaches 2046
+  of 2048 MiB); only the requested figure was shown, so the plan read as
+  exactly the target. `show_plan` gained the `swap_achieved_mib` key, and the
+  start report, `plan`'s rendering and the `swap_partitions` step detail each
+  append the same `"<achieved> of <requested> MiB achieved"` sentence, which
+  the earlier surfaces computed separately. `swap_total_gb` keeps its
+  meaning (the configured target).
 
 ### Changed (WP-10 P3: benchmark the temporary tail swap span)
 - Removed the permanent `iobench-raw` allocation. On ext4, install-time

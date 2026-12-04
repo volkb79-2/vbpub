@@ -635,9 +635,11 @@ def validate_root_layout(
         # rule below -- schema-1 legacy meaning, the benchmark span rule, and
         # `subvolumes_require_btrfs` -- is SKIPPED, not merely relaxed: this
         # branch returns after its two own refusals, so none of the ext4 rules
-        # runs. The SHAPE rules (parse_size, validate_prereqs, the static pool
-        # checks) already ran in disk_spec() before this point, for every root
-        # filesystem. A btrfs root records its own named benchmark skip
+        # runs. The SHAPE rules (parse_size, the static pool checks,
+        # subvolume/lv name uniqueness) already ran in parse_partitioning()
+        # before this point, for every root filesystem; `validate_prereqs` runs
+        # in validate_config(), a separate caller-level check. A btrfs root
+        # records its own named benchmark skip
         # (iobench_raw_unavailable_on_btrfs) instead of refusing the plan.
         if schema_version == LEGACY_SCHEMA_VERSION:
             # disk_spec() refuses this before parsing; kept here as well so a
