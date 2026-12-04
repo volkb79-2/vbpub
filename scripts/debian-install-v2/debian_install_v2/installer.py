@@ -430,11 +430,7 @@ class Installer:
         if plan["swap_policy"] == "on":
             retained_swap = f"{plan['swap_retained_before_root_gb']:.2f} GiB kept before root"
             tail_swap = f"{plan['swap_after_root_gb']:.2f} GiB after root"
-        root_detail = (
-            " -- ISO-installed btrfs layout retained; no partition or filesystem resize"
-            if plan.get("root_fs") == "btrfs"
-            else f"-> {plan['new_root_size_sectors']} sectors"
-        )
+        root_detail = f"-> {plan['new_root_size_sectors']} sectors"
         plan_lines = [
             "<b>Install plan</b>",
             f"Release: {_code(self.release)} | Root: {_code(plan['root_device'])} "
@@ -444,33 +440,31 @@ class Installer:
             f"swap total={_code(swap_total)}",
         ]
         if plan["partitioning"]:
-            if plan.get("root_fs") == "btrfs":
-                plan_lines.append(
-                    f"Btrfs data: {_code(json.dumps(plan['partitioning'], sort_keys=True))}; "
-                    "no partition table, resize or swap work"
-                )
-            else:
-                plan_lines.append(
-                    f"Partitioning: {_code(json.dumps(plan['partitioning'], sort_keys=True))}; "
-                    f"{len(plan['data_partitions'])} planned data-area partition(s) in front of the end-of-disk swap "
-                    "(see README \"Disk layout\")"
-                )
-        if plan.get("root_fs") == "btrfs":
-            plan_lines.append("Btrfs root: ISO layout retained; no sfdisk plan")
-        else:
-            plan_lines.append("Resolved disk table (GiB):")
-            plan_lines.extend(
-                f"  {row['entry']}: {row['gib']:.2f} GiB at sector {row['start']}"
-                for row in plan["plan_table"]
+            plan_lines.append(
+                f"Partitioning: {_code(json.dumps(plan['partitioning'], sort_keys=True))}; "
+                f"{len(plan['data_partitions'])} planned data-area partition(s) in front of the end-of-disk swap "
+                "(see README \"Disk layout\")"
             )
-            if plan["swap_policy"] == "on":
-                plan_lines.append(
-                    f"Swap allocation: {_code(retained_swap)}, {_code(tail_swap)} "
-                    f"({plan['swap_partition_count']} partitions)"
+        if plan.get("data_subvolumes"):
+            plan_lines.append(
+                "Btrfs data subvolumes: " + ", ".join(
+                    f"{_code(volume['name'])} -> {_code(volume['mount'])}"
+                    for volume in plan["data_subvolumes"]
                 )
-            for swap in plan["swap_partitions"]:
-                plan_lines.append(f"Swap partition: {_code(swap['device'])} ({swap['sectors']} sectors)")
-            plan_lines.append(f"sfdisk plan:\n<pre>{plan['sfdisk_plan']}</pre>")
+            )
+        plan_lines.append("Resolved disk table (GiB):")
+        plan_lines.extend(
+            f"  {row['entry']}: {row['gib']:.2f} GiB at sector {row['start']}"
+            for row in plan["plan_table"]
+        )
+        if plan["swap_policy"] == "on":
+            plan_lines.append(
+                f"Swap allocation: {_code(retained_swap)}, {_code(tail_swap)} "
+                f"({plan['swap_partition_count']} partitions)"
+            )
+        for swap in plan["swap_partitions"]:
+            plan_lines.append(f"Swap partition: {_code(swap['device'])} ({swap['sectors']} sectors)")
+        plan_lines.append(f"sfdisk plan:\n<pre>{plan['sfdisk_plan']}</pre>")
         return "<b>Starting debian-install-v2</b>\n\n" + facts_html + "\n\n" + "\n".join(plan_lines)
 
     @property
@@ -853,30 +847,15 @@ class Installer:
             key: value for key, value in (self.config.partitioning or {}).items()
             if key != "iobench_raw_gb"
         }
-        if self._is_btrfs_root():
-            spec = self._disk_spec()
-            subvolumes = [
-                {"name": volume.name, "mount": volume.mount, "nocow": volume.nocow}
-                for volume in spec.data.volumes
-            ]
-            return {
-                "release": self.release,
-                "root_fs": "btrfs",
-                "root_device": self.root_partition_path,
-                "new_root_size_sectors": 0,
-                "root_shrink_check": "not_applicable",
-                "root_policy": "untouched",
-                "partitioning": preview_partitioning,
-                "data_partitions": [],
-                "data_subvolumes": subvolumes,
-                "plan_table": [],
-                "swap_policy": "off",
-                "swap_total_gb": None,
-                "swap_retained_before_root_gb": None,
-                "swap_after_root_gb": None,
-                "swap_partition_count": 0,
-                "swap_partitions": [],
-            }
+        if self._is_btrfs_root() and self.actions.dry_run:
+            # TODO B1: a btrfs root plan is made of the LIVE root partition's
+            # geometry, which a dry run does not have (`_disk_facts` would
+            # invent an ext4-shaped disk). Refuse rather than preview a table
+            # that describes a host nobody measured.
+            raise InstallerError(
+                "btrfs_plan_requires_real_geometry: a btrfs root plan needs the live disk "
+                "geometry, which a dry run does not have; run the plan against the host"
+            )
         partitions, new_root_size, shrink_needed = self._resolve_swap_plan()
         plan_path = Path(self.config.state_dir) / "partition-plan.sfdisk"
         if plan_path.is_file():
@@ -966,6 +945,7 @@ class Installer:
         return {
             "run_id": self.state.load().get("run_id") if (Path(self.config.state_dir) / "state.json").is_file() else "",
             "release": self.release,
+            **self._root_fs_plan_keys(spec),
             "root_device": self.root_partition_path,
             "new_root_size_sectors": new_root_size,
             "root_shrink_check": (
@@ -991,6 +971,24 @@ class Installer:
                 for number, start, size, label in planned_swaps
             ],
             "sfdisk_plan": plan_text,
+        }
+
+    def _root_fs_plan_keys(self, spec: layout_policy.DiskSpec) -> dict[str, object]:
+        """The plan keys that name the discovered root filesystem (and, on
+        btrfs, its data subvolumes).
+
+        Both roots now return the SAME resolved plan (root growth, data-area
+        partitions, swap): only these two keys differ, so a caller cannot get a
+        layout-free preview for a btrfs root.
+        """
+        if not self._is_btrfs_root():
+            return {}
+        return {
+            "root_fs": "btrfs",
+            "data_subvolumes": [
+                {"name": volume.name, "mount": volume.mount, "nocow": volume.nocow}
+                for volume in spec.data.volumes
+            ],
         }
 
     def verify(self) -> None:
@@ -2645,15 +2643,16 @@ MaxFileSec=1month
             raise InstallerError(str(exc)) from exc
 
     def _root_policy(self) -> str:
-        """Root resize behaviour is derived exclusively from partitioning.root."""
-        if self._is_btrfs_root():
-            return "untouched"
+        """Root resize behaviour is derived exclusively from partitioning.root.
+
+        One rule for every root filesystem: a btrfs root is grown by the same
+        plan (its backend only changes HOW the filesystem is grown), so
+        `root: "*"` means resize there too.
+        """
         return self._disk_spec().root_policy
 
     def _root_guarded(self) -> bool:
         """Root must not be grown later by cloud-init/initramfs: its size is a decision of the plan."""
-        if self._is_btrfs_root():
-            return False
         return self._disk_spec().root.kind != "star"
 
     def _memory_total_bytes(self) -> int:

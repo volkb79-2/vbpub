@@ -552,7 +552,10 @@ def test_btrfs_stage_two_never_calls_ext4_layout_methods(tmp_path, monkeypatch):
     installer._stage2()
 
     _assert_btrfs_command_allowlist(actions, {"tee", "env"})
-    assert installer._root_policy() == "untouched"
+    # The root is governed by the same plan as an ext4 root: partitioning.root
+    # "*" is a resize, so the ext4-only stage-two layout methods above stay
+    # unreached while the root policy itself no longer forks on filesystem type.
+    assert installer._root_policy() == "resize"
     assert installer._root_guarded() is False
     # The preview now needs the real disk geometry, which this fake boundary
     # cannot supply: it must refuse instead of printing an ext4 table derived
