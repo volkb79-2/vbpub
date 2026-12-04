@@ -193,6 +193,8 @@ DR-176 — A monitor and keyboard cannot see or answer the unattended entry's ty
 DR-177 — A line typed before the question appears is read as the answer
 DR-178 — A run by hand asks on the caller's terminal, and that is not proven in a guest
 DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
+DR-180 — The no-seed console line has never been seen on a real serial console
+DR-181 — Whether sshd keeps `00-dr-no-password.conf` over cloud-init's drop-in is unproven
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -503,6 +505,35 @@ for entry in "$README|without a top-level \`dr-install.conf\` therefore refuses 
   cases=$((cases + 1))
   grep -Fq -- "$term" "$doc" \
     || bad "$(basename "$doc") does not carry its own old-disk qualification '$term' (R3: one term per place, so removing it from this place fails)"
+done
+
+# --- DR-154 is closed by L2: the entry stays (its heading bytes are pinned above) and says closed, and the archive
+# carries its one line with the fix commit and the UTC close date -----------------------------------------------
+# A close that only flipped the state would leave the four values unpinned; a close that lost the archive line would let
+# the item vanish silently. Every half is asserted here, and the values themselves are pinned in the offline cloud-init
+# test (poc/test-install-btrfs-cloud-init.sh), so deleting a value from install-btrfs.sh still fails the lane.
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # the literal backlog heading, never an expansion
+grep -A2 -x '## DR-154 — The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user' "$BACKLOG" \
+  | grep -Fq '**State:** closed' \
+  || bad "DR-154 is not marked closed (its heading line must stay as it is)"
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # the literal archive line, never an expansion
+grep -qx 'DR-154 | The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user | b986e7769 | 2026-12-04' "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no one-line record for DR-154 (fix commit b986e7769, closed 2026-12-04)"
+# the close paragraph must keep the requirement this item does NOT discharge
+cases=$((cases + 1))
+grep -Fq 'a later step that itself sets a root password must remove the first-boot flag' "$BACKLOG" \
+  || bad "DR-154's close does not keep the forward requirement (a later password-setting step must remove the flag)"
+
+# --- the two VM-only facts this package cannot prove are filed, not implied -----------------------------------
+# A package that names an unprovable fact only in its report leaves a claim that dies with the report.
+# shellcheck disable=SC2016  # literal id lines with backticks, never an expansion
+for term in \
+  'DR-180 — The no-seed console line has never been seen on a real serial console' \
+  'DR-181 — Whether sshd keeps `00-dr-no-password.conf` over cloud-init'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (a VM-only fact must be filed)"
 done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
