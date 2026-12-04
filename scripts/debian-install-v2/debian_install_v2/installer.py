@@ -4320,7 +4320,8 @@ MaxFileSec=1month
                 self._mark_step(
                     "health_gate",
                     "success",
-                    "btrfs_swap_needs_p3: no swap-device health checks on a btrfs root",
+                    "btrfs_swap_stage_two_pending: no swap partition is activated on a "
+                    "btrfs root in this change, so there is no swap device to verify",
                 )
             return
         fstab_path = Path("/etc/fstab")
@@ -5627,11 +5628,12 @@ MaxFileSec=1month
         self._reboot()
 
     def _mark_btrfs_stage1_layout_skips(self) -> None:
-        """Record the ext4-only stage-one layout work a btrfs root skips."""
-        self._mark_step(
-            "root_cap_guards", "skipped",
-            "btrfs_root_resize_unsupported: cloud-init/growroot guards are ext4-only",
-        )
+        """Record the one stage-one layout step a btrfs root cannot do.
+
+        Only the SHRINK is absent on btrfs (there is no shrink hook): the cap
+        guards are now the same shared decision as on ext4 (`_root_guarded()`
+        reads partitioning.root).
+        """
         self._mark_step(
             "root_shrink", "skipped",
             "btrfs_root_resize_unsupported: no shrink hook on a btrfs root",
@@ -5961,7 +5963,8 @@ MaxFileSec=1month
         )
         self._mark_step(
             "swap_partitions", "skipped",
-            "btrfs_swap_needs_p3: swap is not managed on a btrfs root in IC-M1a",
+            "btrfs_swap_stage_two_pending: swap partitions are planned on a btrfs root "
+            "but not activated in this change",
         )
         self._mark_step(
             "disk_transaction", "skipped",
@@ -5986,7 +5989,8 @@ MaxFileSec=1month
         self._configure_iocost()
         self._mark_step(
             "root_resize", "skipped",
-            "btrfs_root_resize_unsupported: a btrfs root is neither grown nor shrunk",
+            "btrfs_root_grow_stage_two_pending: the planned btrfs root grow is not "
+            "applied in this change",
         )
         if self._data_area_cfg().kind != "none":
             self._configure_data_area()
