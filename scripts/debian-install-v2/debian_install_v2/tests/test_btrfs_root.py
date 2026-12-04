@@ -341,6 +341,12 @@ def _unreadable_show() -> BtrfsLayoutHost:
     return host
 
 
+def _stage2_log(tmp_path: Path) -> Path:
+    log = tmp_path / "stage2.log"
+    log.write_text("running\n")
+    return log
+
+
 def _fstab_installer(tmp_path, *, partitioning=None, config_overrides=None, fstab_rows=None):
     """An installer that serves /etc/fstab from a callable (fstab is never a real temp file)."""
     installer = _btrfs_installer(
@@ -814,7 +820,8 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
     host = _swap_plan_host()
     installer = _stage_two_installer(
         tmp_path, _layout_actions(host),
-        partitioning=partitioning, config_overrides=SWAP_ON_OVERRIDES,
+        partitioning=partitioning,
+        config_overrides={**SWAP_ON_OVERRIDES, "run_zswap_config": False, "stage2_output": str(_stage2_log(tmp_path))},
         fstab_rows=lambda: ["UUID=root / btrfs noatime,compress=zstd:3 0 0"]
         + [f"PARTUUID=partuuid{number} none swap sw,pri=10 0 0" for number in (3, 4, 5, 6)],
     )
@@ -855,10 +862,14 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
     """The real swap/grow/data sequence runs end to end on the fake boundary."""
     host = _swap_plan_host()
     actions = _layout_actions(host)
-    written: dict[str, str] = {}
+    written: dict[str, str] = {
+        "/etc/fstab": "UUID=root / btrfs noatime,compress=zstd:3 0 0\n",
+    }
     installer = _stage_two_installer(
-        tmp_path, actions, config_overrides=SWAP_ON_OVERRIDES,
-        fstab_rows=lambda: written.get("/etc/fstab", "").splitlines(),
+        tmp_path, actions,
+        config_overrides={**SWAP_ON_OVERRIDES, "run_zswap_config": False,
+                          "stage2_output": str(_stage2_log(tmp_path))},
+        fstab_rows=lambda: written["/etc/fstab"].splitlines(),
     )
     install_write = installer.actions.write_file
     installer.actions.write_file = lambda path, content, mode=0o644: (
@@ -892,18 +903,21 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
     )
 
 
-def test_btrfs_grow_end_is_the_first_following_partition_start(tmp_path):
-    """A following swap pins the root end: the grow stops exactly at its start."""
-    swap_start = OLD_ROOT_SECTORS + ROOT_START + 64 * 1024 ** 2 // 512
-    host = _swap_plan_host(swap_start=swap_start)
+def test_btrfs_grow_refuses_to_swallow_a_partition_at_the_old_root_end(tmp_path):
+    """A swap that starts exactly at the OLD root end ends up inside the grown root.
+
+    "Starts after the old root end" is not "is safe to grow over": the plan
+    permits at most `following_start - root_start` sectors there, and that
+    bound must be enforced, not merely printed in a diagnostic.
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
     actions = _layout_actions(host)
     installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
 
-    installer._grow_root_to_plan()
+    with pytest.raises(InstallerError, match="start before it"):
+        installer._grow_root_to_plan()
 
-    assert host.root_sectors() == swap_start - ROOT_START
-    assert host.fs_bytes == (swap_start - ROOT_START) * 512
-    assert installer.state.data["steps"]["root_resize"]["status"] == "success"
+    assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
 
 def test_btrfs_grow_refuses_when_the_filesystem_size_cannot_be_read(tmp_path):
