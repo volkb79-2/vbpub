@@ -1220,6 +1220,9 @@ def test_btrfs_grow_refusal_does_not_claim_kernel_restore_it_did_not_confirm(tmp
     # would blame the TABLE for a KERNEL that did not follow the rescan)
     assert "restored and confirmed" not in message
     assert "KERNEL still reports" in message and str(host.kernel_sectors) in message
+    # the remedy is the exact command that finishes the job (a correct one: it
+    # names this disk's root partition number and device, not a placeholder)
+    assert f"partx -u --nr {installer.root_number} /dev/{installer.root_disk}" in message
     assert host.kernel_sectors != OLD_ROOT_SECTORS
     assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
