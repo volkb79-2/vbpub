@@ -488,7 +488,8 @@ absent hash-mode-no-firstboot-unit "$WORK/hash-mode.err" 'dr-firstboot-password.
 run_dry root-gib-default
 contains geometry-default-root-end "$WORK/root-gib-default.err" \
   '+ sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:20971519 -t2:8300 -c2:drroot /dev/dr-not-used'
-contains geometry-default-not-disk-end "$WORK/root-gib-default.err" '+ sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:0 '
+# the old form `-n2:0:0` (p2 ending at the disk's end) is what left debian-install-v2 no tail at all: it must be gone
+absent geometry-default-not-disk-end "$WORK/root-gib-default.err" '-n2:0:0'
 absent geometry-default-no-tail-partition "$WORK/root-gib-default.err" '-n3:'
 contains geometry-default-root-label "$WORK/root-gib-default.err" '-c2:drroot'
 contains geometry-default-dry-says-unchecked "$WORK/root-gib-default.err" 'ROOT_GIB=10 is not checked against a device size'
