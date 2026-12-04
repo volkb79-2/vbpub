@@ -110,8 +110,11 @@ ROOTGIB_DEFAULT=10
 ROOTGIB_MIN=8
 ROOTGIB_ESP_GIB=1          # the ESP budget (install-btrfs writes 512 MiB of it; a whole GiB is reserved here)
 ROOTGIB_TAIL_GIB=4         # the tail debian-install-v2 needs free to grow the root and carve data + swap partitions
-rootgib_raw=${CFG[ROOT_GIB]:-}
-if [ -z "$rootgib_raw" ]; then
+# `${CFG[ROOT_GIB]:-}` would fold ROOT_GIB= (present, empty) into "absent" and install the default instead -- exactly
+# the quiet replacement the rule above forbids. Presence is read from the key set itself; an empty value then falls
+# through to the whole-number rule, which refuses it by name.
+rootgib_raw=${CFG[ROOT_GIB]}
+if [ -z "${CFG[ROOT_GIB]+set}" ]; then
   ROOTGIB=$ROOTGIB_DEFAULT
 else
   # a whole number of GiB only: "10.5", "10G", "+10", "0x10" and an empty value are all refused by name
