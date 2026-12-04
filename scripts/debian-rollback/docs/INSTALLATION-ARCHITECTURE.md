@@ -131,7 +131,16 @@ currently supports UEFI only. The M2 installer needs network access for
 added, the Live image carries no `/etc/cloud` at all: cloud-init is installed
 by `poc/install-btrfs.sh` on the target and never staged here, so a stick left
 attached at the Live boot has no seed reader (and the seed example's guard
-would refuse there anyway).
+would refuse there anyway). Two separate facts stand behind that, and
+`iso/test-build-iso.sh` checks each on the surface it is about: no member of
+the ISO filesystem is named after cloud-init (a scan of the image's own tree,
+which sees every separate file the base ships and everything this build adds,
+but nothing inside the squashfs), and the Live root's own package record,
+`/live/filesystem.packages`, names no cloud-init package (where a cloud-init
+INSTALLED in the live root would show up). Neither check looks inside the
+squashfs, so a cloud-init file there under an unrelated name would pass both;
+what settles that remainder is the installed target's own filesystem, not this
+image.
 
 ### On the installed target
 

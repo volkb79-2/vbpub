@@ -17,9 +17,62 @@ menuentry "live" {
 EOF
 printf 'kernel\n' >"$WORK/base/live/vmlinuz-test"
 printf 'initrd\n' >"$WORK/base/live/initrd-test"
+# A real Debian live ISO carries /live/filesystem.packages beside /live/filesystem.squashfs: dpkg's own record of every
+# package installed in the live root, plain text, one `NAME<TAB>VERSION` line each (a multi-arch medium writes the arch as
+# `NAME:amd64`). This synthetic base carries NO squashfs - this test never opens one, and mksquashfs is not installed in
+# tester-unified - so this fixture STANDS IN for the list that lives inside it. The check reads the member at its real
+# path, so a stock base ISO answers it unchanged; the fixture is only what makes that check runnable here.
+# Two entries are the ones a stock Debian 13 live list really carries whose NAME contains `cloud`; they are here so that
+# a substring rule on "cloud" would refuse a stock base, which is the wrong comparison (see the check below).
+printf '%s\t%s\n' \
+  'apt' '3.0.4' \
+  'systemd' '257.7-1' \
+  'libcloudproviders0:amd64' '0.3.6-2' \
+  'fcitx5-module-cloudpinyin:amd64' '5.1.8-1' \
+  >"$WORK/base/live/filesystem.packages"
 xorriso -as mkisofs -R -J -o "$WORK/base.iso" "$WORK/base" >/dev/null 2>&1
 sha256sum "$WORK/base.iso" >"$WORK/base.iso.sha256"
 printf 'HOSTNAME=fixture\n' >"$WORK/dr-install.conf"
+REAL_XORRISO=$(command -v xorriso)
+
+# --- the live image carries no cloud-init: TWO surfaces, and each check's own witness ---------------------------------
+# "The live image carries no cloud-init" is two facts about two surfaces, and neither check sees the other's:
+#   (a) no member of the ISO9660 tree is NAMED like cloud-init. `xorriso -find` reads that tree only: the live squashfs
+#       is ONE member of it, so nothing INSIDE the live root is visible to a name scan. What it does cover is every
+#       separate file the base tree holds plus everything this build stages (/dr, /live/config-hooks,
+#       boot/grub/grub.cfg) - exactly the surface "this build adds nothing of cloud-init" is a claim about. It is a NAME
+#       FILTER, so a cloud-init under a name without "cloud" in it passes; that residue is (b)'s and the booted target's.
+#   (b) the live root's own package list, /live/filesystem.packages, names no cloud-init PACKAGE. That is where a
+#       cloud-init in the live root could come from, and it is the only fact about the squashfs' contents that can be read
+#       without opening it. The comparison is a NAME PREFIX (`cloud-init`), never a substring: a stock Debian live list
+#       carries `libcloudproviders0` and `fcitx5-module-cloudpinyin`, so a substring rule would refuse a stock base.
+# Both FAIL CLOSED: `xorriso -find` exits 0 with EMPTY output both when a name is absent and when the search never ran,
+# so empty output alone certifies nothing - a search failure or an unreadable package list is UNKNOWN (exit 2), never a
+# pass. Both helpers are also run against a throwaway ISO built here in $WORK that DOES carry what each looks for (and,
+# for (a), against one under a xorriso that cannot run the search at all), so each is shown able to say all three things.
+cloud_named_members() { # cloud_named_members ISO OUT: the tree search; exit 0 when it RAN, OUT gets what it printed
+  xorriso -indev "$1" -find / -name '*cloud*' >"$2" 2>/dev/null
+}
+check_iso_tree_cloud() { # check_iso_tree_cloud ISO MSG -> 0 no cloud-named member, 1 there is one, 2 the search failed
+  if ! cloud_named_members "$1" "$2"; then
+    echo "the cloud-init search over $1 failed, so its absence is UNKNOWN (the search exits 0 with empty output when it finds nothing, so a failed search must not read as 'no cloud-init')" >"$2"
+    return 2
+  fi
+  grep -q . "$2" && return 1
+  return 0
+}
+check_live_packages() { # check_live_packages ISO MSG LIST -> 0 no cloud-init package, 1 one, 2 unknown
+  if ! xorriso -osirrox on -indev "$1" -extract /live/filesystem.packages "$3" >/dev/null 2>&1; then
+    echo "the ISO carries no readable /live/filesystem.packages (the live root's own dpkg record), so whether the live root holds a cloud-init package is UNKNOWN; a stock Debian live ISO carries one" >"$2"
+    return 2
+  fi
+  awk -F'\t' '{ name = $1; sub(/:.*$/, "", name); if (name ~ /^cloud-init/) print $1 }' "$3" >"$3.cloud-names"
+  if grep -q . "$3.cloud-names"; then
+    echo "the live root's package list names a cloud-init package: $(tr '\n' ' ' <"$3.cloud-names"); cloud-init belongs to the INSTALLED system, where the installer adds it, never to this image, whose live root would then read a stick's seed at the live boot" >"$2"
+    return 1
+  fi
+  return 0
+}
 
 for bootloader in grub systemd-boot; do
   out="$WORK/debian-rollback-$bootloader.iso"
@@ -74,25 +127,110 @@ for bootloader in grub systemd-boot; do
     END { exit !(auto == 1 && !bad) }' "$WORK/grub.cfg" \
     || { echo "FAIL $bootloader: want one linux line with dr.mode=auto and noeject and no other linux line with noeject" >&2; exit 1; }
 
-  # The live image must carry NO cloud-init: it is the stock Debian live squashfs with only this build's additions, so the
+  # The live image must carry NO cloud-init: it is the stock Debian live tree with only this build's additions, so the
   # installed system's cloud-init arrives from the installer and never from here (an image that shipped it would read the
-  # CIDATA seed at the LIVE boot, before anything installed, the very thing the seed example's guard exists for).
-  # `xorriso -find` exits 0 with EMPTY output both when a name is absent and when the whole search fails, so "no output"
-  # alone certifies nothing: a search that found nothing is only a witness when the SAME invocation, in the SAME way, is
-  # shown to report what IS there. The positive control is the expansion's own marker.
+  # CIDATA seed at the LIVE boot, before anything installed, the very thing the seed example's guard exists for). The two
+  # checks below cover the two surfaces described above; neither claim may be read as the other's.
+  # `xorriso -find` prints each path wrapped in single quotes, so the marker control matches the line as that tool
+  # writes it (`'/dr/target-bootloader'`), not the bare path. It proves this image's tree listing is real and non-empty;
+  # it is not a control for the cloud-name search, whose own witnesses are below.
   xorriso -indev "$out" -find / -type f >"$WORK/iso-files" 2>/dev/null \
-    || { echo "FAIL $bootloader: the ISO's own file listing failed, so the cloud-init absence check below could not be run" >&2; exit 1; }
-  # `xorriso -find` prints each path wrapped in single quotes, so the control matches the line as that tool writes it
-  # (`'/dr/target-bootloader'`), not the bare path.
+    || { echo "FAIL $bootloader: the ISO's own file listing failed" >&2; exit 1; }
   grep -Fqx -- "'/dr/target-bootloader'" "$WORK/iso-files" \
-    || { echo "FAIL $bootloader: the ISO file listing does not name '/dr/target-bootloader', the marker this build just wrote, so an empty cloud-init search below would prove nothing" >&2; exit 1; }
-  xorriso -indev "$out" -find / -name '*cloud*' >"$WORK/iso-cloud-names" 2>/dev/null \
-    || { echo "FAIL $bootloader: the cloud-init search over the ISO failed, so its absence is UNKNOWN (the search exits 0 with empty output when it finds nothing, so a failed search must not read as 'no cloud-init')" >&2; exit 1; }
-  if grep -q 'cloud' "$WORK/iso-cloud-names"; then
-    echo "FAIL $bootloader: the live image carries cloud-init: $(tr '\n' ' ' <"$WORK/iso-cloud-names")" >&2
-    exit 1
-  fi
+    || { echo "FAIL $bootloader: the ISO file listing does not name '/dr/target-bootloader', the marker this build just wrote, so the tree listing is not reading this image" >&2; exit 1; }
+  # (a) no tree member named like cloud-init
+  CLOUD_RC=0
+  check_iso_tree_cloud "$out" "$WORK/cloud-tree-$bootloader.txt" || CLOUD_RC=$?
+  [ "$CLOUD_RC" = 0 ] \
+    || { echo "FAIL $bootloader: $(cat "$WORK/cloud-tree-$bootloader.txt")" >&2; exit 1; }
+  # (b) the live root's package list names no cloud-init package. The comparison only holds if that list is the base's
+  # OWN, so the member read back out of the ISO must still be byte-identical to the base tree's copy: a build that started
+  # staging a package list of its own would be judged on its own list instead, and its live root would not be the base's.
+  CLOUD_RC=0
+  check_live_packages "$out" "$WORK/cloud-pkg-$bootloader.txt" "$WORK/cloud-pkg-$bootloader.packages" || CLOUD_RC=$?
+  [ "$CLOUD_RC" = 0 ] \
+    || { echo "FAIL $bootloader: $(cat "$WORK/cloud-pkg-$bootloader.txt")" >&2; exit 1; }
+  cmp -s "$WORK/base/live/filesystem.packages" "$WORK/cloud-pkg-$bootloader.packages" \
+    || { echo "FAIL $bootloader: the ISO's /live/filesystem.packages is not the base tree's own copy, so the package check above judged a list this build put there rather than the live root's; this build must add nothing to the live root" >&2; exit 1; }
 done
+
+# --- each of the two live-image checks is shown to be able to say its other answer -------------------------------------
+# Every branch of both helpers is exercised here on a throwaway ISO built in $WORK. Two of them are otherwise unreachable: an
+# ISO that carries a cloud-named member, and a search that cannot run. Without these, the loop above only says the checks
+# printed their pass line - and a check whose only outcome is "clean" certifies nothing about the image.
+witness_iso() { # witness_iso NAME [PATH...]: an ISO at $WORK/witness-NAME.iso holding /boot/marker and the given paths
+  local name=$1 dir; shift
+  dir=$WORK/witness-$name
+  rm -rf -- "$dir"
+  mkdir -p "$dir/boot"
+  printf 'a witness\n' >"$dir/boot/marker"
+  local rel
+  for rel in "$@"; do
+    mkdir -p "$(dirname "$dir/$rel")"
+    printf 'staged\n' >"$dir/$rel"
+  done
+  xorriso -as mkisofs -R -J -o "$WORK/witness-$name.iso" "$dir" >/dev/null 2>&1
+}
+# (a) the SAME `-find / -name '*cloud*'` invocation the check uses, pointed at a KNOWN MATCH. It must report the path in
+# xorriso's own quoting (`'/usr/lib/python3/dist-packages/cloudinit'`), which is the line shape the check's grep must be
+# able to match: that quoting is what a rule written as `grep -q '^cloud'` would miss.
+witness_iso cloudpos usr/lib/python3/dist-packages/cloudinit
+cloud_named_members "$WORK/witness-cloudpos.iso" "$WORK/witness-cloudpos.out" \
+  || { echo "FAIL witness-cloudpos: the cloud-init search failed on a known-good witness ISO" >&2; exit 1; }
+grep -Fqx -- "'/usr/lib/python3/dist-packages/cloudinit'" "$WORK/witness-cloudpos.out" \
+  || { echo "FAIL witness-cloudpos: the search did not report '/usr/lib/python3/dist-packages/cloudinit' on an ISO that carries it: $(tr '\n' ' ' <"$WORK/witness-cloudpos.out")" >&2; exit 1; }
+witness_ok() { # witness_ok LABEL WANT: the helpers answer WANT for that witness ISO (0 none, 1 present, 2 unknown)
+  local label=$1 want=$2 rc=0
+  case "$label" in
+    cloudpos|cloudpos-staged|cloudnone)
+      check_iso_tree_cloud "$WORK/witness-$label.iso" "$WORK/witness-$label.txt" || rc=$? ;;
+    *)
+      check_live_packages "$WORK/witness-$label.iso" "$WORK/witness-$label.txt" "$WORK/witness-$label.packages" || rc=$? ;;
+  esac
+  [ "$rc" = "$want" ] \
+    || { echo "FAIL witness-$label: the check answered $rc, want $want: $(cat "$WORK/witness-$label.txt" 2>/dev/null)" >&2; exit 1; }
+}
+# the fail branch fires on a known match, both as the package's own directory and as a path this build might stage
+witness_iso cloudpos-staged dr/cloud-init-test
+witness_iso cloudnone
+witness_ok cloudpos 1
+witness_ok cloudpos-staged 1
+witness_ok cloudnone 0
+# a search that cannot be run is UNKNOWN (2), never a pass: a failing xorriso must not read as "no cloud-init"
+mkdir -p "$WORK/cloudfail-bin"
+cat >"$WORK/cloudfail-bin/xorriso" <<STUB
+#!/bin/sh
+# a cloud-name search that cannot be run; every other xorriso call runs for real
+case "\$*" in *-name*cloud*) echo 'xorriso: stub failure for the cloud-init search' >&2; exit 1 ;; esac
+exec "$REAL_XORRISO" "\$@"
+STUB
+chmod +x "$WORK/cloudfail-bin/xorriso"
+CLOUD_RC=0
+PATH="$WORK/cloudfail-bin:$PATH" check_iso_tree_cloud "$WORK/witness-cloudnone.iso" "$WORK/witness-cloudfail.txt" \
+  || CLOUD_RC=$?
+[ "$CLOUD_RC" = 2 ] \
+  || { echo "FAIL witness-cloudfail: a failing cloud-init search answered $CLOUD_RC, want 2 (UNKNOWN), so it reads as a pass" >&2; exit 1; }
+grep -qF 'is UNKNOWN' "$WORK/witness-cloudfail.txt" \
+  || { echo "FAIL witness-cloudfail: the message does not say the answer is unknown: $(cat "$WORK/witness-cloudfail.txt")" >&2; exit 1; }
+# (b) the package list: a cloud-init entry is caught; the stock list (whose cloud-SUBSTRING names are inside the base
+# fixture) passes; one with no /live/filesystem.packages at all is UNKNOWN, not clean; and one whose list is NOT the base
+# tree's own copy is UNKNOWN too, because then the check judges a list it never accounted for.
+witness_pkgs() { # witness_pkgs LABEL CONTENT -> $WORK/witness-LABEL.iso carrying /live/filesystem.packages of CONTENT
+  local label=$1 content=$2 dir=$WORK/witness-pkg-src-$1
+  rm -rf -- "$dir"
+  mkdir -p "$dir/live"
+  printf '%s\n' "$content" >"$dir/live/filesystem.packages"
+  xorriso -as mkisofs -R -J -o "$WORK/witness-$label.iso" "$dir" >/dev/null 2>&1
+}
+witness_pkgs pkg-hit "$(printf 'apt\t3.0.4\ncloud-init\t25.1.4-1\n')"
+witness_pkgs pkg-substring "$(printf 'libcloudproviders0:amd64\t0.3.6-2\nfcitx5-module-cloudpinyin:amd64\t5.1.8-1\n')"
+rm -rf -- "$WORK/witness-pkg-nolist-src"
+mkdir -p "$WORK/witness-pkg-nolist-src/boot"
+printf 'no package list here\n' >"$WORK/witness-pkg-nolist-src/boot/marker"
+xorriso -as mkisofs -R -J -o "$WORK/witness-pkg-nolist.iso" "$WORK/witness-pkg-nolist-src" >/dev/null 2>&1
+witness_ok pkg-hit 1
+witness_ok pkg-substring 0
+witness_ok pkg-nolist 2
 
 if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/no-choice.iso" >"$WORK/missing.out" 2>&1; then
   echo "FAIL build without --bootloader unexpectedly succeeded" >&2
@@ -335,7 +473,6 @@ credential_case cred-over "$WORK/cred-over.iso" 'yes (root password hash), file 
 # a subdirectory of the work directory that is explicitly chmod 755, so a build that writes $OUT.part straight beside
 # --out (or chmods a file it inherited) cannot pass the directory-mode and directory-path assertions by inheriting the
 # test's own 0700 mktemp directory.
-REAL_XORRISO=$(command -v xorriso)
 REAL_STAT=$(command -v stat)
 mkdir -p "$WORK/writer-bin"
 cat >"$WORK/writer-bin/xorriso" <<STUB

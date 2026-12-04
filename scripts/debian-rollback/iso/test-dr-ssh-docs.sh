@@ -647,6 +647,7 @@ for pair in "$d44:D44 row of docs/DESIGN-GUIDE.md" "$WORK/readme-dr183:README.md
   grep -Fqi -- 'booted target' "$file" \
     || bad "$label does not say the account is unproven on a BOOTED TARGET, so the derived answer would read as observed fact instead of the source reading it is (DR-183)"
 done
+# shellcheck disable=SC2016  # literal document phrases with backticks, never expansions
 for wrong in \
   'sudo template' \
   'own account `ubuntu`' \
@@ -722,6 +723,59 @@ for wrong in 'waits for no network' 'does no network-discovery'; do
   hit=$(grep -rlnF -- "$wrong" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
   [ -z "$hit" ] || bad "the claim '$wrong' is back in: $hit (it is true of the datasource SEARCH but false of the stage: runcmd is the config stage, and cloud-config.service is Wants=/After=network-online.target, so it does wait for network-online)"
 done
+# --- the live image's two "no cloud-init" facts are stated on the surface each one is true of (L2) ----------------
+# The build can prove two different things and neither implies the other: no member of the ISO filesystem is NAMED after
+# cloud-init (`xorriso -find` over the image's tree, which covers what the build stages and every separate file the base
+# ships, but nothing inside the squashfs), and the live root's own package record `/live/filesystem.packages` lists no
+# cloud-init PACKAGE (where a cloud-init INSTALLED in the live root appears). A document that stated one as the other would
+# tell an operator the squashfs was inspected when it was not, which is exactly the false certification this estate's
+# check rule is about. Both surfaces are therefore required in every document that makes the claim, in the passage that
+# makes it: the D44 row, the README's seeded-default passage, and the architecture's "On the M2 Live ISO" section.
+# A passage is FLATTENED to one line before any term is looked for: every document here wraps its prose, so a term pinned
+# across a line break would fail on a correct sentence and prove nothing about a wrong one. Whitespace is collapsed; the
+# text is not touched.
+flatten() { # flatten FILE OUT
+  tr '\n' ' ' <"$1" | tr -s ' ' >"$2"
+}
+passage_has() { # passage_has LABEL FILE TERM... -> every TERM must appear in FILE (one grep each, so the message names it)
+  local label=$1 file=$2 term flat
+  shift 2
+  flat=$file.flat
+  flatten "$file" "$flat"
+  for term in "$@"; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$flat" \
+      || bad "$label lacks '$term' (the live image's no-cloud-init claim must name the surface it was checked on: a tree scan is not a package-list read, and neither one looks inside the squashfs)"
+  done
+}
+paragraph_around "$ARCH" 'filesystem.packages' >"$WORK/arch-live-passage"
+cases=$((cases + 1))
+[ -s "$WORK/arch-live-passage" ] \
+  || bad "docs/INSTALLATION-ARCHITECTURE.md has no passage naming /live/filesystem.packages, so the live image's package-level fact is nowhere stated"
+for pair in \
+  "$d44:D44 row of docs/DESIGN-GUIDE.md" \
+  "$WORK/readme-dr183:README.md's seeded-default passage" \
+  "$WORK/arch-live-passage:docs/INSTALLATION-ARCHITECTURE.md's live-image passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  passage_has "$label" "$file" 'filesystem.packages' 'named after cloud-init' 'squashfs'
+done
+# And the LIMIT has to be stated, not implied: a passage that named both surfaces without saying the squashfs is not read
+# leaves an operator free to conclude the live root's files were verified. The bare word `squashfs` (required above) does
+# not settle that - a passage can name it while claiming it was covered - so the pin is the sentence that states the limit,
+# in one spelling used by all three documents: "Neither check looks inside the squashfs". This is a spelling-level guard,
+# like the revocation list above: prose has no behaviour to execute here, and what it pins is that the sentence stating the
+# limit is where a reader of the claim will find it, rather than in a comment in the test that made it.
+for pair in \
+  "$d44:D44 row of docs/DESIGN-GUIDE.md" \
+  "$WORK/readme-dr183:README.md's seeded-default passage" \
+  "$WORK/arch-live-passage:docs/INSTALLATION-ARCHITECTURE.md's live-image passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  cases=$((cases + 1))
+  flatten "$file" "$file.flat"
+  grep -Fq -- 'Neither check looks inside the squashfs' "$file.flat" \
+    || bad "$label does not say what the two checks do NOT reach (the squashfs' own contents), so a reader can take the package list for an inspection of the live root's files"
+done
+
 # DR-183 and DR-184 are filed, so the two facts this package could not settle or had to decide are in the backlog too
 # shellcheck disable=SC2016  # literal id lines with backticks, never an expansion
 for term in \
