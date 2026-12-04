@@ -822,7 +822,7 @@ class Installer:
             step = steps.get(name, {})
             if step.get("status") in {"skipped", "warned", "failed"} and step.get("detail"):
                 shown.append(f"{name}: {step['detail']}")
-        return "Btrfs skips: " + "; ".join(shown) if shown else ""
+        return "Btrfs skips/warnings: " + "; ".join(shown) if shown else ""
 
     def status(self) -> dict[str, object]:
         state = self.state.load()

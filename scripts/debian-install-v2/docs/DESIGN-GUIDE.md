@@ -408,10 +408,24 @@ rules themselves are shared. That is why the refusal codes stay part of the
 contract: a mismatch names the rule, never a generic schema error.
 The `run_io_benchmark` request is accepted when `iobench_raw_gb` is absent or
 false, then stage two records the skipped benchmark detail
-`iobench_raw_unavailable_on_btrfs`. The btrfs root grow and swap activation are
-deliberately not applied by this change: stage two records
-`btrfs_swap_stage_two_pending` / `btrfs_root_grow_stage_two_pending`, so the
-plan is complete and previewable while the applied layout is not claimed.
+`iobench_raw_unavailable_on_btrfs`.
+
+The btrfs root grow and swap activation run the SAME sequence as ext4, because
+that sequence is filesystem-agnostic: one guarded `sfdisk --force` table write
+(data area + tail swaps), `sfdisk -N <root>` to grow the root partition,
+`partx -u` to tell the kernel, then the root backend's `btrfs filesystem resize
+max /`, then `mkswap`/`swapon` per tail swap with the shared fstab row. Only the
+filesystem half changes, which is what the `root_backends.py` seam exists for.
+
+One consequence is worth naming, because it is the reason the grow check is
+stricter than "no overlap": the tail swaps are placed AT the plan's root end, so
+a grow that stopped short would leave a gap between the root and the swaps that
+the preview, the manifest's `new_root_size_sectors` and the swap table all say
+cannot exist. `_grow_root_to_plan` therefore refuses two shapes: a grown root
+extent that runs over a partition starting at the OLD root end (that partition
+is inside the extent the root now claims, so `following_start - root_start` is a
+bound to enforce, not a number to print), and a root that ends anywhere but the
+planned end.
 The filesystem half of the grow lives behind `root_backends.py`: `Ext4Backend`
 (`resize2fs` + `dumpe2fs` byte check) and `BtrfsBackend` (`btrfs filesystem
 resize max /` + `btrfs filesystem show --raw` device size) share the partition

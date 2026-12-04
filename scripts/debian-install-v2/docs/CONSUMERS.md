@@ -387,8 +387,9 @@ code rather than falling back: only `btrfs_config_requires_schema_version_2`
 swap_policy=on`). A benchmark request with `iobench_raw_gb` absent or false is
 accepted for compatibility; the btrfs stage records it as skipped with
 `iobench_raw_unavailable_on_btrfs`. Swap activation and the root grow are
-planned but not applied in stage two yet, which records
-`btrfs_swap_stage_two_pending` / `btrfs_root_grow_stage_two_pending`.
+applied by stage two; a `swap_policy: "on"` btrfs host ends up with the planned
+tail swaps active and in `/etc/fstab`, and its root partition and filesystem
+grown to the planned end.
 
 v2 creates only top-level `@...` children under `/.top` (subvolid 5) on the
 same btrfs backing partition as `/`. Per-volume `nocow` is applied with
