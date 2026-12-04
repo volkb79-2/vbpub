@@ -2221,7 +2221,15 @@ constraint) — that cross-project check is performed by `cmru.dependencies`'
 
 **S2.7 — Version policy and generated state** (`[versions]`). Both
 `cmru.orchestration.toml` and `cmru.toml` MAY declare `[versions]` with a positive
-`age_window_days` (default 14), `targets`, optional `outputs`, and optional `discovery`. Unknown keys and source
+`age_window_days` (default 14), `targets`, optional `outputs`, and optional `discovery`. The
+`[versions]` and `[versions]`-of-a-project `age_window_days` MUST be a positive integer: a
+project- or root-level `0` is rejected (exit 2), because it would exempt every external target
+of that scope at once. A TARGET may additionally declare its own `age_window_days`, an integer
+`>= 0` where `age_window_days = 0` means "no minimum age: record the digest and report normally".
+Booleans, negatives and non-integers are rejected (exit 2) at both levels. This per-target key is
+the only way to express the supply-chain rule that own tools and own releases are supposed to be
+the latest: an own artifact opts out with an explicit `0`, while external targets keep the
+inherited window (see `docs/DESIGN-GUIDE.md`). Unknown keys and source
 families are rejected (exit 2). Target source tables use the closed values `.pypi`, `.npm`,
 `.go`, and `.oci`; `mode` is exactly `single` or `aligned`. Constraints use the documented
 common SemVer-compatible subset. A single target has exactly one source; an aligned target has
@@ -2249,9 +2257,30 @@ A target's exact `version` override MUST carry a non-empty `reason`. If its vers
 than the age cutoff in any configured source, it MUST carry a future ISO-date `expires`; CMRU
 refuses an expired override. Otherwise CMRU selects the highest SemVer-compatible, age-eligible
 version. The cutoff is `resolve time - age_window_days`, and releases exactly at the cutoff are
-eligible for every source family, including literal rolling OCI tags. When an age-window refusal
+eligible for every source family, including literal rolling OCI tags. A target's effective window
+is its own `age_window_days` when it declares one, else the window of the project that owns it,
+else the root default; a target in a project uses the project's effective window, and a root
+target stays on the root's. For a target whose effective window is `0` the cutoff is the
+resolution instant itself, so no candidate is too young and the cutoff comparison is skipped in
+the SemVer, rolling and override paths alike; the record keeps a real timestamp and a real digest.
+The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve
+report's `AGE WINDOW` column and in `check --json`, so a `0` is visible in review.
+
+Every age-window refusal MUST state, in the one message it prints, the cutoff date and the
+remedies CMRU itself would honour, each with the value to write — a literal versioned tag
+that is age-eligible now (naming the newest one when it is cheaply known), SemVer selection with
+the exact `tag` template and its measured match count (offered only when that count is at or
+below the OCI match ceiling, otherwise the message states the ceiling and the measured count and
+that a SemVer target would be refused), the target's own `age_window_days` including
+`0` for an own artifact, and the fact that an exact `version` + `reason` override is not
+supported for rolling selection while it is for SemVer selection. Whenever the refusal names one
+failed candidate, it MUST also state when that candidate becomes eligible
+(`eligible from <ISO timestamp> (<n> days remaining)`); an aligned target that finds no version
+shared by its sources names no single candidate and reports the per-source facts plus the same
+remedy list instead. A refusal MUST NOT print a
+remedy CMRU would then refuse. When an age-window refusal
 is determined by Go `.info` commit time or publisher-created OCI time, the refusal diagnostic MUST
-include the corresponding weaker-evidence warning.
+include the corresponding weaker-evidence warning as the tail of that same message.
 
 Root targets and their `resolved` state belong to `cmru.orchestration.toml` and use the root age
 window. A project target declaration or overlay is project-local: it uses that project's
