@@ -39,7 +39,6 @@ HOSTNAME_=drpoc ; ROOTPW=root ; ROOTPW_HASH="" ; ROOTPW_FIRSTBOOT=0 ; ROOTPW_EXP
 # against the target disk and passes it as --root-gib; this script validates it again (it can also be run by hand, and
 # the value decides a geometry that is written to a disk). Same bounds as dr-plan (iso/dr-plan ROOTGIB_MIN/TAIL).
 ROOT_GIB=${ROOT_GIB:-}
-ROOT_GIB_DEFAULT=10 ; ROOT_GIB_MIN=8 ; ROOT_GIB_ESP_GIB=1 ; ROOT_GIB_TAIL_GIB=4
 ROOT_SSH_KEYS=()   # --root-ssh-authorized-key is repeatable: one validated key per occurrence, written in this order
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -242,7 +241,10 @@ if [ "$DRY" != 1 ]; then
 fi
 
 # BEGIN root-gib geometry
-# --- geometry: where the root partition ENDS ----------------------------------------------------------------# Default is a policy choice (the operator's 2026-12-04 geometry: ESP + a small root, the tail left free), not a
+# The geometry bounds, in one place: dr-plan (iso/dr-plan) declares the same numbers, and this script re-checks them because it
+# can also be run by hand and the value it decides is written to a disk.
+ROOT_GIB_DEFAULT=10 ; ROOT_GIB_MIN=8 ; ROOT_GIB_ESP_GIB=1 ; ROOT_GIB_TAIL_GIB=4
+# Default is a policy choice (the operator's 2026-12-04 geometry: ESP + a small root, the tail left free), not a
 # stand-in for a value that exists elsewhere: an explicit value is used or refused, never quietly replaced.
 ROOT_GIB=${ROOT_GIB:-$ROOT_GIB_DEFAULT}
 # A whole number of GiB only: "10.5", "10G", "-2", "ten" and "" (an empty --root-gib) are all refused by name.
@@ -268,7 +270,6 @@ else
   # A dry run has no disk to read; say so instead of implying the default was checked against one.
   echo "install-btrfs: dry run: ROOT_GIB=$ROOT_GIB is not checked against a device size" >&2
 fi
-# END root-gib geometry
 
 part() { case "$DEVICE" in *[0-9]) echo "${DEVICE}p$1" ;; *) echo "${DEVICE}$1" ;; esac; }
 ESP=$(part 1) ; ROOT=$(part 2)
@@ -327,6 +328,7 @@ run sgdisk --zap-all "$DEVICE"
 # for debian-install-v2, which grows this root into it and carves the data and swap partitions there. An older form
 # `-n2:0:0` (end of disk) left the installer no tail to work with.
 run sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:"$ROOT_END_SECTOR" -t2:8300 -c2:drroot "$DEVICE"
+# END root-gib geometry
 run partprobe "$DEVICE"
 run udevadm settle
 run mkfs.vfat -F32 -n ESP "$ESP"
