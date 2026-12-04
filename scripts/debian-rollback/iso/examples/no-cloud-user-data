@@ -22,7 +22,8 @@
 # THE PREDICATE READS A FILE ON THE ROOT FILESYSTEM, not a mount that appears later: `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`.
 # The installer (`poc/install-btrfs.sh`) bakes that file into the root filesystem itself, so `bootcmd` -- cloud-init-local,
 # which runs before `local-fs.target` -- already sees it, and only a system this product installed carries it: nothing else
-# creates it, and a rollback restores it with the OS state subvolume, so it also holds after a rollback. It is deliberately
+# creates it, and a rollback restores it with the OS state subvolume, so it also holds after a rollback; and no `/etc/cloud`
+# cache clean can fake it either, because it is a file of the install and not a cloud-init record. It is deliberately
 # NOT `/.top/.dr-state/format`: that stamp is dr-state's own control marker on the top-level btrfs subvolume, and `/.top`
 # only becomes a MOUNT at `local-fs.target`, after `bootcmd` -- from `bootcmd` that path resolves inside the root filesystem
 # and finds nothing, so the stamp cannot stand in for this predicate. The stamp remains the STRONGER identity check, for use
@@ -32,7 +33,7 @@
 # IT IS INERT ON THE LIVE BOOT. The live image this build produces stages no cloud-init and no `/etc/cloud` (it adds only
 # `files/`, one config hook and `grub.cfg` to the stock Debian live squashfs), so nothing it adds reads a seed there; and
 # the guard would refuse anyway, because that root carries no `99-dr.cfg`. A stick left attached at the Live boot therefore
-# runs nothing here, and this stays true across a `cloud-init clean`.
+# runs nothing here: the live root carries no cloud-init to read a seed at all, and no `/etc/cloud` cache exists to clear.
 #
 # Add your own first-boot commands to the `runcmd` item below, after its guard. Keep this file credential-free: cloud-init's
 # own log, `journalctl -u cloud-config`, keeps every byte of a `write_files` entry, and the installer's root password comes
