@@ -14,11 +14,11 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
-| KI-229 | OPEN (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly) | — |
-| KI-230 | OPEN (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch) | — |
+| KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
+| KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
 | KI-232 | OPEN, DECISION PENDING (filed 2026-12-04: first refusal aborts the sweep; a policy refusal exits 2 `CONFIG_ERROR` although `REFUSED=4` exists) | — |
 | KI-233 | OPEN (filed 2026-12-04: a committed `resolved` record has no staleness signal, so a consumer that compares `released_at` against the record's own `resolved_at` passes forever) | — |
-| KI-123 | OPEN, FIX IN FLIGHT (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early) | — |
+| KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
 | KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
 | KI-225 | OPEN (2026-11-28: recursive transaction mkdir can recreate a removed Git common directory or project root during an in-flight operation) | — |
 | KI-220 | CLOSED BY DESIGN (2026-11-27; controller ruling clarified the timeout contract, and the test now checks group disappearance with bounded polling) | branch |
@@ -3095,10 +3095,9 @@ registry requests, printing progress per target) so a 21-target project can be s
 
 ## KI-123 - OCI tag listing aborts at `MAX_REGISTRY_ITEMS` (5000) tags
 
-**Status:** OPEN; severity: minor (raised to **blocking for the operator decision of 2026-12-04**, see below). `otel/opentelemetry-collector-contrib` lists more than 5000 tags and the whole resolve aborts. Wanted: make the cap a per-source option
-(`max_tags`) or filter pages by the target's template as they arrive (counting only matching tags), keeping a documented hard ceiling. `tags/list` is not pull-metered on Hub, so paging is cheap.
+**Status:** FIXED IN THIS BRANCH (filed as OPEN, severity minor; raised to **blocking for the operator decision of 2026-12-04**, see below). `otel/opentelemetry-collector-contrib` lists more than 5000 tags and the whole resolve aborts. The cap on the resolve path is now a documented hard ceiling on the target template's MATCHES, not on raw tags: `_OCIClient.iter_pages()` yields raw pages and the OCI scan (`_collect_oci_matches`) filters each page against the template and constraint as it arrives, so the raw list is never accumulated. `version_registry.MAX_OCI_TAG_MATCHES` is that one ceiling; the duplicate "too many matching tags" check in the old `oci_candidates` is gone. `oci_matching_tag_count()` exposes the same count without fetching manifests, so the age-window refusal (KI-230) can decide whether recommending SemVer is honest. Paging safety is unchanged (100-page limit, `last=`/origin/path comparison, redirect-origin refusal, empty-list error). `_OCIClient.tag_list()` still exists for an unfiltered caller and keeps its own `MAX_REGISTRY_ITEMS` guard on raw tags; it is not on the resolve path. Commit `bb38ecaeb`, tests in `tests/test_versions.py` and `tests/test_versions_rate_limit.py`, cmru lane `r0-r1` PASS bound to `4c77247b3`.
 
-**Operator decision 2026-12-04 (fix in flight).** The chosen fix is the page-time filter: filter each
+**Operator decision 2026-12-04 (implemented in `bb38ecaeb`).** The chosen fix is the page-time filter: filter each
 page against the target's template and constraint, count only matches, keep a documented hard
 ceiling on matches. Measured for the motivating case: `docker.io/library/node` lists **9357** tags
 (10 pages at `n=1000`), while its `{version}-slim` / `>=26,<27` match set is a few dozen, so the
@@ -4690,8 +4689,18 @@ The lanes under items 2 and 3 must stay byte-identical, because the whole-source
 
 ## KI-229 - the age window is project-wide only, so a project cannot keep its own published image current
 
-**Status:** OPEN (filed 2026-12-04; **operator decision made**, implementation in flight). Severity: should-fix.
+**Status:** FIXED IN THIS BRANCH (filed 2026-12-04; **operator decision made**). Severity: should-fix.
 Operator ruling: "own tools/releases are supposed to be the latest. the 14 day window only shall apply to external tools by default."
+
+Implemented per the decision: `version_config.py` accepts a target-level `age_window_days` as an
+integer `>= 0` (booleans and negatives refused) while `[versions].age_window_days` stays
+`> 0`; `_target_age_window` resolves the target's own value else the inherited one and
+`_resolve_all_targets` passes the effective window per target; `0` skips the cutoff comparison
+in the SemVer, rolling and override paths; `_ResumeStore.fingerprint` includes the effective
+window; the resolve report's `AGE WINDOW` column and `check --json` show the applied window.
+Commits `4ac345491` (code), `7b0111124`/`80708bc27`/`4c77247b3` (tests, red first), `98e3ad839`
+(docs); cmru lane `r0-r1` PASS bound to `4c77247b3`. The project-level `0` decision is recorded
+in SPEC S2.7: refused.
 
 **Problem.** `age_window_days` is a project-level value (`version_config.py:246-252`,
 `versions.py:1296-1300`) applied to every target of that project (`_resolve_all_targets`,
@@ -4728,8 +4737,20 @@ parts of this resolve.
 
 ## KI-230 - an age-window refusal names no way out, and the rolling form refuses the override escape hatch
 
-**Status:** OPEN (filed 2026-12-04). Severity: should-fix (operator: "error message is only half
+**Status:** FIXED IN THIS BRANCH (filed 2026-12-04). Severity: should-fix (operator: "error message is only half
 understood and it does not give constructive advice how to proceed").
+
+Implemented: `versions.py` has ONE refusal builder, `_too_young_error`, extending the shared
+`_age_window_remedies` list. Every age-window refusal states the cutoff, `eligible from <timestamp>
+(<n> days remaining)`, then only remedies the tool honours, each with the value to write: a literal
+versioned tag (naming the newest age-eligible one when cheaply known), SemVer selection with the
+exact template and its measured match count — gated on `_oci_match_cap_status`, so above the tag
+ceiling the message states that a SemVer target would be refused and prints the count instead —
+the target's own `age_window_days` including `0` with the own-versus-external rule from KI-229, and
+the rolling-versus-SemVer override statement. The weak-evidence warning stays the message's tail.
+Commits `8ff5ad8fb` (code), `0f95b96e1` (tests, red first: 5 failed / 6455 passed), `98e3ad839`
+(docs: SPEC S2.7 required-content list); cmru lane `r0-r1` PASS bound to `8ff5ad8fb` (R0 PASS,
+R1 100.0 %, 17824/17824 lines, 7466/7466 branches).
 
 **Problem.** The shipped refusal is:
 

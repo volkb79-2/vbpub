@@ -19,13 +19,19 @@ from dataclasses import dataclass
 from itertools import groupby
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Mapping
+from typing import Callable, Iterator, Mapping
 
 
 USER_AGENT = "cmru-versions/1"
 REQUEST_TIMEOUT_SECONDS = 25
 MAX_METADATA_BYTES = 32 * 1024 * 1024
 MAX_REGISTRY_ITEMS = 5000
+# KI-123: the OCI tag ceiling counts MATCHES, not raw tags. A page is filtered
+# against the target template and constraint as it arrives, so a repository that
+# lists many thousands of raw tags still resolves a template that matches a few
+# dozen (docker.io/library/node lists 9357). The ceiling is on the matched set,
+# because that is the set whose manifests this command would fetch.
+MAX_OCI_TAG_MATCHES = MAX_REGISTRY_ITEMS
 
 
 class RegistryError(RuntimeError):
@@ -615,12 +621,21 @@ class _OCIClient:
             raise RegistryError(f"OCI registry returned a non-object response for {url}")
         return payload, response_headers
 
-    def tag_list(self) -> list[str]:
-        tags: list[str] = []
+    def iter_pages(self) -> Iterator[list[str]]:
+        """Yield each raw ``tags/list`` page in registry order (KI-123).
+
+        The paging safety contract is exactly the unfiltered listing's: a page
+        limit, the ``last=``/origin/path comparison on the ``Link`` header, the
+        redirect-origin refusal, and an error when the registry lists nothing.
+        Callers that count a ceiling do it on their own filtered set, so the raw
+        length is never accumulated here: ``docker.io/library/node`` lists 9357
+        tags and no caller needs all of them.
+        """
         url = f"{self.registry}/v2/{self.repository}/tags/list?n=1000"
         expected = urllib.parse.urlsplit(url)
         expected_origin = _RegistryRedirectHandler._origin(url)
         page_count = 0
+        listed_any = False
         while url:
             page_count += 1
             if page_count > 100:
@@ -629,9 +644,8 @@ class _OCIClient:
             page = payload.get("tags")
             if not isinstance(page, list) or not all(isinstance(t, str) for t in page):
                 raise RegistryError(f"OCI registry returned an invalid tag list for {self.repository}")
-            tags.extend(page)
-            if len(tags) > MAX_REGISTRY_ITEMS:
-                raise RegistryError(f"OCI registry listed more than {MAX_REGISTRY_ITEMS} tags for {self.repository}")
+            if page:
+                listed_any = True
             link = headers.get("link", "")
             next_match = re.search(r"<([^>]+)>\s*;\s*rel=\"?next\"?", link, re.IGNORECASE)
             if next_match:
@@ -649,11 +663,21 @@ class _OCIClient:
                     raise RegistryError(
                         f"OCI registry returned an unsafe pagination link for {self.repository}"
                     )
-                url = next_url
+                following = next_url
             else:
-                url = ""
-        if not tags:
+                following = ""
+            yield page
+            url = following
+        if not listed_any:
             raise RegistryError(f"OCI registry returned no tags for {self.repository}")
+
+    def tag_list(self) -> list[str]:
+        """Every raw tag. Prefer :meth:`iter_pages` for a template-filtered scan."""
+        tags: list[str] = []
+        for page in self.iter_pages():
+            tags.extend(page)
+            if len(tags) > MAX_REGISTRY_ITEMS:
+                raise RegistryError(f"OCI registry listed more than {MAX_REGISTRY_ITEMS} tags for {self.repository}")
         return tags
 
     def tag_evidence(self, tag: str) -> tuple[datetime, str, str]:
@@ -800,6 +824,70 @@ def _merge_oci_candidate(result: dict[str, Candidate], candidate: Candidate) -> 
         )
 
 
+def _oci_tag_matcher(template: str, constraint: str) -> tuple[re.Pattern[str], Callable[[str], str | None]]:
+    """A page-time matcher: one raw tag -> its version when it matches, else ``None``.
+
+    KI-123: the template filter and the constraint are applied to each page as
+    it arrives, so a repository that lists 9357 raw tags never has to be held in
+    memory to decide a template that matches a few dozen.
+    """
+    pattern = re.escape(template)
+    pattern = pattern.replace(re.escape("{version}"), r"(?P<version>.+?)")
+    tag_re = re.compile("^" + pattern + "$")
+
+    def match(raw: str) -> str | None:
+        found = tag_re.fullmatch(raw)
+        if not found:
+            return None
+        version = found.group("version")
+        return version if version_satisfies(version, constraint) else None
+
+    return tag_re, match
+
+
+def oci_matching_tag_count(source: Mapping[str, str], constraint: str) -> int:
+    """How many tags this image lists that match the target's template and constraint.
+
+    This is the number the OCI tag ceiling is defined on (:data:`MAX_OCI_TAG_MATCHES`),
+    and the number a caller must compare against it before it recommends
+    ``selection = "semver"`` to an operator (KI-230). It pages the registry, so it
+    costs requests but fetches no manifests, and it holds only a counter: the raw
+    listing is never accumulated here either.
+    """
+    registry, repository = _oci_identity(source["image"])
+    client = _OCIClient(registry, repository, source)
+    _pattern, match = _oci_tag_matcher(source["tag"], constraint)
+    count = 0
+    for page in client.iter_pages():
+        for raw in page:
+            if match(raw) is not None:
+                count += 1
+    return count
+
+
+def _collect_oci_matches(
+    client: _OCIClient, source: Mapping[str, str], constraint: str,
+) -> list[tuple[str, str]]:
+    """Matched ``(tag, version)`` pairs, filtered page by page under the match ceiling."""
+    _pattern, match = _oci_tag_matcher(source["tag"], constraint)
+    matched: list[tuple[str, str]] = []
+    for page in client.iter_pages():
+        for raw in page:
+            version = match(raw)
+            if version is None:
+                continue
+            matched.append((raw, version))
+            if len(matched) > MAX_OCI_TAG_MATCHES:
+                raise RegistryError(
+                    f"OCI image {source['image']} has more than {MAX_OCI_TAG_MATCHES} tags matching "
+                    f"its template {source['tag']!r} and constraint {constraint!r}; "
+                    "narrow the constraint or bracket the version range"
+                )
+    if not matched:
+        raise RegistryError(f"OCI image {source['image']} has no tags matching its template and constraint")
+    return matched
+
+
 def oci_candidates(
     source: Mapping[str, str], constraint: str, cutoff: datetime | None = None,
 ) -> dict[str, Candidate]:
@@ -814,24 +902,8 @@ def oci_candidates(
     """
     registry, repository = _oci_identity(source["image"])
     client = _OCIClient(registry, repository, source)
-    template = source["tag"]
-    pattern = re.escape(template)
-    pattern = pattern.replace(re.escape("{version}"), r"(?P<version>.+?)")
-    tag_re = re.compile("^" + pattern + "$")
     result: dict[str, Candidate] = {}
-    matched: list[tuple[str, str]] = []
-    for tag in client.tag_list():
-        match = tag_re.fullmatch(tag)
-        if not match:
-            continue
-        version = match.group("version")
-        if not version_satisfies(version, constraint):
-            continue
-        matched.append((tag, version))
-    if not matched:
-        raise RegistryError(f"OCI image {source['image']} has no tags matching its template and constraint")
-    if len(matched) > MAX_REGISTRY_ITEMS:
-        raise RegistryError(f"OCI image {source['image']} has too many matching tags")
+    matched = _collect_oci_matches(client, source, constraint)
     if cutoff is not None:
         ordered = sorted(matched, key=lambda item: _semver_key(item[1]), reverse=True)
         for _key, group in groupby(ordered, key=lambda item: _semver_key(item[1])):
