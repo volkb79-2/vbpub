@@ -440,7 +440,7 @@ ok_case
 # The two cases run the SAME rendering, once with the marker absent and once with it present, and run it with a real
 # `/bin/sh` as the outermost process. Because the marker's absolute path is what the guard reads, the absent case needs a
 # root where it is absent; the example's path is `/etc/cloud/...`, which cannot be created here, so what varies between the
-# cases is which root the script SEES: the earlier section-4 jeux re-root the path, and these cases reuse that mechanism.
+# cases is which root the script SEES: the earlier section-4 cases re-root the path, and these cases reuse that mechanism.
 if [ "$predicate_ok" = 1 ]; then
   printf 'installed\n' >"$WITNESS_PRESENT$predicate_path"   # what the installer bakes into the root filesystem (DR-154)
   # The rendering carries the example's absolute predicate path, so each case runs a copy re-rooted onto its own fixture:

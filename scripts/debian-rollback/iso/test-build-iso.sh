@@ -72,6 +72,13 @@ check_live_packages() { # check_live_packages ISO MSG LIST -> 0 no cloud-init pa
     echo "the ISO carries no readable /live/filesystem.packages (the live root's own dpkg record), so whether the live root holds a cloud-init package is UNKNOWN; a stock Debian live ISO carries one" >"$2"
     return 2
   fi
+  # An extraction that SUCCEEDED proves a MEMBER of that name exists, not that it is a file: a base whose
+  # /live/filesystem.packages is a directory extracts into a directory, and the read below would then fail with awk's own
+  # message and no verdict at all. A shape this check cannot read is UNKNOWN, like any other unreadable member.
+  if [ ! -f "$3" ]; then
+    echo "the ISO's /live/filesystem.packages extracted to something that is not a regular file, so whether the live root holds a cloud-init package is UNKNOWN; a stock Debian live ISO carries that member as a file" >"$2"
+    return 2
+  fi
   awk -F'\t' '{ name = $1; sub(/:.*$/, "", name); if (name ~ /^cloud-init/) print $1 }' "$3" >"$3.cloud-names"
   if grep -q . "$3.cloud-names"; then
     echo "the live root's package list names a cloud-init package: $(tr '\n' ' ' <"$3.cloud-names"); cloud-init belongs to the INSTALLED system, where the installer adds it, never to this image, whose live root would then read a stick's seed at the live boot" >"$2"
@@ -264,6 +271,13 @@ xorriso -as mkisofs -R -J -o "$WORK/witness-pkg-nolist.iso" "$WORK/witness-pkg-n
 witness_ok pkg-hit 1
 witness_ok pkg-substring 0
 witness_ok pkg-nolist 2
+# ... and a member that exists but is a DIRECTORY: xorriso extracts it successfully, so an extraction result alone would
+# read as a file that happens to be empty. It is a member this check cannot read, hence UNKNOWN.
+rm -rf -- "$WORK/witness-pkg-dirmember-src"
+mkdir -p "$WORK/witness-pkg-dirmember-src/live/filesystem.packages"
+printf 'inside a directory member\n' >"$WORK/witness-pkg-dirmember-src/live/filesystem.packages/inner"
+xorriso -as mkisofs -R -J -o "$WORK/witness-pkg-dirmember.iso" "$WORK/witness-pkg-dirmember-src" >/dev/null 2>&1
+witness_ok pkg-dirmember 2
 
 if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/no-choice.iso" >"$WORK/missing.out" 2>&1; then
   echo "FAIL build without --bootloader unexpectedly succeeded" >&2
