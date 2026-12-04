@@ -1,0 +1,298 @@
+"""Witnesses for `jsonl-metrics.py orient`'s pi stream support (`orient-pi`).
+
+A `pi --mode json` run stream is NOT a Claude Code transcript: tool calls are
+`tool_execution_start` / `tool_execution_end` records paired by `toolCallId`,
+results carry their text under `result.content[].text`, and the run's own
+`message_update` / `tool_execution_update` records are cumulative PARTIAL
+snapshots. Measured on a real run stream: `tool_execution_update` records were
+210 against 88 completed calls, so counting them (or their partial sizes)
+multiplies the orientation cost by several times. These tests pin that.
+
+The tool is a script, not an importable package module, so it is loaded the way
+`test_remote_mutation_audit_tools.py` loads its subjects.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+
+
+def _load_tool(filename: str):
+    path = TOOLS / filename
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def metrics():
+    return _load_tool("jsonl-metrics.py")
+
+
+# ---------------------------------------------------------------------------
+# fixture builders — small inline streams, never a copy of a real 90k-line run
+# ---------------------------------------------------------------------------
+
+def _session() -> dict:
+    return {"type": "session", "version": 3, "id": "01a2-fixture",
+            "timestamp": "2026-12-04T05:58:18.157Z", "cwd": "/workspaces/vbpub"}
+
+
+def _start(tid: str, name: str, args: dict) -> dict:
+    return {"type": "tool_execution_start", "toolCallId": tid,
+            "toolName": name, "args": args}
+
+
+def _end(tid: str, name: str, text: str) -> dict:
+    return {"type": "tool_execution_end", "toolCallId": tid, "toolName": name,
+            "result": {"content": [{"type": "text", "text": text}]}}
+
+
+def _partial(tid: str, name: str, args: dict, text: str) -> dict:
+    return {"type": "tool_execution_update", "toolCallId": tid, "toolName": name,
+            "args": args, "partialResult": {"content": [{"type": "text", "text": text}]}}
+
+
+def _write(tmp_path: Path, name: str, records: list[dict]) -> Path:
+    path = tmp_path / name
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return path
+
+
+def _run_cli(module, monkeypatch, capsys, *argv) -> str:
+    """Run the tool's real CLI (argparse included) and return its stdout."""
+    monkeypatch.setattr(sys, "argv", ["jsonl-metrics.py", *argv])
+    module.main()
+    return capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# 1. boundary: the first mutating call, counted 0-based over the call order
+# ---------------------------------------------------------------------------
+
+def test_boundary_is_the_first_edit_and_only_pre_edit_calls_count(metrics, tmp_path):
+    stream = _write(tmp_path, "chain.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "bash", {"command": "ls nyxloom"}),
+        _end("c2", "bash", "b" * 40),
+        _start("c3", "edit", {"path": "nyxloom/docs/x.md"}),
+        _end("c3", "edit", "ok"),
+        _start("c4", "bash", {"command": "cat nyxloom/docs/y.md"}),
+        _end("c4", "bash", "c" * 4000),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["boundary_idx"] == 2
+    assert d["orientation_calls"] == 2
+    assert d["total_chars"] == 440          # 400 + 40, the post-boundary call excluded
+    assert d["total_tokens"] == 110         # chars/4, the same estimate `orient` uses
+    assert d["engine"] == "pi"
+
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "orientation ends at call #2" in out
+    assert "~110 tokens read" in out
+    assert "ends at call #" in out and "None" not in out
+
+
+# ---------------------------------------------------------------------------
+# 2. tool_execution_update partials are NOT the cost; the END's size is
+# ---------------------------------------------------------------------------
+
+def test_partial_updates_are_never_counted(metrics, tmp_path):
+    stream = _write(tmp_path, "partials.jsonl", [
+        _session(),
+        # one call, three cumulative partials that are each LARGER than the
+        # final result: counting any of them inflates the cost 5x or more.
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
+        _partial("c1", "bash", {"command": "cat nyxloom/docs/x.md"}, "p" * 1000),
+        _partial("c1", "bash", {"command": "cat nyxloom/docs/x.md"}, "p" * 2000),
+        _partial("c1", "bash", {"command": "cat nyxloom/docs/x.md"}, "p" * 3000),
+        _end("c1", "bash", "f" * 200),
+        _start("c2", "edit", {"path": "nyxloom/docs/x.md"}),
+        _end("c2", "edit", "ok"),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["orientation_calls"] == 1
+    assert d["total_chars"] == 200
+    assert d["total_tokens"] == 50
+
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "~50 tokens read" in out
+
+
+def test_update_only_call_has_no_size(metrics, tmp_path):
+    """A start whose END never arrived (a killed call) contributes a call but
+    no characters — pairing is by toolCallId, never by adjacency."""
+    stream = _write(tmp_path, "unpaired.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
+        _partial("c1", "bash", {"command": "cat nyxloom/docs/x.md"}, "p" * 5000),
+        _start("c2", "bash", {"command": "grep -rn needle nyxloom/src"}),
+        _end("c2", "bash", "g" * 120),
+        _start("c3", "edit", {"path": "nyxloom/src/x.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["boundary_idx"] == 2
+    assert d["orientation_calls"] == 2
+    assert d["total_chars"] == 120
+
+
+# ---------------------------------------------------------------------------
+# 3. kind vocabulary: whole-file vs range, on bash and read
+# ---------------------------------------------------------------------------
+
+def test_kind_slice_for_sed_range_and_full_for_whole_file(metrics, tmp_path):
+    stream = _write(tmp_path, "kinds.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "sed -n '500,720p' nyxloom/tools/jsonl-metrics.py"}),
+        _end("c1", "bash", "s" * 800),
+        _start("c2", "bash", {"command": "cat nyxloom/tools/other.py"}),
+        _end("c2", "bash", "f" * 400),
+        _start("c3", "read", {"path": "nyxloom/tools/third.py", "offset": 10, "limit": 20}),
+        _end("c3", "read", "r" * 40),
+        _start("c4", "edit", {"path": "nyxloom/tools/third.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["per_file"]["nyxloom/tools/jsonl-metrics.py"]["kind"] == "slice"
+    assert d["per_file"]["nyxloom/tools/other.py"]["kind"] == "full"
+    assert d["per_file"]["nyxloom/tools/third.py"]["kind"] == "slice"
+    kinds = {ev["path"]: ev["kind"] for ev in d["events"]}
+    assert kinds["nyxloom/tools/jsonl-metrics.py"] == "slice"
+    assert kinds["nyxloom/tools/other.py"] == "full"
+
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "slice" in out and "full" in out
+    # the per-tool split is the line `orient` cannot print for Claude Code
+    assert "tool split: bash" in out
+    assert "~190 tokens read" in out        # (800 + 400 + 40) // 4
+
+
+# ---------------------------------------------------------------------------
+# 4. no mutation at all: boundary None, said out loud, never a crash
+# ---------------------------------------------------------------------------
+
+def test_stream_without_mutation_reports_no_boundary(metrics, tmp_path):
+    stream = _write(tmp_path, "no-edit.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "git log --oneline -5"}),
+        _end("c1", "bash", "l" * 400),
+        _start("c2", "bash", {"command": "cat nyxloom/docs/x.md"}),
+        _end("c2", "bash", "d" * 400),
+        {"type": "agent_end"},
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["boundary_idx"] is None
+    assert d["orientation_calls"] == 2
+    assert d["total_chars"] == 800
+
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "no file mutation" in out
+    assert "2 tool calls" in out or "2 calls" in out
+
+
+# ---------------------------------------------------------------------------
+# 5. auto-detect: `orient` itself routes a pi stream to the pi engine
+# ---------------------------------------------------------------------------
+
+def test_orient_auto_detects_a_pi_stream(metrics, monkeypatch, capsys, tmp_path):
+    stream = _write(tmp_path, "auto.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "read", {"path": "nyxloom/docs/y.md"}),
+        _end("c2", "read", "b" * 40),
+        _start("c3", "edit", {"path": "nyxloom/docs/x.md"}),
+    ])
+    out = _run_cli(metrics, monkeypatch, capsys, "orient", str(stream))
+    assert "tool split: bash" in out        # the pi engine's own line
+    assert "orientation ends at call #2" in out
+    assert "~110 tokens read" in out
+    assert "Edit/Write/NotebookEdit" not in out
+
+    # the same file through the explicit alias is byte-identical
+    alias_out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert alias_out == out
+
+
+def test_orient_keeps_the_claude_path_for_a_claude_transcript(metrics, monkeypatch, capsys, tmp_path):
+    claude = _write(tmp_path, "claude.jsonl", [
+        {"type": "user", "message": {"role": "user", "content": "go"}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
+         "message": {"usage": {"input_tokens": 10, "output_tokens": 5}, "content": [
+             {"type": "tool_use", "id": "t1", "name": "Read",
+              "input": {"file_path": "/workspaces/dstdns/libs/x.py", "limit": 20}}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "r" * 400}]}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:01Z",
+         "message": {"usage": {"input_tokens": 10, "output_tokens": 5}, "content": [
+             {"type": "tool_use", "id": "t2", "name": "Edit",
+              "input": {"file_path": "/workspaces/dstdns/libs/x.py"}}]}},
+    ])
+    out = _run_cli(metrics, monkeypatch, capsys, "orient", str(claude))
+    assert "tool split:" not in out                   # never routed to the pi engine
+    assert "first Edit/Write/NotebookEdit" in out
+    assert "1 read-tool" in out
+    assert "~100 tokens read" in out                  # 400 chars read before the Edit
+
+
+# ---------------------------------------------------------------------------
+# 6. --handoff is reused unchanged (diff the read-set against scope.touch)
+# ---------------------------------------------------------------------------
+
+HANDOFF = """---
+package: demo
+scope:
+  touch:
+    - "nyxloom/docs/x.md"
+    - "nyxloom/docs/z.md"
+escalate_if:
+  - "anything else"
+---
+body
+"""
+
+
+def test_handoff_diff_works_on_a_pi_stream(metrics, monkeypatch, capsys, tmp_path):
+    (tmp_path / "handoff.md").write_text(HANDOFF)
+    stream = _write(tmp_path, "handoff.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md nyxloom/docs/y.md"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "edit", {"path": "nyxloom/docs/x.md"}),
+    ])
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream),
+                   "--handoff", str(tmp_path / "handoff.md"))
+    assert "[in scope.touch]" in out
+    assert "nyxloom/docs/y.md" in out                 # read but not declared
+    assert "nyxloom/docs/z.md" in out                 # declared but never read
+    assert "escalate_if" not in "".join(
+        line for line in out.splitlines() if "[NOT in scope.touch]" in line)
+
+
+def test_json_output_carries_the_engine_and_tool_split(metrics, monkeypatch, capsys, tmp_path):
+    stream = _write(tmp_path, "json.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "read", {"path": "nyxloom/docs/y.md"}),
+        _end("c2", "read", "b" * 80),
+        _start("c3", "edit", {"path": "nyxloom/docs/x.md"}),
+    ])
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream), "--json")
+    payload = json.loads(out[out.index("{"):])
+    assert payload["engine"] == "pi"
+    assert payload["boundary_idx"] == 2
+    assert payload["tool_split"]["bash"]["calls"] == 1
+    assert payload["tool_split"]["bash"]["chars"] == 400
+    assert payload["tool_split"]["read"]["tokens"] == 20
