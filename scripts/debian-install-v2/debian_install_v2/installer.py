@@ -813,8 +813,8 @@ class Installer:
         except Exception:
             return ""
         names = (
-            "layout_partitioning", "root_shrink", "root_resize", "root_cap_guards",
-            "swap_partitions", "disk_transaction", "io_benchmark", "iocost",
+            "root_shrink", "root_resize", "root_cap_guards",
+            "swap_partitions", "io_benchmark", "iocost",
             "health_gate", "cloud_init_cache_cleanup", "host_setup_snapshot",
         )
         shown = []
@@ -4308,24 +4308,13 @@ MaxFileSec=1month
 
     def _health_gate_swap_devices(self, *, mark_step: bool = True) -> None:
         if self._is_btrfs_root():
-            if self.config.run_zswap_config:
-                self._health_gate_zswap()
-            self._health_gate_iocost()
-            output_file = Path(self.config.stage2_output)
-            if not self.actions.dry_run and not (
-                output_file.is_file() and output_file.stat().st_size >= 0
-            ):
-                raise InstallerError(f"health gate failed: stage2 log does not exist: {output_file}")
-            if mark_step:
-                self._mark_step(
-                    "health_gate",
-                    "success",
-                    "btrfs_swap_stage_two_pending: no swap partition is activated on a "
-                    "btrfs root in this change, so there is no swap device to verify",
-                )
-            return
-        fstab_path = Path("/etc/fstab")
-        fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
+            # A btrfs root activates the same tail swaps, so the gate verifies
+            # exactly the ext4 facts below; only the reader of /etc/fstab
+            # differs, because a btrfs data-subvolume run rewrites it itself.
+            fstab_lines = self._read_fstab_lines()
+        else:
+            fstab_path = Path("/etc/fstab")
+            fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
         fstab_swap_lines = [
             line for line in fstab_lines
             if line.strip() and len(line.split()) >= 3 and line.split()[2].lower() == "swap"
@@ -5953,23 +5942,18 @@ MaxFileSec=1month
         # file exists. See that comment for why.
 
     def _stage2_btrfs(self) -> None:
-        """Stage two for an ISO-installed btrfs root: no table or resize work."""
+        """Stage two for an ISO-installed btrfs root: the same layout, filesystem half from the seam.
+
+        There is no shrink hook on btrfs (stage one records that skip), but the
+        table write, the root grow, the swap activation and the data area are
+        the shared plan: `sfdisk`/`partx` for the partition, and the root
+        backend for the filesystem.
+        """
         self._configure_control_plane_memory_min()
         self._packages(["btrfs-progs", "util-linux"], "stage2")
-        self._mark_step(
-            "layout_partitioning",
-            "skipped",
-            "btrfs_root_no_partitioning: root, swap and data use the ISO top-level layout",
-        )
-        self._mark_step(
-            "swap_partitions", "skipped",
-            "btrfs_swap_stage_two_pending: swap partitions are planned on a btrfs root "
-            "but not activated in this change",
-        )
-        self._mark_step(
-            "disk_transaction", "skipped",
-            "btrfs_root_no_partitioning: no partition table is written on a btrfs root",
-        )
+        # Never rewrite a partition table that still backs active swap.
+        swap_partitions_already_written = self._swap_partitions_already_planned_in_table()
+        self._disable_active_swap()
         if self.config.run_zswap_config:
             self._configure_zswap()
         if self.config.run_cgroup2_config:
@@ -5986,12 +5970,15 @@ MaxFileSec=1month
             "io_benchmark", "skipped",
             "iobench_raw_unavailable_on_btrfs: no supported temporary benchmark span on btrfs; Q-A import is pending",
         )
+        if not swap_partitions_already_written:
+            self._apply_known_swap_shape()
+        self._ensure_disk_transaction_manifest()
+        # The iocost model consumes the coefficients produced by the install
+        # benchmark. Configure it only after that result is available.
         self._configure_iocost()
-        self._mark_step(
-            "root_resize", "skipped",
-            "btrfs_root_grow_stage_two_pending: the planned btrfs root grow is not "
-            "applied in this change",
-        )
+        self._grow_root_to_plan()
+        self._configure_root_cap_boot_guards()
+        self._activate_swap_partitions()
         if self._data_area_cfg().kind != "none":
             self._configure_data_area()
         self._health_gate_swap_devices()

@@ -268,6 +268,8 @@ class BtrfsLayoutHost:
             self.active_swaps.append(key[-1])
             return True, ""
         if key[:3] == ("/usr/bin/findmnt", "-rn", "-o"):
+            if key[3] == "SOURCE,TARGET,FSTYPE":
+                return True, ""  # the disk preflight: no partition of this disk is mounted
             raise ActionError("action failed (1): not mounted")
         return False, None
 
@@ -369,6 +371,33 @@ def _first_index(names: list[str], *wanted: str) -> int:
         if name in wanted:
             return index
     raise AssertionError(f"none of {wanted} ran; sequence was {names}")
+
+
+_INERT_STAGE_TWO = (
+    "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
+    "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
+    "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+    "_verify_control_plane_memory_min", "_run_cpu_benchmark",
+    "_release_apt_timers", "_cleanup_cloud_init_cache",
+    "_snapshot_host_setup_once",
+)
+
+
+def _stub_layout_steps(installer) -> None:
+    """Inert layout steps for tests that are about something other than the layout.
+
+    Stage two on btrfs now reaches the real plan (a table read, a grow and a
+    swap activation), which needs a live-geometry boundary; a test that does
+    not model one stubs the layout out instead of scripting a whole disk.
+    """
+    installer._swap_partitions_already_planned_in_table = lambda: False
+    for name in (
+        "_disable_active_swap", "_ensure_disk_transaction_manifest",
+        "_apply_known_swap_shape", "_grow_root_to_plan",
+        "_configure_root_cap_boot_guards", "_activate_swap_partitions",
+        "_configure_data_area", "_health_gate_swap_devices",
+    ):
+        setattr(installer, name, lambda *_a, **_k: None)
 
 
 # ---------------------------------------------------------------- discovery
@@ -603,6 +632,7 @@ def test_btrfs_install_benchmark_request_is_accepted_but_stage_two_skips_it(
         config_overrides={"run_io_benchmark": True},
     )
     installer._validate_root_config()
+    _stub_layout_steps(installer)
     # The other stage-two steps write real host paths; only the benchmark step is under test.
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
@@ -800,12 +830,11 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
     """The real swap/grow/data sequence runs end to end on the fake boundary."""
     host = _swap_plan_host()
     actions = _layout_actions(host)
+    written: dict[str, str] = {}
     installer = _stage_two_installer(
         tmp_path, actions, config_overrides=SWAP_ON_OVERRIDES,
-        fstab_rows=lambda: installer._read_fstab_lines(),
+        fstab_rows=lambda: written.get("/etc/fstab", "").splitlines(),
     )
-    written: dict[str, str] = {}
-    installer._read_fstab_lines = lambda: written.get("/etc/fstab", "").splitlines()
     install_write = installer.actions.write_file
     installer.actions.write_file = lambda path, content, mode=0o644: (
         written.__setitem__(path, content), install_write(path, content, mode)
@@ -1226,7 +1255,6 @@ def test_btrfs_benchmark_skip_is_still_named_and_swap_is_no_longer_pending(tmp_p
         "_snapshot_host_setup_once",
     ):
         monkeypatch.setattr(installer, name, lambda *args, **kwargs: None)
-    installer._health_gate_swap_devices()
     installer._stage2()
 
     steps = installer.state.data["steps"]
@@ -1311,6 +1339,7 @@ def _resume_btrfs_installer(
     tmp_path: Path, actions: BoundaryActions, monkeypatch,
 ) -> Installer:
     installer = _btrfs_installer(tmp_path, actions=actions)
+    _stub_layout_steps(installer)
     store = StateStore(installer.config.state_dir)
     store.save_new(StateStore.new(installer.config))
     installer.state = store
@@ -1329,6 +1358,7 @@ def _resume_btrfs_installer(
 def test_host_setup_snapshot_runs_once_and_is_the_last_successful_step(tmp_path):
     actions = _snapshot_actions()
     installer = _btrfs_installer(tmp_path, actions=actions)
+    _stub_layout_steps(installer)
     installer._configure_control_plane_memory_min = lambda: installer._mark_step("memory", "success")
     installer._packages = lambda *args, **kwargs: installer._mark_step("packages", "success")
     for name in (
@@ -1614,6 +1644,7 @@ def test_stage_units_export_dr_state_none(tmp_path):
 def test_stage2_btrfs_writes_schema_two_completion_marker(tmp_path, monkeypatch):
     actions = BoundaryActions()
     installer = _btrfs_installer(tmp_path, actions=actions)
+    _stub_layout_steps(installer)
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
