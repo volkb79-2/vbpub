@@ -398,8 +398,19 @@ def test_target_zero_window_resolves_a_freshly_published_version(monkeypatch, tm
     window and still refuses the same fresh release. This fails if the target's
     own window is not what `_resolve_target` compares against.
     """
-    fresh = [registry.Candidate("1.0.0", FRESH, "fixture")]
-    monkeypatch.setattr(versions, "candidates", lambda *_args, **_kwargs: {"1.0.0": fresh[0]})
+    # The own artifact was published yesterday, the external tool 30 days ago:
+    # both targets resolve in one command, each under its own window.
+    releases = {
+        "ghcr.io/acme/own": {"1.0.0": registry.Candidate("1.0.0", FRESH, "fixture")},
+        "ghcr.io/acme/tool": {"0.9.0": registry.Candidate("0.9.0", OLD, "fixture")},
+    }
+    seen: list[str] = []
+
+    def _candidates(_family, source, _constraint, *_args):
+        seen.append(source["image"])
+        return releases[source["image"]]
+
+    monkeypatch.setattr(versions, "candidates", _candidates)
     own = {"mode": "single", "constraint": "*", "age_window_days": 0, "oci": {"image": "ghcr.io/acme/own", "tag": "{version}"}}
     external = {"mode": "single", "constraint": "*", "oci": {"image": "ghcr.io/acme/tool", "tag": "{version}"}}
 
@@ -409,11 +420,18 @@ def test_target_zero_window_resolves_a_freshly_published_version(monkeypatch, tm
     assert results["oci.own"].version == "1.0.0"
     assert results["oci.own"].age_window_days == 0
     assert results["oci.own"].age_cutoff == NOW
+    assert results["oci.tool"].version == "0.9.0"
     assert results["oci.tool"].age_window_days == 14
     assert results["oci.tool"].age_cutoff == NOW - timedelta(days=14)
 
+    # The same two targets, with only the fresh own-artifact release published:
+    # the default-window target refuses alone, the `0` target still resolves.
+    releases["ghcr.io/acme/tool"] = {"1.0.0": registry.Candidate("1.0.0", FRESH, "fixture")}
     with pytest.raises(versions.VersionsError, match="no age-eligible version"):
         versions._resolve_targets({"oci.tool": external}, age_window_days=14, resolved_at=NOW, owner="root")
+    assert versions._resolve_targets(
+        {"oci.own": own}, age_window_days=14, resolved_at=NOW, owner="root",
+    )["oci.own"].version == "1.0.0"
 
 
 def test_zero_window_still_records_its_digest_and_cutoff(monkeypatch):
