@@ -3661,6 +3661,102 @@ def test_standalone_project_local_target_resolves_and_records_project_side(tmp_p
     assert (project_root / "constraints" / "constraints.txt").is_file()
 
 
+def test_written_record_carries_the_effective_window_and_its_reader_accepts_it(
+    tmp_path, monkeypatch,
+):
+    """F1: `resolved.age_window_days` is written, correct for both declarations, and loads.
+
+    The witness reads the WRITTEN `cmru.toml` back rather than asserting a
+    return value: the claim in SPEC is about the persisted record, and
+    :func:`cmru.version_config.parse_versions_section` is the reader that must
+    accept what :meth:`TargetResult.state` writes.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    project_root = tmp_path / "standalone"
+    project_root.mkdir()
+    config_path = project_root / "cmru.toml"
+    config_path.write_text(
+        _project_config("standalone", _versions_table(21)).replace(
+            "schema_version = 1\n",
+            'schema_version = 1\n[github]\nowner = "example"\nrepo = "demo"\n'
+            'owner_type = "user"\ntoken_source = "cmru"\n[targets]\nhost = "github"\nregistry = []\n',
+            1,
+        ).replace(
+            'constraint = ">=2.31.0,<3.0.0"',
+            'constraint = ">=2.31.0,<3.0.0"\nage_window_days = 0',
+            1,
+        ).replace(
+            '[versions.targets."pypi.requests"]',
+            '[versions.targets."pypi.own"]',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(hours=2)),
+    })
+
+    class Process:
+        returncode = 0
+        stdout = "requests==2.32.0\n"
+        stderr = ""
+
+    monkeypatch.setattr(versions, "run_process", lambda *_args, **_kwargs: Process())
+    assert versions.main(["resolve", "all", "--config", str(config_path)]) == 0
+    document = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    written = document["versions"]["targets"]["pypi.own"]["resolved"]
+    # A target that DECLARED `0` records `0`, not the project's 21.
+    assert written["age_window_days"] == 0
+    assert written["age_cutoff"] == versions._timestamp(now)
+    # The reader accepts the record the writer just produced, and the same
+    # reader still accepts a record written by an older release (no key).
+    loaded = parse_versions_section(
+        {"targets": {"pypi.own": {
+            "mode": "single", "constraint": "*", "resolved": written,
+            "pypi": {"name": "requests", "registry": "https://pypi.org"},
+        }}}, "project",
+    )
+    assert loaded["targets"]["pypi.own"]["resolved"]["age_window_days"] == 0
+    legacy = {key: value for key, value in written.items() if key != "age_window_days"}
+    assert parse_versions_section(
+        {"targets": {"pypi.own": {
+            "mode": "single", "constraint": "*", "resolved": legacy,
+            "pypi": {"name": "requests", "registry": "https://pypi.org"},
+        }}}, "project",
+    )["targets"]["pypi.own"]["resolved"].get("age_window_days") is None
+    for bad in (-1, True, 1.5, "0"):
+        with pytest.raises(ValueError, match="age_window_days must be an integer >= 0"):
+            parse_versions_section(
+                {"targets": {"pypi.own": {
+                    "mode": "single", "constraint": "*",
+                    "resolved": {**written, "age_window_days": bad},
+                    "pypi": {"name": "requests", "registry": "https://pypi.org"},
+                }}}, "project",
+            )
+
+    # An INHERITED window is recorded as the value that judged the target: a
+    # target declaring nothing under a 21-day project writes 21, not 14.
+    inherited_root, inherited_project = _estate(
+        tmp_path / "inherited", project_versions=_versions_table(21),
+    )
+    monkeypatch.chdir(tmp_path / "inherited")
+    monkeypatch.setattr(versions, "candidates", lambda *_: {
+        "2.31.0": _candidate("2.31.0", now - timedelta(days=40)),
+    })
+    assert versions.main(["resolve", "all", "--config", str(inherited_root)]) == 0
+    inherited = tomllib.loads((inherited_project / "cmru.toml").read_text(encoding="utf-8"))
+    assert inherited["versions"]["targets"]["pypi.requests"]["resolved"]["age_window_days"] == 21
+
+
 def test_go_commit_time_and_oci_created_fallback_emit_warnings(capsys):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     go_result = versions.TargetResult(
