@@ -134,6 +134,13 @@ This section applies to a `PI_ROUTE=deepseek-pi*` implementer launched through
 `scripts/controller/pi-impl.sh`. It does not replace sections 1-8; it states
 what a pi brief adds, and what its controller does when the agent yields.
 
+**Before you write the brief, read
+[`docs/AGENT-INFRA-FACTS.md`](../docs/AGENT-INFRA-FACTS.md).** It carries the exact
+`remote-gate.sh` invocation and lane choice, the intermediate reds that are normal
+(and must not be chased into a rework), the `PI_TRANSPORT=rpc` requirement behind
+`pi-run-ctl.sh steer`, and the YIELD shape. A brief that omits those facts pays for
+them with the agent's tool calls instead — measured twice.
+
 ### 9a. Shape
 
 1. **Goal and why**, in 2-4 sentences: what the package achieves, and why it
