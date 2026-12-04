@@ -213,24 +213,6 @@ def test_zfs_root_is_refused_with_root_fs_unsupported(tmp_path):
     ("schema_version", "partitioning", "swap_policy", "swap_count", "expected"),
     [
         (1, VALID_PARTITIONING, "off", 0, "btrfs_config_requires_schema_version_2"),
-        (2, {**VALID_PARTITIONING, "root": 160}, "off", 0, "btrfs_root_resize_unsupported"),
-        (2, {**VALID_PARTITIONING, "reserve_gb": 1}, "off", 0, "btrfs_reserve_unsupported"),
-        (2, {**VALID_PARTITIONING, "reserve_gb": False}, "off", 0, "btrfs_reserve_unsupported"),
-        (
-            2,
-            {
-                **VALID_PARTITIONING,
-                "data": {"kind": "partitions", "volumes": [
-                    {"size": "*", "fs": "ext4", "mount": "/srv/x", "label": "X"},
-                ]},
-            },
-            "off",
-            0,
-            "btrfs_data_kind_unsupported",
-        ),
-        (2, {**VALID_PARTITIONING, "data": {}}, "off", 0, "btrfs_data_kind_unsupported"),
-        (2, VALID_PARTITIONING, "on", 4, "btrfs_swap_needs_p3"),
-        (2, VALID_PARTITIONING, "off", 1, "btrfs_swap_needs_p3"),
     ],
 )
 def test_each_btrfs_layout_refusal_has_a_named_code(
@@ -243,6 +225,56 @@ def test_each_btrfs_layout_refusal_has_a_named_code(
             schema_version=schema_version,
             swap_policy=swap_policy,
             swap_partition_count=swap_count,
+        )
+
+
+PARTITION_DATA = {
+    "kind": "partitions",
+    "volumes": [{"size": "*", "fs": "btrfs", "mount": "/srv/cow", "label": "MDT_COW"}],
+}
+LVM_DATA = {
+    "kind": "lvm",
+    "vg": "vg_data",
+    "volumes": [{"name": "cow", "size": "*", "fs": "btrfs", "mount": "/srv/cow", "label": "MDT_COW"}],
+}
+
+
+@pytest.mark.parametrize(
+    ("partitioning", "swap_policy", "swap_count"),
+    [
+        (VALID_PARTITIONING, "off", 0),
+        (VALID_PARTITIONING, "on", 4),
+        (VALID_PARTITIONING, "off", 1),
+        ({**VALID_PARTITIONING, "root": 160}, "off", 0),
+        ({**VALID_PARTITIONING, "root": "40%"}, "on", 2),
+        ({**VALID_PARTITIONING, "reserve_gb": 1}, "on", 4),
+        ({**VALID_PARTITIONING, "data": {"kind": "none"}}, "on", 4),
+        ({**VALID_PARTITIONING, "root": 160, "data": PARTITION_DATA}, "off", 0),
+        ({**VALID_PARTITIONING, "root": 160, "data": LVM_DATA}, "on", 4),
+    ],
+)
+def test_a_btrfs_plan_accepts_the_ext4_legal_shapes(
+    partitioning, swap_policy, swap_count
+):
+    """A btrfs root owns the same disk plan as ext4 (swap, fixed/percent root,
+    reserve, and every data kind); only `subvolumes_require_btrfs` is ext4-only.
+    """
+    spec = layout_policy.disk_spec(
+        partitioning,
+        root_fs="btrfs",
+        schema_version=2,
+        swap_policy=swap_policy,
+        swap_partition_count=swap_count,
+        run_io_benchmark=False,
+    )
+    assert spec.root_policy in {"resize", "untouched"}
+
+
+def test_a_btrfs_plan_keeps_the_root_fs_unsupported_refusal():
+    with pytest.raises(layout_policy.LayoutPolicyError, match="root_fs_unsupported"):
+        layout_policy.disk_spec(
+            VALID_PARTITIONING, root_fs="zfs", schema_version=2,
+            swap_policy="off", swap_partition_count=0,
         )
 
 
@@ -522,11 +554,11 @@ def test_btrfs_stage_two_never_calls_ext4_layout_methods(tmp_path, monkeypatch):
     _assert_btrfs_command_allowlist(actions, {"tee", "env"})
     assert installer._root_policy() == "untouched"
     assert installer._root_guarded() is False
-    plan = installer.show_plan()
-    assert plan["root_fs"] == "btrfs"
-    assert plan["data_partitions"] == []
-    assert plan["new_root_size_sectors"] == 0
-    assert "sfdisk_plan" not in plan
+    # The preview now needs the real disk geometry, which this fake boundary
+    # cannot supply: it must refuse instead of printing an ext4 table derived
+    # from a dry-run assumption (TODO B1).
+    with pytest.raises(InstallerError):
+        installer.show_plan()
 
 
 def test_btrfs_stage_one_records_resize_skips_without_calling_ext4_hooks(tmp_path, monkeypatch):
