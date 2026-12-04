@@ -1056,9 +1056,13 @@ PI_LINE_PEEK = 16
 def is_pi_stream(path: Path) -> bool:
     """Does this file hold a `pi --mode json` RUN STREAM rather than a Claude
     Code transcript? Decided from the head of the file only, so a 90k-line run
-    stream costs a handful of parsed lines: a `{"type":"session"...}` header
-    record, or any `tool_execution_start` record (the Claude shape has no such
-    event and nests tool calls inside an assistant message instead)."""
+    stream costs a handful of parsed lines, and decided from the TYPE of a parsed
+    record -- a `session` header or a `tool_execution_start` -- never from its
+    words: a Claude transcript that merely QUOTES `tool_execution_start` (a
+    controller session discussing this very tool) would be misrouted to the pi
+    engine, which finds no `tool_use` block there and would report 0 calls / 0
+    tokens -- a false zero rather than a refusal."""
+    pi_head_types = ("session", "tool_execution_start")
     try:
         with open(path, "r", errors="replace") as f:
             for _ in range(PI_LINE_PEEK):
@@ -1068,13 +1072,11 @@ def is_pi_stream(path: Path) -> bool:
                 line = line.strip()
                 if not line:
                     continue
-                if "tool_execution_start" in line:
-                    return True
                 try:
                     obj = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(obj, dict) and obj.get("type") == "session":
+                if isinstance(obj, dict) and obj.get("type") in pi_head_types:
                     return True
     except OSError:
         return False
@@ -1268,10 +1270,18 @@ def compute_orientation_pi(path: Path) -> dict:
                 bpaths, is_range = _pi_bash_paths(cmd, prefixes)
                 kind = "slice" if is_range else "full"
                 if bpaths:
-                    for fp, subtool in bpaths:
+                    # A bash call's single result covers every file the command
+                    # named, and its length cannot be divided honestly. So the
+                    # call's characters are attributed to the FIRST file the
+                    # command names (the one a reader actually opened first) and
+                    # the segment's other files are listed with 0 chars. The
+                    # run-wide `total_chars` is unaffected -- it comes from the
+                    # per-call `tool_split`, not from this per-file table.
+                    for pos, (fp, subtool) in enumerate(bpaths):
+                        share = chars if pos == 0 else 0
                         events.append(dict(idx=idx, tool=f"Bash:{subtool}", path=fp,
-                                           kind=kind, chars=chars))
-                        bump(fp, kind, chars, idx)
+                                           kind=kind, chars=share))
+                        bump(fp, kind, share, idx)
                 else:
                     events.append(dict(idx=idx, tool="Bash", path=cmd[:80],
                                        kind=None, chars=chars))
@@ -2060,9 +2070,9 @@ def main():
 
     orient_help = ("derive what a pack SHOULD contain from a vanilla (no pre-built "
                    "pack) agent's own self-directed orientation reads, up to its "
-                   "first file mutation. AUTO-DETECTS the stream shape: a file "
-                   "starting with a pi `{\"type\":\"session\"}` record (or containing "
-                   "`tool_execution_start`) is read as a `pi --mode json` run stream, "
+                   "first file mutation. AUTO-DETECTS the stream shape from the type of "
+                   "a record in the file's head: a pi `{\"type\":\"session\"}` header or a "
+                   "`tool_execution_start` record is read as a `pi --mode json` run stream, "
                    "anything else as a Claude Code transcript.")
     p_or = sub.add_parser("orient", help=orient_help)
     p_or.add_argument("files", nargs="+")
