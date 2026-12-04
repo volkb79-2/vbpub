@@ -130,9 +130,8 @@ def configured_generation(config: dict | None = None) -> str | None:
     """The generation the credential config names, else the one this shell serves.
 
     Without a config-named store (after a repair moved the login to `auths`),
-    falling back to `$REMOTE_CONTAINERS_IPC` (under the store's own name) gives
-    0600 local storage in the extension state directory instead of an inline
-    `auths` entry in a world-readable config.
+    `env` falls back to `$REMOTE_CONTAINERS_IPC` so an older-window shell is
+    pointed at the socket this container actually serves.
     """
     _, store = configured_helper(config if config is not None else load_config(config_path()))
     if store:
@@ -186,12 +185,20 @@ def classify(config: dict, env_value: str | None = None) -> tuple[str, str]:
     helper, store = configured_helper(config)
     if helper is None:
         if auths and HUB_URLS & set(auths):
-            return "ok-inline", "the config's own auths entry"
+            return "ok-inline", "an auths entry in the active config"
         return "absent", "no docker.io credential configured"
     if not STORE_NAME.fullmatch(store or ""):
         return "unknown", "invalid credential helper name in the config"
     if not shutil.which(helper):
+        # docker reports a missing helper as an error on lookup; an inline entry does not help
         return "unknown", f"{helper} is not installed"
+    if auths and HUB_URLS & set(auths) and not store.startswith(GENERATION_PREFIX):
+        # Any OTHER configured helper may simply hold no docker.io entry, and docker then
+        # uses the config's auths. No probe here on purpose: `check` runs at every interactive
+        # shell start (profile.sh), and a 10 s helper timeout there is worse than the residual
+        # risk of a third-party helper that errors outright - which `docker pull` itself will
+        # report precisely. A Dev Containers store never takes this path (see SM-01 below).
+        return "ok-inline", "an auths entry in the active config (its helper is not the editor's)"
     first = helper_list(helper, env_value)
     if _list_holds_docker(first):
         return "ok", f"{helper} holds a docker.io entry"
@@ -210,17 +217,17 @@ def classify(config: dict, env_value: str | None = None) -> tuple[str, str]:
         detail = f"exit {first[0]}" if second is None else f"exit {first[0]}/{second[0]}"
         return "failing", f"{helper} list failed ({detail})"
     if auths and HUB_URLS & set(auths):
-        return "ok-inline", "the config's own auths entry (the helper reports no docker.io)"
+        return "ok-inline", "an auths entry in the active config (the helper reports no docker.io)"
     return "absent", f"{helper} holds no docker.io entry"
 
 
-def record(state: str, detail: str) -> Path:
+def record(state: str, detail: str, config_file: Path | None = None) -> Path:
     target = state_path()
     payload = {
         "checked_at": _now(),
         "state": state,
         "detail": detail,
-        "config": str(config_path()),
+        "config": str(config_file if config_file is not None else config_path()),
         "credentials_file": str(credentials_default()),
     }
     try:
@@ -246,18 +253,15 @@ def credentials_advice(state: str) -> str:
 
 
 def cmd_check(args) -> int:
-    config = load_config(config_path())
-    generation = configured_generation(config)
+    config_file = config_path()
+    config = load_config(config_file)
     state, detail = classify(config)
     advice = credentials_advice(state) if state in ("absent", "env", "failing") else ""
     if args.record:
-        record(state, detail)
-    if not args.quiet:
-        if state in ("absent", "env") and generation:
-            print(f"export REMOTE_CONTAINERS_IPC=/tmp/vscode-remote-containers-ipc-{generation}.sock")
-        if state in ("absent", "env", "failing"):
-            line = (f"docker auth: {state} ({detail}); {advice}")
-            print(line, file=sys.stderr)
+        record(state, detail, config_file)
+    if not args.quiet and state in ("absent", "env", "failing"):
+        line = f"docker auth: {state} ({detail}); {advice}"
+        print(f"  {line}" if args.hook else line, file=sys.stderr)
     return {"ok": 0, "ok-inline": 0}.get(state, 1 if state == "failing" else 2)
 
 
@@ -275,10 +279,19 @@ def cmd_env(args) -> int:
         current = _ipc_from_env()
         if current is not None:
             template = current.replace(f"ipc-{ipc_generation()}", f"ipc-{generation}")
-            print(f"export REMOTE_CONTAINERS_IPC='{template}'")
+            print(f'export REMOTE_CONTAINERS_IPC="{_shell_double(template)}"')
         else:
-            print(f"export REMOTE_CONTAINERS_IPC='{sock}'")
+            print(f'export REMOTE_CONTAINERS_IPC="{_shell_double(str(sock))}"')
     return 0
+
+
+def _shell_double(value: str) -> str:
+    """The value safe between shell double quotes: profile.sh evaluates this output.
+
+    `REMOTE_CONTAINERS_IPC` is VS Code's to write, but a `$(...)` in it would run
+    when the line is evaluated (`eval`) - keep interpolation from ever happening.
+    """
+    return re.sub(r'[\\$`"]', lambda match: "\\" + match.group(0), value)
 
 
 def read_credentials(source: Path) -> tuple[str, str] | None:
@@ -360,27 +373,16 @@ def cmd_repair(args) -> int:
     if code != 0:
         print(f"docker auth: docker login failed: {last}", file=sys.stderr)
         return 1
-    # docker's own installer refuses unknown values; make the config follow the precedence
-    # rule (credsStore > credHelpers > auths > the image registry's inferred entry).
+    # docker writes the config itself (through the named store, or into `auths` when there
+    # is none); only its mode is ours to guarantee. The verification below is what decides,
+    # not a config edit this tool guessed at.
     if config_file.exists():
         os.chmod(config_file, 0o600)
-    if fixed_env is not None:
-        generation = store_generation(store)
-        sock = Path("/tmp") / f"vscode-remote-containers-ipc-{generation}.sock"
-        if sock.exists():
-            config["credsStore"] = GENERATION_PREFIX + generation
-        elif isinstance(config.get("credHelpers"), dict):
-            config["credHelpers"]["docker.io"] = generation
-        else:
-            config.setdefault("credHelpers", {})["docker.io"] = generation
-        if config.get("auths", {}).get("https://index.docker.io/v1/"):
-            config_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-            os.chmod(config_file, 0o600)
     after = load_config(config_file)
     verified, verified_detail = classify(after, env_value=fixed_env)
-    record(verified, verified_detail)
+    record(verified, verified_detail, config_file)
     if verified in ("ok", "ok-inline"):
-        holder = "the configured store" if verified == "ok" else "the config's auths"
+        holder = "the configured store" if verified == "ok" else "the active config's auths"
         print(f"docker auth: ok; the login now lives in {holder} ({verified_detail})")
         return 0
     print(f"docker auth: login returned success but the source reads {verified} ({verified_detail})",
@@ -474,6 +476,7 @@ def main(argv: list[str]) -> int:
     check = sub.add_parser("check", help="classify the docker.io credential source (list only, read-only)")
     check.add_argument("--record", action="store_true", help="write the state file the shell banner reads")
     check.add_argument("--quiet", action="store_true")
+    check.add_argument("--hook", action="store_true", help="prefix the status line like a shell banner")
     env = sub.add_parser("env", help="print the REMOTE_CONTAINERS_IPC export that makes the configured store answer")
     repair = sub.add_parser("repair", help="log in once from an estate credential file into Docker's own store")
     repair.add_argument("--source", required=True, type=Path)

@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -144,6 +145,29 @@ def test_inline_auths_without_a_store_is_ok_inline(env):
     assert mdt_docker_auth.classify(mdt_docker_auth.load_config(env["config"]))[0] == "ok-inline"
 
 
+def test_inline_auths_behind_a_foreign_helper_is_ok_inline(env, monkeypatch):
+    """docker falls back to the config's auths when another helper holds no docker.io entry, so
+    that helper's silence must not read as "no login". Deliberately NOT probed on this path:
+    `check` runs at every interactive shell start, so a third-party helper is trusted rather
+    than run (a 10 s timeout per shell is worse than a `docker pull` line when it does fail).
+    The editor's own store never takes this path (SM-01 keeps it fail-closed)."""
+    auth = base64.b64encode(b"hubuser:tok").decode()
+    silent = env["bin"] / "docker-credential-fixture-thirdparty"
+    silent.write_text('#!/bin/sh\ncase "$1" in list) printf \'{}\\n\' ;; *) exit 255 ;; esac\n')
+    silent.chmod(0o755)
+    write_config(env["config"], credHelpers={"docker.io": "fixture-thirdparty"},
+                 auths={"docker.io": {"auth": auth}})
+    state, detail = mdt_docker_auth.classify(mdt_docker_auth.load_config(env["config"]))
+    assert state == "ok-inline", detail
+    silent.unlink()                                     # not installed: docker errors on it
+    assert mdt_docker_auth.classify(mdt_docker_auth.load_config(env["config"]))[0] == "unknown"
+    with monkeypatch.context() as scoped:
+        calls = []
+        scoped.setattr(mdt_docker_auth, "helper_list", lambda helper, env=None: calls.append(helper) or (0, "{}"))
+        assert mdt_docker_auth.classify(mdt_docker_auth.load_config(env["config"]))[0] == "unknown"
+        assert calls == []                              # a missing helper is never executed
+
+
 def test_no_config_is_absent(env):
     assert mdt_docker_auth.classify({}) [0] == "absent"
 
@@ -160,7 +184,7 @@ def test_env_prints_the_configured_generation_only_when_this_shell_differs(env, 
     write_config(env["config"], credsStore=f"dev-containers-{GEN_A}")
     monkeypatch.setenv("REMOTE_CONTAINERS_IPC", f"/tmp/vscode-remote-containers-ipc-{GEN_B}.sock")
     assert mdt_docker_auth.main(["env"]) == 0
-    assert f"REMOTE_CONTAINERS_IPC='/tmp/vscode-remote-containers-ipc-{GEN_A}.sock'" in capsys.readouterr().out
+    assert f'REMOTE_CONTAINERS_IPC="/tmp/vscode-remote-containers-ipc-{GEN_A}.sock"' in capsys.readouterr().out
     monkeypatch.setenv("REMOTE_CONTAINERS_IPC", f"/tmp/vscode-remote-containers-ipc-{GEN_A}.sock")
     mdt_docker_auth.main(["env"])
     assert capsys.readouterr().out == ""
@@ -181,8 +205,75 @@ def test_env_rewrites_only_the_generation_in_the_exported_literal(env, monkeypat
     monkeypatch.setenv("REMOTE_CONTAINERS_IPC", encoded)
     assert mdt_docker_auth.main(["env"]) == 0
     line = capsys.readouterr().out.strip()
-    assert line == (f"export REMOTE_CONTAINERS_IPC='"
-                    f"/run/hook/vscode-remote-containers-ipc-{GEN_A}.sock.private'")
+    assert line == (f'export REMOTE_CONTAINERS_IPC="'
+                    f"/run/hook/vscode-remote-containers-ipc-{GEN_A}.sock.private\"")
+
+
+def test_env_quotes_so_an_evaluating_shell_interpolates_nothing(env, monkeypatch, capsys):
+    """profile.sh `eval`s this line, so shell specials in an editor-written path must stay literal."""
+    write_config(env["config"], credsStore=f"dev-containers-{GEN_A}")
+    hostile = f"/x/vscode-remote-containers-ipc-{GEN_B}.sock$(touch /tmp/mdt-pwned)`touch"
+    monkeypatch.setenv("REMOTE_CONTAINERS_IPC", hostile)
+    assert mdt_docker_auth.main(["env"]) == 0
+    line = capsys.readouterr().out.strip()
+    assert line.startswith('export REMOTE_CONTAINERS_IPC="')
+    assert "$(" not in line.replace("\\$(", "") and "`" not in line.replace("\\`", "")
+
+
+def test_profile_hook_evaluates_the_export_into_the_shell(tmp_path):
+    """The doctor's `eval "$(mdt-docker-auth env)"` puts the value back intact; nothing runs."""
+    hostile = f"/x/vscode-remote-containers-ipc-{GEN_B}.sock$(touch {tmp_path}/pwned)"
+    line = f'export REMOTE_CONTAINERS_IPC="{mdt_docker_auth._shell_double(hostile)}"'
+    done = subprocess.run(["bash", "-c", line + '; printf %s "$REMOTE_CONTAINERS_IPC"'],
+                          capture_output=True, text=True)
+    assert done.stdout == hostile
+    assert not (tmp_path / "pwned").exists()
+
+
+@pytest.mark.parametrize("config_line, expected_state", [
+    (f"credsStore=dev-containers-{GEN_A}", "env"),   # this shell has GEN_B's socket
+    (None, "absent"),
+])
+def test_check_puts_its_status_on_stderr_and_nothing_on_stdout(env, monkeypatch, capsys,
+                                                               config_line, expected_state):
+    """The protocol profile.sh and the doctor rely on: `eval`-able stdout, human text on stderr."""
+    if config_line is not None:
+        helper_script(env["bin"], GEN_A, delivers=True)   # answers only GEN_A's socket
+        write_config(env["config"], credsStore=f"dev-containers-{GEN_A}")
+    monkeypatch.setenv("REMOTE_CONTAINERS_IPC", f"/tmp/vscode-remote-containers-ipc-{GEN_B}.sock")
+    assert mdt_docker_auth.main(["check"]) in (1, 2)
+    out, err = capsys.readouterr()
+    assert f"docker auth: {expected_state}" in err
+    assert "docker auth:" not in out and out == ""
+
+
+def test_hook_prefixes_the_status_line_like_the_shell_banner(env, monkeypatch, capsys):
+    monkeypatch.setenv("REMOTE_CONTAINERS_IPC", f"/tmp/vscode-remote-containers-ipc-{GEN_B}.sock")
+    mdt_docker_auth.main(["check", "--hook", "--quiet"])
+    assert capsys.readouterr().err == ""
+    write_config(env["config"], auths={})
+    mdt_docker_auth.main(["check", "--hook"])
+    err = capsys.readouterr().err
+    assert err.startswith("  docker auth: absent"), err
+
+
+def test_profile_hook_reads_the_status_and_only_evaluates_an_export():
+    """Pins profile.sh's contract: status from stderr (never mixed into eval), and only a line
+    that IS the export is evaluated."""
+    text = (ROOT / "customization" / "profile.sh").read_text()
+    assert "mdt-docker-auth check --hook 2>&1 >/dev/null" in text
+    assert "mdt-docker-auth env 2>/dev/null" in text
+    assert 'export\\ REMOTE_CONTAINERS_IPC=*) eval "$_mdt_docker_auth_export"' in text
+
+
+def test_the_doctor_reads_the_state_file_the_tool_wrote(env, monkeypatch, capsys):
+    """The doctor's `check --record` + state-file read must round-trip a verdict."""
+    monkeypatch.setenv("REMOTE_CONTAINERS_IPC", f"/tmp/vscode-remote-containers-ipc-{GEN_A}.sock")
+    write_config(env["config"], credsStore=f"dev-containers-{GEN_A}")
+    helper_script(env["bin"], GEN_A, delivers=True)
+    assert mdt_docker_auth.main(["check", "--record", "--quiet"]) == 0
+    payload = json.loads((env["home"] / ".local/state/mdt/docker-auth.json").read_text())
+    assert payload["state"] == "ok" and payload["config"] == str(env["config"])
 
 
 def test_check_quiet_records_the_state(env, monkeypatch):
@@ -191,6 +282,18 @@ def test_check_quiet_records_the_state(env, monkeypatch):
     assert mdt_docker_auth.main(["check", "--record", "--quiet"]) == 0
     payload = json.loads((env["home"] / ".local/state/mdt/docker-auth.json").read_text())
     assert payload["state"] == "ok-inline"
+
+
+def test_record_keeps_this_shells_config_and_writes_no_secret(env, monkeypatch):
+    """DOCKER_CONFIG can point at another config; the record must name the one classified,
+    or `mdt doctor` re-reads a path this run never looked at. Nothing secret is recorded."""
+    other = env["home"] / "elsewhere"
+    write_config(other / "config.json", auths={"docker.io": {"auth": "secret-base64"}})
+    monkeypatch.setenv("DOCKER_CONFIG", str(other))
+    assert mdt_docker_auth.main(["check", "--record", "--quiet"]) == 0
+    payload = json.loads((env["home"] / ".local/state/mdt/docker-auth.json").read_text())
+    assert payload["config"] == str(other / "config.json")
+    assert "secret-base64" not in json.dumps(payload)
 
 
 # ── repair ────────────────────────────────────────────────────────────────

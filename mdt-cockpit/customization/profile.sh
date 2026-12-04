@@ -114,14 +114,20 @@ mdt_docker_auth_note() {
         *) return 0 ;;
     esac
     command -v mdt-docker-auth >/dev/null 2>&1 || return 0
-    _mdt_docker_auth_out=$(mdt-docker-auth check 2>/dev/null)
-    case "$_mdt_docker_auth_out" in
-        # The configured window's socket: the helper and every pull need it in this shell.
-        export\ REMOTE_CONTAINERS_IPC=*) eval "$_mdt_docker_auth_out" ;;
-        # A login exists but this shell cannot reach it. Silent when none is configured at
-        # all: absence is `mdt doctor`'s line, not one per shell.
-        docker\ auth:\ env*|docker\ auth:\ failing*) printf '  docker auth %s\n' "$_mdt_docker_auth_out" ;;
+    # A login exists but this shell cannot reach it. Silent when none is configured at all:
+    # absence is `mdt doctor`'s line, not one per shell. The status is on stderr; stdout
+    # carries nothing for `check`, so nothing here can reach an `eval`.
+    _mdt_docker_auth_note=$(mdt-docker-auth check --hook 2>&1 >/dev/null)
+    case "$_mdt_docker_auth_note" in
+        docker\ auth:\ env*|docker\ auth:\ failing*) printf '  %s\n' "$_mdt_docker_auth_note" ;;
     esac
+    # The configured window's socket: the helper and every pull need it in this shell.
+    # `env` prints shell syntax for `eval`, or nothing when this shell already serves it.
+    _mdt_docker_auth_export=$(mdt-docker-auth env 2>/dev/null)
+    case "$_mdt_docker_auth_export" in
+        export\ REMOTE_CONTAINERS_IPC=*) eval "$_mdt_docker_auth_export" ;;
+    esac
+    unset _mdt_docker_auth_note _mdt_docker_auth_export
 }
 
 case "$-" in
