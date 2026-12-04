@@ -62,7 +62,13 @@ cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
 | implementation | `d4548636e82328e1441e9071b3418a8c46712431` | `rgw-tester-unified-20261204T075953-r1002` | FAIL (same named test — see below) |
 | first green | `32f7158a7f1e6e4d556c17954f88988b7173aed1` | `rgw-tester-unified-20261204T080414-r1002` | PASS — `run-gate.commit=32f7158a7f1e6e4d556c17954f88988b7173aed1` |
 | red second (self-review witnesses only) | `6a2ea04feee16b7ca424f9272a6419b2a94d7fcf` | `rgw-tester-unified-20261204T082308-r1002` | FAIL — `R0: FAIL (first failing test: test_a_claude_transcript_quoting_pi_event_names_stays_claude)`, `assert not True` on `is_pi_stream` |
-| **final head** | `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f` | `rgw-tester-unified-20261204T082724-r1002` | **PASS** — `run-gate.commit=2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`, `exit_code 0` |
+| **landed code head** | `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f` | `rgw-tester-unified-20261204T082724-r1002` | **PASS** — `run-gate.commit=2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`, `exit_code 0` |
+| **HEAD (all three items)** | `bcb84e6f61267d18e97815a3c627191e4f2cb874` | `rgw-tester-unified-20261204T083152-r1002` | **PASS** — `run-gate.commit=bcb84e6f61267d18e97815a3c627191e4f2cb874`, `exit_code 0` |
+
+The last two commits after the landed code head are the docs item and this
+report; `git diff 2ff5b4aed..HEAD` touches only `docs/AGENT-INFRA-FACTS.md` and
+this report, and `nyxloom/` code, tests and CHANGES are byte-identical to the
+sha already judged PASS, so the binding on the full HEAD is the last word.
 
 Every run printed its binding line, e.g.
 
@@ -199,10 +205,12 @@ DONE. Every item of the brief is closed: the pi engine, auto-detect plus the
 `orient-pi` alias, `--handoff`/`--json` reuse, the `tool split:` line, 12 witnesses
 (red first, then green), CHANGES, the module docstring, the §4 doc bullet, and this
 report with numbers that reproduce the hand-derived baseline. Final lane
-`PASS` on `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`
-(`rgw-tester-unified-20261204T082724-r1002`, `run-gate.commit=` bound to that sha).
-The only unjudged change is `docs/AGENT-INFRA-FACTS.md` (`e24c5c264`), a repo-root
-file outside the lane's project scope, stated here rather than claimed as gated.
+`PASS` on the full HEAD `bcb84e6f61267d18e97815a3c627191e4f2cb874`
+(`rgw-tester-unified-20261204T083152-r1002`, `run-gate.commit=` bound to that sha),
+and on the landed-code head `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f` before it.
+The only changes outside the lane's project scope are `docs/AGENT-INFRA-FACTS.md`
+(`e24c5c264`, `bcb84e6f6`), a repo-root file, stated here rather than claimed as
+gated.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
