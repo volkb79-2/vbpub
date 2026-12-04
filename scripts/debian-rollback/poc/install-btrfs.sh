@@ -701,21 +701,32 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #                          /etc/ssh/sshd_config.d/00-dr-no-password.conf, which sorts FIRST and sshd keeps the first
   #                          value it reads (DR-150), so the installer's rule wins either way; these two now AGREE.
   #   disable_root: true     root is reachable by the baked key(s) and the console, not by SSH.
-  #   system_info.default_user  cloud-init's default user (name 'ubuntu', a random password, /bin/sh) is not this
-  #                          product's. The account is named 'debian' (the distro's own naming), its password is locked
-  #                          (SOLE producer of a password is the first-boot generator, DR-154), and its shell is bash:
-  #                          /etc/profile.d/dr-firstboot-password.sh is sourced by /etc/profile in every login shell,
-  #                          and no user may be handed a shell the installed login files could break.
-  #                          TWO DEFAULT-USER VALUES ARE DELIBERATELY LEFT ALONE because cloud-init supplies them from its
-  #                          distro default, because they decide how an operator reaches an account this installer names, and
-  #                          because no test or run has settled either: `sudo: ALL=(ALL) NOPASSWD:ALL` and the gecos
-  #                          `Ubuntu`. cloud-init's sudo template inserts the value as written, so the rule this installer
-  #                          leaves in place names cloud-init's own account (`ubuntu`), not the account above, unless a boot
-  #                          says otherwise; verify both on a booted target before changing such a default (DR-183).
-  #   datasource_list        NoCloud is a LABEL on a local medium: cloud-init does no network-discovery and waits for no
-  #                          network, DHCP or metadata service; the target's own DHCP client is a different thing and is
-  #                          unchanged. None last ends the search after it, so a seedless boot records "no datasource" instead of
-  #                          walking to EC2/OpenStack with timeouts.
+  #   system_info.default_user  Debian's OWN packaged cloud.cfg already carries this block: `name: debian`,
+  #                          `lock_passwd: True`, `shell: /bin/bash`, the nine `groups` Debian names, `gecos: Debian` and
+  #                          `sudo: ["ALL=(ALL) NOPASSWD:ALL"]`. The three values written below RESTATE it rather than
+  #                          inherit it (a file in cloud.cfg.d is merged ahead of cloud.cfg, so this file's block wins), and
+  #                          they are pinned for three reasons: the account is named 'debian' (the distro's own naming);
+  #                          its password is locked (the SOLE producer of a password is the first-boot generator, DR-154);
+  #                          and its shell is bash, because /etc/profile.d/dr-firstboot-password.sh is sourced by
+  #                          /etc/profile in every login shell and no user may be handed a shell the installed login files
+  #                          could break.
+  #                          THIS BLOCK SETS THESE THREE KEYS AND NOTHING ELSE, which poc/test-install-btrfs-cloud-init.sh
+  #                          asserts by counting them, so a fourth key cannot be added silently. Debian's own two values
+  #                          therefore survive unchanged: the gecos `Debian` (the distro's naming, not a foreign one) and
+  #                          the sudo rule `ALL=(ALL) NOPASSWD:ALL`.
+  #                          cloud-init's write_sudo_rules builds each line as '<the account being created> <rule>' and
+  #                          writes /etc/sudoers.d/90-cloud-init-users. The account being created here is Debian's own
+  #                          'debian' (the name above), so the source reading is that the rule names 'debian'; but that
+  #                          file has never been read on a booted target, so which account a passwordless sudo grants is
+  #                          UNPROVEN (DR-183, open). Read it there (and `sudo -l -U debian`) before changing either default.
+  #   datasource_list        NoCloud is a LABEL on a local medium, so the datasource search never asks a metadata service
+  #                          over the network; `None` last ends the search after it, so a seedless boot records "no
+  #                          datasource" instead of walking to EC2/OpenStack with their timeouts. The STAGE ORDER is the
+  #                          units' business, not this key's, and the two stages differ: `bootcmd` is the cloud-init-local
+  #                          stage (cloud-init-local.service runs Before=network-pre.target), so it runs before any
+  #                          network exists, while `runcmd` is the config stage (cloud-config.service is
+  #                          Wants=/After=network-online.target), so it DOES wait for network-online. The target's own
+  #                          DHCP client is a different thing and is unchanged.
   #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
   #                          own stricter 99-debian-install-v2-root-cap.cfg on a capped root; these two keys agree.
   #   manual_cache_clean     after v2's stage2 runs `cloud-init clean` the cache is gone; a medium still attached is a
@@ -743,8 +754,10 @@ system_info:
     name: debian
     lock_passwd: true
     shell: /bin/bash
-# NoCloud is a local medium: cloud-init waits for no network, DHCP or metadata service. None last stops the search and
-# records the miss.
+# NoCloud is a LABEL on a local medium: no metadata service is searched over the network, and None last stops the search
+# and records the miss. The stage order belongs to the units, not this key: bootcmd is cloud-init-local
+# (cloud-init-local.service, Before=network-pre.target) and runs before any network, while runcmd is the config stage
+# (cloud-config.service, Wants=/After=network-online.target) and does wait for network-online.
 datasource_list: [ NoCloud, None ]
 # The root partition is sized by this installer and later by debian-install-v2, never grown on a boot.
 growpart: {mode: off}
