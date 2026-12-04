@@ -281,6 +281,7 @@ exec "$REAL_FIND" "\$@"
 EOF
 chmod +x "$WORK/fake-find/find"
 cases=$((cases + 1))
+# shellcheck disable=SC2030,SC2031  # PATH is set for THIS subshell on purpose (and again for the root-gib driver below)
 if ( PATH="$WORK/fake-find:$PATH"; hash -r; \
      payload_members "$WORK/find-failure-source" "$WORK/find-failure-target" >/dev/null ); then
   bad "payload_members masked a find failure inside its child loop"
@@ -478,6 +479,112 @@ absent default-no-firstboot-flag "$WORK/grub-default.err" '/mnt/drtarget/etc/dr-
 absent default-no-firstboot-unit "$WORK/grub-default.err" 'dr-firstboot-password.service'
 absent hash-mode-no-firstboot-flag "$WORK/hash-mode.err" '/mnt/drtarget/etc/dr-firstboot-password.pending'
 absent hash-mode-no-firstboot-unit "$WORK/hash-mode.err" 'dr-firstboot-password.service'
+
+# --- the partition step: ESP + a root ENDING at ROOT_GIB, and the tail left FREE ----------------------------------
+# The operator geometry of 2026-12-04: `-n2:0:0` (end of disk) left debian-install-v2 no tail to grow the root into and
+# carve data/swap from. The dry-run trace is the only place the final geometry is visible without a disk, so every case
+# below reads it. GPT's end sector is INCLUSIVE: ROOT_GIB GiB is 2097152 sectors of 512 B per GiB, so the last sector is
+# one less, and nothing may be written after it.
+run_dry root-gib-default
+contains geometry-default-root-end "$WORK/root-gib-default.err" \
+  '+ sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:20971519 -t2:8300 -c2:drroot /dev/dr-not-used'
+contains geometry-default-not-disk-end "$WORK/root-gib-default.err" '+ sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:0 '
+absent geometry-default-no-tail-partition "$WORK/root-gib-default.err" '-n3:'
+contains geometry-default-root-label "$WORK/root-gib-default.err" '-c2:drroot'
+contains geometry-default-dry-says-unchecked "$WORK/root-gib-default.err" 'ROOT_GIB=10 is not checked against a device size'
+run_dry root-gib-12 --root-gib 12
+contains geometry-12-root-end "$WORK/root-gib-12.err" \
+  '+ sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:25165823 -t2:8300 -c2:drroot /dev/dr-not-used'
+run_dry root-gib-8 --root-gib 8
+contains geometry-8-root-end "$WORK/root-gib-8.err" \
+  '+ sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:16777215 -t2:8300 -c2:drroot /dev/dr-not-used'
+run_dry root-gib-010 --root-gib 010
+contains geometry-010-leading-zero-is-ten "$WORK/root-gib-010.err" -n2:0:20971519
+contains geometry-010-not-octal "$WORK/root-gib-010.err" -n2:0:16777215 && bad "geometry-010-leading-zero: 010 was read as octal 8"
+# the zap still comes first: an old table (whatever it said) must be gone before these two partitions are written
+refuses_before_zap() { # refuses_before_zap LABEL ARGS...
+  local label=$1; shift
+  cases=$((cases + 1))
+  if "$INSTALL" --dry-run --yes --device /dev/dr-not-used "$@" >"$WORK/$label.out" 2>"$WORK/$label.err"; then
+    bad "$label: expected a refusal, got exit 0"; return
+  fi
+  # the refusal must land BEFORE the zap: a refused geometry must not leave a wiped table behind
+  if grep -Fq '+ sgdisk --zap-all' "$WORK/$label.err"; then bad "$label: the refusal came after the zap"; fi
+}
+refuses_before_zap root-gib-below-min --root-gib 6
+contains root-gib-below-min-names-the-key "$WORK/root-gib-below-min.err" 'ROOT_GIB=6 is below the minimum of 8 GiB'
+refuses_before_zap root-gib-non-integer --root-gib 10.5
+contains root-gib-non-integer-message "$WORK/root-gib-non-integer.err" 'ROOT_GIB must be a whole number of GiB'
+refuses_before_zap root-gib-suffix --root-gib 10G
+contains root-gib-suffix-message "$WORK/root-gib-suffix.err" 'ROOT_GIB must be a whole number of GiB'
+refuses_before_zap root-gib-negative --root-gib -2
+# --- the device-dependent bound, EXECUTED: the installer's own geometry block ----------------------------------
+# A dry run has no disk, so the size-dependent half of the rule never runs there. It is extracted between its BEGIN/END
+# comments and run in a driver whose DEVICE is a stub path, whose `die` records the refusal, and whose blockdev is a stub
+# on PATH that returns a scripted size (or fails). Nothing touches a device: the block only reads a number.
+# shellcheck disable=SC2016  # the single-quoted sed range is literal source lines, never expansions
+sed -n '/^# BEGIN root-gib geometry/,/^# END root-gib geometry/p' "$INSTALL" >"$WORK/root-gib.sh"
+if [ ! -s "$WORK/root-gib.sh" ] || ! grep -Fq 'ROOT_GIB_TAIL_GIB' "$WORK/root-gib.sh"; then
+  bad "root-gib-geometry: the BEGIN/END geometry block is gone from install-btrfs.sh"
+else
+  mkdir -p "$WORK/gib-bin"
+  cat >"$WORK/gib-bin/blockdev" <<'EOF'
+#!/bin/sh
+if [ -n "${STUB_BLOCKDEV_FAIL:-}" ]; then exit 1; fi
+[ -n "${STUB_BLOCKDEV_BYTES:-}" ] || exit 0   # a read that SUCCEEDS with nothing in it: unparsable output
+printf '%s\n' "$STUB_BLOCKDEV_BYTES"
+EOF
+  chmod +x "$WORK/gib-bin/blockdev"
+  cat >"$WORK/gib-driver.sh" <<'DRIVER'
+#!/usr/bin/env bash
+# Runs the installer's own geometry block with a scripted device size. The block's only device access is
+# blockdev --getsize64, which the stub on PATH answers; nothing else here touches a device.
+set -uo pipefail
+GEO=$1; ROOT_GIB_ARG=$2; DRY_ARG=$3
+DEVICE=/dev/dr-stub
+DRY=$DRY_ARG
+ROOT_GIB=$ROOT_GIB_ARG
+die() { printf 'DIED %s\n' "$*"; exit 1; }
+# shellcheck disable=SC1090  # the block is extracted from the installer by this test
+. "$GEO"
+printf 'GIB=%s END=%s\n' "$ROOT_GIB" "$ROOT_END_SECTOR"
+DRIVER
+  # gibcase LABEL ROOT_GIB_RAW DISK_GIB WANT(ok|refused|unchecked) WANT_TEXT [FAILFLAG]
+  #   WANT_TEXT is the END sector for ok, the refusal text otherwise, the dry-run sentence for unchecked.
+  #   DISK_GIB empty = blockdev writes nothing usable; FAILFLAG set = blockdev exits 1.
+  # shellcheck disable=SC2031  # PATH is set for the driver (through env) on purpose
+  gibcase() {
+    local label=$1 raw=$2 disk_gib=$3 want=$4 text=$5 failflag=${6:-}
+    local rc=0 out bytes=""
+    [ -z "$disk_gib" ] || bytes=$((disk_gib * 1073741824))
+    cases=$((cases + 1))
+    # `env` gives the driver the stub PATH without changing this file's own environment
+    out=$(env PATH="$WORK/gib-bin:$PATH" STUB_BLOCKDEV_BYTES=$bytes STUB_BLOCKDEV_FAIL="$failflag" \
+      bash "$WORK/gib-driver.sh" "$WORK/root-gib.sh" "$raw" "${DRY_ARG:-0}" 2>&1) || rc=$?
+    case "$want" in
+      ok)
+        [ "$rc" = 0 ] || { bad "$label: refused (rc=$rc): $out"; return; }
+        [ "$(sed -n 's/.*END=//p' <<<"$out")" = "$text" ] \
+          || { bad "$label: got ($out), want END=$text"; return; } ;;
+      unchecked)
+        [ "$rc" = 0 ] || { bad "$label: refused (rc=$rc): $out"; return; }
+        grep -Fq -- "$text" <<<"$out" || bad "$label: the dry run does not say '$text': $out" ;;
+      *)
+        [ "$rc" != 0 ] || { bad "$label: accepted a geometry it must refuse ($out)"; return; }
+        grep -Fq -- "$text" <<<"$out" || bad "$label: the refusal does not say '$text': $out" ;;
+    esac
+  }
+  gibcase gib-default-fits-20GiB           ''   20 ok        20971519
+  gibcase gib-12-fits-20GiB               '12' 20 ok        25165823
+  gibcase gib-at-max-fits-exactly         '15' 20 ok        31457279
+  gibcase gib-18-above-max-REFUSES        '18' 20 refused   'ROOT_GIB=18 is above the maximum of 15 GiB'
+  gibcase gib-8-needs-a-13GiB-device-REFUSES '8' 12 refused 'ROOT_GIB needs a target of at least 13 GiB'
+  gibcase gib-barely-fits                 '8' 13 ok        16777215
+  gibcase gib-default-above-a-small-device-REFUSES '' 12 refused 'needs a target of at least 13 GiB'
+  gibcase gib-leading-zero-is-decimal     '010' 20 ok      20971519
+  gibcase gib-device-size-unreadable-REFUSES '10' 20 refused 'cannot read the size of /dev/dr-stub' fail
+  gibcase gib-device-size-unparsable-REFUSES '10' '' refused 'blockdev returned an unreadable size' ''
+fi
 
 [ "$fail" = 0 ] && echo "test-install-btrfs-bootloader: OK ($cases cases)"
 exit "$fail"

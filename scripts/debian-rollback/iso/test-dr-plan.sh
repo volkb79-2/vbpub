@@ -193,6 +193,65 @@ fi
 # --check-config (used by build-iso.sh): validates the file only, never prints a password
 out=$("$PLAN" --check-config --config "$(conf 'TARGET_DISK=/dev/vda' 'ROOT_PASSWORD=s3cret')" 2>/dev/null); rc=$?
 if [ "$rc" != 0 ] || ! grep -qx 'CONFIG=ok' <<<"$out" || grep -q s3cret <<<"$out"; then echo "FAIL check-config-valid: rc=$rc $out"; fail=1; fi
+
+# --- ROOT_GIB: where the btrfs root partition ENDS (operator geometry 2026-12-04) --------------------------------
+# The installer writes ESP + a small root ending at ROOT_GIB and leaves the tail unpartitioned for debian-install-v2,
+# which grows the root and carves data/swap there. So the value is emitted ALWAYS (an absent key and an explicit 10
+# must not look different to the installer), and a value that does not fit is refused by name, never clamped.
+rroot() { # rroot LABEL ROOT_GIB_LINE WANT(install|refuse) WANT_TEXT  (on the 20 GiB "$ONE" disk)
+  local label=$1 line=$2 want=$3 text=$4 cfg out rc dec
+  cfg=$(conf 'HOSTNAME=h1' "$line")
+  out=$("$PLAN" --lsblk "$ONE" --config "$cfg" 2>"$WORK/rootgib.err"); rc=$?
+  dec=$(sed -n 's/^DECISION=//p' <<<"$out" | head -n1)
+  local want_rc=0; [ "$want" = refuse ] && want_rc=3
+  [ "$dec" = "$want" ] && [ "$rc" = "$want_rc" ] \
+    || { echo "FAIL $label: want decision=$want rc=$want_rc; got decision='$dec' rc=$rc ($(head -c 200 "$WORK/rootgib.err" | tr '\n' ' '))"; fail=1; }
+  [ -z "$text" ] || grep -Fq -- "$text" "$WORK/rootgib.err" \
+    || { echo "FAIL $label: the message does not say '$text': $(head -c 200 "$WORK/rootgib.err" | tr '\n' ' ')"; fail=1; }
+}
+# absent = 10 (a policy default, printed so the installer never has to invent the geometry)
+out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1')" 2>/dev/null) || true
+grep -qx 'ROOT_GIB=10' <<<"$out" || { echo "FAIL root-gib-default-emitted: $out"; fail=1; }
+rroot root-gib-explicit-ok              'ROOT_GIB=12' install  ''
+rroot root-gib-below-min-REFUSES         'ROOT_GIB=6'  refuse   'below the minimum of 8 GiB'
+rroot root-gib-at-min-ok                'ROOT_GIB=8'  install  ''
+rroot root-gib-above-disk-max-REFUSES    'ROOT_GIB=18' refuse   'above the maximum of 15 GiB'
+rroot root-gib-at-disk-max-ok           'ROOT_GIB=15' install  ''
+rroot root-gib-non-integer-REFUSES       'ROOT_GIB=10.5' refuse 'whole number of GiB'
+rroot root-gib-gigabyte-suffix-REFUSES   'ROOT_GIB=10G' refuse  'whole number of GiB'
+rroot root-gib-negative-REFUSES         'ROOT_GIB=-2' refuse   'whole number of GiB'
+rroot root-gib-word-REFUSES             'ROOT_GIB=ten' refuse  'whole number of GiB'
+rroot root-gib-leading-zero-is-decimal-ok 'ROOT_GIB=010' install ''
+# the value travels out of emit_settings as the number the installer acts on (not the raw config text)
+out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1' 'ROOT_GIB=010')" 2>/dev/null) || true
+grep -qx 'ROOT_GIB=10' <<<"$out" || { echo "FAIL root-gib-normalised: $out"; fail=1; }
+# --check-config can check only the disk-independent part: the maximum needs a target, and a size check without one
+# must not pass silently as "fits"
+out=$("$PLAN" --check-config --config "$(conf 'HOSTNAME=h1' 'ROOT_GIB=12')" 2>/dev/null); rc=$?
+if [ "$rc" != 0 ] || ! grep -qx 'ROOT_GIB=12' <<<"$out"; then echo "FAIL root-gib-check-config-nameable: rc=$rc $out"; fail=1; fi
+"$PLAN" --check-config --config "$(conf 'HOSTNAME=h1' 'ROOT_GIB=6')" >/dev/null 2>&1; rc=$?
+[ "$rc" = 3 ] || { echo "FAIL root-gib-check-config-min: rc=$rc, want 3"; fail=1; }
+# a target row without a SIZE cannot be checked against: that is a refusal, not a pass
+NOSIZE=$WORK/nosize.lsblk; printf 'NAME="vda" TYPE="disk" ROTA="0" RM="0" TRAN=""\n' >"$NOSIZE"
+# shellcheck disable=SC2016  # the value must reach the config file literally
+out=$("$PLAN" --lsblk "$NOSIZE" --config "$(conf 'HOSTNAME=h1' 'TARGET_DISK=/dev/vda' 'ROOT_GIB=10')" 2>"$WORK/nosize.err"); rc=$?
+[ "$rc" = 3 ] || { echo "FAIL root-gib-target-without-size-REFUSES: rc=$rc ($(head -c 200 "$WORK/nosize.err" | tr '\n' ' '))"; fail=1; }
+grep -q 'cannot read the size' "$WORK/nosize.err" || { echo "FAIL root-gib-target-without-size-REFUSES: $(head -c 200 "$WORK/nosize.err" | tr '\n' ' ')"; fail=1; }
+# the range check reads the DISK that was chosen, so it runs for each of the three selection paths
+rroot root-gib-explicit-target-fits          'ROOT_GIB=14' install ''
+out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'ROOT_GIB=18' 'TARGET_DISK=first-ssd')" 2>"$WORK/fs.err"); rc=$?
+if [ "$rc" != 3 ] || ! grep -q 'above the maximum' "$WORK/fs.err"; then echo "FAIL root-gib-first-ssd-refuses: rc=$rc ($(head -c 200 "$WORK/fs.err" | tr '\n' ' '))"; fail=1; fi
+# the default 10 GiB needs a 15 GiB disk (1 GiB ESP + 10 GiB root + 4 GiB tail free): on a smaller disk the default
+# cannot fit either, and it is refused by name too rather than silently shrunk
+SMALL16=$WORK/small16.lsblk; disk vda 0 0 12 >"$SMALL16"
+out=$("$PLAN" --lsblk "$SMALL16" --config "$(conf 'HOSTNAME=h1')" 2>"$WORK/small.err"); rc=$?
+if [ "$rc" != 3 ] || ! grep -Fq 'ROOT_GIB needs a target of at least 13 GiB' "$WORK/small.err"; then
+  echo "FAIL root-gib-default-does-not-fit-a-12GiB-disk-REFUSES: rc=$rc ($(head -c 200 "$WORK/small.err" | tr '\n' ' '))"; fail=1
+fi
+FIFTEEN=$WORK/fifteen.lsblk; disk vda 0 0 15 >"$FIFTEEN"
+out=$("$PLAN" --lsblk "$FIFTEEN" --config "$(conf 'HOSTNAME=h1')" 2>/dev/null) || true
+grep -qx 'ROOT_GIB=10' <<<"$out" || { echo "FAIL root-gib-default-fits-a-15GiB-disk: $out"; fail=1; }
+
 "$PLAN" --check-config --config "$(conf 'NOPE=1')" >/dev/null 2>&1; rc=$?
 [ "$rc" = 3 ] || { echo "FAIL check-config-unknown-key: rc=$rc"; fail=1; }
 
