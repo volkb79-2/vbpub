@@ -222,6 +222,9 @@ rroot root-gib-gigabyte-suffix-REFUSES   'ROOT_GIB=10G' refuse  'whole number of
 rroot root-gib-negative-REFUSES         'ROOT_GIB=-2' refuse   'whole number of GiB'
 rroot root-gib-word-REFUSES             'ROOT_GIB=ten' refuse  'whole number of GiB'
 rroot root-gib-leading-zero-is-decimal-ok 'ROOT_GIB=010' install ''
+# An EXPLICITLY EMPTY value is not an ABSENT one. dr-plan's comment promises "present is used or refused, never quietly
+# replaced"; an empty ROOT_GIB= must therefore be refused by name, not silently become the default 10.
+rroot root-gib-empty-REFUSES             'ROOT_GIB='   refuse   'whole number of GiB'
 # the value travels out of emit_settings as the number the installer acts on (not the raw config text)
 out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1' 'ROOT_GIB=010')" 2>/dev/null) || true
 grep -qx 'ROOT_GIB=10' <<<"$out" || { echo "FAIL root-gib-normalised: $out"; fail=1; }
