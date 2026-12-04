@@ -378,15 +378,17 @@ For r1002's CoW area, use `@cow` mounted at `/srv/cow`:
 }
 ```
 
-This shape is required because IC-M1a accepts only root `"*"`, reserve 0,
-`data.kind: "none"` or `"subvolumes"`, and no managed swap. Unsupported
-combinations name their code rather than falling back:
-`btrfs_config_requires_schema_version_2`, `btrfs_root_resize_unsupported`,
-`btrfs_reserve_unsupported`, `btrfs_data_kind_unsupported`,
-`btrfs_swap_needs_p3`. A benchmark request with `iobench_raw_gb` absent or
-false is accepted for compatibility; the btrfs stage records it as skipped
-with `iobench_raw_unavailable_on_btrfs` and
-swap as skipped with `btrfs_swap_needs_p3`.
+A btrfs root owns the same disk plan as an ext4 root: the shape below is the
+one the rollback ISO already installs, and v2 accepts every shape ext4
+accepts (fixed or percent root sizes, a reserve, every `data.kind`, swap on
+with a positive `swap_partition_count`). Unsupported combinations name their
+code rather than falling back: only `btrfs_config_requires_schema_version_2`
+(and the shared `swap_partition_count must be at least one when
+swap_policy=on`). A benchmark request with `iobench_raw_gb` absent or false is
+accepted for compatibility; the btrfs stage records it as skipped with
+`iobench_raw_unavailable_on_btrfs`. Swap activation and the root grow are
+planned but not applied in stage two yet, which records
+`btrfs_swap_stage_two_pending` / `btrfs_root_grow_stage_two_pending`.
 
 v2 creates only top-level `@...` children under `/.top` (subvolid 5) on the
 same btrfs backing partition as `/`. Per-volume `nocow` is applied with

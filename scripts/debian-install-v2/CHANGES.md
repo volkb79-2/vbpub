@@ -4,6 +4,28 @@ All notable changes to debian-install-v2 are recorded here.
 
 ## [Unreleased]
 
+### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
+- A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
+  and filesystem are grown to the planned size, the tail swap partitions are
+  placed at the end of the disk, and the data area is laid out as configured.
+  `layout_policy.disk_spec` applies the shared shape rules to btrfs and keeps
+  only `btrfs_config_requires_schema_version_2`; the retired codes are
+  `btrfs_root_resize_unsupported`, `btrfs_reserve_unsupported`,
+  `btrfs_data_kind_unsupported` and `btrfs_swap_needs_p3`. The schema-2
+  `swap_partition_count == 0` config guard is gone: each root filesystem's own
+  named plan rule refuses that shape (ext4 keeps
+  `ext4_swap_partition_count_required`).
+- `root_backends.py` gains `BtrfsBackend` (`btrfs filesystem resize max /`,
+  verified by the backing device size from `btrfs filesystem show --raw`,
+  because btrfs has no `dumpe2fs` block-count equivalent). `btrfs filesystem
+  resize` joined the argv allowlist. **Not applied yet:** stage two still
+  records `btrfs_swap_stage_two_pending` and
+  `btrfs_root_grow_stage_two_pending`; the plan and the preview are real, the
+  applied layout is not claimed.
+- `show_plan` returns the resolved plan for both root filesystems (only
+  `root_fs`/`data_subvolumes` differ). A dry-run btrfs preview refuses with
+  `btrfs_plan_requires_real_geometry` instead of printing an invented table.
+
 ### Changed (WP-10 P3: benchmark the temporary tail swap span)
 - Removed the permanent `iobench-raw` allocation. On ext4, install-time
   iobench temporarily uses a guarded `vbpub-swap-span` partition covering the

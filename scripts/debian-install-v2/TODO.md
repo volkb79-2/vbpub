@@ -10,8 +10,12 @@
   then the markers are wiped and the regular swaps are restored. It creates no
   permanent `iobench-raw` partition or `@swap` swapfile. Its resume table and
   refusal rules are in `IO-BENCHMARK-DESIGN.md`.
-- Btrfs swap remains open: a btrfs config must use `swap_policy: off` and
-  `swap_partition_count: 0`; otherwise v2 refuses with `btrfs_swap_needs_p3`.
+- Btrfs swap is planned: a btrfs config may set `swap_policy: on` with a
+  positive `swap_partition_count`, and the plan places the tail swaps exactly
+  as on ext4. **Pending:** stage two does not activate them yet
+  (`btrfs_swap_stage_two_pending`), and the planned root grow is recorded as
+  `btrfs_root_grow_stage_two_pending`; the backend that applies it is
+  registered in `root_backends.py`.
 - Btrfs benchmark support remains open. Planning retains
   `btrfs_iobench_raw_unavailable`, and stage two records
   `iobench_raw_unavailable_on_btrfs`; io.cost stays unconfigured there.
@@ -23,11 +27,20 @@
   their milestone evidence.
 - IC-M6 owns ZFS-root support; IC-M1a detects it and refuses with
   `root_fs_unsupported`.
-- `plan --dry-run` still hard-codes an ext4 root, so it cannot preview a btrfs-root configuration; make dry-run obtain or explicitly refuse the missing root fact rather than print an ext4 partition plan.
-- At config load, schema 2 with `swap_policy: "on"` and `swap_partition_count: 0` gets a generic swap error before root discovery; surface the named `btrfs_swap_needs_p3` refusal for a known btrfs configuration.
+- `plan --dry-run` on a btrfs root now refuses with
+  `btrfs_plan_requires_real_geometry` (it needs live geometry) instead of
+  printing an invented ext4-shaped partition table; B1 below is closed by
+  that refusal. Previewing a planned btrfs layout from values alone (the
+  offline `--disk-size` preview shape) is still open.
+- `swap_partition_count: 0` with `swap_policy: "on"` no longer has a config
+  guard: schema 2 loads it and each root filesystem's own named plan rule
+  refuses it (`ext4_swap_partition_count_required`, and for btrfs `the plan
+  needs at least one partition slot`).
 - Open design decision: data-subvolume fstab rows currently have no `nofail`, so a missing subvolume can send boot to emergency mode; decide whether that stricter boot dependency is intended.
 - IC-M1b must add `user_subvol_rm_allowed` to the root btrfs option set in dr's `install-btrfs.sh` `OPTS`, and IC-M1c must verify the live `/srv/cow` mount reports it; v2 keeps the harmless data-row option meanwhile.
-- B1: the `debian-install-v2 plan` btrfs `show_plan` fallback still reaches `_disk_facts()` and can print a meaningless ext4 partition table; skip the fallback for `root_fs == "btrfs"`.
+- B1: **closed** by `btrfs_plan_requires_real_geometry` (a dry-run btrfs
+  preview refuses instead of reaching `_disk_facts()`). Build on it, do not
+  re-open the invent-a-table fallback.
 - B2: `_stage2_btrfs` touches `stage2_done` without the ext4 path's dry-run guard; apply the same guard when btrfs dry-run support lands.
 - B3: the btrfs completion summary groups warned and failed steps under the "Btrfs skips" heading; rename it to "Btrfs skips/warnings".
 
