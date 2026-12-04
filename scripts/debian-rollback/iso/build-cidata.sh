@@ -12,8 +12,10 @@
 # For a physical host, write it
 # to a USB stick yourself (`dd`, careful with the device name: this script never writes to a device and refuses a /dev path).
 # For the guest tests it is attached read-only as a virtio disk (`vm-lab start --plain-host --config-disk`). ISO9660 (Rock
-# Ridge) is used so that no root and no mount are needed to build it; dr-autoinstall mounts any device labelled cidata
-# read-only, whatever its filesystem. The label counts in any letter case (CIDATA, cidata, CiData) and padded with
+# Ridge) is used so that no root and no mount are needed to build it, and it is also the filesystem cloud-init's NoCloud
+# datasource READS: dr-autoinstall mounts any device labelled cidata read-only, whatever its filesystem, but the seed is a
+# different reader with its own rule, so a stick written vfat or ISO9660 serves both purposes and one written btrfs or ext4
+# silently loses the seed (the install still works). The label counts in any letter case (CIDATA, cidata, CiData) and padded with
 # leading/trailing blanks: a medium so labelled is USED or the install is REFUSED, and EXACTLY ONE may be labelled that
 # way (two, a hybrid image included, refuse before any mount); a config that sets nothing is refused too (D41, D42), see
 # docs/INSTALLATION-ARCHITECTURE.md.

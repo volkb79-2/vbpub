@@ -127,7 +127,11 @@ The Live squashfs and initrd are not rebuilt. Debian's Live userspace and
 packages remain upstream. The base ISO's boot catalog is replayed; the added
 GRUB menu is for UEFI, while the base BIOS menu is unchanged. This project
 currently supports UEFI only. The M2 installer needs network access for
-`debootstrap` and packages.
+`debootstrap` and packages. Because nothing but this project's own payload is
+added, the Live image carries no `/etc/cloud` at all: cloud-init is installed
+by `poc/install-btrfs.sh` on the target and never staged here, so a stick left
+attached at the Live boot has no seed reader (and the seed example's guard
+would refuse there anyway).
 
 ### On the installed target
 
@@ -696,7 +700,11 @@ images both under cloud-init's own names at the medium's top level, beside
 first boot (D44). The seed is the operator's file: the build copies it byte for
 byte, validates nothing in it (cloud-init is its only reader), requires both
 names together, and refuses a missing, symlinked, non-regular or unreadable one
-by name.
+by name. The medium is ISO9660 (Rock Ridge): `dr-autoinstall` mounts any device
+labelled `cidata` read-only whatever its filesystem, but cloud-init's NoCloud
+datasource reads only a vfat or ISO9660 volume, so a stick carrying that label
+on btrfs or ext4 is an install config cloud-init never reads (DR-184), and its
+seed is silently ignored rather than refused.
 
 A medium that carries only a seed and no `dr-install.conf` is not a config
 medium: `dr-autoinstall` refuses that install, and its message names both causes
