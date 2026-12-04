@@ -52,11 +52,14 @@ All notable changes to debian-install-v2 are recorded here.
   hold less than the configured target (2 GiB over 3 partitions reaches 2046
   of 2048 MiB); only the requested figure was shown, so the plan read as
   exactly the target. `show_plan` gained the `swap_achieved_mib` key, and the
-  start report, `plan`'s rendering and the `swap_partitions` step detail each
+  start report, the live `plan` rendering (built from `show_plan`'s output) and
+  the `swap_partitions` step detail each
   append the same `"achieved <achieved> MiB against a requested <requested> MiB"`
   sentence (`short of the target` added when the plan holds less), which
   the earlier surfaces computed separately. `swap_total_gb` keeps its
-  meaning (the configured target).
+  meaning (the configured target). The offline `plan --disk-size` preview is
+  unchanged and carries no achieved figure: it resolves an imaginary layout
+  with no device to read.
 
 ### Changed (WP-10 P3: benchmark the temporary tail swap span)
 - Removed the permanent `iobench-raw` allocation. On ext4, install-time

@@ -826,11 +826,17 @@ When the swap target does not divide evenly by `swap_partition_count`, the
 plan allocates slightly less than requested (2 GiB over 3 partitions holds
 2046 of 2048 MiB), so read BOTH swap figures instead of only the target:
 `swap_total_gb` is the requested target and `swap_achieved_mib` is what the
-partition table actually holds. The human-readable output prints the same
+partition table actually holds. The start report, the human-readable output
+and the `swap_partitions` step detail print the same
 pair as an `achieved N MiB against a requested M MiB` clause on the swap line
 (plus `, short of the target` when the plan really holds less). If a consumer needs
 the exact allocated bytes, sum `swap_partitions[].sectors` and multiply by
-512 — do not derive it from `swap_total_gb`.
+512 — do not derive it from `swap_total_gb`. The offline `plan --disk-size`
+preview is the one surface WITHOUT the achieved figure: it resolves a layout
+from the supplied size alone, so `swap_total_gib` there is the requested
+TARGET and not an achieved figure (`resolve_plan` publishes no achieved key,
+so the offline preview shows the requested target only; use the live
+`show_plan` form when you need the pair).
 
 ## Install directly on a Debian host
 

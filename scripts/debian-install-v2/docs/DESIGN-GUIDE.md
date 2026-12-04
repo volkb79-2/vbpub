@@ -349,6 +349,24 @@ pre-root swap larger than the configured total allocates MORE than was
 requested, and the earlier `N of M MiB achieved` shape read that over-delivery
 as a shortfall (review finding D3).
 
+### Why the offline preview has no achieved figure
+
+The three surfaces above all read a LIVE plan: `show_plan` builds the table
+from the host's own partition table, so `swap_partitions[].sectors` are bytes
+that already exist on the disk. An offline `plan --disk-size` preview
+(`plan_preview.resolve_plan`) is a different contract: it resolves an
+imaginary layout from the supplied size and RAM alone, with no device to read
+and no truncation step to report. Its output keys are `disk_size_gib`,
+`disk_sectors`, `root_start_sector`, `root_number`, `root_start_gib`,
+`swap_policy`, `swap_total_gib`, `partitioning`, `plan_table` and
+`assumptions` -- there is no `swap_achieved_mib` among them, and none is
+invented for it. When the supplied size cannot hold a divisible layout the
+resolver refuses (`PlanPreviewError`) instead of reporting a truncated one.
+So the offline preview shows the REQUESTED total only (`swap_total_gib`), and
+nothing in it claims to be an achieved figure. Adding the key here would mean
+two definitions of "achieved" for two different contracts, which is exactly
+the drift the single helper above exists to prevent.
+
 Managed swap partitions deliberately have no GPT PARTLABEL. Their stable
 identity is the partition GUID plus the swap filesystem label written by
 `mkswap`: `vbpub-swap<N>`, or `vbpub-swap-pre<N>` for a retained pre-root
