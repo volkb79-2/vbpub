@@ -64,11 +64,16 @@ cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
 | red second (self-review witnesses only) | `6a2ea04feee16b7ca424f9272a6419b2a94d7fcf` | `rgw-tester-unified-20261204T082308-r1002` | FAIL — `R0: FAIL (first failing test: test_a_claude_transcript_quoting_pi_event_names_stays_claude)`, `assert not True` on `is_pi_stream` |
 | **landed code head** | `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f` | `rgw-tester-unified-20261204T082724-r1002` | **PASS** — `run-gate.commit=2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`, `exit_code 0` |
 | **HEAD (all three items)** | `bcb84e6f61267d18e97815a3c627191e4f2cb874` | `rgw-tester-unified-20261204T083152-r1002` | **PASS** — `run-gate.commit=bcb84e6f61267d18e97815a3c627191e4f2cb874`, `exit_code 0` |
+| report-only commit after it | `753950f28b88b5cb34a0417d9e8ef9d7e1a60802` | `rgw-tester-unified-20261204T083539-r1002` | **PASS** — `run-gate.commit=753950f28b88b5cb34a0417d9e8ef9d7e1a60802`, `exit_code 0` |
 
-The last two commits after the landed code head are the docs item and this
-report; `git diff 2ff5b4aed..HEAD` touches only `docs/AGENT-INFRA-FACTS.md` and
-this report, and `nyxloom/` code, tests and CHANGES are byte-identical to the
-sha already judged PASS, so the binding on the full HEAD is the last word.
+A report cannot name a sha that includes the commit naming it (the next commit
+moves HEAD again), so the assurance chain is stated instead of chased: from the
+**landed code head** `2ff5b4aed` forward, **every** `nyxloom/` code, test and
+CHANGES path is byte-identical — `git diff --stat 2ff5b4aed..HEAD` lists only
+`docs/AGENT-INFRA-FACTS.md` and this report — and three successive heads each
+PASSED the lane with `run-gate.commit=` bound to that head. The judged facts
+therefore hold for any head from `2ff5b4aed` on; the newest one judged is in the
+last row above.
 
 Every run printed its binding line, e.g.
 
@@ -204,13 +209,14 @@ Consciously left alone:
 DONE. Every item of the brief is closed: the pi engine, auto-detect plus the
 `orient-pi` alias, `--handoff`/`--json` reuse, the `tool split:` line, 12 witnesses
 (red first, then green), CHANGES, the module docstring, the §4 doc bullet, and this
-report with numbers that reproduce the hand-derived baseline. Final lane
-`PASS` on the full HEAD `bcb84e6f61267d18e97815a3c627191e4f2cb874`
-(`rgw-tester-unified-20261204T083152-r1002`, `run-gate.commit=` bound to that sha),
-and on the landed-code head `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f` before it.
-The only changes outside the lane's project scope are `docs/AGENT-INFRA-FACTS.md`
-(`e24c5c264`, `bcb84e6f6`), a repo-root file, stated here rather than claimed as
-gated.
+report with numbers that reproduce the hand-derived baseline. The lane PASSES on
+the landed code head `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`
+(`rgw-tester-unified-20261204T082724-r1002`) and on every head after it that was
+judged, each with `run-gate.commit=` bound to its own sha (`bcb84e6f6`, `753950f28`);
+no commit after `2ff5b4aed` touches `nyxloom/` code, tests or CHANGES, so the
+binding cannot drift. The only changes outside the lane's project scope are
+`docs/AGENT-INFRA-FACTS.md` (`e24c5c264`, `bcb84e6f6`), a repo-root file, stated
+here rather than claimed as gated.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
