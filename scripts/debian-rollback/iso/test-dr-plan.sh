@@ -249,6 +249,16 @@ out=$(DR_PICK_DISK="$PICKSIZE/dr-pick-disk" "$PLAN" --lsblk "$NOSIZE" --config "
 if [ "$rc" != 3 ] || ! grep -q 'cannot read the size' "$WORK/nosize2.err"; then
   echo "FAIL root-gib-size-unreadable-REFUSES: rc=$rc ($(head -c 200 "$WORK/nosize2.err" | tr '\n' ' '))"; fail=1
 fi
+# A listing with rows, but NONE for the disk the picker named: the geometry check must refuse by name instead of reading a
+# bound out of another disk's row (or out of nothing). The listing here is a healthy one (vdb has a full row); only the
+# chosen disk is absent.
+NOROW=$WORK/norow.lsblk; disk vdb 0 0 20 >"$NOROW"
+PICKROW=$WORK/pick-row; mkdir -p "$PICKROW"
+printf '#!/bin/sh\ncat >/dev/null\nprintf "/dev/vda\\n"\n' >"$PICKROW/dr-pick-disk"; chmod +x "$PICKROW/dr-pick-disk"
+out=$(DR_PICK_DISK="$PICKROW/dr-pick-disk" "$PLAN" --lsblk "$NOROW" --config "$(conf 'HOSTNAME=h1' 'TARGET_DISK=/dev/vda')" 2>"$WORK/norow.err"); rc=$?
+if [ "$rc" != 3 ] || ! grep -Fq 'has no row for vda' "$WORK/norow.err"; then
+  echo "FAIL root-gib-target-without-a-row-REFUSES: rc=$rc ($(head -c 200 "$WORK/norow.err" | tr '\n' ' '))"; fail=1
+fi
 # the range check reads the DISK that was chosen, so it runs for each of the three selection paths
 rroot root-gib-explicit-target-fits          'ROOT_GIB=14' install ''
 out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'ROOT_GIB=18' 'TARGET_DISK=first-ssd')" 2>"$WORK/fs.err"); rc=$?
