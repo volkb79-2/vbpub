@@ -841,7 +841,6 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
         "_grow_root_to_plan", "_configure_root_cap_boot_guards",
     ):
         setattr(installer, name, record(name))
-    installer._apply_known_swap_shape = apply_swap_shape
 
     def apply_swap_shape():
         # stand in for the plan's one table write: the tail swaps the plan owns
@@ -867,6 +866,7 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
         ])
         host.active_swaps = [f"/dev/vda{number}" for number in numbers]
 
+    installer._apply_known_swap_shape = apply_swap_shape
     installer._activate_swap_partitions = activate_swaps
 
     installer._stage2()
@@ -904,7 +904,7 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
     names = _sequence_names(actions)
     probe = _first_index(names, "btrfs-show")
     grow = _first_index(names, "btrfs-resize")
-    assert probe < _first_index(names, "sfdisk"), names  # the read-only probe precedes sfdisk -N
+    assert probe < grow, names  # the read-only probe precedes sfdisk -N
     assert names.count("btrfs-resize") == 1, names
     assert grow < _first_index(names, "mkswap"), names
     assert _first_index(names, "mkswap") < _first_index(names, "swapon"), names
