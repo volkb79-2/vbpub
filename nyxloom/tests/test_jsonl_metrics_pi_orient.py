@@ -202,6 +202,8 @@ def test_stream_without_mutation_reports_no_boundary(metrics, monkeypatch, capsy
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
     assert "no file mutation" in out
     assert "2 tool calls" in out or "2 calls" in out
+    # the run-wide total is the same number the boundary branch prints
+    assert "~200 tokens read" in out         # 800 chars // 4
 
 
 # ---------------------------------------------------------------------------
@@ -313,10 +315,12 @@ def test_handoff_diff_works_on_a_pi_stream(metrics, monkeypatch, capsys, tmp_pat
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream),
                    "--handoff", str(tmp_path / "handoff.md"))
     assert "[in scope.touch]" in out
+    assert "[NOT in scope.touch]" in out              # the read-set is diffed, not just printed
     assert "nyxloom/docs/y.md" in out                 # read but not declared
     assert "nyxloom/docs/z.md" in out                 # declared but never read
-    assert "escalate_if" not in "".join(
-        line for line in out.splitlines() if "[NOT in scope.touch]" in line)
+    head, _, tail = out.partition("READ BUT NOT IN scope.touch")
+    assert "nyxloom/docs/y.md" in tail               # y.md really is in the gap list
+    assert "escalate_if" not in tail                 # only scope.touch entries enter the set
 
 
 def test_json_output_carries_the_engine_and_tool_split(metrics, monkeypatch, capsys, tmp_path):
@@ -335,3 +339,51 @@ def test_json_output_carries_the_engine_and_tool_split(metrics, monkeypatch, cap
     assert payload["tool_split"]["bash"]["calls"] == 1
     assert payload["tool_split"]["bash"]["chars"] == 400
     assert payload["tool_split"]["read"]["tokens"] == 20
+
+
+# ---------------------------------------------------------------------------
+# 7. detection reads the RECORD TYPE, not the words in the line
+# ---------------------------------------------------------------------------
+
+def test_a_claude_transcript_quoting_pi_event_names_stays_claude(metrics, tmp_path):
+    """A controller transcript that merely DISCUSSES this tool quotes
+    `tool_execution_start` verbatim. A substring sniff routes it to the pi engine,
+    which finds no `tool_use` block there and reports 0 calls / 0 tokens -- a
+    false zero for a real, fully populated Claude session. Only a record whose
+    own `type` is pi's may select the pi engine."""
+    claude = _write(tmp_path, "quoting.jsonl", [
+        {"type": "user", "message": {"role": "user", "content": [
+            "the pi stream uses tool_execution_start / tool_execution_end"]}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
+         "message": {"usage": {"input_tokens": 10, "output_tokens": 5}, "content": [
+             {"type": "tool_use", "id": "t1", "name": "Read",
+              "input": {"file_path": "/workspaces/dstdns/libs/x.py"}}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "r" * 400}]}},
+    ])
+    assert not metrics.is_pi_stream(claude)
+    # the Claude engine still sees the call; the pi engine would see none
+    d = metrics.compute_orientation(claude)
+    assert d["orientation_calls"] == 1
+    assert metrics.compute_orientation_pi(claude)["orientation_calls"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 8. one bash result covering several files is attributed once
+# ---------------------------------------------------------------------------
+
+def test_multi_file_bash_result_is_not_attributed_to_every_file(metrics, tmp_path):
+    """`cat a b` returns ONE result whose length covers both files; attributing
+    its whole length to each file doubles the per-file table. The call's own cost
+    (and the run total) is unchanged."""
+    stream = _write(tmp_path, "multi.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md nyxloom/docs/y.md"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "edit", {"path": "nyxloom/docs/x.md"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert len(d["per_file"]) == 2                       # both files are named
+    assert sum(v["chars"] for v in d["per_file"].values()) == 400   # but costed once
+    assert d["total_chars"] == 400                       # the call's cost is intact
+    assert d["tool_split"]["bash"]["chars"] == 400
