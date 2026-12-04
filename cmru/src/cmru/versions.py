@@ -595,7 +595,11 @@ def _days_remaining(eligible_from: datetime, resolved_at: datetime) -> int:
 
 
 def _count_label(count: int, noun: str) -> str:
-    """``1 matching tag`` / ``3 matching tags``: the number and the noun agree."""
+    """``1 matching tag`` / ``3 matching tags``: the number and the noun agree.
+
+    Only ever called with a count that was measured; a caller that could not
+    obtain one prints that it could not, never a placeholder.
+    """
     return f"{count} {noun}{'s' if count != 1 else ''}"
 
 
@@ -649,10 +653,17 @@ def _age_window_remedies(
         # template to offer, so no SemVer remedy is printed for it at all.
     elif not rolling:
         # The refused target already IS a SemVer target: its template stays, and
-        # the advice is what it can still change without leaving SemVer.
+        # the advice is what it can still change without leaving SemVer. The
+        # match count is printed only when it was actually measured (F4): a
+        # listing that could not be read must never render as a count, because
+        # `None matching tags` reports a measurement that did not happen.
+        counted = (
+            f"({_count_label(count, 'matching tag')})" if count is not None
+            else "(the matched tag count could not be obtained: the registry did not answer)"
+        )
         remedies.append(
             f"this source already uses SemVer selection with `tag = \"{semver_template}\"` "
-            f"({_count_label(count, 'matching tag')}): widen `constraint` or wait for "
+            f"{counted}: widen `constraint` or wait for "
             "an older release to become eligible"
         )
     elif status == "under":

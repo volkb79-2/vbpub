@@ -4738,3 +4738,45 @@ def test_cap_status_is_over_only_past_the_ceiling_and_unknown_only_when_unread(m
     message = _refusal_message(caught)
     assert "SemVer selection could not be assessed" in message
     assert 'switch to SemVer selection with `tag = "{version}-slim"' not in message
+
+
+def test_semver_refusal_never_prints_a_count_it_could_not_measure(monkeypatch):
+    """F4: a non-rolling refusal with an unreadable listing states no match count.
+
+    The existing unknown-status test drives a ROLLING target, which reaches the
+    `else` branch; a SemVer target takes the `elif not rolling` branch, where the
+    count used to be interpolated before `status` was consulted, printing
+    `(None matching tags)`.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    fresh = registry.Candidate(
+        "26.1.0", now - timedelta(days=1), "oci-registry-last-modified", "26.1.0-slim",
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_: {"26.1.0": fresh})
+
+    def unreachable(_self):
+        raise registry.RegistryError("could not reach registry https://ghcr.io/v2/acme/app/tags/list")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", unreachable)
+    assert versions._oci_match_cap_status(
+        {"image": "ghcr.io/acme/app", "tag": "26.1.0-slim"}, "26.1.0-slim", "*",
+    ) == (None, "unknown")
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "ghcr.io/acme/app", "tag": "26.1.0-slim"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "app", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "already uses SemVer selection with `tag = \"26.1.0-slim\"`" in message
+    assert "could not be obtained" in message and "did not answer" in message
+    assert "None" not in message
+    assert "matching tags" not in message and "matching tag)" not in message
+    # The rest of the compliant refusal is unchanged: eligibility and the
+    # remedies an operator can actually apply are still there.
+    assert f"eligible from {versions._timestamp(fresh.released_at + timedelta(days=14))}" in message
+    assert "(13 days remaining)" in message
+    assert "`0` = no minimum age" in message
+    assert "override is supported here" in message
