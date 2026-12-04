@@ -1089,6 +1089,24 @@ printf '%s' "$HUB_READ_TOKEN" | docker login docker.io --username <your-hub-user
 
 * **Where it is kept:** `~/.docker/config.json` in the persisted home, or a credential helper
   (`credsStore` / `credHelpers`). Nothing else holds it: no env file, no `ciu` secret, no cmru variable.
+* **In a VS Code devcontainer the holder is the editor's store:** `config.json` names a
+  `dev-containers-<generation>` helper that forwards over the socket of the window that last connected.
+  A terminal from another window fails every lookup with `err: exit status 255` (pull, build resolve and
+  `docker login` alike). Apply the configured socket in that shell:
+
+  ```bash
+  eval "$(mdt-docker-auth env)"   # interactive shells do this themselves (profile.sh)
+  ```
+
+  `mdt-docker-auth check` prints the state (`ok`, `env`, `failing`, `absent`); `mdt doctor` repeats it.
+* **Log in once, from the estate credential file** (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`, a
+  Public-Repo-Read-only access token, never the account password):
+  `mdt-docker-auth repair --source ~/.config/dockerhub/credentials.env` logs in through the configured
+  store while it answers; if that store's socket is gone entirely it is detached (0600 backup) and the
+  login is written to `auths` instead. `--dry-run` shows the action first.
+* **Leaked generations:** `mdt-docker-auth sessions` lists the Dev Containers server generations this
+  container has served and whether their socket still answers; `--end-stale` SIGTERMs the ones that cannot
+  (they also hold image bytes and pipes; see MDT-104).
 * **Who reads it:** `docker`, `buildx` (including the remote `mdt-managed` builder), `crane` and `regctl`
   today; `cmru versions` once its backlog item lands (it currently needs `username_env`/`token_env`).
 * **Check:** `mdt doctor` (also `--check-only`) prints a notice, never an error, when there is no
