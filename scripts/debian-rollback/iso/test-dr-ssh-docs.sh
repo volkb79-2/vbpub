@@ -561,7 +561,7 @@ grep -Fq -- 'carries no `/etc/cloud` at all' "$ARCH" \
   || bad "docs/INSTALLATION-ARCHITECTURE.md does not say that the live image carries no /etc/cloud at all"
 cases=$((cases + 1))
 # shellcheck disable=SC2016  # a literal document phrase with backticks, never an expansion
-grep -Fq '`sudo: ALL=(ALL) NOPASSWD:ALL`' "$README" \
+grep -Fq 'passwordless `sudo` rule' "$README" \
   || bad "README.md does not say that the seeded default account keeps cloud-init's passwordless sudo (DR-183)"
 # DR-183 and DR-184 are filed, so the two facts this package could not settle or had to decide are in the backlog too
 # shellcheck disable=SC2016  # literal id lines with backticks, never an expansion
