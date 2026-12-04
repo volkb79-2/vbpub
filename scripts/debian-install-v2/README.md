@@ -210,7 +210,15 @@ rounds to the nearest GiB, with half-GiB ties upward.
 `swap_partition_count` defaults to 4; an explicit integer
 `swap_disk_total_gb` overrides only the total size. A retained pre-root swap
 partition also counts toward this configured total size; if it already meets
-or exceeds the target, no new tail swap partition is needed. Example totals for nominal
+or exceeds the target, no new tail swap partition is needed. Every tail swap
+partition is floored to a whole MiB, so a target that does not divide evenly
+by the partition count is allocated slightly short (2 GiB over 3 partitions
+holds 2046 of 2048 MiB). The installer therefore reports both figures —
+`swap_total_gb` (the requested target) and `swap_achieved_mib` (what the plan
+actually partitions) — in the start report, in `plan`'s output and in the
+`swap_partitions` step detail. Why it reports the pair rather than changing
+the geometry: [the swap report's achieved figure](docs/DESIGN-GUIDE.md#why-the-swap-report-carries-an-achieved-figure).
+Example totals for nominal
 provider capacities (decimal GB; actual sizing uses bytes):
 
 | Disk | 4 GB RAM | 8 GB | 16 GB | 32 GB | 64 GB | 128 GB |

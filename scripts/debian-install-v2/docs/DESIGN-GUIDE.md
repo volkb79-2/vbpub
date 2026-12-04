@@ -325,6 +325,26 @@ is no `untouched` mode because it would leave the pool boundary unknown.
 Automatic swap sizing uses actual block-device bytes and guest `MemTotal`:
 `min(ceil(2 × RAM in GiB), round-half-up(20% of disk capacity in GiB))`.
 
+### Why the swap report carries an ACHIEVED figure
+
+The configured total is the REQUESTED figure. The planner splits it into
+aligned 1 MiB tail partitions and floors each one, so for a target that does
+not divide evenly by the partition count the table itself holds slightly less
+(2 GiB over 3 partitions: 2046 of 2048 MiB). Reporting only the request let
+the start report, the printed plan and the state record all read as exactly
+the target while the disk behind them held less.
+
+Three alternatives were rejected. Making the alignment exact is not possible
+without moving every existing geometry: the per-partition 1 MiB floor is the
+plan's own rule, not an accident. Refusing a non-divisible target would refuse
+the shipped default layouts (automatic sizing plus the default count is
+regularly not divisible). Silently reporting the achieved figure in place of
+the requested one would hide what was configured. The plan therefore publishes
+both (`swap_total_gb` stays the requested target because two surfaces render
+it as one, and `swap_achieved_mib` is the arithmetic result), and one helper
+renders the one sentence all three surfaces show, so they cannot drift into
+three copies of the same fact.
+
 Managed swap partitions deliberately have no GPT PARTLABEL. Their stable
 identity is the partition GUID plus the swap filesystem label written by
 `mkswap`: `vbpub-swap<N>`, or `vbpub-swap-pre<N>` for a retained pre-root

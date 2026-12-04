@@ -961,7 +961,7 @@ class Installer:
         # _initial_report_message() and bootstrap._render_plan() both render
         # swap_total_gb as the target.
         swap_achieved_mib = (
-            sum(size for _number, _start, size, _label in planned_swaps) // 2048
+            sum(size for _number, _start, size, _label in planned_swaps) // layout_policy.MIB_SECTORS
             if self.config.swap_policy == "on"
             else None
         )
@@ -3920,7 +3920,7 @@ MaxFileSec=1month
             )
         self._run(["/usr/bin/udevadm", "settle"], "wait for udev after rollback")
 
-    def _restore_pre_change_table(self, dump: str | None) -> str:
+    def _restore_pre_change_table(self, dump: str) -> str:
         """Roll a refused root grow back; return the sentence the refusal ends with.
 
         `sfdisk -N` edits the table BEFORE any boundary check runs, so every
@@ -3929,17 +3929,14 @@ MaxFileSec=1month
         later run refuses with "overlap the current root extent", leaving a
         manual `sfdisk` restore as the only way out (review finding M1).
 
-        `_restore_partition_table` does not verify its own result, so the table
-        is read back here and the sentence says which of the three outcomes
-        happened: restored and confirmed, written back but NOT confirmed, or not
-        restored at all. A refusal never claims a restore it did not confirm.
+        `dump` is the table captured before `sfdisk -N`, so it always exists at
+        a call site: the capture runs before the edit, and a failure there
+        aborts the grow before the table is touched. `_restore_partition_table`
+        does not verify its own result, so the table is read back here and the
+        sentence says which outcome happened: restored and confirmed, written
+        back but NOT confirmed, or not restored at all. A refusal never claims
+        a restore it did not confirm.
         """
-        if dump is None:
-            return (
-                "; the pre-change partition table was NOT restored (no dump could be captured before "
-                "`sfdisk -N`, so the growth is still live: restore it by hand from the transaction "
-                "manifest's `backup` file)"
-            )
         try:
             self._restore_partition_table(
                 dump, (), "restore the pre-change partition table after a refused root grow",
@@ -4500,16 +4497,22 @@ MaxFileSec=1month
                 partuuid=refreshed, priority=self.config.swap_priority, discard=self.config.swap_discard
             ))
         self._persist_fstab(fstab_entries)
+        # The achieved total is the SAME figure show_plan() publishes, from the
+        # SAME partition list, in the planner's own MiB unit. The clause is
+        # appended only when it is non-empty (it is empty when either figure is
+        # unknown), so an unrenderable clause never leaves a dangling "; " on
+        # the operator-facing record.
+        achieved = _swap_total_clause(
+            # The disk facts are already in hand above; passing them keeps
+            # this read on the same measurement the plan itself used.
+            self._effective_swap_total_gb(disk_sectors * 512),
+            sum(size for _number, _start, size, _was_retained in layout) // layout_policy.MIB_SECTORS,
+        )
+        detail = f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root)"
         self._mark_step(
             "swap_partitions",
             "planned" if self.actions.dry_run else "success",
-            f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root); "
-            + _swap_total_clause(
-                # The disk facts are already in hand above; passing them keeps
-                # this read on the same measurement the plan itself used.
-                self._effective_swap_total_gb(disk_sectors * 512),
-                sum(size for _number, _start, size, _was_retained in layout) // 2048,
-            ),
+            detail + (f"; {achieved}" if achieved else ""),
         )
 
     def _blkid_value(self, device: str, tag: str) -> str:
@@ -4880,7 +4883,6 @@ MaxFileSec=1month
         backend = self._root_backend()
         backend.probe_growable_root(self)
         self._mark_step("root_resize", "started", f"current={current_size} target={target_size}")
-        pre_change_table: str | None = None
         if target_size > current_size:
             # Capture the table BEFORE `sfdisk -N` edits it. Every refusal below
             # happens after the edit, and a table left with a grown root over a
