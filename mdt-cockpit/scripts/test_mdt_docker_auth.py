@@ -247,21 +247,22 @@ def test_check_puts_its_status_on_stderr_and_nothing_on_stdout(env, monkeypatch,
     assert "docker auth:" not in out and out == ""
 
 
-def test_hook_prefixes_the_status_line_like_the_shell_banner(env, monkeypatch, capsys):
-    monkeypatch.setenv("REMOTE_CONTAINERS_IPC", f"/tmp/vscode-remote-containers-ipc-{GEN_B}.sock")
-    mdt_docker_auth.main(["check", "--hook", "--quiet"])
-    assert capsys.readouterr().err == ""
+def test_the_status_line_starts_at_column_zero_for_the_hooks_case(env, monkeypatch, capsys):
+    """profile.sh matches `docker auth: env` / `docker auth: failing` from column 0."""
     write_config(env["config"], auths={})
-    mdt_docker_auth.main(["check", "--hook"])
+    monkeypatch.setenv("REMOTE_CONTAINERS_IPC", f"/tmp/vscode-remote-containers-ipc-{GEN_B}.sock")
+    mdt_docker_auth.main(["check", "--quiet"])
+    assert capsys.readouterr().err == ""
+    mdt_docker_auth.main(["check"])
     err = capsys.readouterr().err
-    assert err.startswith("  docker auth: absent"), err
+    assert err.startswith("docker auth: absent"), err
 
 
 def test_profile_hook_reads_the_status_and_only_evaluates_an_export():
     """Pins profile.sh's contract: status from stderr (never mixed into eval), and only a line
     that IS the export is evaluated."""
     text = (ROOT / "customization" / "profile.sh").read_text()
-    assert "mdt-docker-auth check --hook 2>&1 >/dev/null" in text
+    assert "mdt-docker-auth check 2>&1 >/dev/null" in text
     assert "mdt-docker-auth env 2>/dev/null" in text
     assert 'export\\ REMOTE_CONTAINERS_IPC=*) eval "$_mdt_docker_auth_export"' in text
 
