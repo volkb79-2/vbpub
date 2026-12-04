@@ -14,8 +14,10 @@ brief ALSO carries
 [`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md)
 (`BRIEF-TEMPLATE.md` 9h), and that block replaces only the compile-and-test
 parts of house rules 1-2 (and the matching standing rules, see 9h): registered
-lanes through `remote-gate.sh`, red first, green on the final head, DONE only
-with a PASS bound to that sha. Every other house rule stands.
+lanes through `remote-gate.sh`, red first, green on the CODE HEAD (docs-only and
+report-only commits after it need no lane), DONE only with a PASS bound to that
+sha plus the proof that nothing later touches the lane's judged paths. Every
+other house rule stands.
 
 **Remote dev tool.** `dev -p <project> <verb>` compiles, tests and lints a project in
 its run-gate environment's capped, network-less container on a gate host, before

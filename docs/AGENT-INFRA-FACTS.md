@@ -87,8 +87,35 @@ your report exactly which lanes you ran, their verdicts, counts and the bound sh
 - `COMMAND_FAILED` on a **deliberately red-first** tests-only commit: that is the
   witness working. It must fail on the product code it is about to get.
 
-Only a lane run on the **final sha** has to be green. Without a PASS bound to that exact
-sha the outcome is `PARTIAL`, never `DONE`.
+**What has to be green is the last commit that touches code — not "the final sha".**
+
+A lane PASS must be bound to the **code head**: the newest commit that changes anything the
+lane judges (product source, tests, build inputs). Commits after it that touch only reports,
+docs or the backlog cannot move R0/R1, and chasing them is a regress with no fixed point —
+the report that records the lane run moves the head, so "final" is never reached. This estate
+has burned whole lane runs on that regress twice (2026-12-04, both chains; see the
+`orient-pi` and `cmru` age-window reports).
+
+So `DONE` requires:
+
+1. A registered-lane PASS bound to the **code head**, verified from a FINISHED log's
+   `run-gate.commit=` line (never a directory listing — lanes from other sessions share it).
+2. The proof that nothing after it matters:
+   `git diff --name-only <code-head>..HEAD -- <the lane's judged paths>` prints **nothing**.
+   Quote that command and its empty output in the report.
+3. The newest head actually judged, named in the HAND-BACK (the DONE message), not in the
+   report file — a report cannot name the commit that contains it.
+
+Anything short of those three is `PARTIAL`, naming the run id and the sha still owed.
+
+A report MUST NOT tabulate a per-head lane history. State the code head and its binding once,
+attach the docs-only proof, and stop: every added row about a later head is a row that
+invalidates itself.
+
+**Reviews bind to a named sha, not to a live worktree.** A reviewer is given an exact commit
+and the material rendered from it (`render-*-review.sh <sha>`); a head that moves afterwards
+cannot invalidate the review, because the reviewed code is frozen at the code head. This is
+why the headline is "the code head" and not "HEAD".
 
 ### Project-specific traps
 

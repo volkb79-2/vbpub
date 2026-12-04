@@ -7,8 +7,10 @@ below disagrees, this block wins. For a `deepseek-pi` brief, `BRIEF-TEMPLATE.md`
 section 9h (`implementer-run-and-selfcheck-block.md`) replaces house rules 1
 and 2 where they say to compile and test through `dev` before every commit or
 to allow a local `gate-run.sh` lane: a pi implementer runs the registered lanes
-through `remote-gate.sh` and self-checks (red first, green on the final head,
-DONE only with a PASS bound to that sha). It replaces the same statements in
+through `remote-gate.sh` and self-checks (red first, green on the code head;
+docs-only and report-only commits after it need no lane, proven by an empty
+`git diff --name-only <code-head>..HEAD -- <judged paths>`; DONE only with a
+PASS bound to that sha). It replaces the same statements in
 the Standing rules below (house rule 1 through `dev`, a lane through
 `gate-run.sh`, and the shared gate lock); the controller pastes the exception
 paragraph that 9h carries directly after this block, so the pasted rules state
@@ -24,7 +26,10 @@ review that replaces per-step reviews.
    for a transport failure or for another dev call on the same worktree in
    progress, retry once, then report it. Any other exit 3 (the host user or
    identity refusal, a failed sync step) is never retried: report it. A dev run is never
-   gate evidence: evidence is only a registered lane on the exact final head.
+   gate evidence: evidence is only a registered lane on the exact CODE HEAD (the
+   newest commit touching anything the lane judges; docs-only and report-only
+   commits after it need no lane, proven by an empty `git diff --name-only
+   <code-head>..HEAD -- <judged paths>`).
 2. **Never use `hx.sh`, `ssh` or `docker` directly, and never run `pytest`,
    `cargo` or a project test script in the devcontainer** (it is cockpit-only;
    killing its PID 1's child stops the whole cockpit).
