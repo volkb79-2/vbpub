@@ -2074,7 +2074,13 @@ def main():
                    "a record in the file's head: a pi `{\"type\":\"session\"}` header or a "
                    "`tool_execution_start` record is read as a `pi --mode json` run stream, "
                    "anything else as a Claude Code transcript.")
-    p_or = sub.add_parser("orient", help=orient_help)
+    p_or = sub.add_parser("orient", help=orient_help,
+                          description=orient_help + " For a pi stream it prints one "
+                          "extra `tool split:` line, because a pi run's orientation cost "
+                          "is almost all bash. Bash counts as orientation; the boundary "
+                          "is the first edit/write, as it is for a Claude transcript. "
+                          "`orient-pi` is the alias that forces the pi engine when "
+                          "detection cannot see the file's head.")
     p_or.add_argument("files", nargs="+")
     p_or.add_argument("--handoff", help="a handoff .md to diff the derived read-set "
                        "against its scope.touch (shows curation gaps both directions)")
@@ -2084,7 +2090,11 @@ def main():
     p_opi = sub.add_parser("orient-pi", help="the pi-only alias of `orient`: read every "
                             "given file as a `pi --mode json` run stream, never as a "
                             "Claude Code transcript (force it when auto-detection cannot "
-                            "see the head of the file)")
+                            "see the head of the file)",
+                            description="Force the pi engine on every given file, skipping "
+                            "the auto-detection `orient` performs. Use it when the run "
+                            "stream's head carries no pi record the detection can see. "
+                            "Output, --handoff and --json are identical to `orient`'s.")
     p_opi.add_argument("files", nargs="+")
     p_opi.add_argument("--handoff", help="a handoff .md to diff the derived read-set "
                         "against its scope.touch (shows curation gaps both directions)")
