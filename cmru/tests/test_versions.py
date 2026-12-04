@@ -763,7 +763,7 @@ def test_rolling_oci_resolve_enforces_age_window_and_records_digest(monkeypatch)
     monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
     target = {
         "mode": "single", "constraint": "*",
-        "oci": {"image": "docker.io/library/debian", "tag": "bookworm-slim", "selection": "rolling"},
+        "oci": {"image": "docker.io/library/debian", "tag": "latest", "selection": "rolling"},
     }
     result = versions._resolve_target(
         "debian", target, age_window_days=14, resolved_at=now, owner="project",
@@ -4459,3 +4459,186 @@ def test_target_age_window_guard_refuses_a_value_the_grammar_would_have_refused(
     for invalid in (-1, True, False, 1.5, "0"):
         with pytest.raises(versions.VersionsError, match="age_window_days must be an integer >= 0"):
             versions._target_age_window({"age_window_days": invalid}, 14)
+
+
+
+def _fake_listing(monkeypatch, pages):
+    """A fake OCI ``tags/list`` for KI-230's cap probe: no network, real counting."""
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: iter(list(pages)))
+
+
+def _refusal_message(exc_info) -> str:
+    return str(exc_info.value)
+
+
+def test_rolling_refusal_names_the_cutoff_eligibility_and_every_supported_remedy(monkeypatch):
+    """KI-230: a rolling too-young refusal says when it is eligible and how to proceed."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    digest = "sha256:" + "a" * 64
+    published = now - timedelta(days=2)
+    candidate = registry.Candidate(
+        "26-slim", published, "oci-registry-last-modified", "26-slim", digest,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+    # `26-slim` derives `{version}-slim`; three listed tags match it, all under
+    # the ceiling, so the SemVer switch is genuinely available.
+    _fake_listing(monkeypatch, [["26.0-slim", "26.1-slim", "latest", "26-slim"]])
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/node", "tag": "26-slim", "selection": "rolling"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "node", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    cutoff = now - timedelta(days=14)
+    assert versions._timestamp(cutoff) in message
+    # Published 2 days ago under a 14-day window: 12 more days until eligible.
+    assert f"eligible from {versions._timestamp(published + timedelta(days=14))}" in message
+    assert "(12 days remaining)" in message
+    # Every remedy, with the number to write.
+    assert "switch to SemVer selection with `tag = \"{version}-slim\"`" in message
+    assert "(3 tags match it, at or below the 5000-tag match ceiling)" in message
+    assert "`0` = no minimum age" in message
+    assert "own tools and own releases only" in message
+    assert "external tools keep the 14-day window by default" in message
+    assert "is not supported for rolling selection" in message
+    assert "it is for SemVer selection" in message
+    # The pin remedy; a rolling scan does not know the newest eligible tag cheaply,
+    # so the message says exactly that instead of inventing one.
+    assert "literal versioned tag that is age-eligible now" in message
+    # A rolling refusal must never promise the exact-override path...
+    assert "override is supported here" not in message
+    # ...and must keep the weak-evidence warning content available.
+    assert "CMRU versions: warning" not in message or "publisher-supplied" in message
+
+
+def test_semver_refusal_lists_remedies_and_keeps_the_weak_evidence_warning_last(monkeypatch):
+    """KI-230: the SemVer no-eligible-version refusal carries the same content."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    fresh = registry.Candidate(
+        "26.1.0", now - timedelta(days=1), "oci-image-created-fallback", "26.1.0-slim",
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_: {"26.1.0": fresh})
+    _fake_listing(monkeypatch, [["26.1.0-slim", "latest"]])
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/node", "tag": "{version}-slim"},
+    }
+    with pytest.raises(versions.VersionsError, match="no age-eligible version") as caught:
+        versions._resolve_target(
+            "node", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert f"eligible from {versions._timestamp(fresh.released_at + timedelta(days=14))}" in message
+    assert "(13 days remaining)" in message
+    assert "already uses SemVer selection with `tag = \"{version}-slim\"`" in message
+    assert "(1 matching tag)" in message
+    assert "`0` = no minimum age" in message
+    assert "override is supported here" in message
+    # The weak-evidence warning is still appended exactly as today (KI-230 keeps it).
+    assert (
+        "CMRU versions: warning: project:node uses publisher-supplied OCI image-created "
+        "time because the registry has no Last-Modified timestamp"
+    ) in message
+    assert "not supported for rolling selection" not in message
+
+
+def test_semver_advice_is_withheld_above_the_match_ceiling(monkeypatch):
+    """KI-230: never recommend a SemVer switch the tool would then refuse (KI-123)."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    digest = "sha256:" + "a" * 64
+    candidate = registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim", digest,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+    over = registry.MAX_OCI_TAG_MATCHES + 1
+    # One page whose matches are already past the ceiling: the probe still counts
+    # them (that is the number the message has to name) and the advice withholds.
+    _fake_listing(monkeypatch, [[f"26.{index}-slim" for index in range(over)]])
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/node", "tag": "26-slim", "selection": "rolling"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "node", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "SemVer selection is not available for this image" in message
+    assert f"{over} tags match" in message
+    assert f"above the {registry.MAX_OCI_TAG_MATCHES}-tag match ceiling" in message
+    assert "switch to SemVer selection with `tag = \"{version}-slim\"`" not in message
+    # The remedies that do apply are still offered.
+    assert "`0` = no minimum age" in message
+    assert "is not supported for rolling selection" in message
+
+
+def test_age_refusal_offers_no_invented_template_and_no_listing_probe(monkeypatch):
+    """KI-230: a non-version-led rolling tag has no derivable template."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    digest = "sha256:" + "a" * 64
+    candidate = registry.Candidate(
+        "latest", now - timedelta(days=13), "oci-registry-last-modified", "latest", digest,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+
+    def no_listing(_self):
+        raise AssertionError("a refusal must not page the registry without a derivable template")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", no_listing)
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/debian", "tag": "latest", "selection": "rolling"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "debian", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert versions._rolling_semver_template("26-slim") == "{version}-slim"
+    assert versions._rolling_semver_template("1.2") == "{version}"
+    assert versions._rolling_semver_template("bookworm-slim") is None
+    assert versions._rolling_semver_template("latest") is None
+    assert "switch to SemVer selection with a `tag` template of your own" in message
+    assert "not version-led" in message
+    assert f"most {registry.MAX_OCI_TAG_MATCHES} tags" in message
+    assert "(1 day remaining)" in message
+
+
+def test_cap_status_is_over_only_past_the_ceiling_and_unknown_only_when_unread(monkeypatch):
+    """KI-230: the cap status is a comparison; indeterminacy is its own state."""
+    source = {"image": "ghcr.io/acme/app", "tag": "v{version}"}
+    _fake_listing(monkeypatch, [[f"v{index}.0.0" for index in range(registry.MAX_OCI_TAG_MATCHES)]])
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (
+        registry.MAX_OCI_TAG_MATCHES, "under",
+    )
+    _fake_listing(monkeypatch, [[f"v{index}.0.0" for index in range(registry.MAX_OCI_TAG_MATCHES + 1)]])
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (
+        registry.MAX_OCI_TAG_MATCHES + 1, "over",
+    )
+
+    def unreachable(_self):
+        raise registry.RegistryError("could not reach registry https://ghcr.io/v2/acme/app/tags/list")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", unreachable)
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (None, "unknown")
+    # ...and that state reaches the message as a withheld recommendation.
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    candidate = registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim",
+        "sha256:" + "a" * 64,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "node",
+            {"mode": "single", "constraint": "*", "oci": {
+                "image": "docker.io/library/node", "tag": "26-slim", "selection": "rolling",
+            }},
+            age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "SemVer selection could not be assessed" in message
+    assert 'switch to SemVer selection with `tag = "{version}-slim"' not in message
