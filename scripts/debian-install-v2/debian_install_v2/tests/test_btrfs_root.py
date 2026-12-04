@@ -924,8 +924,8 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
     assert written["/etc/fstab"].count(" swap ") == 4
     _assert_btrfs_command_allowlist(
         actions,
-        {"btrfs", "blkid", "blockdev", "findmnt", "lsattr", "mkdir", "mkswap",
-         "partx", "sfdisk", "swapon", "tee", "udevadm", "chattr"},
+        {"btrfs", "blkid", "blockdev", "chattr", "findmnt", "lsattr", "mkdir",
+         "mkswap", "mount", "partx", "sfdisk", "swapon", "systemctl", "tee", "udevadm"},
     )
 
 
