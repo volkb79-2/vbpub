@@ -1146,6 +1146,95 @@ def test_btrfs_grow_refusal_persists_the_pre_change_table_it_offers(tmp_path, mo
     assert "could NOT be restored" in message
     assert backup_path in message
     assert "transaction manifest" not in message
+    assert "the live table still does not match the pre-change one" in message
+
+
+def test_btrfs_failed_kernel_rescan_after_a_restored_table_names_the_partx_remedy(
+    tmp_path, monkeypatch,
+):
+    """A failed `partx -u` is NOT a failed table write (L1 review, run 7, item A).
+
+    `_restore_partition_table` writes the table back FIRST and only then rescans
+    the kernel, so one `except ActionError` covers three distinguishable states:
+    the table write failed, a `partx -d/-u/-a` failed after the write succeeded,
+    or a `udevadm settle` failed. When the write succeeded the table IS restored
+    and only the KERNEL is stale -- yet the old sentence said "the growth is
+    still live, restore it by hand from <backup>", which is wrong about the
+    table and offers an `sfdisk` restore that cannot fix a stale kernel. The
+    sentence must be read back from the live table, never assumed.
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    actions = _layout_actions(host)
+    pre_change_table = host.dump()
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    # `_run_with_retries` sleeps 1s between the 5 attempts; this is a mechanism
+    # test, not a timing one. The retry count itself is still exercised.
+    monkeypatch.setattr("debian_install_v2.installer.time.sleep", lambda _seconds: None)
+
+    calls = {"count": 0}
+    host_run = host.run
+
+    def dynamic(key, input):
+        if key[:3] == ("/usr/bin/partx", "-u", "--nr"):
+            calls["count"] += 1
+            # The FIRST `partx -u` here is the forward grow's own rescan (it
+            # must succeed, or nothing is grown); every further one belongs to
+            # the restore loop (whose `--nr` is a range, `2:2`) and fails.
+            if calls["count"] > 1:
+                raise ActionError("action failed (1): partx -u could not update the kernel")
+        return host_run(key, input)
+
+    # Wrapping rather than replacing keeps the live-geometry model: everything
+    # except the restore's own rescan still answers as a real host would.
+    actions.dynamic = dynamic
+
+    with pytest.raises(InstallerError, match="start before it") as excinfo:
+        installer._grow_root_to_plan()
+
+    message = str(excinfo.value)
+    # The table write DID reach the disk: the live table is the pre-change one
+    # again (the fake host applies the same text a real `sfdisk --dump` reads).
+    assert host.dump() == pre_change_table
+    # So the sentence may not say the table is unrestored, nor that the growth
+    # is still live: only the kernel's view is behind the table.
+    assert "could NOT be restored" not in message
+    assert "the growth is still live" not in message
+    assert "the pre-change partition table IS restored" in message
+    assert "KERNEL" in message
+    # and the remedy is the command that finishes the job, not an sfdisk
+    # restore of a table that is already correct.
+    assert f"partx -u --nr {installer.root_number} /dev/{installer.root_disk}" in message
+
+
+def test_btrfs_failed_table_write_still_says_the_table_is_unrestored(tmp_path):
+    """The failed-write state keeps the unrestored wording, with read-back evidence.
+
+    The distinguishing arm above must not swallow this one: when `sfdisk --force`
+    itself fails, the live table still shows the grown root, so the sentence
+    keeps "could NOT be restored" and the persisted backup path -- and says
+    WHICH read-back proves it, so the claim is a measured fact, not a default.
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    pre_change_table = host.dump()
+    restore_argv = ("/usr/sbin/sfdisk", "--force", "--no-reread", "/dev/vda")
+    actions.errors[restore_argv] = ActionError("action failed (1): the device refused the write")
+
+    with pytest.raises(InstallerError, match="start before it") as excinfo:
+        installer._grow_root_to_plan()
+
+    message = str(excinfo.value)
+    assert "could NOT be restored" in message
+    # the live table really is still the grown one, and the sentence says so
+    assert host.dump() != pre_change_table
+    assert "the live table still does not match the pre-change one" in message
+    backups = sorted(
+        path for path in actions.files if "/backups/ptable-" in path and path.endswith(".sfdisk")
+    )
+    assert len(backups) == 1, sorted(actions.files)
+    assert backups[0] in message
+    assert "transaction manifest" not in message
 
 
 def test_btrfs_grow_refusal_persisted_backup_is_planned_in_a_dry_run(tmp_path):
