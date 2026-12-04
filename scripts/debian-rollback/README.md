@@ -79,9 +79,12 @@ NoCloud datasource reads only a vfat or ISO9660 volume, so the same `CIDATA` lab
 ext4 stick is an install config `cloud-init` never reads (the install itself still works).
 
 `iso/examples/no-cloud-user-data` and `iso/examples/no-cloud-meta-data` are a copy-ready pair, and
-their guard covers `bootcmd` and `runcmd` ONLY: cloud-init runs those two as separate shells and the
-whole `runcmd` list as ONE `/bin/sh` script, so the guard goes first in the list's first item and any
-other top-level key would run on ANY machine the stick is attached to. That is why the pair carries
+their guard covers `bootcmd` and `runcmd` ONLY: cloud-init runs those two as separate STAGES, and it
+renders the whole `runcmd` list into ONE `/bin/sh` script, so the guard goes first in the list as a
+STRING entry — the guard's line is that outer shell, and its `exit 1` aborts every STRING entry after
+it. A LIST entry (`- [ sh, -c, "..." ]`) is written as one line that runs as its own process, so the
+guard cannot reach it and such an entry must repeat the guard inside its own string. Any other
+top-level key would run on ANY machine the stick is attached to. That is why the pair carries
 nothing else; on a stick it boots other machines too, and both files are readable by anyone who mounts
 it. The predicate is `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`, a file the installer bakes into the
 root filesystem, so the pair refuses to run on anything but a system this product installed — including

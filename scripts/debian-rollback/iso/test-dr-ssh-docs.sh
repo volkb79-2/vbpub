@@ -544,11 +544,18 @@ done
 # installer leaves alone (DR-183).
 for doc in "$GUIDE" "$README"; do
   # shellcheck disable=SC2016  # literal document phrases with backticks, never expansions
-  for term in 'their guard covers `bootcmd` and `runcmd` ONLY' 'ONE `/bin/sh` script' 'test -f /etc/cloud/cloud.cfg.d/99-dr.cfg'; do
+  for term in 'their guard covers `bootcmd` and `runcmd` ONLY' 'ONE `/bin/sh` script' 'STRING entry' 'test -f /etc/cloud/cloud.cfg.d/99-dr.cfg'; do
     cases=$((cases + 1))
     grep -Fq -- "$term" "$doc" \
-      || bad "$(basename "$doc") lacks '$term' (the seed's guard covers bootcmd and runcmd only, and its predicate is the marker the installer bakes into the root filesystem)"
+      || bad "$(basename "$doc") lacks '$term' (the seed's guard covers bootcmd and runcmd only, its runcmd is a STRING-entry list, and its predicate is the marker the installer bakes into the root filesystem)"
   done
+  # The form rule is the one fact that was WRONG in the shipped documents (they said a list-form first entry's `exit 1`
+  # ended the whole list, which it does not), and the phrase alone does not pin it: each document must say that a LIST entry
+  # runs as its own process. This term can only describe the true model, so a document reverting to the old wording fails.
+  cases=$((cases + 1))
+  if ! grep -Fqi -- 'own process' "$doc"; then
+    bad "$(basename "$doc") does not say that a LIST-form runcmd entry runs as its OWN process, so a reader cannot tell why such an entry must carry its own guard (the old wording claimed the whole list was one shell, which is false for a list-form entry)"
+  fi
 done
 for doc in "$GUIDE" "$README" "$ARCH"; do
   cases=$((cases + 1))
