@@ -164,10 +164,12 @@ mdt_hub_login_notice() {
     # socket, and a failing helper that docker -- not this check -- treats as error), so a
     # present-and-failing store is reported failing instead of "present"/"cannot confirm".
     if command -v mdt-docker-auth >/dev/null 2>&1; then
+        # --record makes the state file authoritative for this run; the paths come from it,
+        # honouring a custom DOCKER_CONFIG / XDG_STATE_HOME.
         mdt-docker-auth check --record --quiet
-        state="$(python3 -I - 2>/dev/null <<'PY'
-import json, os
-path = os.path.expanduser("~/.local/state/mdt/docker-auth.json")
+        state="$(python3 -I - "${XDG_STATE_HOME:-${HOME:-}/.local/state}/mdt/docker-auth.json" 2>/dev/null <<'PY'
+import json, sys
+path = sys.argv[1]
 try:
     with open(path, encoding="utf-8") as handle:
         data = json.load(handle)
@@ -180,7 +182,7 @@ PY
         case "${state%%|*}" in
             ok | ok-inline) return 0 ;;
             env)
-                echo "[mdt doctor] notice: a docker.io login exists but this shell's REMOTE_CONTAINERS_IPC points at a generation whose helper socket is gone or answers from another window, so every credential lookup and pull fails with exit 255. Apply it: eval \"\$(mdt-docker-auth env)\" - the interactive shells do this themselves (customization/profile.sh). See docs/CONSUMERS.md \"Docker Hub login\"." >&2
+                echo "[mdt doctor] notice: a docker.io login exists in the configured credential store, but that store answers only its own VS Code window's socket while this shell exports another generation's, so every credential lookup and pull fails with exit 255. Fix this shell: eval \"\$(mdt-docker-auth env)\" - the interactive shells do this themselves (customization/profile.sh). See docs/CONSUMERS.md \"Docker Hub login\"." >&2
                 return 0 ;;
             failing)
                 echo "[mdt doctor] notice: no docker.io login is reachable from this shell (${state#*|}); anonymous Docker Hub pulls are limited to 100/hour per IP. Repair: mdt-docker-auth repair --source ~/.config/dockerhub/credentials.env, or log in once (docs/CONSUMERS.md \"Docker Hub login\")." >&2

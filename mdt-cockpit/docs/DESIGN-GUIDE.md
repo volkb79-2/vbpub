@@ -718,9 +718,12 @@ Measured in this devcontainer:
 So the conditional rule stands, with the environment repaired rather than the config rewritten: the
 configured generation's socket is applied to the shell (`mdt-docker-auth env`, `customization/profile.sh`
 for interactive shells), the login is written through the store while it is reachable, and only a store
-whose socket is gone entirely is detached (0600 backup) for an `auths` entry. `mdt doctor` reports the
-measured verdict (`ok` / `env` / `failing` / `absent`), and `mdt-docker-auth sessions --end-stale` ends the
-generations that can no longer answer.
+whose socket is gone entirely is detached (0600 backup) for an `auths` entry. Docker writes the resulting
+config itself; this tool never guesses at a `credsStore`/`credHelpers` entry after a login, and the
+verification that decides success re-reads the config and classifies it. Live as of the repair: the
+devcontainer's config has no store and holds the login inline in `auths` (0600), so the editor's generation
+can no longer break a pull. `mdt doctor` reports the measured verdict (`ok` / `env` / `failing` / `absent`),
+and `mdt-docker-auth sessions --end-stale` ends the generations that can no longer answer.
 
 ## The oci-push test runs where its tools are
 
