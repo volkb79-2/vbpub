@@ -6,6 +6,7 @@ touched.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -183,7 +184,6 @@ _SFDISK_GROW = ("/usr/sbin/sfdisk", "--no-reread", "--no-tell-kernel", "-N", "2"
 _BLOCKDEV = ("/usr/sbin/blockdev", "--getsize64", "/dev/vda")
 _BLOCKDEV_2 = ("/usr/sbin/blockdev", "--getsize64", "/dev/vda2")
 _SWAPON_SHOW = ("/usr/sbin/swapon", "--show=NAME,TYPE,SIZE,PRIO", "--noheadings")
-_KERNEL_RESCAN = ("/usr/bin/partx", "-u", "--nr", "2", "/dev/vda")
 
 
 class BtrfsLayoutHost:
@@ -193,6 +193,12 @@ class BtrfsLayoutHost:
     root entry, `partx -u` follows the table into the "kernel" view, and
     `btrfs filesystem resize max /` makes the filesystem as large as the root
     entry. Every other argv is still validated by BoundaryActions' allowlist.
+
+    The table and the kernel are TWO facts, never one: `sfdisk -N` runs with
+    --no-tell-kernel and the restore write with --no-reread, so only `partx -u`
+    moves `kernel_sectors`. A restore that skips `partx -u` therefore leaves the
+    kernel holding the grown root while the table reads back correct -- exactly
+    the stale-kernel hazard a table-only check cannot see (review finding D1).
     """
 
     # When set, `sfdisk -N` ignores the size it was told and writes this one
@@ -200,9 +206,16 @@ class BtrfsLayoutHost:
     # plan never asked for.
     grow_sectors: int | None = None
 
+    # When cleared, `partx -u` does not move the kernel's view (a rescan the
+    # kernel ignored): the table moves, the kernel does not.
+    kernel_follows_rescan: bool = True
+
     def __init__(self, *, root_sectors: int = OLD_ROOT_SECTORS):
         self.table = {2: {"start": str(ROOT_START), "size": str(root_sectors),
                           "type": layout_policy.LINUX_FS_TYPE_GUID}}
+        # The kernel's own view of the root partition, in sectors. It starts
+        # equal to the table and only `partx -u` moves it.
+        self.kernel_sectors = root_sectors
         self.fs_bytes = root_sectors * 512
         self.active_swaps: list[str] = []
         self.resize_calls = 0
@@ -252,7 +265,8 @@ class BtrfsLayoutHost:
         if key == _BLOCKDEV:
             return True, f"{DISK_SECTORS * 512}\n"
         if key == _BLOCKDEV_2:
-            return True, f"{self.root_sectors() * 512}\n"
+            # `blockdev --getsize64` reads the KERNEL's view, not the table's.
+            return True, f"{self.kernel_sectors * 512}\n"
         if key == _SFDISK_DUMP:
             return True, self.dump()
         if key == _BTRFS_SHOW:
@@ -266,7 +280,12 @@ class BtrfsLayoutHost:
             self.table[2]["size"] = str(self.grow_sectors if self.grow_sectors is not None else grown)
             return True, ""
 
-        if key == _KERNEL_RESCAN:
+        if key[:3] == ("/usr/bin/partx", "-u", "--nr"):
+            # The ONE command that moves the kernel's view to the table's root
+            # size. `sfdisk -N` (--no-tell-kernel) and the restore write
+            # (--no-reread) deliberately leave the kernel where it was.
+            if self.kernel_follows_rescan:
+                self.kernel_sectors = self.root_sectors()
             return True, ""
         if key[:3] == ("/usr/bin/partx", "-a", "--nr"):
             for number in self.table:
@@ -1046,6 +1065,11 @@ def test_btrfs_grow_restores_the_pre_change_table_when_it_refuses(tmp_path):
     extent. Without a restore, every later run sees a root that already
     overlaps its neighbour and refuses with "overlap the current root extent",
     so the only way out is a manual `sfdisk` restore.
+
+    The table alone is NOT the rollback: `sfdisk --no-reread` writes the old
+    table but leaves the kernel holding the ENLARGED root, which is the
+    stale-kernel hazard the restore primitive's own docstring names. The
+    restore must therefore also `partx -u` the root back (review finding D1).
     """
     host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
     actions = _layout_actions(host)
@@ -1055,8 +1079,11 @@ def test_btrfs_grow_restores_the_pre_change_table_when_it_refuses(tmp_path):
     with pytest.raises(InstallerError, match="start before it") as excinfo:
         installer._grow_root_to_plan()
 
-    # (a) the refusal says the restore was confirmed, not merely attempted
-    assert "the pre-change partition table was restored and confirmed" in str(excinfo.value)
+    # (a) the refusal says the restore was confirmed, not merely attempted --
+    # and says WHICH two things it confirmed (the table and the kernel)
+    message = str(excinfo.value)
+    assert "the pre-change partition table was restored and confirmed" in message
+    assert "table and kernel" in message
     # (b) exactly one restore ran, through the one restore primitive
     restore_writes = [
         action for action in actions.planned
@@ -1071,6 +1098,94 @@ def test_btrfs_grow_restores_the_pre_change_table_when_it_refuses(tmp_path):
     # exactly one newline
     assert host.writes[-1] == pre_change_table.rstrip("\n") + "\n"
     assert host.dump() == pre_change_table
+    # (d) the KERNEL is back to the pre-change root size too, not only the
+    # table: without the restore's own `partx -u` the kernel keeps the grown
+    # root and the sentence above would be a false certification.
+    assert host.kernel_sectors == OLD_ROOT_SECTORS
+    assert installer.state.data["steps"]["root_resize"]["status"] != "success"
+
+
+def test_btrfs_grow_refusal_persists_the_pre_change_table_it_offers(tmp_path):
+    """The refusal's remedy names a file that EXISTS (review finding D2).
+
+    The old sentence pointed at the transaction manifest's `backup` file, but
+    the manifest is written by stage two only: a resumed stage-one/offline
+    path need not have one, so the remedy could name a file that is not
+    there. The capture is therefore persisted beside `sfdisk -N` itself, with
+    the same backup+checksum pair the disk transaction uses.
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    pre_change_table = host.dump()
+
+    with pytest.raises(InstallerError, match="start before it") as excinfo:
+        installer._grow_root_to_plan()
+
+    backups = sorted(
+        path for path in actions.files if "/backups/ptable-" in path and path.endswith(".sfdisk")
+    )
+    assert len(backups) == 1, sorted(actions.files)
+    backup_path = backups[0]
+    assert actions.files[backup_path] == pre_change_table.rstrip("\n") + "\n"
+    assert actions.modes[backup_path] == 0o600
+    # the checksum sibling names the backup and matches its content
+    digest = hashlib.sha256(actions.files[backup_path].encode("utf-8")).hexdigest()
+    assert actions.files[backup_path + ".sha256"] == f"{digest}  {backup_path.rsplit('/', 1)[-1]}\n"
+    assert actions.modes[backup_path + ".sha256"] == 0o644
+    # ...and the refusal's remedy names the very path that was written
+    message = str(excinfo.value)
+    assert backup_path in message
+    assert "restore it by hand from the transaction manifest" not in message
+
+
+def test_btrfs_grow_refusal_persists_the_backup_before_the_table_edit(tmp_path):
+    """The persisted backup exists BEFORE `sfdisk -N` runs, not after a refusal.
+
+    A run killed between the edit and the boundary check must still leave the
+    pre-change table on disk; writing it only on the refusal path would leave
+    exactly that window with nothing to restore from.
+    """
+    host = BtrfsLayoutHost()
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+
+    installer._grow_root_to_plan()
+
+    argvs = [action.argv for action in actions.planned]
+    grow_index = next(index for index, argv in enumerate(argvs) if argv[:5] == _SFDISK_GROW[:5])
+    backup_index = next(
+        index for index, argv in enumerate(argvs)
+        if "tee" in argv[0] and "/backups/ptable-" in argv[1] and argv[1].endswith(".sfdisk")
+    )
+    assert backup_index < grow_index, [argv for argv in argvs]
+    assert installer.state.data["steps"]["root_resize"]["status"] == "success"
+
+
+def test_btrfs_grow_refusal_does_not_claim_kernel_restore_it_did_not_confirm(tmp_path):
+    """A restored table with a still-grown kernel is NOT "restored and confirmed".
+
+    The witness for the D1 sentence: the table reads back correct, but the
+    kernel ignored the rescan, so the rollback is half done. Reporting that as
+    confirmed would certify exactly the stale-kernel state the restore exists
+    to remove.
+    """
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    host.kernel_follows_rescan = False
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+
+    with pytest.raises(InstallerError, match="start before it") as excinfo:
+        installer._grow_root_to_plan()
+
+    message = str(excinfo.value)
+    # the TABLE half succeeded, so it is not the read-back-mismatch sentence
+    assert "the read-back does NOT match" not in message
+    # ...but the kernel kept the grown root, so "restored and confirmed" is
+    # the one thing it must NOT say
+    assert "restored and confirmed" not in message
+    assert "kernel" in message and str(host.kernel_sectors) in message
+    assert host.kernel_sectors != OLD_ROOT_SECTORS
     assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
 
