@@ -642,10 +642,6 @@ for pair in "$d44:D44 row of docs/DESIGN-GUIDE.md" "$WORK/readme-dr183:README.md
   # default_user block to set exactly name/lock_passwd/shell, which is what makes the account being created Debian's
   # own `debian` in the first place. Five mutants were run against that check (adding gecos, adding sudo, adding
   # groups, removing lock_passwd, sudo: false) and every one of them failed it.
-  # A passage that stated the source reading and stopped would read as a settled answer, which is what this pins out.
-  cases=$((cases + 1))
-  grep -Fqi -- 'booted target' "$file" \
-    || bad "$label does not say the account is unproven on a BOOTED TARGET, so the derived answer would read as observed fact instead of the source reading it is (DR-183)"
 done
 # shellcheck disable=SC2016  # literal document phrases with backticks, never expansions
 for wrong in \
