@@ -27,12 +27,30 @@ digest. The recorded digest makes a moved tag visible to `check` even when its n
 same. A release timestamp exactly at the age cutoff is eligible for both SemVer and rolling OCI
 selection; only timestamps later than the cutoff are rejected. An exact override requires a
 reason; when its source timestamp is newer than the cutoff, it also requires a future expiry date.
-The reviewable config and artifact diff remains the control for deliberate holds and urgent fixes.
+An age-window refusal is one message that names the cutoff, when the rejected candidate becomes
+eligible, and the remedies CMRU will actually honour with the values to write; SemVer selection is
+recommended only after the registry's matching-tag count is measured against the tag ceiling, so
+the advice cannot dead-end on a repository CMRU would refuse. The reviewable config and artifact
+diff remains the control for deliberate holds and urgent fixes.
 
 Shared targets and their resolved records belong to `cmru.orchestration.toml`. A project may
 redeclare a target under its own `[versions.targets]`; that project's age window and resolved
 record then live in its `cmru.toml`, while the shared root result remains independent. A
 project-level age-window value alone does not change a root target.
+
+### The window covers external tools, not our own releases
+
+The age window exists to let an upstream publication settle before it enters our dependency
+graph; it is a hedge against somebody else's release, not against our own. Own tools and own
+releases are supposed to be the latest, so the 14-day window applies to external tools by
+default and an own artifact opts out explicitly with `age_window_days = 0` on its target. That
+is a declared, reviewable line in the config rather than an inference: CMRU never detects an
+origin and never exempts one, because "is this ours" is not derivable from an image name and a
+heuristic that guessed wrong would silently drop the hedge from an external target. The window
+resolves per target — the target's own value, else the owning project's, else the root
+default — and `0` is accepted only on a target, never on `[versions]` itself, so one own-artifact
+target cannot exempt the project's external targets. `0` records the digest and reports normally
+instead of comparing against a cutoff.
 
 Age evidence is source-specific. PyPI JSON upload timestamps and npm registry version times
 drive those sources. The Go proxy's `.info` time is the VCS commit time, not proxy publication
