@@ -234,11 +234,14 @@ The lane runs `/opt/tester-venv/bin/python -m pytest tests -q
 | --- | --- | --- | --- | --- | --- |
 | `rgw-r0-r1-20261204T074255-r1002` | `98e3ad839a9dea04f7c1fd93ed446a3e763381f5` | `r0-r1` PASS | 520 passed | PASS | PASS |
 | `rgw-r0-r1-20261204T075625-r1002` | `7c4e04d0d46860a98fe8302b5ace499399215ce7` | `r0-r1` PASS | 520 passed | PASS | 100.0 % — 17824/17824 lines, 7466/7466 branches |
+| `rgw-r0-r1-20261204T081607-r1002` | `25c4ea6664f1f04f449909fddce675eb658e706e` | `r0-r1` PASS | 520 passed | PASS | 100.0 % — 17824/17824 lines, 7466/7466 branches |
 
-The verdict JSON for the second run carries `"commit": "7c4e04d0d46860a98fe8302b5ace499399215ce7"`,
-so it is bound to that sha and not to another session's lane in the shared log directory.
+The verdict JSON for the last run carries
+`"commit": "25c4ea6664f1f04f449909fddce675eb658e706e"`, so it is bound to the head of this
+package and not to another session's lane in the shared log directory (the fourth run below is
+the same head after this report row was added).
 `7c4e04d0d` added no executable line (backlog only), so its R1 numbers are the same as
-`8ff5ad8fb`'s. A final PASS on the exact head `7e289841a` is reported below.
+`8ff5ad8fb`'s. A final PASS on the exact head of this package is the last row of the table.
 
 ## Reproduced figures against the real registry (2026-12-04, from this cockpit)
 
