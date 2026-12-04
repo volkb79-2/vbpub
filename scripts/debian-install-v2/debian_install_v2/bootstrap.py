@@ -417,6 +417,16 @@ def _plan(args: Any, runtime: Any) -> int:
     try:
         plan = installer.show_plan()
     except InstallerError as exc:
+        if "btrfs_plan_requires_real_geometry" in str(exc):
+            # The refusal IS the answer: a btrfs root plan is built from the
+            # live partition table, and no fallback table may be invented for
+            # it (that was the B1 defect this refusal replaced). Reporting it
+            # as "the config is invalid" would be a wrong repair instruction.
+            raise CliFailure(
+                f"{exc}\nRun `plan` against the host itself (without --dry-run or "
+                "--disk-size) to read the resolved btrfs table.",
+                exit_code=2,
+            ) from exc
         try:
             disk_sectors, root_start, root_current = installer._disk_facts()
             preview = resolve_plan(
