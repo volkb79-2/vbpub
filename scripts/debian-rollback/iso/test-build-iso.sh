@@ -82,8 +82,10 @@ for bootloader in grub systemd-boot; do
   # shown to report what IS there. The positive control is the expansion's own marker.
   xorriso -indev "$out" -find / -type f >"$WORK/iso-files" 2>/dev/null \
     || { echo "FAIL $bootloader: the ISO's own file listing failed, so the cloud-init absence check below could not be run" >&2; exit 1; }
-  grep -Fqx '/dr/target-bootloader' "$WORK/iso-files" \
-    || { echo "FAIL $bootloader: the ISO file listing does not name /dr/target-bootloader, the marker this build just wrote, so an empty cloud-init search below would prove nothing" >&2; exit 1; }
+  # `xorriso -find` prints each path wrapped in single quotes, so the control matches the line as that tool writes it
+  # (`'/dr/target-bootloader'`), not the bare path.
+  grep -Fqx -- "'/dr/target-bootloader'" "$WORK/iso-files" \
+    || { echo "FAIL $bootloader: the ISO file listing does not name '/dr/target-bootloader', the marker this build just wrote, so an empty cloud-init search below would prove nothing" >&2; exit 1; }
   xorriso -indev "$out" -find / -name '*cloud*' >"$WORK/iso-cloud-names" 2>/dev/null \
     || { echo "FAIL $bootloader: the cloud-init search over the ISO failed, so its absence is UNKNOWN (the search exits 0 with empty output when it finds nothing, so a failed search must not read as 'no cloud-init')" >&2; exit 1; }
   if grep -q 'cloud' "$WORK/iso-cloud-names"; then
