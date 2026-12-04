@@ -8,7 +8,7 @@ from debian_install_v2 import layout_policy as lp
 from debian_install_v2.actions import HostActions
 from debian_install_v2.config import Config
 from debian_install_v2.disk_layout import GIB
-from debian_install_v2.installer import Installer, InstallerError
+from debian_install_v2.installer import Installer, InstallerError, _swap_total_clause
 from debian_install_v2.state import StateStore
 
 from .argv_guard import validate_argv
@@ -283,6 +283,35 @@ def test_pre_root_swap_larger_than_total_is_kept_without_tail_partitions(tmp_pat
     assert plan["swap_partition_count"] == 1
     assert plan["swap_retained_before_root_gb"] == pytest.approx(5.0)
     assert plan["swap_after_root_gb"] == 0
+
+
+def test_the_swap_total_clause_does_not_read_as_a_shortfall_when_it_exceeds(tmp_path, monkeypatch):
+    """A retained pre-root swap larger than the target: '5120 of 4096 MiB achieved'.
+
+    The figure is arithmetically correct, but 'N of M achieved' reads as a
+    shortfall clause while the plan actually holds MORE swap than configured. A
+    plan that over-delivers must not look like one that came up short (the
+    equal and short cases keep their existing wording).
+    """
+    monkeypatch.setattr("debian_install_v2.installer.collect_host_facts", lambda _installer: {})
+    monkeypatch.setattr("debian_install_v2.installer.format_facts_html", lambda _facts: "")
+    installer, _live = _planner_with_pre_root_swap(tmp_path, pre_root_gib=5)
+    plan = installer.show_plan()
+
+    assert plan["swap_total_gb"] == 4
+    assert plan["swap_achieved_mib"] == 5120  # 5 GiB retained, more than requested
+
+    clause = _swap_total_clause(plan["swap_total_gb"], plan["swap_achieved_mib"])
+
+    assert "short" not in clause
+    assert clause == "achieved 5120 MiB against a requested 4096 MiB"
+
+    from debian_install_v2.bootstrap import _render_plan
+    rendered = _render_plan(plan)
+    reported = installer._initial_report_message()
+    for surface in (rendered, reported):
+        assert "short" not in surface
+        assert "achieved 5120 MiB against a requested 4096 MiB" in surface
 
 
 def test_a_plan_needs_no_tail_swap_when_a_pre_root_swap_meets_the_target(tmp_path):
