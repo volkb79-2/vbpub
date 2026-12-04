@@ -4085,6 +4085,11 @@ MaxFileSec=1month
             "stale kernel; both were re-read before this sentence, so re-run once the cause is clear"
         )
 
+    # ------------------------------------------------------------------
+    # Installer benchmark: iobench temporarily uses the full tail-swap span.
+    # The stage-two transaction later wipes it and restores the regular swaps.
+    # ------------------------------------------------------------------
+
     def _table_readback(
         self, dump: str, why: str
     ) -> tuple[
