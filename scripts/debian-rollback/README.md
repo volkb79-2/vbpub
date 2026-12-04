@@ -88,9 +88,9 @@ of falling back to the ISO-embedded or URL config (which may name another disk).
 cloud-init NoCloud seed on its own — a medium with `user-data`/`meta-data` and no
 `dr-install.conf`, which is how the cloud-image builder guest is seeded — is
 therefore refused as a config medium; with the two files beside a top-level
-`dr-install.conf` it is the same stick this product builds, and it installs. An old disk carrying that label
-without a top-level `dr-install.conf` therefore refuses the install too; an old
-medium that still holds the top-level `dr-install.conf` IS USED, however old, when
+`dr-install.conf` it is the same stick this product builds, and it installs.
+An old disk with that label without a top-level `dr-install.conf` therefore refuses the install too;
+an old medium that still holds the top-level `dr-install.conf` IS USED, however old, when
 it is the only labelled medium, so check `lsblk -o NAME,LABEL` before attaching
 one. Attach exactly one medium
 labelled `cidata`: with two or more the install is refused before anything is
