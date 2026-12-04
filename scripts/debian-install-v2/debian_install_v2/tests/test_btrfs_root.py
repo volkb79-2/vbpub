@@ -1224,6 +1224,47 @@ def test_btrfs_grow_refusal_does_not_claim_kernel_restore_it_did_not_confirm(tmp
     assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
 
+def test_the_restore_sentence_needs_the_kernel_half_of_a_sizeless_capture(tmp_path):
+    """A capture that states no root size cannot confirm the KERNEL half.
+
+    The table read-back matches, so a table-only sentence would say "restored
+    and confirmed" on the one half it managed to check. The kernel comparison
+    has no expected value here, so it must be reported as unconfirmed.
+    """
+    sizeless = (
+        "label: gpt\ndevice: /dev/vda\n\n"
+        f"/dev/vda2 : start={ROOT_START}, type={layout_policy.LINUX_FS_TYPE_GUID}\n"
+    )
+    installer = _btrfs_installer(tmp_path, config_overrides=SWAP_ON_OVERRIDES)
+    installer._restore_partition_table = lambda *_a, **_k: None
+    installer._run = lambda argv, *_a, **_k: sizeless
+
+    sentence = installer._restore_pre_change_table(sizeless, "/state/backups/ptable-1.sfdisk")
+
+    assert "does not state the root partition's size" in sentence
+    assert "restored and confirmed" not in sentence
+
+
+def test_the_restore_sentence_reports_an_unreadable_kernel_size_as_unconfirmed(tmp_path):
+    """A kernel size that cannot be read is NOT a confirmation."""
+    host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
+    dump = host.dump()
+    # The read-back must return the restored table, so the vertex moves on to
+    # the kernel comparison; only the kernel size read fails.
+    installer = _btrfs_installer(tmp_path, actions=_layout_actions(host), config_overrides=SWAP_ON_OVERRIDES)
+    installer._restore_partition_table = lambda *_a, **_k: None
+
+    def unreadable():
+        raise ActionError("action failed (1): cannot open /dev/vda2")
+
+    installer._kernel_partition_sectors = unreadable
+
+    sentence = installer._restore_pre_change_table(dump, "/state/backups/ptable-1.sfdisk")
+
+    assert "root size could not be read back" in sentence
+    assert "restored and confirmed" not in sentence
+
+
 def test_btrfs_grow_refusal_does_not_claim_a_restore_it_did_not_confirm(tmp_path, monkeypatch):
     """The restore sentence is a read-back fact, never a constant (finding M1).
 
