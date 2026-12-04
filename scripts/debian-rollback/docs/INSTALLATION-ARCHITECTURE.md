@@ -60,7 +60,7 @@ flowchart TB
 |---|---|---|
 | Debian input media | Supplies a Debian Live installer environment or a booted cloud-image builder guest | Path-specific |
 | Installation media | Adds the M2 installer payload to Debian Live, or gives cloud-init its NoCloud instructions and PoC payload | Path-specific |
-| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, credentials and one root SSH key | M2 uses `dr-install.conf`; the builder uses cloud-init data. The image's own root password mode and baked keys are chosen at ISO build time, not here |
+| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, credentials, `ROOT_GIB` and one root SSH key | M2 uses `dr-install.conf`; the builder uses cloud-init data. The image's own root password mode and baked keys are chosen at ISO build time, not here |
 | Disk planning and guards | Selects/validates a whole target disk and refuses ambiguous or unsafe targets | M2 runs `dr-plan`; the cloud PoC controls its disposable VM disks |
 | Target installer | Partitions the target, installs Debian with `debootstrap`, creates btrfs subvolumes, and installs the requested bootloader | Shared: `poc/install-btrfs.sh` |
 | Rollback runtime | Snapshots before package changes, refreshes boot entries, lists states, changes defaults, selects one-shot boots, and manages state retention | Shared `dr-state` and hooks; boot-entry writer is backend-specific |
@@ -208,6 +208,27 @@ install config only supplies one optional input for it.
 - **Without a key the install still succeeds** and prints one line saying SSH
   login is impossible until a key is added.
 
+#### Where the btrfs root ends: `ROOT_GIB`
+
+The installer writes the ESP and a btrfs root, and then stops: the root
+partition **ends** at `ROOT_GIB` whole GiB from the disk start, and the tail
+after it stays unpartitioned **on purpose**. debian-install-v2 grows that root
+into the free tail later and carves the data and swap partitions there, so the
+tail must still be free when it runs.
+
+- `ROOT_GIB` in `dr-install.conf`, or `--root-gib N` on `install-btrfs.sh`
+  directly. Both name the root's **end**, not its size.
+- Default **10** when the config does not set it. An explicitly empty
+  `ROOT_GIB=` is refused by name: it is a value, not an absence, so it is never
+  quietly replaced by the default.
+- Minimum **8**: the btrfs root holds the base system and one OS state.
+- Maximum is the target disk's size in GiB **minus 1 GiB of ESP budget minus 4
+  GiB of free tail** that debian-install-v2 needs. `dr-plan` refuses a value
+  above it and refuses a disk too small to hold the minimum; a value that does
+  not fit is refused, never shrunk.
+- A whole number of GiB only: `10.5`, `10G`, `+10`, `0x10` and a negative value
+  are refused by name, and `010` is ten, not eight.
+
 #### Paste-ready examples
 
 An install config with one root key (the value is one line; the comment is
@@ -217,6 +238,7 @@ optional), and the same install driven from a shell on a bare target:
 # dr-install.conf
 TARGET_DISK=/dev/disk/by-id/ata-EXAMPLE
 HOSTNAME=drpoc
+ROOT_GIB=10
 ROOT_SSH_AUTHORIZED_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... operator@laptop
 ```
 
@@ -236,6 +258,10 @@ install-btrfs.sh --device /dev/vdb --yes --bootloader grub \
 
 # and a target whose root password is generated at its first boot instead
 install-btrfs.sh --device /dev/vdb --yes --bootloader grub --root-password-first-boot
+
+# a 160 GiB btrfs root on a disk with room to spare: the root ENDS at 160 GiB and the
+# tail stays unpartitioned for debian-install-v2 to grow into
+install-btrfs.sh --device /dev/vdb --yes --bootloader grub --root-gib 160
 ```
 
 ```sh
