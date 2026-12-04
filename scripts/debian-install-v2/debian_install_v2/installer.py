@@ -19,6 +19,7 @@ import urllib.request
 from collections.abc import Iterable
 
 from . import inuse_partition_editor
+from . import root_backends
 from .actions import ActionError, ActionTimeout, ActionUnreapable, HostActions
 from .config import (
     IO_BENCHMARK_OUTER_TIMEOUT_S,
@@ -212,6 +213,30 @@ def _is_docker_interface(name: object) -> bool:
     return isinstance(name, str) and re.fullmatch(r"docker0|br-[0-9a-f]{12}|veth[0-9a-f]+", name) is not None
 
 
+def _swap_total_clause(requested_gb: int | None, achieved_mib: int | None) -> str:
+    """The one sentence naming both the requested and the achieved swap total.
+
+    The target is split into aligned 1 MiB tail partitions and each partition
+    is floored again, so a plan can allocate less than the configured target
+    (2 GiB over 3 partitions reaches 2046 of 2048 MiB). The requested figure
+    alone therefore overstates the plan, and the achieved figure alone hides
+    what was configured. Both surfaces that show a swap total and the
+    swap-activation step detail render THIS text, so they cannot drift apart.
+
+    The wording names the pair neutrally, and says "short of" only when the
+    plan really holds less than was requested: a retained pre-root swap larger
+    than the target yields MORE than the configured total (5 GiB retained
+    against a 4 GiB request), and "5120 of 4096 MiB achieved" read as a
+    shortfall clause while describing an over-delivery (review finding D3).
+    """
+    if requested_gb is None or achieved_mib is None:
+        return ""
+    requested_mib = requested_gb * 1024
+    if achieved_mib < requested_mib:
+        return f"achieved {achieved_mib} MiB against a requested {requested_mib} MiB, short of the target"
+    return f"achieved {achieved_mib} MiB against a requested {requested_mib} MiB"
+
+
 def _split_for_telegram(message: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
     """Split `message` into <= `limit`-char chunks for Telegram's sendMessage.
 
@@ -394,6 +419,10 @@ class Installer:
     def _is_btrfs_root(self) -> bool:
         return getattr(self, "root_fs", "ext4") == "btrfs"
 
+    def _root_backend(self) -> root_backends.RootBackend:
+        """The filesystem-specific half of the plan (see root_backends.py)."""
+        return root_backends.backend_for(getattr(self, "root_fs", "ext4"))
+
     @property
     def _partition_base(self) -> str:
         return f"/dev/{self.root_disk}p" if any(char.isdigit() for char in self.root_disk) else f"/dev/{self.root_disk}"
@@ -422,14 +451,12 @@ class Installer:
         )
         retained_swap = ""
         tail_swap = ""
+        achieved_swap = ""
         if plan["swap_policy"] == "on":
             retained_swap = f"{plan['swap_retained_before_root_gb']:.2f} GiB kept before root"
             tail_swap = f"{plan['swap_after_root_gb']:.2f} GiB after root"
-        root_detail = (
-            " -- ISO-installed btrfs layout retained; no partition or filesystem resize"
-            if plan.get("root_fs") == "btrfs"
-            else f"-> {plan['new_root_size_sectors']} sectors"
-        )
+            achieved_swap = _swap_total_clause(plan["swap_total_gb"], plan.get("swap_achieved_mib"))
+        root_detail = f"-> {plan['new_root_size_sectors']} sectors"
         plan_lines = [
             "<b>Install plan</b>",
             f"Release: {_code(self.release)} | Root: {_code(plan['root_device'])} "
@@ -439,33 +466,32 @@ class Installer:
             f"swap total={_code(swap_total)}",
         ]
         if plan["partitioning"]:
-            if plan.get("root_fs") == "btrfs":
-                plan_lines.append(
-                    f"Btrfs data: {_code(json.dumps(plan['partitioning'], sort_keys=True))}; "
-                    "no partition table, resize or swap work"
-                )
-            else:
-                plan_lines.append(
-                    f"Partitioning: {_code(json.dumps(plan['partitioning'], sort_keys=True))}; "
-                    f"{len(plan['data_partitions'])} planned data-area partition(s) in front of the end-of-disk swap "
-                    "(see README \"Disk layout\")"
-                )
-        if plan.get("root_fs") == "btrfs":
-            plan_lines.append("Btrfs root: ISO layout retained; no sfdisk plan")
-        else:
-            plan_lines.append("Resolved disk table (GiB):")
-            plan_lines.extend(
-                f"  {row['entry']}: {row['gib']:.2f} GiB at sector {row['start']}"
-                for row in plan["plan_table"]
+            plan_lines.append(
+                f"Partitioning: {_code(json.dumps(plan['partitioning'], sort_keys=True))}; "
+                f"{len(plan['data_partitions'])} planned data-area partition(s) in front of the end-of-disk swap "
+                "(see README \"Disk layout\")"
             )
-            if plan["swap_policy"] == "on":
-                plan_lines.append(
-                    f"Swap allocation: {_code(retained_swap)}, {_code(tail_swap)} "
-                    f"({plan['swap_partition_count']} partitions)"
+        if plan.get("data_subvolumes"):
+            plan_lines.append(
+                "Btrfs data subvolumes: " + ", ".join(
+                    f"{_code(volume['name'])} -> {_code(volume['mount'])}"
+                    for volume in plan["data_subvolumes"]
                 )
-            for swap in plan["swap_partitions"]:
-                plan_lines.append(f"Swap partition: {_code(swap['device'])} ({swap['sectors']} sectors)")
-            plan_lines.append(f"sfdisk plan:\n<pre>{plan['sfdisk_plan']}</pre>")
+            )
+        plan_lines.append("Resolved disk table (GiB):")
+        plan_lines.extend(
+            f"  {row['entry']}: {row['gib']:.2f} GiB at sector {row['start']}"
+            for row in plan["plan_table"]
+        )
+        if plan["swap_policy"] == "on":
+            plan_lines.append(
+                f"Swap allocation: {_code(retained_swap)}, {_code(tail_swap)} "
+                f"({plan['swap_partition_count']} partitions)"
+                + (f"; {_code(achieved_swap)}" if achieved_swap else "")
+            )
+        for swap in plan["swap_partitions"]:
+            plan_lines.append(f"Swap partition: {_code(swap['device'])} ({swap['sectors']} sectors)")
+        plan_lines.append(f"sfdisk plan:\n<pre>{plan['sfdisk_plan']}</pre>")
         return "<b>Starting debian-install-v2</b>\n\n" + facts_html + "\n\n" + "\n".join(plan_lines)
 
     @property
@@ -814,8 +840,8 @@ class Installer:
         except Exception:
             return ""
         names = (
-            "layout_partitioning", "root_shrink", "root_resize", "root_cap_guards",
-            "swap_partitions", "disk_transaction", "io_benchmark", "iocost",
+            "root_shrink", "root_resize", "root_cap_guards",
+            "swap_partitions", "io_benchmark", "iocost",
             "health_gate", "cloud_init_cache_cleanup", "host_setup_snapshot",
         )
         shown = []
@@ -823,7 +849,7 @@ class Installer:
             step = steps.get(name, {})
             if step.get("status") in {"skipped", "warned", "failed"} and step.get("detail"):
                 shown.append(f"{name}: {step['detail']}")
-        return "Btrfs skips: " + "; ".join(shown) if shown else ""
+        return "Btrfs skips/warnings: " + "; ".join(shown) if shown else ""
 
     def status(self) -> dict[str, object]:
         state = self.state.load()
@@ -848,30 +874,15 @@ class Installer:
             key: value for key, value in (self.config.partitioning or {}).items()
             if key != "iobench_raw_gb"
         }
-        if self._is_btrfs_root():
-            spec = self._disk_spec()
-            subvolumes = [
-                {"name": volume.name, "mount": volume.mount, "nocow": volume.nocow}
-                for volume in spec.data.volumes
-            ]
-            return {
-                "release": self.release,
-                "root_fs": "btrfs",
-                "root_device": self.root_partition_path,
-                "new_root_size_sectors": 0,
-                "root_shrink_check": "not_applicable",
-                "root_policy": "untouched",
-                "partitioning": preview_partitioning,
-                "data_partitions": [],
-                "data_subvolumes": subvolumes,
-                "plan_table": [],
-                "swap_policy": "off",
-                "swap_total_gb": None,
-                "swap_retained_before_root_gb": None,
-                "swap_after_root_gb": None,
-                "swap_partition_count": 0,
-                "swap_partitions": [],
-            }
+        if self._is_btrfs_root() and self.actions.dry_run:
+            # TODO B1: a btrfs root plan is made of the LIVE root partition's
+            # geometry, which a dry run does not have (`_disk_facts` would
+            # invent an ext4-shaped disk). Refuse rather than preview a table
+            # that describes a host nobody measured.
+            raise InstallerError(
+                "btrfs_plan_requires_real_geometry: a btrfs root plan needs the live disk "
+                "geometry, which a dry run does not have; run the plan against the host"
+            )
         partitions, new_root_size, shrink_needed = self._resolve_swap_plan()
         plan_path = Path(self.config.state_dir) / "partition-plan.sfdisk"
         if plan_path.is_file():
@@ -953,6 +964,16 @@ class Installer:
             if self.config.swap_policy == "on"
             else None
         )
+        # The ACHIEVED total: what the planned partition table actually holds,
+        # retained pre-root swaps included. Reported beside `swap_total_gb`
+        # (the configured target) rather than in place of it, because
+        # _initial_report_message() and bootstrap._render_plan() both render
+        # swap_total_gb as the target.
+        swap_achieved_mib = (
+            sum(size for _number, _start, size, _label in planned_swaps) // layout_policy.MIB_SECTORS
+            if self.config.swap_policy == "on"
+            else None
+        )
         tail_total_gb = (
             sum(size for number, _start, size, _label in planned_swaps if number not in retained) * 512 / GIB
             if self.config.swap_policy == "on"
@@ -961,6 +982,7 @@ class Installer:
         return {
             "run_id": self.state.load().get("run_id") if (Path(self.config.state_dir) / "state.json").is_file() else "",
             "release": self.release,
+            **self._root_fs_plan_keys(spec),
             "root_device": self.root_partition_path,
             "new_root_size_sectors": new_root_size,
             "root_shrink_check": (
@@ -978,6 +1000,7 @@ class Installer:
             "plan_table": table_rows,
             "swap_policy": self.config.swap_policy,
             "swap_total_gb": swap_total,
+            "swap_achieved_mib": swap_achieved_mib,
             "swap_retained_before_root_gb": retained_total_gb,
             "swap_after_root_gb": tail_total_gb,
             "swap_partition_count": len(planned_swaps),
@@ -986,6 +1009,24 @@ class Installer:
                 for number, start, size, label in planned_swaps
             ],
             "sfdisk_plan": plan_text,
+        }
+
+    def _root_fs_plan_keys(self, spec: layout_policy.DiskSpec) -> dict[str, object]:
+        """The plan keys that name the discovered root filesystem (and, on
+        btrfs, its data subvolumes).
+
+        Both roots now return the SAME resolved plan (root growth, data-area
+        partitions, swap): only these two keys differ, so a caller cannot get a
+        layout-free preview for a btrfs root.
+        """
+        if not self._is_btrfs_root():
+            return {}
+        return {
+            "root_fs": "btrfs",
+            "data_subvolumes": [
+                {"name": volume.name, "mount": volume.mount, "nocow": volume.nocow}
+                for volume in spec.data.volumes
+            ],
         }
 
     def verify(self) -> None:
@@ -2640,15 +2681,16 @@ MaxFileSec=1month
             raise InstallerError(str(exc)) from exc
 
     def _root_policy(self) -> str:
-        """Root resize behaviour is derived exclusively from partitioning.root."""
-        if self._is_btrfs_root():
-            return "untouched"
+        """Root resize behaviour is derived exclusively from partitioning.root.
+
+        One rule for every root filesystem: a btrfs root is grown by the same
+        plan (its backend only changes HOW the filesystem is grown), so
+        `root: "*"` means resize there too.
+        """
         return self._disk_spec().root_policy
 
     def _root_guarded(self) -> bool:
         """Root must not be grown later by cloud-init/initramfs: its size is a decision of the plan."""
-        if self._is_btrfs_root():
-            return False
         return self._disk_spec().root.kind != "star"
 
     def _memory_total_bytes(self) -> int:
@@ -3887,10 +3929,219 @@ MaxFileSec=1month
             )
         self._run(["/usr/bin/udevadm", "settle"], "wait for udev after rollback")
 
+    def _restore_pre_change_table(self, dump: str, backup_path: str) -> str:
+        """Roll a refused root grow back; return the sentence the refusal ends with.
+
+        `sfdisk -N` edits the table BEFORE any boundary check runs, so every
+        refusal past it would otherwise leave a live table whose root already
+        covers a partition that starts at the OLD root end -- and then every
+        later run refuses with "overlap the current root extent", leaving a
+        manual `sfdisk` restore as the only way out (review finding M1).
+
+        `dump` is the table captured before `sfdisk -N`, so it always exists at
+        a call site: the capture runs before the edit, and a failure there
+        aborts the grow before the table is touched. ``backup_path`` is that
+        same capture persisted on disk just before the edit, so a failed
+        restore can name a file that provably exists (review finding D2).
+
+        The rollback has TWO halves and both are checked here: the TABLE is
+        read back with `sfdisk --dump`, and the KERNEL's own view of the root
+        (`blockdev --getsize64`) must be back at the pre-change size. `sfdisk
+        --no-reread` alone leaves the kernel holding the ENLARGED root -- the
+        stale-kernel hazard `_restore_partition_table`'s own docstring names --
+        so the restore passes ``update_numbers`` to `partx -u` the root, and
+        the sentence never says "restored and confirmed" unless both halves
+        are. A refusal never claims a restore it did not confirm.
+
+        The FAILURE arm reads the live table back too, because
+        `_restore_partition_table` writes the table FIRST and rescans the kernel
+        second: one `except` covers a failed table write, a failed `partx`
+        rescan after a successful write, and a failed `udevadm settle`. WHICH
+        call raised does not say WHICH half is stale, so the sentence derives
+        that from the live table (review, L1 fix run 7): a table that is still
+        grown keeps the "could NOT be restored" wording and the persisted
+        backup's `sfdisk` remedy, while a table that reads back correct may
+        only be offered the `partx -u` its stale kernel actually needs. A
+        read-back that FAILS is not evidence of a restore either.
+        """
+        expected_kernel_sectors = self._root_sectors_of(dump)
+        try:
+            self._restore_partition_table(
+                dump, (),
+                "restore the pre-change partition table after a refused root grow",
+                update_numbers=(self.root_number,),
+            )
+        except ActionError as exc:  # ActionTimeout/ActionUnreapable are ActionError subclasses
+            return self._failed_restore_sentence(
+                exc, dump, backup_path, expected_kernel_sectors=expected_kernel_sectors
+            )
+        try:
+            expected, actual = self._table_readback(
+                dump, "read the partition table back after the restore"
+            )
+        except ActionError as exc:
+            return (
+                f"; the pre-change partition table was written back but could NOT be read back ({exc}), "
+                "so the restore is unconfirmed; check the live table before re-running"
+            )
+        if actual != expected:
+            return (
+                "; the pre-change partition table was written back but the read-back does NOT match it "
+                f"(expected {expected}, read back {actual}), so the restore is unconfirmed; check the live "
+                "table before re-running"
+            )
+        # The TABLE half is confirmed; the KERNEL half is a SEPARATE fact. An
+        # unreadable kernel size is not a confirmation either, so the root's
+        # own size falls into the "check before re-running" sentence below.
+        if expected_kernel_sectors is None:
+            return (
+                "; the pre-change partition table was written back and matches it, but the captured "
+                "table does not state the root partition's size, so the kernel half of the restore "
+                "cannot be confirmed; check the live table before re-running"
+            )
+        try:
+            kernel_sectors = self._kernel_partition_sectors()
+        except (ActionError, InstallerError) as exc:
+            return (
+                "; the pre-change partition table was written back and matches it, but the kernel's "
+                f"root size could not be read back ({exc}), so the restore is unconfirmed; check the "
+                "live table and the kernel's view before re-running"
+            )
+        if kernel_sectors != expected_kernel_sectors:
+            return (
+                "; the pre-change partition table was restored and the read-back matches it, but the "
+                f"KERNEL still reports {kernel_sectors} sectors for the root partition instead of "
+                f"{expected_kernel_sectors}, so the restore is unconfirmed; the kernel is still holding "
+                f"the grown root, so run `partx -u --nr {self.root_number} /dev/{self.root_disk}` "
+                "(or reboot) and check the live table before re-running"
+            )
+        return "; the pre-change partition table was restored and confirmed (table and kernel)"
+
+    def _failed_restore_sentence(
+        self,
+        exc: ActionError,
+        dump: str,
+        backup_path: str,
+        *,
+        expected_kernel_sectors: int | None,
+    ) -> str:
+        """The failure arm's sentence, derived from the live table (never assumed).
+
+        `_restore_partition_table` writes the table and THEN rescans the kernel,
+        so a raising call may have left either half stale. The read-back below
+        is what decides which sentence is true; every branch names the evidence
+        it read, and a read-back that could not run claims nothing.
+        """
+        try:
+            expected, actual = self._table_readback(
+                dump, "read the partition table back after the failed restore"
+            )
+        except ActionError:
+            return (
+                f"; the pre-change partition table could NOT be restored ({exc}): the live table could "
+                "not be read back to confirm it, so treat the growth as still live; the pre-change table "
+                f"is persisted at {backup_path}"
+            )
+        if actual != expected:
+            return (
+                f"; the pre-change partition table could NOT be restored ({exc}): the live table still "
+                f"does not match the pre-change one (expected {expected}, read back {actual}), so the "
+                f"growth is still live; restore it by hand from {backup_path}"
+            )
+        # The TABLE half IS restored. The failure that reached this arm was a
+        # rescan (`partx -d/-u/-a`) or a `udevadm settle`, so the KERNEL is the
+        # half that may still hold the grown root -- and it is read, not assumed.
+        remedy = (
+            f"run `partx -u --nr {self.root_number} /dev/{self.root_disk}` (or reboot) and check the "
+            "live table"
+        )
+        if expected_kernel_sectors is None:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the restore "
+                f"still reported a failure ({exc}) and the captured table does not state the root "
+                "partition's size, so the kernel half cannot be confirmed; "
+                f"{remedy} and the kernel's view before re-running"
+            )
+        try:
+            kernel_sectors = self._kernel_partition_sectors()
+        except (ActionError, InstallerError) as kernel_exc:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the restore "
+                f"still reported a failure ({exc}) and the kernel's root size could not be read back "
+                f"({kernel_exc}), so the kernel half is unconfirmed; {remedy} and the kernel's view before "
+                "re-running"
+            )
+        if kernel_sectors != expected_kernel_sectors:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the KERNEL "
+                f"is still stale: it reports {kernel_sectors} sectors for the root partition instead of "
+                f"{expected_kernel_sectors} ({exc}); {remedy} before re-running"
+            )
+        # Both halves read back clean, so the failure changed neither: say that,
+        # and do not offer a restore command that would be a no-op.
+        return (
+            f"; the pre-change partition table IS restored (the read-back matches it) and the kernel "
+            f"reports the pre-change root size, so the failure ({exc}) left neither a stale table nor a "
+            "stale kernel; both were re-read before this sentence, so re-run once the cause is clear"
+        )
+
     # ------------------------------------------------------------------
     # Installer benchmark: iobench temporarily uses the full tail-swap span.
     # The stage-two transaction later wipes it and restores the regular swaps.
     # ------------------------------------------------------------------
+
+    def _table_readback(
+        self, dump: str, why: str
+    ) -> tuple[
+        dict[int, dict[str, str | None]], dict[int, dict[str, str | None]],
+    ]:
+        """Read the live table back and project it beside the captured one.
+
+        One `sfdisk --dump` plus the same `_geometry_for_comparison` mapping the
+        success path already uses, so a comparison can never be made against a
+        differently-projected pair of tables. Raises ActionError when the
+        read-back itself fails: an unread table is not a compared one.
+        """
+        readback = self._run(
+            ["/usr/sbin/sfdisk", "--dump", f"/dev/{self.root_disk}"], why
+        )
+        expected = {
+            number: self._geometry_for_comparison(entry)
+            for number, entry in self._parse_partition_entries(dump).items()
+        }
+        actual = {
+            number: self._geometry_for_comparison(entry)
+            for number, entry in self._parse_partition_entries(readback).items()
+        }
+        return expected, actual
+
+    def _root_sectors_of(self, dump: str) -> int | None:
+        """The root partition's size in the given table dump, or None when unstated."""
+        try:
+            return int(self._parse_partition_entries(dump)[self.root_number]["size"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _persist_pre_change_table(self, dump: str) -> str:
+        """Write the captured pre-change table to disk; return the path.
+
+        `sfdisk -N` edits the table before any boundary check runs, so the
+        capture must be ON DISK before that edit: a run killed between the edit
+        and the check would otherwise leave the grown root live with nothing to
+        restore from. The pair (backup, `.sha256` sibling, 0600/0644) is the
+        same shape the disk transaction writes, and the path is returned rather
+        than recomputed so a refusal's remedy can only name the file that was
+        actually written (review finding D2). In a dry run `write_file` records
+        the write in `dry_run_writes`, so the planned-action trace stays honest.
+        """
+        backup_dir = Path(self.config.state_dir) / "backups"
+        backup_name = f"ptable-{time.time_ns()}.sfdisk"
+        backup_path = backup_dir / backup_name
+        content = dump.rstrip("\n") + "\n"
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        self.actions.write_file(str(backup_path), content, 0o600)
+        self.actions.write_file(str(backup_path) + ".sha256", f"{digest}  {backup_name}\n", 0o644)
+        return str(backup_path)
 
     def _current_partition_dump(self, root_start: int, root_size: int) -> str:
         if self.actions.dry_run:
@@ -4304,23 +4555,13 @@ MaxFileSec=1month
 
     def _health_gate_swap_devices(self, *, mark_step: bool = True) -> None:
         if self._is_btrfs_root():
-            if self.config.run_zswap_config:
-                self._health_gate_zswap()
-            self._health_gate_iocost()
-            output_file = Path(self.config.stage2_output)
-            if not self.actions.dry_run and not (
-                output_file.is_file() and output_file.stat().st_size >= 0
-            ):
-                raise InstallerError(f"health gate failed: stage2 log does not exist: {output_file}")
-            if mark_step:
-                self._mark_step(
-                    "health_gate",
-                    "success",
-                    "btrfs_swap_needs_p3: no swap-device health checks on a btrfs root",
-                )
-            return
-        fstab_path = Path("/etc/fstab")
-        fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
+            # A btrfs root activates the same tail swaps, so the gate verifies
+            # exactly the ext4 facts below; only the reader of /etc/fstab
+            # differs, because a btrfs data-subvolume run rewrites it itself.
+            fstab_lines = self._read_fstab_lines()
+        else:
+            fstab_path = Path("/etc/fstab")
+            fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
         fstab_swap_lines = [
             line for line in fstab_lines
             if line.strip() and len(line.split()) >= 3 and line.split()[2].lower() == "swap"
@@ -4405,25 +4646,39 @@ MaxFileSec=1month
             for number, (start, size) in zip(tail_numbers, tail_partitions)
         )
         layout.sort(key=lambda item: item[1])
+        backend = self._root_backend()
         fstab_entries = []
-        discard = ",discard=once" if self.config.swap_discard else ""
         for offset, (number, _start, _size, was_retained) in enumerate(layout, start=1):
             path = f"{prefix}{number}"
             label = f"vbpub-swap-pre{offset}" if was_retained else f"vbpub-swap{offset}"
             partuuid = "dry-run" if self.actions.dry_run else self._run(["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", path])
             if not self.actions.dry_run and not partuuid:
                 raise InstallerError(f"expected swap partition has no PARTUUID after partitioning: {path}")
-            self._run(["/usr/sbin/mkswap", "-L", label, path], f"format {path}", dangerous=True)
+            backend.format_swap(self, path=path, label=label)
             self._run(["/usr/sbin/swapon", "-p", str(self.config.swap_priority), path], f"enable {path}", dangerous=True)
             refreshed = partuuid if self.actions.dry_run else self._run(["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", path])
             if not refreshed:
                 raise InstallerError(f"PARTUUID disappeared after mkswap: {path}")
-            fstab_entries.append(f"PARTUUID={refreshed} none swap sw,pri={self.config.swap_priority}{discard} 0 0")
+            fstab_entries.append(backend.fstab_swap_row(
+                partuuid=refreshed, priority=self.config.swap_priority, discard=self.config.swap_discard
+            ))
         self._persist_fstab(fstab_entries)
+        # The achieved total is the SAME figure show_plan() publishes, from the
+        # SAME partition list, in the planner's own MiB unit. The clause is
+        # appended only when it is non-empty (it is empty when either figure is
+        # unknown), so an unrenderable clause never leaves a dangling "; " on
+        # the operator-facing record.
+        achieved = _swap_total_clause(
+            # The disk facts are already in hand above; passing them keeps
+            # this read on the same measurement the plan itself used.
+            self._effective_swap_total_gb(disk_sectors * 512),
+            sum(size for _number, _start, size, _was_retained in layout) // layout_policy.MIB_SECTORS,
+        )
+        detail = f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root)"
         self._mark_step(
             "swap_partitions",
             "planned" if self.actions.dry_run else "success",
-            f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root)",
+            detail + (f"; {achieved}" if achieved else ""),
         )
 
     def _blkid_value(self, device: str, tag: str) -> str:
@@ -4789,11 +5044,24 @@ MaxFileSec=1month
             and (self.actions.dry_run or self._kernel_partition_sectors() == current_size)
         ):
             return
-        # The planner only grows supported ext filesystems. This read-only
+        # The planner only grows supported root filesystems. This read-only
         # probe also refuses unknown root filesystems before sfdisk edits GPT.
-        self._root_filesystem_facts()
+        backend = self._root_backend()
+        backend.probe_growable_root(self)
         self._mark_step("root_resize", "started", f"current={current_size} target={target_size}")
         if target_size > current_size:
+            # Capture the table BEFORE `sfdisk -N` edits it, and put that capture
+            # ON DISK in the same call: every refusal below happens after the
+            # edit, and a table left with a grown root over a partition that
+            # starts at the OLD root end makes every later run refuse with
+            # "overlap the current root extent" (a manual `sfdisk` restore was
+            # the only way out -- review finding M1). The persisted copy is what
+            # a refusal's remedy can name: the transaction manifest is written
+            # by stage two only, so a resumed stage-one/offline path need not
+            # have one and the remedy could have named a file that is not there
+            # (review finding D2).
+            pre_change_table = self._current_partition_dump(root_start, current_size)
+            pre_change_backup = self._persist_pre_change_table(pre_change_table)
             self._run(
                 ["/usr/sbin/sfdisk", "--no-reread", "--no-tell-kernel", "-N", str(self.root_number),
                  f"/dev/{self.root_disk}"],
@@ -4807,11 +5075,7 @@ MaxFileSec=1month
                 dangerous=True,
             )
         if self.actions.dry_run:
-            self._run(
-                ["/usr/sbin/resize2fs", self.root_partition_path],
-                "grow root filesystem to the enlarged partition",
-                dangerous=True,
-            )
+            backend.grow_root(self, dry_run=True)
             self._mark_step("root_resize", "planned", f"grow root partition/filesystem to {target_size} sectors")
             return
         if target_size > current_size:
@@ -4825,22 +5089,50 @@ MaxFileSec=1month
                 if "start" not in entry or "size" not in entry:
                     raise InstallerError(
                         f"cannot verify root growth boundary: partition {number} has incomplete geometry"
+                        + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                     )
                 start = int(entry["start"])
                 size = int(entry["size"])
+                # A partition that begins AT the old root's end does not
+                # overlap the root: it is the boundary the grow must stop at
+                # (the first swap, or the data area, is normally there). Only
+                # a partition that starts INSIDE the old root extent overlaps it.
                 if start < original_root_end and start + size > root_start:
                     raise InstallerError(
                         f"partition {number} overlaps the original root extent; refusing root growth"
+                        + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                     )
                 if start >= original_root_end:
                     following_starts.append(start)
             permitted_end = min(following_starts) if following_starts else disk_sectors
             maximum_size = min(permitted_end - root_start, target_size)
+            if root_start + grown_size > permitted_end:
+                # A partition that starts at the OLD root end is not an
+                # overlap of the old root, but it does sit inside the extent
+                # the grown root now claims: the grow may not swallow it, and
+                # `maximum_size` above must be enforced, not only printed.
+                covering = sorted(
+                    number for number, entry in entries.items()
+                    if number != self.root_number and int(entry["start"]) < root_start + grown_size
+                )
+                raise InstallerError(
+                    f"the grown root extent ends at {root_start + grown_size} sectors but partition(s) "
+                    f"{covering} start before it; the plan permits at most {maximum_size} sectors "
+                    f"({permitted_end} on the disk); refusing to resize the filesystem over them"
+                    + self._restore_pre_change_table(pre_change_table, pre_change_backup)
+                )
+            # This exact-size check IS the end-at-plan proof: the grown root must
+            # END where the plan ends it, and `root_start` is unchanged, so
+            # `grown_size == target_size` is the same statement. Do not add a
+            # second `root_start + grown_size != root_start + target_size`
+            # refusal for it -- two integers of equal value give equal sums, so
+            # a comparison built that way can never fire (review finding M2).
             if grown_size != target_size:
                 raise InstallerError(
                     f"sfdisk produced root size {grown_size} sectors; the plan requires exactly "
                     f"{target_size} and the next partition/disk boundary permits at most {maximum_size}; "
                     "refusing to resize the filesystem to an unexpected boundary"
+                    + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                 )
         else:
             grown_size = current_size
@@ -4861,20 +5153,10 @@ MaxFileSec=1month
                     f"kernel reports root partition {kernel_sectors} sectors but the table says {grown_size} "
                     "after partx -u; refusing to resize the filesystem or record success (reboot, then re-run)"
                 )
-        self._run(
-            ["/usr/sbin/resize2fs", self.root_partition_path],
-            "grow root filesystem to fill its partition",
-            dangerous=True,
-        )
-        fs_bytes = self._root_filesystem_bytes()
-        partition_bytes = kernel_sectors * 512
-        # resize2fs fills the partition up to a partial block/group; a filesystem more than 1 MiB + 0.1 percent
-        # short of the partition means the resize did not happen.
-        if fs_bytes > partition_bytes or partition_bytes - fs_bytes > 1048576 + partition_bytes // 1000:
-            raise InstallerError(
-                f"root filesystem is {fs_bytes} bytes but the partition is {partition_bytes} bytes after resize2fs; "
-                "refusing to record root_resize success"
-            )
+        backend.grow_root(self, dry_run=False)
+        refusal = backend.grown_root_refusal(self, partition_sectors=kernel_sectors)
+        if refusal:
+            raise InstallerError(refusal)
         self._mark_step("root_resize", "success", f"root partition/filesystem grown to {grown_size} sectors")
 
     def _kernel_partition_sectors(self) -> int:
@@ -5634,15 +5916,15 @@ MaxFileSec=1month
         self._reboot()
 
     def _mark_btrfs_stage1_layout_skips(self) -> None:
-        """Record the ext4-only stage-one layout work a btrfs root skips."""
-        self._mark_step(
-            "root_cap_guards", "skipped",
-            "btrfs_root_resize_unsupported: cloud-init/growroot guards are ext4-only",
-        )
-        self._mark_step(
-            "root_shrink", "skipped",
-            "btrfs_root_resize_unsupported: no shrink hook on a btrfs root",
-        )
+        """Record the one stage-one layout step a btrfs root cannot do.
+
+        Only the SHRINK is absent on btrfs (there is no shrink hook): the cap
+        guards are now the same shared decision as on ext4 (`_root_guarded()`
+        reads partitioning.root). The record names the absent step, not a
+        refusal code: `btrfs_root_resize_unsupported` is retired (CHANGES.md),
+        and a step detail is read by an operator, not by a refusal handler.
+        """
+        self._mark_step("root_shrink", "skipped", "no btrfs shrink hook: the root cannot be shrunk")
 
     def _swap_partitions_already_planned_in_table(self) -> bool:
         """Whether the configured swap policy already matches live disk geometry."""
@@ -5958,22 +6240,18 @@ MaxFileSec=1month
         # file exists. See that comment for why.
 
     def _stage2_btrfs(self) -> None:
-        """Stage two for an ISO-installed btrfs root: no table or resize work."""
+        """Stage two for an ISO-installed btrfs root: the same layout, filesystem half from the seam.
+
+        There is no shrink hook on btrfs (stage one records that skip), but the
+        table write, the root grow, the swap activation and the data area are
+        the shared plan: `sfdisk`/`partx` for the partition, and the root
+        backend for the filesystem.
+        """
         self._configure_control_plane_memory_min()
         self._packages(["btrfs-progs", "util-linux"], "stage2")
-        self._mark_step(
-            "layout_partitioning",
-            "skipped",
-            "btrfs_root_no_partitioning: root, swap and data use the ISO top-level layout",
-        )
-        self._mark_step(
-            "swap_partitions", "skipped",
-            "btrfs_swap_needs_p3: swap is not managed on a btrfs root in IC-M1a",
-        )
-        self._mark_step(
-            "disk_transaction", "skipped",
-            "btrfs_root_no_partitioning: no partition table is written on a btrfs root",
-        )
+        # Never rewrite a partition table that still backs active swap.
+        swap_partitions_already_written = self._swap_partitions_already_planned_in_table()
+        self._disable_active_swap()
         if self.config.run_zswap_config:
             self._configure_zswap()
         if self.config.run_cgroup2_config:
@@ -5990,11 +6268,15 @@ MaxFileSec=1month
             "io_benchmark", "skipped",
             "iobench_raw_unavailable_on_btrfs: no supported temporary benchmark span on btrfs; Q-A import is pending",
         )
+        if not swap_partitions_already_written:
+            self._apply_known_swap_shape()
+        self._ensure_disk_transaction_manifest()
+        # The iocost model consumes the coefficients produced by the install
+        # benchmark. Configure it only after that result is available.
         self._configure_iocost()
-        self._mark_step(
-            "root_resize", "skipped",
-            "btrfs_root_resize_unsupported: a btrfs root is neither grown nor shrunk",
-        )
+        self._grow_root_to_plan()
+        self._configure_root_cap_boot_guards()
+        self._activate_swap_partitions()
         if self._data_area_cfg().kind != "none":
             self._configure_data_area()
         self._health_gate_swap_devices()
@@ -6008,5 +6290,10 @@ MaxFileSec=1month
         )
         self._cleanup_cloud_init_cache()
         self.state.save(phase="done", status="success")
-        self._completion_marker.touch(mode=0o600)
+        # A dry run must not create the marker a real run's pollers watch for
+        # (TODO B2): stage two now writes the partition table and the swaps on
+        # a btrfs root, so "what a dry run planned" and "this host is done"
+        # must not be confused.
+        if not self.actions.dry_run:
+            self._completion_marker.touch(mode=0o600)
         self._snapshot_host_setup_once()

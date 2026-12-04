@@ -218,6 +218,7 @@ def test_cli_disable_and_show_plan(tmp_path, monkeypatch):
         "root_shrink_check": "not required",
         "swap_policy": "off",
         "swap_total_gb": None,
+        "swap_achieved_mib": None,
         "swap_retained_before_root_gb": None,
         "swap_after_root_gb": None,
         "swap_partitions": [],

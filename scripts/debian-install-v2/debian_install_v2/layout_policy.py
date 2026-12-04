@@ -630,8 +630,30 @@ def validate_root_layout(
     root-aware contract; schema 1 remains the legacy ext4 meaning.
     """
     if root_fs == "btrfs":
-        # _validate_btrfs_raw_plan() is the one source for every btrfs refusal
-        # and always runs before parsing when this root type is known.
+        # A btrfs root owns the same disk plan as an ext4 root: swap, a fixed or
+        # percent root size, a reserve, and every data kind. Every ext4-specific
+        # rule below -- schema-1 legacy meaning, the benchmark span rule, and
+        # `subvolumes_require_btrfs` -- is SKIPPED, not merely relaxed: this
+        # branch returns after its two own refusals, so none of the ext4 rules
+        # runs. The SHAPE rules (parse_size, the static pool checks,
+        # subvolume/lv name uniqueness) already ran in parse_partitioning()
+        # before this point, for every root filesystem; `validate_prereqs` runs
+        # in validate_config(), a separate caller-level check. A btrfs root
+        # records its own named benchmark skip
+        # (iobench_raw_unavailable_on_btrfs) instead of refusing the plan.
+        if schema_version == LEGACY_SCHEMA_VERSION:
+            # disk_spec() refuses this before parsing; kept here as well so a
+            # direct caller cannot bypass the root-aware contract.
+            raise LayoutPolicyError(
+                "btrfs_config_requires_schema_version_2: a btrfs root requires "
+                "schema_version 2; schema_version 1 keeps its legacy ext4 meaning"
+            )
+        if swap_policy == "on" and swap_partition_count < 1:
+            # Same wording the partition planner uses, so this refusal introduces
+            # no new vocabulary.
+            raise LayoutPolicyError(
+                "swap_partition_count must be at least one when swap_policy=on"
+            )
         return
     if root_fs == "ext4":
         if run_io_benchmark and (swap_policy != "on" or swap_partition_count < 1):
@@ -658,49 +680,6 @@ def validate_root_layout(
     )
 
 
-def _validate_btrfs_raw_plan(
-    partitioning: object,
-    *,
-    schema_version: int,
-    swap_policy: str,
-    swap_partition_count: int,
-    run_io_benchmark: bool,
-) -> None:
-    """Refuse every unsupported btrfs shape by its named contract code.
-
-    This runs before parse_partitioning() so a valid-but-resize-shaped ext4
-    plan (for example root=40 with data="*") still reports
-    btrfs_root_resize_unsupported instead of a generic pool-shape error.
-    """
-    if schema_version != ROOT_AWARE_SCHEMA_VERSION:
-        raise LayoutPolicyError(
-            "btrfs_config_requires_schema_version_2: a btrfs root requires "
-            "schema_version 2; schema_version 1 keeps its legacy ext4 meaning"
-        )
-    if not isinstance(partitioning, dict):
-        raise LayoutPolicyError("partitioning must be an object")
-    if partitioning.get("root", "*") != "*":
-        raise LayoutPolicyError(
-            "btrfs_root_resize_unsupported: a btrfs root requires partitioning.root=\"*\""
-        )
-    reserve = partitioning.get("reserve_gb", 0)
-    if isinstance(reserve, bool) or reserve != 0:
-        raise LayoutPolicyError(
-            "btrfs_reserve_unsupported: a btrfs root requires partitioning.reserve_gb=0"
-        )
-    data = partitioning.get("data")
-    if data is not None:
-        if not isinstance(data, dict) or data.get("kind") not in {"none", "subvolumes"}:
-            raise LayoutPolicyError(
-                "btrfs_data_kind_unsupported: a btrfs root accepts only data kind none or subvolumes"
-            )
-    if swap_policy != "off" or swap_partition_count != 0:
-        raise LayoutPolicyError(
-            "btrfs_swap_needs_p3: btrfs swap needs WP-10 P3; until it lands set "
-            "swap_policy=off and swap_partition_count=0"
-        )
-
-
 def disk_spec(
     partitioning: object,
     *,
@@ -724,13 +703,12 @@ def disk_spec(
         raise LayoutPolicyError(
             "iobench_raw_removed: partitioning.iobench_raw_gb was removed; delete the key"
         )
-    if root_fs == "btrfs":
-        _validate_btrfs_raw_plan(
-            partitioning,
-            schema_version=schema_version,
-            swap_policy=swap_policy,
-            swap_partition_count=swap_partition_count,
-            run_io_benchmark=run_io_benchmark,
+    if root_fs == "btrfs" and schema_version != ROOT_AWARE_SCHEMA_VERSION:
+        # Before parsing, so a schema-1 btrfs config reports the root-aware
+        # contract instead of a generic schema error from parse_partitioning.
+        raise LayoutPolicyError(
+            "btrfs_config_requires_schema_version_2: a btrfs root requires "
+            "schema_version 2; schema_version 1 keeps its legacy ext4 meaning"
         )
     if (
         schema_version == LEGACY_SCHEMA_VERSION

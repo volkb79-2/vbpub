@@ -33,6 +33,7 @@ PLAN = {
     "root_shrink_check": "not required",
     "swap_policy": "on",
     "swap_total_gb": 4,
+    "swap_achieved_mib": 4096,
     "swap_retained_before_root_gb": 0.0,
     "swap_after_root_gb": 4.0,
     "swap_partitions": [{"device": "/dev/vda2", "start": 2048, "sectors": 4096}],

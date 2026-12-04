@@ -111,7 +111,10 @@ describe the guest-visible stack, not guaranteed backing-media speed.
 ## Out of scope
 
 Re-benchmarking an installed host is not implemented; `tools/swap-bench-window.sh`
-is unchanged. Btrfs swap remains refused as `btrfs_swap_needs_p3`. Install-time
-btrfs benchmark requests with `iobench_raw_gb` absent or false are accepted
-for compatibility; stage two records `iobench_raw_unavailable_on_btrfs`.
-These are later packages.
+is unchanged. A btrfs root now takes the same tail-swap plan as an ext4 root
+(`btrfs_swap_needs_p3` is retired), so what stays unsupported on btrfs is the
+install-time BENCHMARK span, not swap: the benchmark needs a temporary
+`vbpub-swap-span` partition, and a btrfs root has no supported temporary
+benchmark span yet (Q-A import pending). Install-time btrfs benchmark requests
+with `iobench_raw_gb` absent or false are accepted for compatibility; stage two
+records `iobench_raw_unavailable_on_btrfs`. These are later packages.
