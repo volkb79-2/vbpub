@@ -381,7 +381,11 @@ def _sequence_names(actions: BoundaryActions) -> list[str]:
         name = Path(action.argv[0]).name
         if name in {"env", "tee"}:
             continue
-        if action.argv[1:3] in (["subvolume", "create"], ["subvolume", "show"]) or (
+        if action.argv[1:4] == ["filesystem", "show", "--raw"]:
+            name = "btrfs-show"
+        elif action.argv[1:4] == ["filesystem", "resize", "max"]:
+            name = "btrfs-resize"
+        elif action.argv[1:3] in (["subvolume", "create"], ["subvolume", "show"]) or (
             name == "findmnt" and action.argv[-1].startswith("/.top")
         ):
             name = "btrfs-data"
@@ -835,16 +839,22 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
     for name in (
         "_disable_active_swap", "_ensure_disk_transaction_manifest",
         "_apply_known_swap_shape", "_grow_root_to_plan",
-        "_configure_root_cap_boot_guards", "_activate_swap_partitions",
+        "_configure_root_cap_boot_guards",
     ):
         setattr(installer, name, record(name))
-    # the recorded layout steps are stubs, so the gate must be given the
-    # swaps they would have left behind
-    host.table.update({number: {"start": str(SWAP_START + (number - 3) * SWAP_SIZE),
-                                "size": str(SWAP_SIZE),
-                                "type": "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"}
-                       for number in (3, 4, 5, 6)})
-    host.active_swaps = [f"/dev/vda{number}" for number in (3, 4, 5, 6)]
+
+    def activate_swaps():
+        # what the real step does, standing in for it: read the plan's tail
+        # swaps back from the table it just wrote, then mkswap/swapon/fstab each
+        record("_activate_swap_partitions")()
+        numbers = sorted(host.table)
+        numbers = [n for n in numbers if n != 2]
+        installer._persist_fstab([
+            f"PARTUUID=partuuid{number} none swap sw,pri=10 0 0" for number in numbers
+        ])
+        host.active_swaps = [f"/dev/vda{number}" for number in numbers]
+
+    installer._activate_swap_partitions = activate_swaps
 
     installer._stage2()
 
@@ -879,10 +889,10 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
     installer._stage2()
 
     names = _sequence_names(actions)
-    grow = _first_index(names, "btrfs")
-    table_write = _first_index(names, "sfdisk")
-    assert names[grow:grow + 2] == ["btrfs", "resize"], names
-    assert "sfdisk" in names[:grow], names
+    probe = _first_index(names, "btrfs-show")
+    grow = _first_index(names, "btrfs-resize")
+    assert probe < _first_index(names, "sfdisk"), names  # the read-only probe precedes sfdisk -N
+    assert names.count("btrfs-resize") == 1, names
     assert grow < _first_index(names, "mkswap"), names
     assert _first_index(names, "mkswap") < _first_index(names, "swapon"), names
     assert names.count("partx") >= 2, names  # the plan write and the root grow rescan
