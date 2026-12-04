@@ -86,6 +86,18 @@ extension may reopen its conversation automatically or restore it from Session h
 by the extension host, not by tmux. See the [design](docs/DESIGN-GUIDE.md#vs-code-terminal-sessions) and
 [consumer steps](docs/CONSUMERS.md#persistent-vs-code-terminals).
 
+A reconnect opens each terminal as a *new* session, so the sessions an earlier window
+left behind accumulate. `mdt-tmux` (shipped at `/usr/local/bin/mdt-tmux`, source
+`scripts/mdt-tmux`) classifies every session — AGENT, LIVE, REVIEW, IDLE, OTHER — by
+the processes it still holds, keeps the one this terminal is on, and offers the rest:
+`mdt-tmux list` prints the table, `mdt-tmux clean` asks per session, and
+`mdt-tmux go <name>` switches this terminal to a session and ends the empty one the
+tab created. `mdt-tmux init` records client attach/detach events and, on every attach,
+`mdt-tmux prune` ends the empty tab sessions no terminal shows any more (never an
+agent, a keep entry or a named controller session), so a reconnect cleans up after
+itself. `mdt-tmux help` lists the rules and the Ctrl+Space keys
+(`s` for the session menu, `d` to detach, `[` to scroll).
+
 ## PWMCP browser service
 
 MDT images include a PWMCP instance installed at `/srv/pwmcp-instance` and the

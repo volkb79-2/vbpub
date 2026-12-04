@@ -5,6 +5,39 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Added
+- `mdt-tmux`: inspect, reconnect to, and clean up the per-terminal tmux sessions a VS Code
+  reconnect leaves behind. Every VS Code terminal starts its own `vscode-<UTC>-<pid>` session; a
+  reconnect starts *new* ones and leaves the old ones, so a container accumulates empty remnants
+  beside the sessions that still run agents. The tool reads each session's panes and process trees
+  and classifies it AGENT / LIVE / REVIEW / IDLE / OTHER: AGENT (an agent runs there, or a pane's
+  `pane_current_command` names one), LIVE (a non-shell foreground group on the pane PTY), REVIEW
+  (shells only, but one still holds a background job or shows a job notice, the usual leftovers of a
+  stopped `claude -p`), IDLE (empty shells, the only cleanable class), OTHER (a dead pane or no
+  readable pane). `list` prints the table (`--all` process trees, `--json` data); `clean` asks per
+  session (`--yes` for the set, `--dry-run` to look) and never offers the terminal's own session,
+  an attached one, or one named in `~/.config/mdt-tmux/tmux-keep`; `go` switches the calling
+  terminal's client with `tmux switch-client` (the template's `tmux new-session` client cannot
+  nest an `attach`) and ends the empty session that tab created; `init` installs client-attached/
+  detached hooks that record `~/.local/state/mdt-tmux/history.db`, the only way to say after the
+  fact whether a reconnected tab reattached a live session. The attach hook also runs `mdt-tmux
+  prune`: an empty tab session the record shows no terminal on any more is ended (never an agent, a
+  job, a keep entry or a named controller session), so the other tabs of a reconnect clean up
+  after themselves; `prune --dry-run` prints that set. The record's session fields come from
+  `#{q:session_name}`/`#{q:session_id}`: this tmux's `hook_session_name`/`hook_session` expand to
+  nothing, which shifted the fields and made an attach record unreadable. New script
+  `scripts/mdt-tmux`, installed at `/usr/local/bin/mdt-tmux`; tests in `scripts/test_mdt_tmux.py`
+  against a scripted tmux. Documented in README ("VS Code terminal sessions"), CONSUMERS
+  ("Persistent VS Code terminals"), DEVCONTAINER-MECHANISMS §9 and `customization/README.md`.
+  Failure paths say what happened and exit non-zero rather than look like an empty result: a
+  missing or non-executable `MDT_TMUX_BIN` is named instead of reported as "no server", a
+  `list --json --all` is a usage error, `init` reports a hook tmux refused and `prune` a session
+  it could not end, `clean` treats end-of-input as "keep the rest" instead of a traceback, and
+  `go` lists its candidates by id AND name (session name and tab time/pid) when a target is
+  ambiguous or unknown.
+
+### Added
+
+### Added
 - `claude-od`: Claude Code on either Open Design account (Github2 or Volker) for `deepseek-v4.1-flash-eco` and its siblings. The launcher ships as `/usr/local/bin/claude-od` (`customization/claude-od`), reads the route facts from `~/.config/claude-od/settings.json` (shipped default `customization/claude-od.d/settings.json` at `/usr/local/share/mdt-cockpit/claude-od.d/`), and takes the API key only from `~/.env.ai` (`OPENDESIGN_API_KEY_GITHUB2`/`_VOLKER`), exporting only the selected account's key. It sets no `CLAUDE_CONFIG_DIR`, so Open Design sessions land in the same `~/.claude` store as subscription sessions and `--resume` crosses routes. `ANTHROPIC_BASE_URL` stays at the host root (no `/v1`, which Claude Code would turn into `/v1/v1/messages`): the launcher refuses a `/v1` base by name instead of letting the gateway's 404 surface as "the model may not exist". `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_PROFILE` are cleared for the process. Model aliases map `sonnet`/`opus`/`haiku` to `deepseek-v4.1-flash-eco`/`deepseek-v4-pro`/`deepseek-v4-flash`; `autoCompactWindow` is 200000 because Claude Code assumes a 1M window for unknown models while the route's budget is 328000. The launcher pins the base URL itself and refuses any other value from BOTH the environment and the settings file's `env` block — a settings block overrides process env, so checking only the shell would have passed a `/v1` value hidden in the file straight through to the gateway (found in review, reproduced, and now refused by name). `CLAUDE_OD_PYTHON` selects the interpreter that reads the env block (`-I`, so no `PYTHONPATH` or user site). Docs: README, DESIGN-GUIDE ("An Open Design account is a key, not a second sign-in"), CONSUMERS, AI-HARNESSES (route table plus the per-protocol base URL rule) and `customization/README.md`. Tests: the launcher joins `test-render.sh`'s `bash -n`/shellcheck set, the shipped settings copy joins the runtime byte-identity table, and the docs-in-sync vocabulary and anchor checks cover the new public names.
 
 ### Changed

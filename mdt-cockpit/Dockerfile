@@ -964,6 +964,12 @@ COPY customization/host-escape /usr/local/bin/host-escape
 COPY customization/claude-od /usr/local/bin/claude-od
 RUN chmod 0755 /usr/local/bin/mdt /usr/local/bin/host-escape /usr/local/bin/claude-od
 
+# mdt-tmux: read, reconnect and clean up the per-terminal tmux sessions a VS Code
+# reconnect leaves behind (README "VS Code terminal sessions"; the script's `help`
+# has the classification rules). It is the only Python CLI installed from scripts/
+# at this point, and it uses the stdlib only, so the image's python3 runs it as-is.
+COPY --chmod=0755 scripts/mdt-tmux /usr/local/bin/mdt-tmux
+
 # Repo-owned consumer template: agents do not auto-discover files under
 # /usr/local/share, so projects explicitly copy/adapt this as AGENTS.md and use
 # a one-line CLAUDE.md adapter. Exact versions remain in the generated manifest.

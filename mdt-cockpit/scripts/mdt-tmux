@@ -1,0 +1,1090 @@
+#!/usr/bin/env python3
+"""mdt-tmux - inspect, reconnect to, and clean up the VS Code tmux sessions.
+
+Every VS Code integrated terminal in this devcontainer runs its own tmux
+session (`tmux new-session -s "vscode-<UTC timestamp>-<shell pid>"`, the
+`tmux` profile in templates/vscode/terminal-tmux.settings.jsonc). A VS Code
+reconnect, a closed window or a Dev Containers restart leaves those sessions
+behind: a session whose pane still holds an agent keeps working (tmux survives
+the disconnect), and one that holds only an empty shell is a remnant.
+
+Commands (default: list):
+  list [--all] [--json]   every session: class, reason, label, panes, clients.
+                          --all adds each pane's process tree; --json prints
+                          the same data machine-readable.
+  clean [--all] [--yes] [--dry-run]
+                          the suggested sessions. Per-session question unless
+                          --yes; --dry-run prints the questions without acting;
+                          --all also offers the REVIEW group. A session
+                          `tmux-keep` names is never suggested.
+  go TARGET               attach this terminal to TARGET (a session name or id,
+                          a prefix of either, an agent label, or a project
+                          path), then end the empty session this tab created.
+                          Without a match, TARGET is treated as a prefix and
+                          the candidates are listed.
+  init [--undo]           install (or remove) the client-detached hook that
+                          records which terminal left which session. Without
+                          it, tmux cannot say on its own whether a VS Code
+                          reconnect reattached a live session or left it behind;
+                          `list` then reports `attached`.
+  help                    the analysis rules and the tmux keys worth knowing.
+
+Classes: AGENT (an agent runs in the session), LIVE (another foreground job),
+REVIEW (shells only, but one still holds a spawned job or job notice), IDLE
+(empty shells only), OTHER (a pane's state could not be read). Only IDLE is
+suggested; `clean` also excludes the tab's own session, an attached session and
+one `tmux-keep` names.
+
+tmux keys (prefix Ctrl+Space; Ctrl+B belongs to Claude Code): `s` sessions menu
+(switch to a session without opening a new tab) · `$` rename · `d` detach · `[`
+scroll copy-mode · `:kill-session` Enter ends the current session.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+TMUX = os.environ.get("MDT_TMUX_BIN", "tmux")
+SERVER = os.environ.get("MDT_TMUX_SERVER")        # socket name; default socket if unset
+
+AGENT_PROGRAMS = {"claude", "codex", "pi", "opencode", "aider", "gemini"}
+SHELL_PROGRAMS = {"zsh", "bash", "sh", "dash", "fish", "ksh", "mksh", "tcsh", "csh"}
+# A shell's own housekeeping, not a job: it does not make a shell-only pane
+# REVIEW.
+TRIVIAL_PROGRAMS = {"sleep", "tail", "cat", "head", "grep", "sed", "awk", "cut", "tr",
+                    "tee", "printf", "echo", "wc", "sort", "uniq", "find", "xargs",
+                    "env", "true", "false", "test", "[", "date", "stat", "readlink",
+                    "basename", "dirname", "ls", "pwd", "git", "file", "mkdir", "rm",
+                    "cp", "mv"}
+
+CLASSES = ("AGENT", "LIVE", "REVIEW", "IDLE", "OTHER")
+HISTORY_FIELDS = ("ts", "event", "session_name", "session_id", "client_addr",
+                  "client_pid", "session_attached")
+FANCY_SESSION = re.compile(r"vscode-(\d{8}T\d{6}Z)-(\d+)$")
+
+
+# ── this tool's own state ──────────────────────────────────────────────────
+def state_dir() -> Path:
+    if os.environ.get("MDT_TMUX_STATE_DIR"):
+        return Path(os.environ["MDT_TMUX_STATE_DIR"])
+    return Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "mdt-tmux"
+
+
+def keep_path() -> Path:
+    if os.environ.get("MDT_TMUX_KEEP"):
+        return Path(os.environ["MDT_TMUX_KEEP"])
+    return Path.home() / ".config" / "mdt-tmux" / "tmux-keep"
+
+
+def history_file() -> Path:
+    return state_dir() / "history.db"
+
+
+# ── tmux queries ──────────────────────────────────────────────────────────
+def tmux_run(args: list[str]) -> subprocess.CompletedProcess:
+    """Run tmux; a binary that is missing or not executable is a clear error.
+
+    Every caller treats a non-zero return as "no server" or "nothing to report",
+    which would turn a broken MDT_TMUX_BIN into an empty, plausible-looking
+    table. A binary that cannot be started at all is a configuration error and
+    says so instead, with exit code 1 rather than a traceback.
+    """
+    argv = [TMUX]
+    if SERVER:
+        argv += ["-L", SERVER]
+    try:
+        return subprocess.run(argv + args, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise SystemExit(f"mdt-tmux: cannot run tmux '{TMUX}' (from MDT_TMUX_BIN): "
+                         f"no such file or directory") from None
+    except PermissionError:
+        raise SystemExit(f"mdt-tmux: cannot run tmux '{TMUX}' (from MDT_TMUX_BIN): "
+                         f"permission denied") from None
+    except OSError as exc:
+        raise SystemExit(f"mdt-tmux: cannot run tmux '{TMUX}' (from MDT_TMUX_BIN): "
+                         f"{exc.strerror or exc}") from None
+
+
+def rows(stdout: str, nfields: int) -> list[list[str]]:
+    out = []
+    for line in stdout.splitlines():
+        if not line:
+            continue
+        parts = line.split("|", nfields - 1)
+        parts.extend([""] * (nfields - len(parts)))
+        out.append(parts[:nfields])
+    return out
+
+
+def list_sessions() -> list[dict]:
+    fmt = "|".join(("#{session_id}", "#{session_name}", "#{session_created}",
+                    "#{session_activity}", "#{session_attached}", "#{session_windows}",
+                    "#{session_path}"))
+    proc = tmux_run(["list-sessions", "-F", fmt])
+    if proc.returncode != 0:
+        if not (proc.stdout or "").strip():
+            return []                       # tmux reports "no server" as rc 1
+        raise SystemExit(f"mdt-tmux: tmux list-sessions failed: {proc.stderr.strip()}")
+    return [{"id": sid, "name": name, "created": int(created or 0),
+             "activity": int(activity or 0), "attached": attached != "0",
+             "windows": int(windows or 1), "path": path}
+            for sid, name, created, activity, attached, windows, path in rows(proc.stdout, 7)]
+
+
+def list_panes() -> list[dict]:
+    fmt = "|".join(("#{session_id}", "#{window_index}", "#{pane_index}", "#{pane_id}",
+                    "#{pane_pid}", "#{pane_current_command}", "#{pane_current_path}",
+                    "#{pane_active}", "#{pane_title}", "#{pane_dead}"))
+    proc = tmux_run(["list-panes", "-a", "-F", fmt])
+    if proc.returncode != 0:
+        return []
+    return [{"session_id": sid, "window": int(widx), "index": int(pidx), "pane_id": pane,
+            "pid": int(ppid), "command": cmd, "path": path, "active": active == "1",
+            "title": title, "dead": dead == "1"}
+            for sid, widx, pidx, pane, ppid, cmd, path, active, title, dead
+            in rows(proc.stdout, 10)]
+
+
+def list_clients() -> list[dict]:
+    """Every attached client with its session's name and id."""
+    proc = tmux_run(["list-clients", "-F", "#{client_tty}|#{client_session}"])
+    if proc.returncode != 0:
+        return []
+    ids = {s["name"]: s["id"] for s in list_sessions()}
+    return [{"tty": tty, "session": name, "session_id": ids.get(name, "")}
+            for tty, name in rows(proc.stdout, 2)]
+
+
+# ── the /proc snapshot the analysis needs ─────────────────────────────────
+@dataclass
+class Proc:
+    pid: int
+    ppid: int
+    pgid: int
+    sid: int
+    tty: str
+    tpgid: int
+    state: str
+    elapsed: int
+    args: str
+
+    @property
+    def prog(self) -> str:
+        return os.path.basename(self.args.split()[0]) if self.args else ""
+
+    @property
+    def foreground(self) -> bool:
+        """Leads a terminal's foreground group (tpgid == pgid, tpgid > 0).
+
+        A tmux server shares one PTY among every pane, so the foreground-group
+        leader is the only per-pane fact the kernel exposes; this tool never
+        infers a foreground job beyond it.
+        """
+        return self.tpgid > 0 and self.tpgid == self.pgid
+
+
+def tty_name(tty_nr: int) -> str:
+    if tty_nr == 0:
+        return "?"
+    major, minor = os.major(tty_nr), os.minor(tty_nr)
+    if major in (136, 137):
+        return f"pts/{minor}"
+    if major == 4 and 1 <= minor < 64:
+        return f"tty{minor - 1}"
+    if major == 4 and minor >= 64:
+        return f"ttyS{minor - 64}"
+    return f"tty({major},{minor})"
+
+
+def elapsed_since(starttime: int) -> int:
+    try:
+        hz = os.sysconf("SC_CLK_TCK") or 100
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        return max(0, int(uptime - starttime / hz))
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def read_proc(pid: int, uid: int) -> Proc | None:
+    root = Path("/proc") / str(pid)
+    try:
+        # Split from the right: the process name in parentheses may hold ')'.
+        _, _, after = root.joinpath("stat").read_text().rpartition(")")
+        f = after.split()
+        # stat field 3 is f[0]: 4 ppid, 5 pgrp, 6 session, 7 tty_nr, 8 tpgid,
+        # 22 starttime (index 19).
+        if root.joinpath("status").read_text().split("Uid:")[1].split()[0] != str(uid):
+            return None
+        args = root.joinpath("cmdline").read_bytes().replace(b"\x00", b" ").decode(errors="replace").strip()
+        if not args:
+            return None                         # kernel threads carry no cmdline
+        return Proc(pid=pid, ppid=int(f[1]), pgid=int(f[2]), sid=int(f[3]),
+                    tty=tty_name(int(f[4])), tpgid=int(f[5]), state=f[0],
+                    elapsed=elapsed_since(int(f[19])), args=args)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def snapshot() -> dict[int, Proc]:
+    uid = os.getuid()
+    return {p.pid: p for p in (read_proc(int(e.name), uid) for e in Path("/proc").iterdir()
+                               if e.name.isdigit()) if p}
+
+
+def child_of(procs: dict[int, Proc]) -> dict[int, list[int]]:
+    kids: dict[int, list[int]] = {}
+    for p in procs.values():
+        kids.setdefault(p.ppid, []).append(p.pid)
+    return kids
+
+
+def subtree(procs: dict[int, Proc], root: int) -> list[Proc]:
+    kids = child_of(procs)
+    found, stack, seen = [], [root], {root}
+    while stack:
+        for child in kids.get(stack.pop(), ()):
+            if child in procs and child not in seen:
+                seen.add(child)
+                found.append(procs[child])
+                stack.append(child)
+    return found
+
+
+def client_addr(tty: str) -> str:
+    """The address suffix shared by a tty path and tmux's client_tty form."""
+    return tty.rsplit("/", 1)[-1]
+
+
+def shell(prog: str) -> bool:
+    """A login shell whose argv[0] carries a leading '-' is still a shell."""
+    return prog.lstrip("-") in SHELL_PROGRAMS
+
+
+def short(text: str, limit: int = 160) -> str:
+    joined = " ".join(text.split())
+    return joined if len(joined) <= limit else joined[: limit - 1] + "…"
+
+
+def age(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600:02d}h"
+
+
+# ── the post-mortem record (init / client-detached hook) ───────────────────
+def read_history() -> dict[str, list[dict]]:
+    """Client attach/detach events by event name, oldest first."""
+    try:
+        text = history_file().read_text(errors="replace")
+    except OSError:
+        return {}
+    events: dict[str, list[dict]] = {}
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) == len(HISTORY_FIELDS):
+            row = dict(zip(HISTORY_FIELDS, parts))
+            events.setdefault(row["event"], []).append(row)
+    return events
+
+
+def read_keep() -> list[str]:
+    try:
+        return [ln.strip() for ln in keep_path().read_text(errors="replace").splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+    except OSError:
+        return []
+
+
+def write_keep(entries: list[str]) -> None:
+    path = keep_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = ("# mdt-tmux keep list: a session named here is never suggested by `clean`.\n"
+              "# One entry per line: a session name or id, an agent label, a project\n"
+              "# path, or a prefix of one. `clean --yes` drops the entries of the\n"
+              "# sessions it ends, so this file follows the sessions that remain.\n")
+    path.write_text(header + "".join(f"{e}\n" for e in entries))
+
+
+def keep_hits(entry: str, session: dict, label: str) -> list[str]:
+    """The keep entries that name this session, by name, id, label or prefix."""
+    return [entry] if (session["name"] == entry or session["id"] == entry
+                       or label == entry or session["name"].startswith(entry)) else []
+
+
+# ── the analysis ──────────────────────────────────────────────────────────
+@dataclass
+class PaneView:
+    pane_id: str
+    window: int
+    index: int
+    active: bool
+    title: str
+    path: str
+    command: str
+    procs: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class View:
+    id: str
+    name: str
+    created: int
+    activity: int
+    path: str
+    windows: int
+    attached: bool
+    attached_ttys: list[str]
+    label: str
+    kind: str
+    panes: list[PaneView]
+    cls: str
+    reason: str
+    keep: list[str] = field(default_factory=list)
+    suggested: bool = False
+
+    def title(self) -> str:
+        return self.label if self.kind else self.name
+
+    def as_json(self) -> dict:
+        data = asdict(self)
+        data["created_iso"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.created))
+        data["age_s"] = max(0, int(time.time()) - self.created)
+        return data
+
+
+def analyse(sessions: list[dict], panes: list[dict], procs: dict[int, Proc],
+            clients: list[dict], history: dict[str, list[dict]], callers: str | None,
+            keep: list[str]) -> list[View]:
+    by_session: dict[str, list[dict]] = {}
+    for pane in panes:
+        by_session.setdefault(pane["session_id"], []).append(pane)
+    detached = {row["client_addr"] for row in history.get("detached", [])}
+    attached_after = {row["client_addr"] for row in history.get("attached", [])}
+
+    views: list[View] = []
+    for session in sessions:
+        panes_of = by_session.get(session["id"], [])
+        tree: set[int] = set()
+        for pane in panes_of:
+            tree |= {pane["pid"]} | {p.pid for p in subtree(procs, pane["pid"])}
+        label, kind = agent_in(procs, panes_of, tree)
+
+        pane_views = [PaneView(
+            pane_id=pane["pane_id"], window=pane["window"], index=pane["index"],
+            active=pane["active"], title=pane["title"], path=pane["path"],
+            command=pane["command"],
+            procs=[{"pid": p.pid, "prog": p.prog, "fg": p.foreground, "etime_s": p.elapsed,
+                    "args": short(p.args)}
+                   for p in sorted(subtree(procs, pane["pid"]),
+                                   key=lambda p: (p.elapsed, p.pid), reverse=True)])
+            for pane in panes_of]
+
+        cls, reason = classify(pane_views, procs, panes_of, tree, label, kind, session,
+                               callers, clients, detached, attached_after)
+        hits = keep_hits_only(keep, session, label)
+        views.append(View(
+            id=session["id"], name=session["name"], created=session["created"],
+            activity=session["activity"], path=session["path"], windows=session["windows"],
+            attached=session["attached"],
+            attached_ttys=[c["tty"] for c in clients if c["session_id"] == session["id"]],
+            label=label, kind=kind, panes=pane_views, cls=cls, reason=reason, keep=hits))
+    for view in views:
+        view.suggested = (view.cls == "IDLE" and not view.attached and not view.keep
+                          and view.id != callers)
+    return views
+
+
+def keep_hits_only(entries: list[str], session: dict, label: str) -> list[str]:
+    return [e for e in entries if e and (session["name"] == e or session["id"] == e
+                                         or label == e or session["name"].startswith(e))]
+
+
+def agent_in(procs: dict[int, Proc], panes_of: list[dict], tree: set[int]) -> tuple[str, str]:
+    """(label, argv[0]) of an agent among the session's foreground or descendants."""
+    candidates = []
+    for pane in panes_of:
+        candidates.append(procs.get(pane["pid"]))
+        candidates.extend(sorted(subtree(procs, pane["pid"]), key=lambda p: p.elapsed))
+    for proc in candidates:
+        if proc and proc.prog in AGENT_PROGRAMS:
+            return label_of(proc), proc.prog
+    # tmux's own pane_current_command is independent evidence: it is the
+    # foreground program even when /proc could not be read for that pid
+    # (a remapped uid, a momentary race) and it is what pane titles derive
+    # from. A session whose pane says `claude` holds an agent.
+    for pane in panes_of:
+        if pane["command"] in AGENT_PROGRAMS:
+            label, kind = "", pane["command"]
+            for proc in (procs.get(pane["pid"]),):
+                if proc and proc.prog == kind:
+                    label = label_of(proc)
+            return label, kind
+    return "", ""
+
+
+def label_of(proc: Proc) -> str:
+    """The label an agent carries: --name, a session id, a resume id, argv[0]."""
+    argv = proc.args.split()
+    for token in ("--name", "-n", "--session", "--session-id"):
+        positions = [argv.index(token)] if token in argv else []
+        positions += [i for i, a in enumerate(argv) if a == token]
+        for pos in positions:
+            if pos + 1 < len(argv) and not argv[pos + 1].startswith("-"):
+                return argv[pos + 1]
+        for arg in argv:
+            if arg.startswith(token + "=") and len(arg) > len(token) + 1:
+                return arg.split("=", 1)[1]
+    for token in ("--resume", "-r"):
+        if token in argv and argv.index(token) + 1 < len(argv):
+            return f"{proc.prog}:{argv[argv.index(token) + 1][:10]}"
+    return proc.prog
+
+
+def classify(pane_views: list[PaneView], procs: dict[int, Proc], panes_of: list[dict],
+             tree: set[int], label: str, kind: str, session: dict, callers: str | None,
+             clients: list[dict], detached: set[str],
+             attached_after: set[str]) -> tuple[str, str]:
+    if not panes_of:
+        return "OTHER", "the session lists no pane"
+    if kind:
+        pane = next((pv.pane_id for pv in pane_views if pv.command == kind), pane_views[0].pane_id)
+        return "AGENT", f"{label or kind} runs in pane {pane}"
+    if any(pane["dead"] for pane in panes_of):
+        return "OTHER", "a pane's program ended while the pane stayed open"
+
+    foreground = [procs[pid] for pid in tree if pid in procs and procs[pid].foreground]
+    job = [p for p in foreground
+           if not shell(p.prog) and p.prog not in TRIVIAL_PROGRAMS]
+    if job:
+        return "LIVE", "foreground job: " + ", ".join(sorted({p.prog for p in job}))
+
+    bits = shell_bits(pane_views)
+    if bits:
+        return "REVIEW", "shells only, but " + "; ".join(bits)
+    if session["id"] == callers:
+        return "IDLE", "this terminal's own session"
+    if session["attached"]:
+        # The hook writes the client as #{q:hook_client}, which is the
+        # server's cwd path under an older tmux and the address under 3.7;
+        # the last path component (HISTORY_ADDRESS_DEPTH chars) is the key
+        # both forms share.
+        seen = {client_addr(c["tty"]) for c in clients if c["session_id"] == session["id"]}
+        if seen and all(a in detached and a not in attached_after for a in seen):
+            return "IDLE", "the attached terminal reattached after its own client detached"
+        return "IDLE", "a terminal is attached"
+    return "IDLE", "empty shell, unattached, nothing mentions it"
+
+
+def shell_bits(pane_views: list[PaneView]) -> list[str]:
+    """What a shell-only pane still holds besides the shell.
+
+    TRIVIAL_PROGRAMS is deliberately not consulted here: a background `sleep`
+    left in a pane is exactly the remnant this class exists to surface (a
+    stopped `claude -p` commonly leaves one), while a *foreground* trivial
+    command is a LIVE job. Only another shell is ignored.
+    """
+    bits = []
+    for pane in pane_views:
+        for proc in pane.procs:
+            if not proc["fg"] and not shell(proc["prog"]):
+                bits.append(f"pane {pane.pane_id} holds {proc['prog']} (pid {proc['pid']})")
+        notice = title_notice(pane.title)
+        if notice:
+            bits.append(f"pane {pane.pane_id} title shows {notice}")
+    return bits
+
+
+def title_notice(title: str) -> str:
+    """A job notice a shell put in the pane title; '' for a default title.
+
+    zsh/bash title a job as `[1] 12345` or `[1]+ Stopped claude`. The tmux
+    default title is `host:dir`, and a non-interactive shell never sets one,
+    so a title that starts with `[` is the only shape counted.
+    """
+    return title.strip() if title.strip().startswith("[") else ""
+
+
+# ── rendering ──────────────────────────────────────────────────────────────
+def session_label(view: View) -> str:
+    """The session as a person names it: its agent label, else its session name."""
+    return view.label if view.kind else view.name
+
+
+def holds(view: View) -> str:
+    """What runs in the session, for the HOLDS column (empty when no agent).
+
+    A bare `claude`/`codex`/`pi` is the interview's "unnamed agent" flag: the
+    session is still never suggested by `clean` or `prune`, but the table says
+    it carries no name, so `go` cannot pick it by label.
+    """
+    if not view.kind:
+        return ""
+    if view.label and view.label != view.kind:
+        return f"{view.kind} {view.label}"
+    return f"{view.kind} (unnamed)"
+
+
+def short_name(name: str) -> str:
+    """The timestamp and shell pid of a VS Code session name, or the name."""
+    m = FANCY_SESSION.search(name)
+    if m:
+        return f"{m.group(1)[9:11]}:{m.group(1)[11:13]} pid {m.group(2)}"
+    return name
+
+
+def print_table_header() -> None:
+    print(f"{'':1} {'CLASS':<6} {'ID':<4} {'SESSION':<24} {'HOLDS':<22} "
+          f"{'P':>2} {'AGE':>8}  REASON")
+
+
+def row_line(view: View) -> str:
+    mark = "*" if view.suggested else " "
+    age_s = max(0, int(time.time()) - view.created)
+    return (f"{mark} {view.cls:<6} {view.id:<4} {short_name(view.name):<24} "
+            f"{holds(view):<22} {len(view.panes):>2}p "
+            f"{age(age_s):>8}  {view.reason}")
+
+
+def print_table(views: list[View]) -> None:
+    print_table_header()
+    for view in views:
+        print(row_line(view))
+    if any(view.suggested for view in views):
+        print("\n* = suggested: `mdt-tmux clean` offers these.")
+
+
+def print_detail(view: View) -> None:
+    print(f"{view.cls:<6} {view.id} {view.name}  age={age(max(0, int(time.time()) - view.created))}"
+          f"  attached={view.attached}  {view.reason}")
+    for pane in view.panes:
+        print(f"  pane {pane.pane_id} w{pane.window}.{pane.index} fg={pane.command} "
+              f"cwd={pane.path}")
+        for proc in pane.procs:
+            flag = "FG" if proc["fg"] else "  "
+            print(f"    {proc['pid']:>7} {age(proc['etime_s']):>8} {flag} {proc['args']}")
+
+
+def cmd_list(args) -> int:
+    if args.json and args.all:
+        # The mutual exclusion is a usage error, not a guess at which one won:
+        # a script that asked for JSON would otherwise get a table.
+        print("mdt-tmux list: --json and --all are different outputs; ask for one.",
+              file=sys.stderr)
+        return 2
+    sessions = list_sessions()
+    if not sessions:
+        print("mdt-tmux: no tmux server, or no sessions. A VS Code terminal makes its own session.")
+        return 0
+    views = build_views(sessions)
+    if args.json:
+        print(json.dumps([v.as_json() for v in views], indent=2))
+        return 0
+    if args.all:
+        for view in views:
+            print_detail(view)
+        return 0
+    print_table(views)
+    return 0
+
+
+def build_views(sessions: list[dict]) -> list[View]:
+    return analyse(sessions, list_panes(), snapshot(), list_clients(), read_history(),
+                   caller_session_id(), read_keep())
+
+
+def caller_session_id() -> str | None:
+    """The session of the terminal this command runs in, when it can be known.
+
+    $TMUX carries the socket and the client's address. The value may arrive
+    as the stored form (`default,2194,38`), the tty path, or (in a program
+    started through tmux run-shell) the server's cwd path. Every candidate
+    is normalised to its last `/` or `,` component and matched against every
+    current client; the client's session is returned on the first match.
+    """
+    value = os.environ.get("TMUX")
+    if not value:
+        return None
+    parts = value.split(",")
+    candidates = {parts[-1].rsplit("/", 1)[-1], parts[-1], value.rsplit("/", 1)[-1]}
+    clients = list_clients()
+    for client in clients:
+        tty_tail = client["tty"].rsplit("/", 1)[-1]
+        if tty_tail in candidates or client["tty"] in candidates:
+            return client["session_id"]
+    return None
+
+# ── clean ─────────────────────────────────────────────────────────────────
+def suggested_views(include_review: bool) -> list[View]:
+    views = build_views(list_sessions())
+    targets = [v for v in views if v.suggested]
+    if include_review:
+        targets += [v for v in views if v.cls == "REVIEW" and v.id not in {t.id for t in targets}]
+    return targets
+
+
+def cmd_kept_sessions() -> list[str]:
+    """The sessions `clean` treated as the calling terminal's (not suggested)."""
+    callers = caller_session_id()
+    if not callers:
+        return []
+    return [callers]
+
+
+def cmd_clean(args) -> int:
+    sessions = list_sessions()
+    if not sessions:
+        print("mdt-tmux: no sessions to clean.")
+        return 0
+    targets = suggested_views(args.all)
+    kept = cmd_kept_sessions()
+    if not targets:
+        print("mdt-tmux: nothing to clean; every session is a class `clean` keeps.")
+        return 0
+    print("Sessions `clean` would end:")
+    print_table_header()
+    for view in targets:
+        print(row_line(view))
+    if kept:
+        print("\nkept as this terminal's session (not suggested): " + ", ".join(kept))
+    if args.dry_run:
+        if args.yes:
+            print("(dry run: --yes would have ended the set above without questions)")
+        else:
+            print("(dry run: nothing was ended; without --dry-run each session asks y / N / a / q)")
+        return 0
+    yes = args.yes
+    entries = read_keep()
+    ended: list[View] = []
+    try:
+        for view in targets:
+            if not yes:
+                try:
+                    answer = input(f"end {view.id} {session_label(view)} "
+                                   f"[{view.cls}: {view.reason}]? [y/N/a=rest/q] ").strip().lower()
+                except EOFError:
+                    # Ctrl-D / a closed stdin: the same as q, nothing else ends.
+                    print("\n(end of input: the remaining sessions were kept)")
+                    break
+                if answer == "q":
+                    break
+                if answer == "a":
+                    yes = True
+                elif answer != "y":
+                    continue
+            result = tmux_run(["kill-session", "-t", view.id])
+            if result.returncode == 0:
+                ended.append(view)
+                print(f"ended   {view.id} {session_label(view)}")
+            else:
+                print(f"failed  {view.id} {session_label(view)}: {result.stderr.strip()} "
+                      "(a window killed it at the same time, most likely)", file=sys.stderr)
+    finally:
+        if ended:
+            written = drop_keep(entries, ended)
+            if written:
+                print(f"tmux-keep: dropped {', '.join(written)}")
+    return 0
+
+
+def drop_keep(entries: list[str], ended: list[View]) -> list[str]:
+    """Remove keep entries that named a session this run ended."""
+    names = {v.name for v in ended}
+    removed = [e for e in entries if any(name == e or name.startswith(e) for name in names)]
+    if removed:
+        write_keep([e for e in entries if e not in removed])
+    return removed
+
+
+# ── go ────────────────────────────────────────────────────────────────────
+def cmd_go(args) -> int:
+    """Switch this terminal's client to another session.
+
+    A VS Code tab's client runs *inside* a tmux session (the profile starts
+    `tmux new-session -s ... zsh`), so `tmux attach` refuses to nest. The
+    client is already talking to the server; `switch-client` changes which
+    session it shows, and is what the reconnect should do. From a shell
+    outside tmux (VS Code integration off, or an ordinary terminal), `go`
+    attaches instead.
+    """
+    sessions = list_sessions()
+    if not sessions:
+        print("mdt-tmux go: no tmux server is running.", file=sys.stderr)
+        return 1
+    views = build_views(sessions)
+    match = select_target(views, args.target)
+    if match is None:
+        return 2
+    target = match
+    switch = inside_a_session()
+    if switch[0]:
+        result = tmux_run(["switch-client", "-t", target.id])
+        if result.returncode != 0:
+            print(f"mdt-tmux go: switch-client failed: {result.stderr.strip()}", file=sys.stderr)
+            return 1
+        # The session this tab showed until now is an IDLE remnant by the
+        # caller rule, and its client is no longer on it. End it when it is
+        # the empty session this tab itself created; anything else (an agent,
+        # a job) stays. tmux refuses to kill a session the client is on, so a
+        # wrong guess here fails safely.
+        previous = switch[1]
+        if previous and previous != target.id:
+            # Re-read the state: the client was on `previous` until the switch,
+            # so only now can it be unattached.
+            if is_empty_remnant(build_views(list_sessions()), previous):
+                cleanup = tmux_run(["kill-session", "-t", previous])
+                if cleanup.returncode == 0:
+                    print(f"ended   {previous} (the empty session this tab made)")
+        return 0
+    os.execvpe(TMUX, [TMUX, "attach", "-t", target.id], os.environ)
+    return 0                                  # not reached
+
+
+def is_empty_remnant(views: list[View], sid: str) -> bool:
+    view = next((v for v in views if v.id == sid), None)
+    return view is not None and view.cls == "IDLE" and not view.keep and not view.attached
+
+
+def inside_a_session() -> tuple[bool, str | None]:
+    """(True, session this shell's client is attached to) or (False, None).
+
+    Two facts decide it: $TMUX names the client's address, and tmux itself
+    answers which session that client shows. The address is normalised to
+    its last path component and compared with every client's `client_tty`;
+    in this container the stored value is `...,<number>` while list-clients
+    prints `/dev/pts/<number>`, so the comparison is on that suffix.
+    """
+    if not os.environ.get("TMUX"):
+        return False, None
+    address = client_addr(os.environ["TMUX"].rsplit(",", 1)[-1])
+    clients = list_clients()
+    for client in clients:
+        if client_addr(client["tty"]) == address:
+            return True, client["session_id"]
+    # The formats disagree in some tmux builds; ask the client directly.
+    shown = tmux_run(["display-message", "-p", "#{session_id}"])
+    if shown.returncode == 0 and shown.stdout.strip():
+        return True, shown.stdout.strip()
+    return True, None
+
+
+def select_target(views: list[View], target: str) -> View | None:
+    """The one session TARGET names; prints the why when it names none or many."""
+    exact = [v for v in views if target in (v.name, v.id, v.label, short_name(v.name))]
+    prefix = [v for v in views if target in v.name or
+              (v.label and v.label.startswith(target)) or
+              (v.name.startswith("vscode-") and target in short_name(v.name))]
+    live = [v for v in (exact or prefix) if not v.suggested]
+    matches = live or exact or prefix
+    if not matches:
+        print(f"mdt-tmux go: no session matches '{target}'. Sessions:", file=sys.stderr)
+        for view in views:
+            print(f"  {match_line(view)}", file=sys.stderr)
+        print("Name a session by its id, its name, its agent label, the time or pid part of a "
+              "VS Code tab's name, or any prefix of one of those.", file=sys.stderr)
+        return None
+    if len(matches) > 1:
+        print(f"mdt-tmux go: '{target}' matches {len(matches)} sessions; name one exactly:",
+              file=sys.stderr)
+        for view in matches:
+            print(f"  {match_line(view)}", file=sys.stderr)
+        return None
+    return matches[0]
+
+
+def match_line(view: View) -> str:
+    """One candidate as `go` lists it: the id, both names, the class."""
+    names = session_label(view)
+    if names != short_name(view.name):
+        names += f"  ({short_name(view.name)})"
+    return f"{view.id:<4} {names:<44} {view.cls}"
+
+
+# ── init: the client attach/detach hook ────────────────────────────────────
+HELPER_MARK = "mdt-tmux client-hook helper, written by `mdt-tmux init`."
+
+
+def hook_helper() -> Path:
+    return state_dir() / "hook"
+
+
+def write_hook_helper() -> None:
+    state_dir().mkdir(parents=True, exist_ok=True)
+    path = hook_helper()
+    # A plain string, not an f-string: the `#{q:...}` examples below are tmux
+    # format text, and a `{q:...}` inside an f-string is a placeholder.
+    body = """#!/bin/bash
+# """ + HELPER_MARK + """
+# Record one tab-separated line per client attach/detach:
+#   ts<TAB>event<TAB>session_name<TAB>session_id<TAB>client<TAB>client_pid<TAB>attached
+# The hook passes the event first, then #{q:session_name}, #{q:session_id},
+# #{q:hook_client}, #{q:client_pid}, #{q:session_attached}.
+# `session_name`/`session_id` are the session the client is attached to AT the
+# event: on a switch-client detach that is the session it moved TO, not the one
+# it left. The detached/attached sets are keyed by address for that reason.
+event="${1:-unknown}"
+shift || true
+printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$(date +%s)" "$event" \\
+  "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" \\
+  >> "$(dirname "$(readlink -f "$0")")/history.db"
+# An attach is the moment a reconnect's leftover tabs exist again: end the
+# ones this record now proves are orphaned. Never the session just joined
+# (it is attached), and never an agent, a job, a keep entry or a named session.
+if [ "$event" = client-attached ]; then
+  @PRUNE@ prune --quiet >/dev/null 2>&1 || true
+fi
+"""
+    # A replacement, not %-formatting: the body is shell text and carries its
+    # own printf '%s' templates. The installed copy is preferred: the file in
+    # the repo may be edited, moved or deleted between now and an attach.
+    body = body.replace("@PRUNE@", shell_quote(str(self_path())))
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+def self_path() -> Path:
+    """The copy of this tool an attach hook should run: the installed one.
+
+    `/usr/local/bin/mdt-tmux` is what the image ships; a repo checkout that
+    runs `init` resolves through PATH when the install exists, so the hook
+    keeps working after the checkout is cleaned up.
+    """
+    for candidate in (Path("/usr/local/bin/mdt-tmux"), Path(__file__).resolve()):
+        if candidate.exists():
+            return candidate
+    return Path(__file__).resolve()
+
+
+def hook_command(event: str) -> str:
+    """The run-shell hook line for one client event.
+
+    tmux 3.7c leaves `hook_session_name`/`hook_session` unset in these hooks
+    (measured on this image); `session_name`/`session_id` and `hook_client`/
+    `client_pid`/`session_attached` do resolve, and `#{q:...}` keeps an empty
+    value as an empty field instead of dropping it.
+    """
+    helper = shell_quote(str(hook_helper()))
+    fields = "#{q:session_name} #{q:session_id} #{q:hook_client} " \
+             "#{q:client_pid} #{q:session_attached}"
+    return f'run-shell -b "exec {helper} {event} {fields}"'
+
+
+def cmd_init(args) -> int:
+    if not list_sessions():
+        print("mdt-tmux init: no tmux server ('MDT_TMUX_SERVER' names one) is running. "
+              "Start one by opening a VS Code terminal.", file=sys.stderr)
+        return 1
+    if args.undo:
+        for event in ("client-attached", "client-detached"):
+            tmux_run(["set-hook", "-gu", event])
+        print(f"mdt-tmux init: hooks removed; the recorded history stays in {history_file()}.")
+        return 0
+    write_hook_helper()
+    failures = []
+    for event in ("client-attached", "client-detached"):
+        result = tmux_run(["set-hook", "-g", event, hook_command(event)])
+        if result.returncode != 0:
+            failures.append(f"{event}: {result.stderr.strip() or 'tmux refused the hook'}")
+    if failures:
+        print("mdt-tmux init: the hooks were NOT installed:\n  " + "\n  ".join(failures)
+              + f"\nthe helper was written to {hook_helper()} anyway.", file=sys.stderr)
+        return 1
+    print(f"mdt-tmux init: client-attached/client-detached hooks installed "
+          f"(record in {history_file()}, helper {hook_helper()}).")
+    return 0
+
+
+def shell_quote(text: str) -> str:
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+# ── prune (safe to run on every attach) ───────────────────────────────────
+def orphaned(view: View, history: dict[str, list[dict]], live_ttys: set[str]) -> bool:
+    """A tab session a reconnect left behind: certainly harmless to end.
+
+    Requires IDLE, no client on it now, not a named/controller session and
+    not a keep entry. Then one of two proofs of orphanhood:
+
+      * no history at all of a client attaching to it — it has been detached
+        since `init` recorded events (and a live client would have shown up
+        in `live_ttys` regardless),
+      * a client of its own detached and none came back. History is never
+        cleared, so an old attach is not "the client came back": if no client
+        shows the session now, it is a remnant. For a session whose client
+        never left, the missing detach is what keeps it out of this set.
+
+    The attach hook calls this right after recording the new client, so the
+    session that client just joined fails the `attached`/`live_ttys` tests.
+    """
+    if view.cls != "IDLE" or view.attached or view.keep:
+        return False
+    if not FANCY_SESSION.search(view.name):
+        return False
+    seen = {r["client_addr"] for r in history.get("attached", [])
+            if r["session_name"] == view.name or r["session_id"] == view.id}
+    if not seen:
+        return True                        # no client is recorded on it now, and none is live
+    if all(client_addr(t) in live_ttys for t in seen):
+        return False                       # its client has never left
+    return True                            # a client of its own detached, none came back
+
+
+def cmd_prune(args) -> int:
+    """End the sessions a reconnect left behind; nothing is ever at risk.
+
+    `go` ends only the session of the tab it runs in, so a whole reconnect
+    still leaves every other old tab's empty session. `init` installs this
+    as the client-attached hook so it runs by itself, and the command exists
+    for running it by hand (`--dry-run` prints the set). AGENT, LIVE, REVIEW
+    and OTHER sessions are never ended, and neither is anything a terminal
+    is showing right now, so it is safe on every attach.
+    """
+    sessions = list_sessions()
+    if not sessions:
+        return 0
+    history = read_history()
+    live_ttys = {client_addr(c["tty"]) for c in list_clients()}
+    ended = [v for v in build_views(sessions) if orphaned(v, history, live_ttys)]
+    refused = []
+    for view in ended:
+        if args.dry_run:
+            print(f"would end {view.id} {session_label(view)}")
+            continue
+        result = tmux_run(["kill-session", "-t", view.id])
+        if result.returncode == 0:
+            if not args.quiet:
+                print(f"ended   {view.id} {session_label(view)} (left by a reconnect)")
+        else:
+            refused.append(f"{view.id} {session_label(view)}: "
+                           f"{result.stderr.strip() or 'tmux refused'}")
+    if refused:
+        print("mdt-tmux prune: could not end:\n  " + "\n  ".join(refused), file=sys.stderr)
+        return 1
+    if ended and args.dry_run:
+        print(f"({len(ended)} sessions; dry run, nothing was ended)")
+    elif not ended and not args.quiet:
+        print("mdt-tmux prune: no session a reconnect left behind.")
+    return 0
+
+
+# ── help ──────────────────────────────────────────────────────────────────
+HELP = """\
+mdt-tmux - the VS Code tmux sessions of an MDT devcontainer.
+
+How a session is classified, in this order:
+  AGENT   a pane's process, or any descendant of it, is an agent (claude, codex,
+          pi, opencode, aider, gemini), or an agent-named session has a client.
+  LIVE    a non-agent process leads a terminal's foreground group (the kernel's
+          tpgid == pgid), i.e. a foreground job. A bare login shell (-bash) is
+          not a job.
+  REVIEW  shells only, but a pane still holds a background process a shell
+          started, or the pane title shows a job notice (`[1] 12345`,
+          `[1]+ Stopped claude`). `claude -p` left this way: Ctrl-Z put the
+          agent in the background and the shell back in front. Losing that
+          agent's answer is possible, so check the pane first. `clean --all`
+          offers this class, `clean` alone does not.
+  IDLE    empty shells only. `clean` suggests these.
+  OTHER   a pane's program ended and the pane stayed, or the session has no
+          pane. Audit it before acting.
+
+What `clean` never suggests: this terminal's own session, any session a
+terminal is attached to, and any session named in the keep list (below).
+A VS Code reconnect does not reattach: it opens a new terminal, and the
+terminal starts a *new* timestamp session, so the old one is still IDLE.
+That is what `go` is for.
+
+Keep list: ~/.config/mdt-tmux/tmux-keep ($MDT_TMUX_KEEP). One entry per line:
+a session name or id, an agent label (a claude --name value), a project path,
+or any prefix. `clean` drops the entry of a session it ends.
+
+Reconnect: run `mdt-tmux go <name prefix>` in a VS Code terminal. If the
+terminal's shell is inside a tmux session (the template's own profile), `go`
+uses `switch-client`, and ends the empty session that tab created. If the
+shell is outside tmux, `go` attaches. Name choices: a label from `list`
+(vbpub-platform, vbpub-core), the started-at time (`18:17`) or the shell pid
+(`9812`) part of the session name, or the tmux id (`$6`).
+
+The other old tabs of a reconnect: `mdt-tmux prune` ends the empty tab
+sessions that no terminal shows any more (the record below proves which),
+subject to the same exclusions as `clean`, and only for sessions named like
+a VS Code tab — a named controller session is never ended this way. `init`
+wires it to every client attach, so a reconnect cleans up after itself.
+
+tmux keys (prefix Ctrl+Space; Ctrl+B belongs to Claude Code, Ctrl+O to mc):
+  s     sessions menu: switch to any session without a new tab
+  d     detach this terminal, leaving the session (and its agents) running
+  $     rename this session (a good name makes `go` and the table readable)
+  [     scroll back in copy-mode (arrows or PgUp; q leaves)
+  :kill-session Enter   end this session from inside it
+  :kill-server          end every session of this container (no undo)
+This tool runs from a shell inside a session; run it in a VS Code terminal.
+
+Post-mortem record: `mdt-tmux init` installs client-attached/client-detached
+hooks that write ~/.local/state/mdt-tmux/history.db ($MDT_TMUX_STATE_DIR).
+The record answers what the live state cannot: whether a terminal reattached
+a live session, or left an old one behind; the attach hook then prunes what
+the record proves is orphaned. `init --undo` removes the hooks (the record
+stays; prune uses it).
+
+Commands and environment:
+  mdt-tmux list                 the table (* marks what `clean` suggests)
+  mdt-tmux list --all           each session's panes and process tree
+  mdt-tmux list --json          the same data as JSON
+  mdt-tmux clean                per-session question: y / N / a (rest) / q
+  mdt-tmux clean --dry-run      print the questions, act on nothing
+  mdt-tmux clean --all          also offer the REVIEW group
+  mdt-tmux go 9812|platform|$6  switch to that session, end the empty one
+  mdt-tmux prune                end orphaned tab sessions (the attach hook's job)
+  mdt-tmux prune --dry-run      print that set, end nothing
+  mdt-tmux init [--undo]        install / remove the client hooks
+  MDT_TMUX_BIN, MDT_TMUX_SERVER, MDT_TMUX_STATE_DIR, MDT_TMUX_KEEP   overrides
+"""
+
+
+def cmd_help(_args) -> int:
+    print(HELP)
+    return 0
+
+
+# ── main ──────────────────────────────────────────────────────────────────
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="mdt-tmux",
+        description="Inspect, reconnect to, and clean up this devcontainer's VS Code tmux sessions.",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command")
+    p_list = commands.add_parser("list", help="classify every session")
+    p_list.add_argument("--all", action="store_true", help="print panes and process trees")
+    p_list.add_argument("--json", action="store_true", help="machine-readable output")
+    p_clean = commands.add_parser("clean", help="end the suggested sessions")
+    p_clean.add_argument("--all", action="store_true", help="also offer the REVIEW group")
+    p_clean.add_argument("--yes", action="store_true", help="end without questions")
+    p_clean.add_argument("--dry-run", action="store_true", help="print the questions, act on nothing")
+    p_go = commands.add_parser("go", help="switch this terminal to a session")
+    p_go.add_argument("target", help="session name, id, a prefix of either, or an agent label")
+    p_init = commands.add_parser("init", help="install the client attach/detach hooks")
+    p_init.add_argument("--undo", action="store_true", help="remove the hooks")
+    p_prune = commands.add_parser("prune", help="end the sessions a reconnect left behind")
+    p_prune.add_argument("--dry-run", action="store_true", help="print the set, end nothing")
+    p_prune.add_argument("--quiet", action="store_true", help="say nothing unless something ends")
+    commands.add_parser("help", help="analysis rules and tmux keys")
+    args = parser.parse_args(argv)
+    if args.command is None:
+        args.all, args.json = False, False
+        return cmd_list(args)
+    return {"list": cmd_list, "clean": cmd_clean, "go": cmd_go,
+            "prune": cmd_prune, "init": cmd_init, "help": cmd_help}[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

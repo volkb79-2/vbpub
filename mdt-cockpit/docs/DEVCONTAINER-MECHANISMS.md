@@ -338,6 +338,12 @@ is a less standard language; scripts should stay bash or POSIX sh.
 - `host-escape` (alias of `mdt host-exec`) runs a command in the host's namespaces with host-root
   authority and runs `mdt doctor` afterwards. Use it for diagnostics, not routine work:
   [CONSUMERS.md](CONSUMERS.md#host-commands-from-an-mdt-devcontainer).
+- `mdt-tmux` lists every VS Code terminal's tmux session with what it holds (an agent, a foreground
+  job, a shell plus a background job, an empty shell), never offers the terminal's own session, and
+  cleans up the rest; `mdt-tmux go` switches a terminal to a session after a reconnect, and the
+  client-attach hook that `mdt-tmux init` installs runs `mdt-tmux prune`, which ends an empty tab
+  session only when the attach/detach record shows no terminal on it. The rules are in the script's
+  `help`; see [Persistent VS Code terminals](CONSUMERS.md#persistent-vs-code-terminals).
 - Builds go through the managed remote builder `mdt-managed`; do not rely on a "current builder".
   [CONSUMERS.md](CONSUMERS.md#consumer-devcontainer),
   [DESIGN-GUIDE.md](DESIGN-GUIDE.md#managed-buildkit-socket-access).
