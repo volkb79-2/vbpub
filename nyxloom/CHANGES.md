@@ -12,9 +12,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ### Added
 - `tools/jsonl-metrics.py orient` now measures a `pi --mode json` run stream, not
   only a Claude Code transcript, and `orient-pi` is the explicit alias that forces
-  the pi engine (`--help` says so; `orient` auto-detects from the file's head — a
-  `{"type":"session"...}` record or any `tool_execution_start` selects the pi
-  engine, anything else keeps the Claude path). Tool calls are paired by
+  the pi engine (`--help` says so; `orient` auto-detects from the TYPE of a record
+  in the file's head — a `{"type":"session"}` header or a `tool_execution_start`
+  record selects the pi engine, anything else keeps the Claude path; a Claude
+  transcript that merely quotes those words is not misrouted). Tool calls are paired by
   `toolCallId` and the ORIENTATION cost is the paired `tool_execution_end`
   result's character length, so the cumulative
   `tool_execution_update`/`message_update` partial snapshots (210 of them against 88 completed calls in one real run
