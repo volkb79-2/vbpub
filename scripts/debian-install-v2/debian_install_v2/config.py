@@ -495,20 +495,9 @@ def validate_config(config: Config) -> None:
         raise ConfigError("swap_disk_total_gb must be an integer from 1 to 10240 or null for auto")
     # Keep schema 1's usual positive-count contract, but let a benchmarked
     # zero-slot request reach root discovery so an ext4 plan can report the
-    # named tail-span refusal and a btrfs plan can retain its own refusal.
-    minimum_swap_partitions = (
-        1 if config.schema_version == LEGACY_SCHEMA_VERSION and not config.run_io_benchmark else 0
-    )
-    if (
-        not _SIZE_RE.fullmatch(str(config.swap_partition_count))
-        or not minimum_swap_partitions <= config.swap_partition_count <= 64
-    ):
-        raise ConfigError(
-            f"swap_partition_count must be an integer from {minimum_swap_partitions} to 64"
-        )
-    # Keep schema 1's usual positive-count contract, but let a benchmarked
-    # zero-slot request reach root discovery so an ext4 plan can report the
-    # named tail-span refusal.
+    # named tail-span refusal. A btrfs root has no config-level swap rule: the
+    # plan's own named refusal (swap_policy=on needs a partition slot) is the
+    # one place that shape is judged for every root filesystem.
     minimum_swap_partitions = (
         1 if config.schema_version == LEGACY_SCHEMA_VERSION and not config.run_io_benchmark else 0
     )
