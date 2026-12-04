@@ -103,6 +103,10 @@ class TargetResult:
             "version": self.version,
             "resolved_at": _timestamp(self.resolved_at),
             "age_cutoff": _timestamp(self.age_cutoff),
+            # KI-229/F1: the window that actually judged this target, so a `0`
+            # (no minimum age) and an inherited window are both reviewable from
+            # the committed record instead of only from the printed report.
+            "age_window_days": self.age_window_days,
             "sources": {
                 source_type: {
                     "version": candidate.version,

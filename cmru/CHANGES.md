@@ -45,6 +45,12 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   design guide and the consumer guide describe the grammar, the per-target
   resolution order, the own-versus-external rule and the refusal's required content
   (KI-123, KI-229, KI-230).
+- fix(cmru): a `resolved` record now carries `age_window_days`, so the window that
+  actually judged a target (its own `0` or the project's/root's inherited value) is
+  visible in the committed file, not only in the resolve report. Interoperability
+  caveat: `cmru.toml` written by this release is refused by an OLDER installed cmru
+  (its `[versions]` reader exits 2 on the unknown `resolved` key); an older record
+  without the key still loads, because the field is optional on read.
 - test(cmru): the shared Git isolation helper disables the receiving side's
   automatic maintenance in its global config file, so a push into a local bare
   repository leaves no maintenance process behind (KI-227). No product change.
