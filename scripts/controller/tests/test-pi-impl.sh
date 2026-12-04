@@ -3249,7 +3249,10 @@ check_mode_rule_paragraph() {
   # DONE, so the independent review that follows knows what it already settled.
   contains "$IMPLEMENTER_RULES" 'review your own change as a reviewer would' \
     'the implementer rule carries the self-review step'
-  contains "$IMPLEMENTER_RULES" 'does each new test fail when its behaviour is reverted' \
+  # The needle must sit on ONE line of the rule text: `contains` is grep -F, so a
+  # phrase the paragraph wraps across two lines never matches (this assertion
+  # failed exactly that way in its first gate run).
+  contains "$IMPLEMENTER_RULES" 'fail when its behaviour is reverted' \
     'the self-review asks whether the tests are witnesses'
   contains "$IMPLEMENTER_RULES" 'does not replace it' \
     'the self-review says it is not the independent review'
