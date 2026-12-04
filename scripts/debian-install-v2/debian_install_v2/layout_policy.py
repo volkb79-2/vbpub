@@ -631,11 +631,14 @@ def validate_root_layout(
     """
     if root_fs == "btrfs":
         # A btrfs root owns the same disk plan as an ext4 root: swap, a fixed or
-        # percent root size, a reserve, and every data kind. The only
-        # filesystem-specific rule is ext4's `subvolumes_require_btrfs`, so the
-        # shared rules below run and only that one is skipped. The benchmark
-        # rule is skipped too: a btrfs root records its own named benchmark
-        # skip (iobench_raw_unavailable_on_btrfs) instead of refusing the plan.
+        # percent root size, a reserve, and every data kind. Every ext4-specific
+        # rule below -- schema-1 legacy meaning, the benchmark span rule, and
+        # `subvolumes_require_btrfs` -- is SKIPPED, not merely relaxed: this
+        # branch returns after its two own refusals, so none of the ext4 rules
+        # runs. The SHAPE rules (parse_size, validate_prereqs, the static pool
+        # checks) already ran in disk_spec() before this point, for every root
+        # filesystem. A btrfs root records its own named benchmark skip
+        # (iobench_raw_unavailable_on_btrfs) instead of refusing the plan.
         if schema_version == LEGACY_SCHEMA_VERSION:
             # disk_spec() refuses this before parsing; kept here as well so a
             # direct caller cannot bypass the root-aware contract.
