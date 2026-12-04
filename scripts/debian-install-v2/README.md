@@ -216,8 +216,9 @@ by the partition count is allocated slightly short (2 GiB over 3 partitions
 holds 2046 of 2048 MiB). The installer therefore reports both figures —
 `swap_total_gb` (the requested target) and `swap_achieved_mib` (what the plan
 actually partitions) — in the start report, in `show_plan`'s output (which is
-what `plan --json` prints on the target host, and what the human-readable
-`plan` rendering is built from) and in the `swap_partitions` step detail. The
+what `plan --json` prints when it reads the target host, and what the
+human-readable `plan` rendering is built from) and in the
+`swap_partitions` step detail. The
 clause names the pair neutrally and adds
 `short of the target` only when the plan really holds less: a retained pre-root
 swap that already exceeds the request over-delivers (`achieved 5120 MiB against
