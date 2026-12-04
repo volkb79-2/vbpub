@@ -189,6 +189,25 @@ Found and fixed:
    Corrected in `7c4e04d0d` before committing that paragraph's final form: the entry now says the
    resolve path's ceiling is on matches and that `tag_list()` keeps its own raw guard and is not
    on the resolve path.
+3. **This report attributed a sub-lane's test count to the whole suite** — name-for-object, the
+   same shape `AGENTS.md` warns about. The only pytest summary line in the lane log
+   (`520 passed in 59.32s`) belongs to the `release-preconditions` sub-lane
+   (`test_release_gate*.py`, `test_project_fixture.py`, `tools/test_mutation_campaign.py`), not to
+   `pytest tests`. Fixed in `847439dd7`: the table carries the assay verdict's R0/R1 per run, and
+   a paragraph states which artefact certifies the suite and that no whole-suite item count is
+   visible from the cockpit, because the assay sub-lane's pytest output is preserved only on the
+   gate host.
+4. **This report named an uncovered line it could not see.** The `bb38ecaeb` red run's log this
+   cockpit can read says only `FAIL/UNCOVERED_LINES (exit 1)`; the specific line is named in the
+   host-side lane log. Fixed in `5ded76716`: the paragraph states what the readable evidence
+   proves and does not name the line.
+5. **The report claimed a red run that is not bound to its commit.** No lane run in the log
+   directory carries `run-gate.commit=0f95b96e1`. The paragraph now says so and attributes that
+   red evidence to the predecessor's record (priming §6, `5 failed / 6455 passed`) rather than to
+   anything I observed.
+6. **Head-dependent report text.** The table's final row pointed at "the final head below", which
+   went stale on the next documentation commit. Fixed in `5116f1680`: each row binds its own
+   commit and the file contains no head-dependent sentence.
 
 Checked and left as they are (recorded, not fixed):
 
