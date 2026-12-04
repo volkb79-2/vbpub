@@ -712,6 +712,29 @@ container stays running; a container restart, rebuild or OOM kill ends those pro
 with `tmux ls`. From a shell outside tmux, attach with `tmux attach -t <session>`; from inside tmux,
 use `tmux switch-client -t <session>`.
 
+A VS Code reconnect does not reattach the old terminals: every new terminal is a new session, and
+the old ones stay (an agent still running in one keeps running; an empty one is a remnant). `mdt-tmux`
+reads every session's processes to say which is which:
+
+```bash
+mdt-tmux list                 # AGENT / LIVE / REVIEW / IDLE / OTHER, * = suggested for cleanup
+mdt-tmux clean --dry-run      # what `clean` would offer; nothing ends
+mdt-tmux clean                # per session: y / N / a (rest) / q
+mdt-tmux go vbpub-core        # switch this terminal to that session; ends this tab's empty one
+mdt-tmux prune --dry-run      # the orphaned tab sessions the attach hook would end by itself
+mdt-tmux help                 # the classification rules and the Ctrl+Space keys
+```
+
+`clean` never offers the session this terminal is on, an attached one, or one named in
+`~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line). REVIEW
+(an empty shell that still holds a background job, typically a stopped `claude -p`) is offered only
+with `clean --all`. `go` takes a session name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
+of the session name, or an agent label. `mdt-tmux init` records client attach/detach events so
+`list` can tell a reattached tab from a live session after a reconnect, and the same attach hook runs
+`mdt-tmux prune`: it ends only an empty tab session (`vscode-<UTC>-<pid>`) that the record proves no
+terminal shows any more — never an agent, a job, a keep entry or a named controller session — so a
+reconnect cleans up after itself. `mdt-tmux prune --dry-run` prints that set without ending anything.
+
 Before a planned VS Code server restart, move already-running terminal sessions with `reptyr -T`. Run
 the process inventory first and confirm each Claude PID and terminal before moving it:
 [the migration recipe](move-running-VSC-terminal-session-to-tmux-reptyr.md) has the list, process tree,
