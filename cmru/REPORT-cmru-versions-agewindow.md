@@ -236,6 +236,7 @@ The lane runs `/opt/tester-venv/bin/python -m pytest tests -q
 | `rgw-r0-r1-20261204T075625-r1002` | `7c4e04d0d46860a98fe8302b5ace499399215ce7` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
 | `rgw-r0-r1-20261204T081607-r1002` | `25c4ea6664f1f04f449909fddce675eb658e706e` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
 | `rgw-r0-r1-20261204T084138-r1002` | `843c7ff736654422a1446ccdd7ac11901aaf8593` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
+| `rgw-r0-r1-20261204T085620-r1002` (run id prefix; lane run of the final head below) | `847439dd7b4e09ab77cd27be795ca05d78690640` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
 
 **What certifies the tests, stated exactly.** The lane's own log contains ONE pytest summary
 line, `520 passed in 59.32s`, and it belongs to the `release-preconditions` sub-lane, whose
@@ -253,9 +254,11 @@ above are the coverage counts the verdict states, not a test item count. (A firs
 report called 520 the suite's count; that was the `release-preconditions` sub-lane's).
 
 **Red-first evidence, read from its own bindings.** `bb38ecaeb` (KI-123) ran
-`rgw-r0-r1-20261204T045021-r1002` and returned `cmru-r0-r1: FAIL/UNCOVERED_LINES (exit 1)` with
-the suite's reflected line as the uncovered one, i.e. the enforcement line was unreached by the
-tests that existed at that commit. `7b0111124` (KI-229 tests, red first) ran
+`rgw-r0-r1-20261204T045021-r1002` and returned `cmru-r0-r1: FAIL/UNCOVERED_LINES (exit 1)`:
+the assay lane refused that commit because part of the new code was not reached by the tests that
+existed at it. Which line is named only in the host-side lane log
+(`/tmp/run-gate/lanes/assay-r0-r1/587e816bbe4ed7d10fcf659fa707df5b.log`), which is not readable from
+this cockpit, so this report does not name it. `7b0111124` (KI-229 tests, red first) ran
 `rgw-r0-r1-20261204T050815-r1002` and the `assay-r0-r1` sub-lane exited 1 against the product code
 it was about to get. `4c77247b3` and `8ff5ad8fb` ran green (`…T054404-r1002`, `…T071654-r1002`).
 No lane run is bound to `0f95b96e1` (KI-230's red-first test commit): the predecessor's red run
