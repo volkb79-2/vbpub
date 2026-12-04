@@ -788,6 +788,53 @@ A release timestamp exactly at the age cutoff is eligible; a timestamp later
 than the cutoff is too new. This boundary rule also applies to literal rolling
 OCI tags.
 
+The window is per target, and `0` means "no minimum age". A target's own value wins over the
+project's, which wins over the root default. Use `0` for an artifact this estate publishes
+itself, and leave external tools on the inherited window. This project mixes both, and stays a
+plain fragment here (not a `toml` example) because it is an excerpt of a larger file:
+
+```
+[versions]
+age_window_days = 21              # external tools in this project settle for 21 days
+
+[versions.targets."npm.left-pad"]   # external dependency: keeps the inherited 21-day window
+mode = "single"
+constraint = "^1.3.0"
+
+[versions.targets."npm.left-pad".npm]
+name = "left-pad"
+registry = "https://registry.npmjs.org"
+
+[versions.targets."oci.own-base"]  # this estate's own published image: adopt it at release
+mode = "single"
+constraint = "*"
+age_window_days = 0               # no minimum age; the digest is still recorded
+
+[versions.targets."oci.own-base".oci]
+image = "ghcr.io/example/example-base"
+selection = "rolling"
+tag = "trixie-latest"
+```
+
+A freshly published `oci.own-base` resolves immediately and records its digest, so `check` still
+reports a moved tag. The external `npm.left-pad` target keeps the project's 21 days, and raising
+`age_window_days` for one target never lowers the window for another. `age_window_days = 0` on
+`[versions]` itself is refused (exit 2): a project-wide `0` would exempt every external target in
+that project. The resolve report's `AGE WINDOW` column and `check --json`'s `age_window_days` show
+the window each target actually used, so the `0` above is visible in review. See
+[the design guide](DESIGN-GUIDE.md#the-window-covers-external-tools-not-our-own-releases) for why
+the window covers external tools and not this estate's own releases.
+
+A refused target is one message, not a bare fact: it states the cutoff, when the rejected
+candidate becomes eligible (`eligible from <timestamp> (<n> days remaining)`), and the remedies
+CMRU will honour — a literal versioned tag that is age-eligible now, SemVer selection with the
+exact `tag` template and its measured match count (offered only when that count is at or below
+the OCI match ceiling; above it the message says a SemVer target would be refused and prints the
+measured count), the target's own `age_window_days` including `0`, and the fact that an exact
+`version` + `reason` override is not supported for rolling selection while it is for SemVer
+selection. The published remedies are the ones the shipped tool accepts, so following the message
+does not run into a second refusal.
+
 For `cmru versions init`, package names and ranges come from the project's declared discovery
 scope. `scope = "shipped"` is the default: it includes `requirements.in`, Python
 `project.dependencies`, the Python extras listed in the project's `pypi_extras`, npm

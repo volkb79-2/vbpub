@@ -32,6 +32,19 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
+- feat(cmru): resolve each version target under its own supply-chain age window, filter
+  OCI tag pages against the target template instead of accumulating every raw tag,
+  and make every age-window refusal say how to proceed. A target may now declare
+  `age_window_days`, where `0` means no minimum age and is the declared opt-out for
+  this estate's own published artifacts; a project- or root-level value stays a
+  positive integer. The OCI ceiling now counts template matches, so an image that
+  lists thousands of raw tags resolves a template that matches a few dozen, and the
+  refusal recommends SemVer selection only after measuring that count against the
+  ceiling. The refusal keeps its cutoff date and weak-evidence warning and adds
+  `eligible from <timestamp>` plus the remedies the tool honours. SPEC S2.7, the
+  design guide and the consumer guide describe the grammar, the per-target
+  resolution order, the own-versus-external rule and the refusal's required content
+  (KI-123, KI-229, KI-230).
 - test(cmru): the shared Git isolation helper disables the receiving side's
   automatic maintenance in its global config file, so a push into a local bare
   repository leaves no maintenance process behind (KI-227). No product change.
