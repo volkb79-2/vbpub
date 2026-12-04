@@ -399,15 +399,25 @@ fail closed. ZFS is detected only to refuse it with `root_fs_unsupported`;
 IC-M6 owns ZFS-root support.
 
 `schema_version: 2` adds the root-aware validation. Schema 1 remains loadable
-and retains its legacy ext4 meaning. With a discovered btrfs root, the only
-valid shape released by IC-M1a is root `"*"`, reserve 0, data kind `"none"`
-or `"subvolumes"`, and
-`swap_policy: "off"` with `swap_partition_count: 0`. The root type is never a
-config key. The refusal codes are deliberately part of the contract because
-the ISO layout facts, not generic schema errors, determine the remedy.
-Swap remains refused as `btrfs_swap_needs_p3`. The `run_io_benchmark`
-request is accepted when `iobench_raw_gb` is absent or false, then stage two
-records the skipped benchmark detail `iobench_raw_unavailable_on_btrfs`.
+and retains its legacy ext4 meaning. The root type is never a config key.
+A discovered btrfs root takes the SAME plan as ext4 (root size, reserve,
+data kind, swap on with a positive `swap_partition_count`); the single
+filesystem-specific difference is the absence of a btrfs *shrink* hook, so the
+only btrfs refusal is `btrfs_config_requires_schema_version_2` and the shape
+rules themselves are shared. That is why the refusal codes stay part of the
+contract: a mismatch names the rule, never a generic schema error.
+The `run_io_benchmark` request is accepted when `iobench_raw_gb` is absent or
+false, then stage two records the skipped benchmark detail
+`iobench_raw_unavailable_on_btrfs`. The btrfs root grow and swap activation are
+deliberately not applied by this change: stage two records
+`btrfs_swap_stage_two_pending` / `btrfs_root_grow_stage_two_pending`, so the
+plan is complete and previewable while the applied layout is not claimed.
+The filesystem half of the grow lives behind `root_backends.py`: `Ext4Backend`
+(`resize2fs` + `dumpe2fs` byte check) and `BtrfsBackend` (`btrfs filesystem
+resize max /` + `btrfs filesystem show --raw` device size) share the partition
+plan and differ only in how the filesystem is grown and how success is
+verified. A preview of a btrfs root needs the live geometry, so `plan
+--dry-run` refuses it (`btrfs_plan_requires_real_geometry`).
 
 For `data.kind: "subvolumes"`, v2 requires `/.top` to be mounted at
 `subvolid=5` on the same backing partition as `/`; a tmpfs or another btrfs

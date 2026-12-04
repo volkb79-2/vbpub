@@ -475,8 +475,11 @@ planning also checks the actual root number before any table write.
 This mode configures a host whose root is already a **single-device btrfs
 filesystem created by the rollback ISO installer**. v2 discovers the root
 with `findmnt -n -o SOURCE,FSTYPE --nofsroot /`; the root type is a host fact,
-never a configuration key. It does not write a partition table, grow, shrink
-or otherwise resize the root, and it skips the ext4 cloud-init/growroot guards.
+never a configuration key. A btrfs root owns the SAME disk plan as an ext4
+root: it grows the root partition and filesystem, places the tail swap
+partitions, lays out the data area and creates the configured data
+subvolumes. The only absence is a *shrink*: there is no btrfs shrink hook, so
+`partitioning.root: "keep"` is not a btrfs shape.
 Multi-device btrfs is refused as `root_multi_device`. ZFS roots are detected
 and refused as `root_fs_unsupported`; v2 ZFS-root support is IC-M6.
 
@@ -485,16 +488,20 @@ and keep their legacy ext4 meaning. A btrfs root therefore requires
 `schema_version: 2`; an ext4 root keeps working with schema 1, and schema 2 on
 ext4 retains the existing ext4 behavior.
 
-On btrfs, `layout_policy.disk_spec` accepts only `partitioning.root: "*"`,
-`reserve_gb: 0`, and `data.kind: "none"` or `"subvolumes"`. IC-M1a also requires `swap_policy: "off"` and
-`swap_partition_count: 0`. The named refusals are
-`btrfs_config_requires_schema_version_2`,
-`btrfs_root_resize_unsupported`, `btrfs_reserve_unsupported`,
-`btrfs_data_kind_unsupported`, and `btrfs_swap_needs_p3`. A benchmark request
-with `iobench_raw_gb` absent or false is accepted for compatibility; the btrfs
-stage records it as skipped with
-`iobench_raw_unavailable_on_btrfs`, and records swap as skipped with
-`btrfs_swap_needs_p3`.
+The only btrfs-specific refusal left is `btrfs_config_requires_schema_version_2`
+(a btrfs root needs the root-aware schema). `partitioning.root`, `reserve_gb`
+and every `data.kind` are accepted exactly as on ext4, including
+`swap_policy: "on"` with a positive `swap_partition_count`; a swap-on plan
+still needs at least one partition slot.
+A benchmark request with `iobench_raw_gb` absent or false is accepted for
+compatibility; the btrfs stage records it as skipped with
+`iobench_raw_unavailable_on_btrfs`. Swap and the root grow are planned and
+previewed on btrfs, but stage two does not apply them yet: it names that as
+`btrfs_swap_stage_two_pending` / `btrfs_root_grow_stage_two_pending` rather than
+claiming a completed layout.
+A btrfs root plan needs the live disk geometry, so `plan --dry-run` refuses it
+with `btrfs_plan_requires_real_geometry` instead of previewing an invented
+ext4-shaped table.
 Config load also refuses `unsafe_state_path` on every root, ext4 included:
 `state_dir` must be absolute and contain only `[A-Za-z0-9._/-]`, with no
 `..` segment and no trailing slash.
@@ -573,7 +580,8 @@ with it. C4's deletion of `/root/.vbpub/firstboot.json` and
 `/root/.vbpub/firstboot.started`, which live in `@root` outside every state,
 is what prevents v2's install from replaying on that rollback.
 
-Not implemented: swapping on btrfs (`btrfs_swap_needs_p3`) and benchmarking a
+Not implemented yet: applying btrfs swap activation and the btrfs root grow in
+stage two (planned and previewed, recorded as pending), and benchmarking a
 btrfs root (`iobench_raw_unavailable_on_btrfs`).
 Re-benchmarking an installed ext4 host is also a later package. IC-M1b/c items
 (the dr first-boot hook and ISO netcup option, `/.top` mode 0700, the btrfs VM
