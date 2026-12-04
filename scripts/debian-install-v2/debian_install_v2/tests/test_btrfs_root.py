@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import shutil
 
 import pytest
 
-from debian_install_v2 import layout_policy
+from debian_install_v2 import inuse_partition_editor, layout_policy
 from debian_install_v2.actions import ActionError, HostActions, PlannedAction
 from debian_install_v2.config import Config, ConfigError, load_config
 from debian_install_v2.customscript import build_customscript_bundle
@@ -49,13 +50,21 @@ MANAGED_LIST = (
 
 
 class BoundaryActions(HostActions):
-    """Scripted HostActions with an observable, validated argv boundary."""
+    """Scripted HostActions with an observable, validated argv boundary.
 
-    def __init__(self, *, outputs=None, errors=None, existing=None):
+    `dynamic(key, input) -> (handled, output)` answers the few commands that
+    depend on earlier commands; `fallback(key) -> output` answers the rest.
+    Both run only after the production allowlist accepted the argv.
+    """
+
+    def __init__(self, *, outputs=None, errors=None, existing=None, dynamic=None,
+                 fallback=None):
         super().__init__(dry_run=False)
         self.outputs = dict(outputs or {})
         self.errors = dict(errors or {})
         self.existing = set(existing or ())
+        self.dynamic = dynamic
+        self.fallback = fallback
         self.files: dict[str, str] = {}
         self.modes: dict[str, int] = {}
 
@@ -72,6 +81,12 @@ class BoundaryActions(HostActions):
         self.planned.append(PlannedAction(key, description or " ".join(argv), dangerous))
         if key in self.errors:
             raise self.errors[key]
+        if self.dynamic is not None:
+            handled, value = self.dynamic(key, input)
+            if handled:
+                return value
+        if self.fallback is not None:
+            return self.fallback(key, input)
         return self.outputs.get(key, "")
 
     def write_file(self, path: str, content: str, mode: int = 0o644) -> None:
@@ -140,6 +155,220 @@ def _assert_btrfs_command_allowlist(
 ) -> None:
     tools = [Path(action.argv[0]).name for action in actions.planned]
     assert set(tools) <= allowed, actions.planned
+
+
+# ------------------------------------------------------- live-geometry model
+
+# A 512 GiB disk whose installed root is the ISO's 3 GiB, with the swap_policy=on
+# plan of _btrfs_installer(config_overrides=SWAP_ON_OVERRIDES): root grows to
+# 494 GiB and four 4 GiB swaps start at the plan boundary it grew to.
+DISK_SECTORS = 512 * 1024 ** 3 // 512
+ROOT_START = 2500608
+OLD_ROOT_SECTORS = 3 * 1024 ** 3 // 512
+PLAN_ROOT_END = 1040185344
+PLAN_ROOT_SECTORS = PLAN_ROOT_END - ROOT_START
+SWAP_START = PLAN_ROOT_END
+SWAP_SIZE = 4 * 1024 ** 3 // 512
+SWAP_ON_OVERRIDES = {
+    "swap_policy": "on", "swap_partition_count": 4, "swap_disk_total_gb": 16,
+}
+_BTRFS_SHOW = ("/usr/bin/btrfs", "filesystem", "show", "--raw", "/dev/vda2")
+_BTRFS_RESIZE = ("/usr/bin/btrfs", "filesystem", "resize", "max", "/")
+_SFDISK_DUMP = ("/usr/sbin/sfdisk", "--dump", "/dev/vda")
+_SFDISK_WRITE = ("/usr/sbin/sfdisk", "--force", "--no-reread", "/dev/vda")
+_SFDISK_GROW = ("/usr/sbin/sfdisk", "--no-reread", "--no-tell-kernel", "-N", "2", "/dev/vda")
+_BLOCKDEV = ("/usr/sbin/blockdev", "--getsize64", "/dev/vda")
+_BLOCKDEV_2 = ("/usr/sbin/blockdev", "--getsize64", "/dev/vda2")
+_SWAPON_SHOW = ("/usr/sbin/swapon", "--show=NAME,TYPE,SIZE,PRIO", "--noheadings")
+_KERNEL_RESCAN = ("/usr/bin/partx", "-u", "--nr", "2", "/dev/vda")
+
+
+class BtrfsLayoutHost:
+    """A live-geometry model: one partition table that commands move.
+
+    `sfdisk --force` applies the installer's own plan text, `sfdisk -N` grows the
+    root entry, `partx -u` follows the table into the "kernel" view, and
+    `btrfs filesystem resize max /` makes the filesystem as large as the root
+    entry. Every other argv is still validated by BoundaryActions' allowlist.
+    """
+
+    def __init__(self, *, root_sectors: int = OLD_ROOT_SECTORS):
+        self.table = {2: {"start": str(ROOT_START), "size": str(root_sectors),
+                          "type": layout_policy.LINUX_FS_TYPE_GUID}}
+        self.fs_bytes = root_sectors * 512
+        self.active_swaps: list[str] = []
+        self.resize_calls = 0
+        self.show_output: str | None = None
+
+    # --- the live facts -------------------------------------------------
+
+    def dump(self) -> str:
+        lines = ["label: gpt", "device: /dev/vda", ""]
+        for number, attrs in sorted(self.table.items()):
+            rendered = ", ".join(f"{key}={value}" for key, value in attrs.items())
+            lines.append(f"/dev/vda{number} : {rendered}")
+        return "\n".join(lines) + "\n"
+
+    def root_sectors(self) -> int:
+        return int(self.table[2]["size"])
+
+    def show(self) -> str:
+        if self.show_output is not None:
+            return self.show_output
+        return (
+            "Label: none  uuid: 00000000-0000-0000-0000-000000000000\n"
+            f"\tdevid 1 size {self.fs_bytes} used 1073741824 path /dev/vda2\n"
+        )
+
+    def swapon_show(self) -> str:
+        return "".join(
+            f"{path} partition {SWAP_SIZE * 512 // 1024 ** 2}M {index}\n"
+            for index, path in enumerate(self.active_swaps)
+        )
+
+    def apply_plan(self, plan_text: str) -> None:
+        table = {}
+        for line in plan_text.splitlines():
+            match = re.match(r"^(/dev/vda\d+)\s*:\s*(.*)$", line.strip())
+            if not match:
+                continue
+            attrs = dict(inuse_partition_editor.ATTR_RE.findall(match.group(2)))
+            table[int(match.group(1)[len("/dev/vda"):])] = {
+                key: value.strip('"') for key, value in attrs.items()
+            }
+        self.table = table
+
+    def run(self, key, input):
+        if key == _BLOCKDEV:
+            return True, f"{DISK_SECTORS * 512}\n"
+        if key == _BLOCKDEV_2:
+            return True, f"{self.root_sectors() * 512}\n"
+        if key == _SFDISK_DUMP:
+            return True, self.dump()
+        if key == _BTRFS_SHOW:
+            return True, self.show()
+        if key == _SFDISK_WRITE and input:
+            self.apply_plan(input)
+            return True, ""
+        if key == _SFDISK_GROW and input:
+            self.table[2]["size"] = str(int(input.strip().lstrip(",").split()[0]))
+            return True, ""
+        if key == _KERNEL_RESCAN:
+            return True, ""
+        if key == _BTRFS_RESIZE:
+            self.fs_bytes = self.root_sectors() * 512
+            self.resize_calls += 1
+            return True, ""
+        if key == _SWAPON_SHOW:
+            return True, self.swapon_show()
+        if key[0] == "/usr/sbin/mkswap":
+            self.active_swaps.append(key[-1])
+            return True, ""
+        if key[:2] == ("/usr/sbin/swapon", "-p"):
+            self.active_swaps.append(key[-1])
+            return True, ""
+        if key[:3] == ("/usr/bin/findmnt", "-rn", "-o"):
+            raise ActionError("action failed (1): not mounted")
+        return False, None
+
+    def other(self, key: tuple[str, ...]) -> str:
+        path = key[-1] if key and key[-1].startswith("/") else ""
+        if key[:3] == ("/usr/sbin/blkid", "-s", "PARTUUID"):
+            return "partuuid" + re.sub(r"\D", "", path)
+        if key[:3] == ("/usr/sbin/blkid", "-s", "TYPE"):
+            return ""
+        if key[:3] == ("/usr/sbin/blkid", "-s", "UUID"):
+            return "1234-abcd"
+        if key[:4] == ("/usr/sbin/blkid", "-t", "LABEL"):
+            raise ActionError("action failed (2): no such label")
+        if key == ("/usr/bin/findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE"):
+            return ""
+        if key == ("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE,FSROOT", "/.top"):
+            return "/dev/vda2 btrfs /"
+        if key[:3] == ("/usr/bin/btrfs", "subvolume", "show"):
+            raise ActionError("action failed (1): not a subvolume")
+        if key[:3] == ("/usr/bin/btrfs", "subvolume", "create"):
+            return ""
+        if key[:2] == ("/usr/bin/lsattr", "-d"):
+            return f"---------------------- {path}"
+        if key[:4] == ("/usr/bin/findmnt", "-rn", "-o", "SOURCE,FSTYPE,TARGET"):
+            return f"/dev/vda2[/{path.rsplit('/', 1)[-1]}] btrfs {path} /@cow"
+        return ""
+
+
+def _swap_plan_host(*, root_sectors: int = OLD_ROOT_SECTORS, swap_start: int | None = None):
+    host = BtrfsLayoutHost(root_sectors=root_sectors)
+    if swap_start is not None:
+        # A following swap pins the root's end to its own start.
+        for index in range(4):
+            number = 3 + index
+            host.table[number] = {
+                "start": str(swap_start + index * SWAP_SIZE), "size": str(SWAP_SIZE),
+                "type": "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f",
+            }
+    return host
+
+
+def _layout_actions(host, *, existing=None) -> BoundaryActions:
+    def fallback(key, _input):
+        return host.other(key)
+    return BoundaryActions(existing=existing, dynamic=host.run, fallback=fallback)
+
+
+def _unreadable_show() -> BtrfsLayoutHost:
+    """A root whose `btrfs filesystem show --raw` prints no device line."""
+    host = BtrfsLayoutHost()
+    host.show_output = "Label: none  uuid: 00000000-0000-0000-0000-000000000000\n"
+    return host
+
+
+def _fstab_installer(tmp_path, *, partitioning=None, config_overrides=None, fstab_rows=None):
+    """An installer that serves /etc/fstab from a callable (fstab is never a real temp file)."""
+    installer = _btrfs_installer(
+        tmp_path, partitioning=partitioning, config_overrides=config_overrides,
+    )
+    installer._read_fstab_lines = fstab_rows or (lambda: [])
+    return installer
+
+
+def _stage_two_installer(tmp_path, actions, *, partitioning=None, config_overrides=None, fstab_rows=None):
+    """The installer wired to a live-geometry model, with the non-layout steps inert."""
+    installer = _fstab_installer(
+        tmp_path, partitioning=partitioning, config_overrides=config_overrides, fstab_rows=fstab_rows,
+    )
+    installer.actions = actions
+    for name in (
+        "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
+        "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
+        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+        "_verify_control_plane_memory_min", "_run_cpu_benchmark",
+        "_release_apt_timers", "_cleanup_cloud_init_cache",
+        "_snapshot_host_setup_once", "_run_io_benchmark",
+    ):
+        setattr(installer, name, lambda *_a, **_k: None)
+    return installer
+
+
+def _sequence_names(actions: BoundaryActions) -> list[str]:
+    """The layout sequence's verbs, with the data-subvolume argv folded into one name."""
+    names = []
+    for action in actions.planned:
+        name = Path(action.argv[0]).name
+        if name in {"env", "tee"}:
+            continue
+        if action.argv[1:3] in (["subvolume", "create"], ["subvolume", "show"]) or (
+            name == "findmnt" and action.argv[-1].startswith("/.top")
+        ):
+            name = "btrfs-data"
+        names.append(name)
+    return names
+
+
+def _first_index(names: list[str], *wanted: str) -> int:
+    for index, name in enumerate(names):
+        if name in wanted:
+            return index
+    raise AssertionError(f"none of {wanted} ran; sequence was {names}")
 
 
 # ---------------------------------------------------------------- discovery
@@ -524,59 +753,180 @@ def test_subvolume_mounts_keep_existing_protected_tree_checks(mount):
         )
 
 
-# ---------------------------------------------------------- no disk mutation
+# ---------------------------------------------------------- the stage-two layout
 
 
-def test_btrfs_stage_two_records_layout_skips_with_its_own_status(tmp_path, monkeypatch):
-    """Stage two on btrfs still makes no disk change in this change (the
-    grow/swap/data sequence lands next), so the ext4-only layout methods must
-    stay unreached and the plan must be the real one for this host.
+def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
+    """A btrfs root applies the same layout sequence as ext4, in the same order.
 
-    The plan keys are read from a scripted live geometry: the preview and the
-    stage-two report describe the same table the swap/data sequence will
-    write.
+    The table write, the root grow and the swap activation are the ext4 steps
+    (they are filesystem-agnostic); only the filesystem half -- `btrfs
+    filesystem resize max /` instead of `resize2fs` -- comes from the seam.
     """
-    actions = BoundaryActions(outputs={
-        ("/usr/sbin/blockdev", "--getsize64", "/dev/vda"): str(512 * 1024 ** 3),
-        ("/usr/sbin/sfdisk", "--dump", "/dev/vda"): (
-            "label: gpt\ndevice: /dev/vda\n\n"
-            "/dev/vda2 : start=2048, size=20971520, type=abc\n"
-        ),
-    })
-    installer = _btrfs_installer(tmp_path, actions=actions)
+    partitioning = {**VALID_PARTITIONING, "data": {"kind": "none"}}
+    host = _swap_plan_host()
+    installer = _stage_two_installer(
+        tmp_path, _layout_actions(host),
+        partitioning=partitioning, config_overrides=SWAP_ON_OVERRIDES,
+        fstab_rows=lambda: ["UUID=root / btrfs noatime,compress=zstd:3 0 0"],
+    )
+    events: list[str] = []
+
+    def record(name):
+        def call(*_args, **_kwargs):
+            events.append(name)
+        return call
+
     for name in (
-        "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
-        "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
-        "_configure_data_area", "_health_gate_swap_devices",
-        "_verify_control_plane_memory_min", "_run_cpu_benchmark",
-        "_release_apt_timers", "_cleanup_cloud_init_cache",
-    ):
-        monkeypatch.setattr(installer, name, lambda *args, **kwargs: None)
-    for name in (
+        "_disable_active_swap", "_ensure_disk_transaction_manifest",
         "_apply_known_swap_shape", "_grow_root_to_plan",
-        "_verify_and_apply_root_shrink", "_ensure_disk_transaction_manifest",
-        "_configure_root_cap_boot_guards", "_plan_root_shrink",
-        "_disable_active_swap", "_activate_swap_partitions",
+        "_configure_root_cap_boot_guards", "_activate_swap_partitions",
     ):
-        monkeypatch.setattr(installer, name, lambda name=name: (_ for _ in ()).throw(
-            AssertionError(f"ext4-only {name} ran on btrfs")
-        ))
+        setattr(installer, name, record(name))
 
     installer._stage2()
 
-    _assert_btrfs_command_allowlist(
-        actions, {"tee", "env", "sfdisk", "blockdev"},
+    assert events == [
+        "_disable_active_swap", "_ensure_disk_transaction_manifest",
+        "_apply_known_swap_shape", "_grow_root_to_plan",
+        "_configure_root_cap_boot_guards", "_activate_swap_partitions",
+    ], events
+    steps = installer.state.data["steps"]
+    assert "btrfs_swap_stage_two_pending" not in str(steps)
+    assert "btrfs_root_grow_stage_two_pending" not in str(steps)
+
+
+def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
+    """The real swap/grow/data sequence runs end to end on the fake boundary."""
+    host = _swap_plan_host()
+    actions = _layout_actions(host)
+    installer = _stage_two_installer(
+        tmp_path, actions, config_overrides=SWAP_ON_OVERRIDES,
+        fstab_rows=lambda: installer._read_fstab_lines(),
     )
-    # The plan is the same resolved plan an ext4 root gets; only the root
-    # filesystem fact differs.
-    plan = installer.show_plan()
-    assert plan["root_fs"] == "btrfs"
-    assert plan["root_policy"] == "resize"
-    assert plan["new_root_size_sectors"] > 0
-    assert plan["plan_table"][0]["entry"] == "root"
-    assert "sfdisk_plan" in plan
-    assert installer._root_backend().name == "btrfs"
+    written: dict[str, str] = {}
+    installer._read_fstab_lines = lambda: written.get("/etc/fstab", "").splitlines()
+    install_write = installer.actions.write_file
+    installer.actions.write_file = lambda path, content, mode=0o644: (
+        written.__setitem__(path, content), install_write(path, content, mode)
+    )[1]
+
+    installer._stage2()
+
+    names = _sequence_names(actions)
+    grow = _first_index(names, "btrfs")
+    table_write = _first_index(names, "sfdisk")
+    assert names[grow:grow + 2] == ["btrfs", "resize"], names
+    assert "sfdisk" in names[:grow], names
+    assert grow < _first_index(names, "mkswap"), names
+    assert _first_index(names, "mkswap") < _first_index(names, "swapon"), names
+    assert names.count("partx") >= 2, names  # the plan write and the root grow rescan
+    # the table, the kernel view and the filesystem all end at the plan boundary
+    entries = installer._parse_partition_entries(host.dump())
+    assert int(entries[2]["size"]) == PLAN_ROOT_SECTORS
+    assert int(entries[2]["start"]) + int(entries[2]["size"]) == SWAP_START
+    assert min(int(entries[number]["start"]) for number in (3, 4, 5, 6)) == SWAP_START
+    assert host.fs_bytes == PLAN_ROOT_SECTORS * 512
+    assert installer.state.data["steps"]["root_resize"]["status"] == "success"
+    assert installer.state.data["steps"]["swap_partitions"]["status"] == "success"
+    assert "4 native GPT swaps activated" in installer.state.data["steps"]["swap_partitions"]["detail"]
+    assert written["/etc/fstab"].count(" swap ") == 4
+    _assert_btrfs_command_allowlist(
+        actions,
+        {"btrfs", "blkid", "blockdev", "findmnt", "lsattr", "mkdir", "mkswap",
+         "partx", "sfdisk", "swapon", "tee", "udevadm", "chattr"},
+    )
+
+
+def test_btrfs_grow_end_is_the_first_following_partition_start(tmp_path):
+    """A following swap pins the root end: the grow stops exactly at its start."""
+    swap_start = OLD_ROOT_SECTORS + ROOT_START + 64 * 1024 ** 2 // 512
+    host = _swap_plan_host(swap_start=swap_start)
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+
+    installer._grow_root_to_plan()
+
+    assert host.root_sectors() == swap_start - ROOT_START
+    assert host.fs_bytes == (swap_start - ROOT_START) * 512
+    assert installer.state.data["steps"]["root_resize"]["status"] == "success"
+
+
+def test_btrfs_grow_refuses_when_the_filesystem_size_cannot_be_read(tmp_path):
+    """A success that cannot be measured is not a success (the seam's own rule)."""
+    host = _unreadable_show()
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+
+    with pytest.raises(InstallerError, match="could not read the btrfs backing device size"):
+        installer._grow_root_to_plan()
+
+    assert installer.state.data["steps"].get("root_resize", {}).get("status") != "success"
+
+
+def test_btrfs_grow_refuses_a_filesystem_short_of_its_partition(tmp_path, monkeypatch):
+    """`resize max` exited 0 but the filesystem did not follow: a refusal, never a success."""
+    host = _swap_plan_host()
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    # the filesystem half of the seam does nothing, so the measured size stays short
+    backend = type(installer._root_backend())()
+    monkeypatch.setattr(backend, "grow_root", lambda *_a, **_k: None)
+    monkeypatch.setattr(installer, "_root_backend", lambda: backend)
+
+    with pytest.raises(InstallerError, match="but the partition is"):
+        installer._grow_root_to_plan()
+
+    assert installer.state.data["steps"]["root_resize"]["status"] != "success"
+
+
+def test_btrfs_stage_two_keeps_the_stage2_log_health_check(tmp_path):
+    """The health gate keeps exactly one live stage2-log check on btrfs too."""
+    partitioning = {**VALID_PARTITIONING, "data": {"kind": "none"}}
+    missing_log = tmp_path / "absent.log"
+    host = _swap_plan_host()
+    installer = _stage_two_installer(
+        tmp_path, _layout_actions(host),
+        partitioning=partitioning,
+        config_overrides={"run_zswap_config": False, "stage2_output": str(missing_log)},
+    )
+    installer._active_swap_sources = lambda: {}
+    installer._health_gate_iocost = lambda: None
+
+    with pytest.raises(InstallerError, match=f"stage2 log does not exist: {missing_log}"):
+        installer._health_gate_swap_devices()
+
+
+def test_btrfs_health_gate_verifies_the_activated_swaps(tmp_path):
+    """The gate checks the same swap facts as ext4: PARTUUID, active, in fstab."""
+    partitioning = {**VALID_PARTITIONING, "data": {"kind": "none"}}
+    stage2_log = tmp_path / "stage2.log"
+    stage2_log.write_text("running\n")
+    host = _swap_plan_host(root_sectors=PLAN_ROOT_SECTORS, swap_start=SWAP_START)
+    written: dict[str, str] = {}
+    installer = _stage_two_installer(
+        tmp_path, _layout_actions(host),
+        partitioning=partitioning,
+        config_overrides={
+            "run_zswap_config": False, "stage2_output": str(stage2_log),
+            **SWAP_ON_OVERRIDES,
+        },
+    )
+    installer._read_fstab_lines = lambda: written.get("/etc/fstab", "").splitlines()
+    planner_write = installer.actions.write_file
+    installer.actions.write_file = lambda path, content, mode=0o644: (
+        written.__setitem__(path, content), planner_write(path, content, mode)
+    )[1]
+
+    installer._activate_swap_partitions()
+    installer._health_gate_swap_devices()
+
+    assert written["/etc/fstab"].count(" swap ") == 4
+    step = installer.state.data["steps"]["health_gate"]
+    assert step["status"] == "success"
+    assert "4 swaps verified" in step["detail"]
+    assert "pending" not in step["detail"]
+
 
 
 def test_btrfs_stage_one_records_resize_skips_without_calling_ext4_hooks(tmp_path, monkeypatch):
@@ -838,15 +1188,34 @@ def test_multiple_data_subvolumes_do_not_accept_nested_mounts():
 # ------------------------------------------------------ swap / benchmark / cloud-init
 
 
-def test_btrfs_swap_benchmark_and_health_skips_are_named(tmp_path, monkeypatch):
+def test_btrfs_benchmark_skip_is_still_named_and_swap_is_no_longer_pending(tmp_path, monkeypatch):
+    """The benchmark skip keeps its name; the swap and grow skips are gone.
+
+    A swap record that still says "pending" while the swaps are active would be
+    a false statement in the install record and the completion summary, and so
+    would a health gate that never checked a device.
+    """
     stage2_log = tmp_path / "stage2.log"
     stage2_log.write_text("running\n")
-    actions = BoundaryActions()
-    installer = _btrfs_installer(
+    partitioning = {**VALID_PARTITIONING, "data": {"kind": "none"}}
+    host = _swap_plan_host()
+    actions = _layout_actions(host)
+    written: dict[str, str] = {}
+
+    def write_file(path, content, mode=0o644):
+        written[path] = content
+
+    installer = _fstab_installer(
         tmp_path,
-        actions=actions,
-        config_overrides={"stage2_output": str(stage2_log), "run_zswap_config": False},
+        partitioning=partitioning,
+        config_overrides={
+            "stage2_output": str(stage2_log), "run_zswap_config": False,
+            **SWAP_ON_OVERRIDES,
+        },
+        fstab_rows=lambda: written.get("/etc/fstab", "").splitlines(),
     )
+    installer.actions = actions
+    installer.actions.write_file = write_file
 
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
@@ -854,17 +1223,25 @@ def test_btrfs_swap_benchmark_and_health_skips_are_named(tmp_path, monkeypatch):
         "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
         "_configure_data_area", "_verify_control_plane_memory_min",
         "_run_cpu_benchmark", "_release_apt_timers", "_cleanup_cloud_init_cache",
+        "_snapshot_host_setup_once",
     ):
         monkeypatch.setattr(installer, name, lambda *args, **kwargs: None)
+    installer._health_gate_swap_devices()
     installer._stage2()
 
     steps = installer.state.data["steps"]
-    assert "btrfs_swap_stage_two_pending" in steps["swap_partitions"]["detail"]
     assert "iobench_raw_unavailable_on_btrfs" in steps["io_benchmark"]["detail"]
     assert "Q-A" in steps["io_benchmark"]["detail"]
-    assert "btrfs_swap_stage_two_pending" in steps["health_gate"]["detail"]
+    assert "btrfs_swap_stage_two_pending" not in str(steps)
+    assert "btrfs_root_grow_stage_two_pending" not in str(steps)
     assert "btrfs_swap_needs_p3" not in str(steps)
-    _assert_btrfs_command_allowlist(actions, {"tee"})
+    assert steps["health_gate"]["status"] == "success"
+    assert "4 swaps verified" in steps["health_gate"]["detail"]
+    _assert_btrfs_command_allowlist(
+        actions,
+        {"btrfs", "blkid", "blockdev", "findmnt", "mkdir", "mkswap", "partx",
+         "sfdisk", "swapon", "tee", "udevadm", "chattr", "find", "lsattr"},
+    )
 
 
 def test_btrfs_iocost_ignores_a_stale_benchmark_file_and_names_the_skip(tmp_path):
