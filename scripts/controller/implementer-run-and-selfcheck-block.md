@@ -17,8 +17,11 @@ Work iteratively: write, run, read the failure, fix. Do not finish code that has
 1. Red first: for each new or changed behaviour test, commit the test before its fix (or with the fix reverted in that
    commit) and run the lane once: it fails for the reason the test names. One red run may cover several tests. Report the
    run id and the failing lines. A test that cannot fail on the old code is rewritten or dropped.
-2. Green on the final head: every lane above PASSES on the exact final sha. Report run id and sha. Without that the
-   outcome is PARTIAL, not DONE.
+2. Green on the CODE HEAD: every lane above PASSES on the newest commit that touches anything the lane judges — source,
+   tests, build inputs. Report the run id and that sha. A docs-only or report-only commit after it needs no lane: prove
+   it with `git diff --name-only <code-head>..HEAD -- <the lane's judged paths>` printing nothing, and quote that.
+   Do not tabulate your own head's lane run in your report — that row moves the head it certifies and the report never
+   converges. Without a PASS on the code head the outcome is PARTIAL, not DONE.
 3. Re-read `git diff <base>..HEAD` against each item of this brief: each item done or named as open; every string, path
    and function a test or doc mentions exists (grep it); docs say what the code does.
 4. Name what only a VM or a real host can prove. Do not claim it.

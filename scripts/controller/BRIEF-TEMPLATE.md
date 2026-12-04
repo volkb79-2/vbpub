@@ -116,8 +116,10 @@ split only where work must stop.
 State required gate results and test counts, docs, commits, final head, clean
 tree, report path, and any unresolved item. Give a file-by-file disposition,
 hand-mutation results, and the exact commit-trailer audit. Never DONE without a
-registered-lane PASS bound to the final sha (9h); anything short of that is
-PARTIAL, naming what is still owed.
+registered-lane PASS bound to the CODE HEAD — the newest commit touching anything the
+lane judges — plus the empty-output proof that no later commit touches the lane's judged
+paths (`git diff --name-only <code-head>..HEAD -- <paths>`). Report-only and docs-only
+commits after it need no lane. Anything short of that is PARTIAL, naming what is still owed.
 
 ## 8. Stop conditions
 
@@ -319,8 +321,15 @@ empty file.
 What it binds: registered lanes through `remote-gate.sh` on v1001 (fallback
 r1002 when v1001 refuses or is unreachable), never a test run here; red first,
 a new or changed behaviour test committed before its fix so the lane fails for
-the reason it names; green on the FINAL head; and DONE only with a PASS bound to
-that exact sha, otherwise PARTIAL naming the run id and the sha still owed.
+the reason it names; green on the CODE HEAD (the newest commit that touches
+anything the lane judges — docs-only and report-only commits after it need no
+lane); and DONE only with a PASS bound to that exact sha plus the proof that
+nothing later touches the lane's judged paths, otherwise PARTIAL naming the run
+id and the sha still owed.
+
+Do NOT tabulate your own head's lane run in your report: the row moves the head
+it certifies and your report never converges. State the code head, its binding,
+the one-line docs-only proof, and stop.
 
 This block REPLACES, for a pi brief, every older line that conflicts with it:
 "git/grep/cat/sed only", "no tests, no gates" (including the same statements in
