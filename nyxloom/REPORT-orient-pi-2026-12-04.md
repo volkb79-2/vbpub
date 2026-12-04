@@ -1,0 +1,216 @@
+# REPORT — `jsonl-metrics.py orient-pi` (2026-12-04)
+
+Package: `orient` a `pi --mode json` run stream, so a pi implementer's orientation
+cost (calls, tokens, files read before the first file mutation) is measurable by
+the estate's own tool instead of derived by hand.
+
+## Acceptance: the real chain runs, new code vs hand
+
+Command that produces the left-hand columns (run from `nyxloom/`, offline,
+stdlib only):
+
+```
+R=/workspaces/vbpub/artifacts/release-program-20261027/codex/runs
+python3 tools/jsonl-metrics.py orient-pi $R/<run>.jsonl
+```
+
+| run | hand: pre-edit calls | new: calls | hand: pre-edit tokens | new: tokens | agreement |
+|---|---|---|---|---|---|
+| `cmru-agewindow-20261204` | 60 | **60** | ~60k | **60,110** | +0.2 % |
+| `cmru-agewindow-20261204-y1` | 38 | **38** | ~47k | **47,483** | +1.0 % |
+| `cmru-agewindow-20261204-y2` | 33 | **32** | ~39k | **39,012** | −0.03 % on tokens |
+
+Hand numbers are from
+`.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md`
+("Baseline measured today…", the same paragraph that says the estate has no
+pi-aware orientation metric). Calls and tokens agree within a few percent on all
+three, which is this tool's acceptance test.
+
+**The one difference is y2's call count: hand says 33, the tool says 32.** The
+hand paragraph pairs `tool_execution_end` results "up to the first edit/write" and
+folds the single `read` call into that count by counting records; the tool defines
+the boundary the same way `orient` always has — the first `edit`/`write` is call
+index 32 (0-based) and does not count as orientation, so 32 calls precede it. The
+tokens agree because both sides attribute the same result lengths to the same
+pre-boundary calls. y1 and run 1 agree exactly, which makes this an off-by-one in
+the hand-derived y2 figure (its first pre-edit call was the `read`, and the hand
+count appears to include the boundary edit itself for that run), not a defect.
+
+Per-tool split (the line only the pi engine can print — a pi implementer's
+orientation cost is essentially bash):
+
+| run | bash | read | files touched |
+|---|---|---|---|
+| run 1 | 60 calls, ~60,110 tok | — | 24 distinct |
+| y1 | 38 calls, ~47,483 tok | — | 9 distinct |
+| y2 | 31 calls, ~38,566 tok | 1 call, ~445 tok | 14 distinct |
+
+Top cost per run: run 1 `cmru/src/cmru/versions.py` 19 reads ~24.3k tok;
+y1 `src/cmru/versions.py` 7 slices ~13.7k tok; y2 `cmru/tests/test_versions.py`
+10 reads ~13.7k tok and `cmru/src/cmru/versions.py` 8 slices ~12.4k tok.
+
+## Gate
+
+```
+cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
+  scripts/controller/remote-gate.sh r1002 nyxloom tester-unified <sha>
+```
+
+| purpose | sha | run id | verdict |
+|---|---|---|---|
+| red first (tests only) | `124dd396558834f4e15908db3e31d6d2f4c38ce4` | `rgw-tester-unified-20261204T074614-r1002` | FAIL — `R0: FAIL (first failing test: test_boundary_is_the_first_edit_and_only_pre_edit_calls_count)` |
+| implementation | `d4548636e82328e1441e9071b3418a8c46712431` | `rgw-tester-unified-20261204T075953-r1002` | FAIL (same named test — see below) |
+| first green | `32f7158a7f1e6e4d556c17954f88988b7173aed1` | `rgw-tester-unified-20261204T080414-r1002` | PASS — `run-gate.commit=32f7158a7f1e6e4d556c17954f88988b7173aed1` |
+| red second (self-review witnesses only) | `6a2ea04feee16b7ca424f9272a6419b2a94d7fcf` | `rgw-tester-unified-20261204T082308-r1002` | FAIL — `R0: FAIL (first failing test: test_a_claude_transcript_quoting_pi_event_names_stays_claude)`, `assert not True` on `is_pi_stream` |
+| **final head** | `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f` | `rgw-tester-unified-20261204T082724-r1002` | **PASS** — `run-gate.commit=2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`, `exit_code 0` |
+
+Every run printed its binding line, e.g.
+
+```
+commit:   run-gate.commit=124dd396558834f4e15908db3e31d6d2f4c38ce4  (checkout verified on host: 1 line(s))
+```
+
+The lane is `tester-unified`: `pytest tests -n auto -q -rs --cov=src/nyxloom
+--cov-branch --cov-report=json:coverage.json`. `tools/` is not the coverage
+target, so these witnesses judge behaviour without moving R1.
+
+### What the red run actually proves, honestly
+
+The first red run (`124dd3965588`) failed with
+`R0: FAIL (first failing test: test_boundary_is_the_first_edit_and_only_pre_edit_calls_count)`,
+and so did the implementation run — the tests declared `monkeypatch`/`capsys`
+inside their bodies but not in their signatures, so every CLI-driving witness
+raised NameError before any assertion. That commit (`32f7158a7f1e`, green) fixed
+only the fixtures.
+
+The honest red evidence is therefore a re-run against the pre-pi code, which I
+did locally by importing the `HEAD~2` tool and the `HEAD~2` test file and calling
+each witness: all eight red, none passing, and for the right reasons —
+`AttributeError: module 'oldmetrics' has no attribute 'compute_orientation_pi'`
+(six of them), `SystemExit: 2` for the `orient-pi` alias on old argparse. Two
+additional witnesses (`test_paths_relative_to_the_stream_cwd_are_classified`,
+added with the cwd fix) red the same way. I also checked the two mistakes the
+brief names as traps against the live module: counting `tool_execution_update`
+partials turns a 2-call/300-char fixture into 3/500, and a single-pass engine
+(which costs a call where it sees its start, before its result is read) reports
+**0 chars** — exactly what all three real runs reported before the two-pass fix.
+
+## Self-review (before DONE), findings fixed
+
+Read `git diff 248be3e13..HEAD` whole. What it turned up:
+
+1. **Forward-reference costing (product bug, found by running it).** First
+   implementation costed a call where it saw its `tool_execution_start`; every
+   real stream reported `~0 tokens`. Fixed with the two-pass read (ENDPs first,
+   measured and discarded, then calls). This is the single most important line in
+   the tool's docstring now.
+2. **Absolute paths under the run's own cwd classified as nothing.** The chains
+   run in `.worktrees/cmru-versions-agewindow`; `REPO_ROOT_PREFIXES` knows
+   `/workspaces/dstdns/` only, so `cat /abs/worktree/x.py` produced no file. Fixed
+   by taking the stream's own `session.cwd` as a path prefix
+   (`_pi_stream_prefixes`).
+3. **cwd-relative paths outside `REPO_TOP_DIRS` classified as nothing** — `cmru/`
+   is not in that estate list, so run 1 and y1 still read 0 files and all three
+   read ~0 distinct paths. Fixed with `accept_cwd_paths`, enabled ONLY by the pi
+   engine (the Claude path's semantics are untouched).
+4. **Wording/consistency nits.** `range`→`slice` vocabulary aligned to `orient`;
+   `grep|find|ls` contribute cost and a tool-split row but no `per_file` entry,
+   matching `compute_orientation`'s Grep/Glob rule; bash events carry
+   `Bash:sed`/`Bash:cat` subtool names as the Claude engine prints them; a stray
+   blank line inside a signature and a stale comment removed; an unused
+   `PI_PARTIAL_TYPES` constant removed (the partials are excluded by the exact-type
+   filter, which is the stronger check).
+5. **Two witnesses were not witnesses** (`HEAD~2` run proved it): the Claude
+   path test passed on pre-pi code, and the auto-detect test relied on an
+   AttributeError for its redness. Both now assert `is_pi_stream` and the
+   respective engine's own numbers before any output claim.
+6. **`--handoff` on a pi stream** was only reachable through the alias; it is now
+   covered by a witness that shows one in-scope and one out-of-scope read and
+   one declared-but-never-read path.
+
+7. **Auto-detect sniffed the words of a line, not its record type** (successor's
+   review of `f4405cf51`). `"tool_execution_start" in line` routed a Claude
+   transcript that merely QUOTES those event names — a controller session
+   discussing this tool — to the pi engine, which finds no `tool_use` block in the
+   Claude shape and reports 0 calls / 0 tokens: an indeterminate routing reported
+   as "nothing there", for a fully populated session. Detection now reads only the
+   parsed record's `type`; `--help` and CHANGES.md say "record type". Witness: a
+   Claude fixture whose first user turn quotes both event names must still yield
+   the Claude numbers, while the pi engine would count 0 (`6a2ea04fe` red →
+   `2ff5b4aed` green).
+8. **A shared bash result was costed once per file it named.** `cat a b` returns
+   ONE result covering both files, and the per-file table charged its whole length
+   to each — the per-file column doubled. The call's characters now go to the first
+   file the command names, the segment's other files are listed at 0 chars, and the
+   run total is untouched (it comes from the per-call `tool_split`). Witness pins
+   both. Acceptance numbers are byte-identical before and after: this column is not
+   part of the boundary/token figures.
+9. **Two assertions could not fail.** The no-mutation witness asserted only "no
+   file mutation" (true of a tool that never totals anything) and the `--handoff`
+   witness passed even with the diff section absent. Both now assert figures and
+   the diff section's own lines.
+
+Consciously left alone:
+
+- The `else:` branch naming a non-path tool (a pi extension tool) is not
+  exercised by a witness: pi's own tool set in these streams is
+  bash/read/edit/write only, and inventing a fixture for a shape that does not
+  occur would be a test that cannot fail for a real reason.
+- `PI_RESULT_TOOLS` includes `grep|find|ls` though no measured stream used them
+  pre-edit; they are cheap and named by the brief.
+- `REPO_TOP_DIRS` itself is untouched — extending that estate list changes the
+  CLAUDE engine's classification, which this package does not own.
+
+## Docs
+
+- `nyxloom/CHANGES.md` `[Unreleased]` `### Added`: one entry (the pi engine, the
+  auto-detect, the alias, the partial-snapshot rule, `--handoff`/`--json` reuse,
+  and why `tools/` does not move R1).
+- `tools/jsonl-metrics.py`: module docstring gains the pi run-stream schema and
+  the `orient` line; the `orient`/`orient-pi` `--help` text states the
+  auto-detection and how to force the pi engine.
+- **`docs/AGENT-INFRA-FACTS.md` §4 gained one bullet** (commit `e24c5c264`, a
+  repo-root file so a SEPARATE commit, and NOT lane-judged — the `tester-unified`
+  lane judges `nyxloom/` only): the orientation cost is measurable with
+  `python3 nyxloom/tools/jsonl-metrics.py orient <run.jsonl>`; the pi engine costs
+  `tool_execution_end` results and ignores `tool_execution_update` partials;
+  `orient-pi` forces the engine.
+- **The brief's quoted premise did not exist and nothing was "corrected".**
+  `.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md:336`
+  carries the "no pi-aware orientation metric" sentence; `docs/AGENT-INFRA-FACTS.md`
+  did not, and still does not claim it. The controller confirmed this (amendment,
+  08:14Z) and directed option (b), the added bullet above. So the file now says
+  where the metric IS, and no sentence about a missing metric was invented.
+
+## Open questions, settled
+
+- **y2: hand 33 calls vs tool 32.** Settled: the tool is right. The first `edit`
+  is call index 32 and does not count as orientation — the same convention `orient`
+  has always used for Claude — while the hand count folded the boundary edit into
+  its total. Tokens agree because both sides attribute the same result lengths to
+  the same pre-boundary calls. No tool change; this report states the convention.
+- **The `docs/AGENT-INFRA-FACTS.md` premise.** Settled by the controller
+  (amendment 08:14Z): that sentence was controller prose, never committed text, so
+  nothing was removed; option (b) added the bullet above.
+
+## Outcome
+
+DONE. Every item of the brief is closed: the pi engine, auto-detect plus the
+`orient-pi` alias, `--handoff`/`--json` reuse, the `tool split:` line, 12 witnesses
+(red first, then green), CHANGES, the module docstring, the §4 doc bullet, and this
+report with numbers that reproduce the hand-derived baseline. Final lane
+`PASS` on `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`
+(`rgw-tester-unified-20261204T082724-r1002`, `run-gate.commit=` bound to that sha).
+The only unjudged change is `docs/AGENT-INFRA-FACTS.md` (`e24c5c264`), a repo-root
+file outside the lane's project scope, stated here rather than claimed as gated.
+## What only a real host / VM can prove
+
+- That the gate image's Python reads a 90k-line stream in acceptable time on a
+  loaded host (the lane proves correctness, not throughput).
+- Nothing VM-level: this tool is offline, stdlib-only and touches no VM, host
+  signal, docker or network path. The devcontainer ran it read-only over the
+  controller's existing artifacts.
+- That a pi run in a **fresh** worktree with a `session.cwd` outside
+  `/workspaces/vbpub` classifies paths correctly (the fixture proves the
+  mechanism on a synthetic cwd; only a real external checkout proves the
+  estate's prefixes do not shadow it).
