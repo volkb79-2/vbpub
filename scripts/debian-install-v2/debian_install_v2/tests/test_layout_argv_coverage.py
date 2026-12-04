@@ -28,8 +28,12 @@ from .test_data_area import _planner
 from .test_root_growth_crash import START, FakeHost, TARGET
 
 PACKAGE = Path(installer_module.__file__).resolve().parent
-SCANNED = ["installer.py", "bootstrap.py", "layout_policy.py", "disk_layout.py", "customscript.py",
-           "wizard.py", "notify.py", "failure_notify.py", "host_facts.py"]
+# root_backends.py joined this scan when the filesystem-specific argvs
+# (resize2fs, mkswap) moved behind the seam: the net must follow the argv,
+# wherever the module that builds it lives (rgw-r0-r1-20261204T052131-v1001 was
+# red on this scan before the addition).
+SCANNED = ["installer.py", "root_backends.py", "bootstrap.py", "layout_policy.py", "disk_layout.py",
+           "customscript.py", "wizard.py", "notify.py", "failure_notify.py", "host_facts.py"]
 
 
 def _render(node: ast.expr) -> str:
