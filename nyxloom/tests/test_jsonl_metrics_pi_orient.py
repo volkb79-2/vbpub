@@ -80,7 +80,7 @@ def _run_cli(module, monkeypatch, capsys, *argv) -> str:
 # 1. boundary: the first mutating call, counted 0-based over the call order
 # ---------------------------------------------------------------------------
 
-def test_boundary_is_the_first_edit_and_only_pre_edit_calls_count(metrics, tmp_path):
+def test_boundary_is_the_first_edit_and_only_pre_edit_calls_count(metrics, monkeypatch, capsys, tmp_path):
     """Also witnesses the two-pass read: every result FOLLOWS its own call in a
     real stream, so an engine that costs a call where it sees its start reports
     0 chars for all of them (measured: three real chain runs all read ~0 tok)."""
@@ -112,7 +112,7 @@ def test_boundary_is_the_first_edit_and_only_pre_edit_calls_count(metrics, tmp_p
 # 2. tool_execution_update partials are NOT the cost; the END's size is
 # ---------------------------------------------------------------------------
 
-def test_partial_updates_are_never_counted(metrics, tmp_path):
+def test_partial_updates_are_never_counted(metrics, monkeypatch, capsys, tmp_path):
     stream = _write(tmp_path, "partials.jsonl", [
         _session(),
         # one call, three cumulative partials that are each LARGER than the
@@ -155,7 +155,7 @@ def test_update_only_call_has_no_size(metrics, tmp_path):
 # 3. kind vocabulary: whole-file vs range, on bash and read
 # ---------------------------------------------------------------------------
 
-def test_kind_slice_for_sed_range_and_full_for_whole_file(metrics, tmp_path):
+def test_kind_slice_for_sed_range_and_full_for_whole_file(metrics, monkeypatch, capsys, tmp_path):
     stream = _write(tmp_path, "kinds.jsonl", [
         _session(),
         _start("c1", "bash", {"command": "sed -n '500,720p' nyxloom/tools/jsonl-metrics.py"}),
@@ -185,7 +185,7 @@ def test_kind_slice_for_sed_range_and_full_for_whole_file(metrics, tmp_path):
 # 4. no mutation at all: boundary None, said out loud, never a crash
 # ---------------------------------------------------------------------------
 
-def test_stream_without_mutation_reports_no_boundary(metrics, tmp_path):
+def test_stream_without_mutation_reports_no_boundary(metrics, monkeypatch, capsys, tmp_path):
     stream = _write(tmp_path, "no-edit.jsonl", [
         _session(),
         _start("c1", "bash", {"command": "git log --oneline -5"}),
