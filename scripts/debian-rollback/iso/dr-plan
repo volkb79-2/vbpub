@@ -113,7 +113,7 @@ ROOTGIB_TAIL_GIB=4         # the tail debian-install-v2 needs free to grow the r
 # `${CFG[ROOT_GIB]:-}` would fold ROOT_GIB= (present, empty) into "absent" and install the default instead -- exactly
 # the quiet replacement the rule above forbids. Presence is read from the key set itself; an empty value then falls
 # through to the whole-number rule, which refuses it by name.
-rootgib_raw=${CFG[ROOT_GIB]}
+rootgib_raw=${CFG[ROOT_GIB]-}
 if [ -z "${CFG[ROOT_GIB]+set}" ]; then
   ROOTGIB=$ROOTGIB_DEFAULT
 else
