@@ -215,13 +215,19 @@ partition is floored to a whole MiB, so a target that does not divide evenly
 by the partition count is allocated slightly short (2 GiB over 3 partitions
 holds 2046 of 2048 MiB). The installer therefore reports both figures —
 `swap_total_gb` (the requested target) and `swap_achieved_mib` (what the plan
-actually partitions) — in the start report, in `plan`'s output and in the
-`swap_partitions` step detail. The clause names the pair neutrally and adds
+actually partitions) — in the start report, in `show_plan`'s output (which is
+what `plan --json` prints on the target host, and what the human-readable
+`plan` rendering is built from) and in the `swap_partitions` step detail. The
+clause names the pair neutrally and adds
 `short of the target` only when the plan really holds less: a retained pre-root
 swap that already exceeds the request over-delivers (`achieved 5120 MiB against
 a requested 4096 MiB`), and that must not read as a shortfall. Why it reports
 the pair rather than changing
 the geometry: [the swap report's achieved figure](docs/DESIGN-GUIDE.md#why-the-swap-report-carries-an-achieved-figure).
+The offline `plan --disk-size` preview is not one of those surfaces: it renders
+the resolved layout instead of reading a device, so it shows the REQUESTED
+total only and carries no achieved figure (see
+[why the offline preview has no achieved figure](docs/DESIGN-GUIDE.md#why-the-offline-preview-has-no-achieved-figure)).
 Example totals for nominal
 provider capacities (decimal GB; actual sizing uses bytes):
 
