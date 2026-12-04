@@ -54,6 +54,11 @@ cloud_named_members() { # cloud_named_members ISO OUT: the tree search; exit 0 w
   xorriso -indev "$1" -find / -name '*cloud*' >"$2" 2>/dev/null
 }
 check_iso_tree_cloud() { # check_iso_tree_cloud ISO MSG -> 0 no cloud-named member, 1 there is one, 2 the search failed
+  # CLOUD_TRACE is set only around the loop that judges the images this test BUILT. It records that this helper was
+  # actually invoked on that image: a check that is never called certifies nothing, and no assertion about a clean image
+  # can tell "the check ran and said clean" from "the check was deleted from the loop". The witnesses below run with it
+  # unset, so only the loop's own calls appear in the trace.
+  [ -z "${CLOUD_TRACE:-}" ] || printf 'tree %s\n' "$1" >>"$CLOUD_TRACE"
   if ! cloud_named_members "$1" "$2"; then
     echo "the cloud-init search over $1 failed, so its absence is UNKNOWN (the search exits 0 with empty output when it finds nothing, so a failed search must not read as 'no cloud-init')" >"$2"
     return 2
@@ -62,6 +67,7 @@ check_iso_tree_cloud() { # check_iso_tree_cloud ISO MSG -> 0 no cloud-named memb
   return 0
 }
 check_live_packages() { # check_live_packages ISO MSG LIST -> 0 no cloud-init package, 1 one, 2 unknown
+  [ -z "${CLOUD_TRACE:-}" ] || printf 'packages %s\n' "$1" >>"$CLOUD_TRACE"
   if ! xorriso -osirrox on -indev "$1" -extract /live/filesystem.packages "$3" >/dev/null 2>&1; then
     echo "the ISO carries no readable /live/filesystem.packages (the live root's own dpkg record), so whether the live root holds a cloud-init package is UNKNOWN; a stock Debian live ISO carries one" >"$2"
     return 2
@@ -74,6 +80,8 @@ check_live_packages() { # check_live_packages ISO MSG LIST -> 0 no cloud-init pa
   return 0
 }
 
+CLOUD_TRACE=$WORK/cloud-trace
+: >"$CLOUD_TRACE"
 for bootloader in grub systemd-boot; do
   out="$WORK/debian-rollback-$bootloader.iso"
   "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$out" --bootloader "$bootloader" \
@@ -153,6 +161,28 @@ for bootloader in grub systemd-boot; do
   cmp -s "$WORK/base/live/filesystem.packages" "$WORK/cloud-pkg-$bootloader.packages" \
     || { echo "FAIL $bootloader: the ISO's /live/filesystem.packages is not the base tree's own copy, so the package check above judged a list this build put there rather than the live root's; this build must add nothing to the live root" >&2; exit 1; }
 done
+# Both checks were invoked, ON the image this loop built, for BOTH bootloaders. Without this, deleting either call above
+# would leave the suite green: an image carrying cloud-init would then ship with no check at all, and every assertion that
+# remains is about a clean image, which a removed check reports just as quietly as a passing one.
+# The images are DISCOVERED from what the loop produced, not listed again here: a third bootloader added to the loop is
+# then covered without anyone remembering to extend this assertion.
+IMAGES=$(printf '%s\n' "$WORK"/debian-rollback-*.iso)
+[ -n "$IMAGES" ] || { echo "FAIL no built ISO was found, so this assertion would prove nothing" >&2; exit 1; }
+# ... and the images this test is FOR are both there: this file exists to prove the target bootloader is fixed in an ISO
+# payload for EACH of them, so a loop narrowed to one bootloader must not leave the suite green with the other unbuilt.
+for bootloader in grub systemd-boot; do
+  [ -f "$WORK/debian-rollback-$bootloader.iso" ] \
+    || { echo "FAIL no ISO was built for the $bootloader target, so this suite no longer covers that bootloader at all" >&2; exit 1; }
+done
+for iso in $IMAGES; do
+  for surface in tree packages; do
+    grep -Fqx -- "$surface $iso" "$CLOUD_TRACE" \
+      || { echo "FAIL $(basename "$iso"): the '$surface' check was not run on it, so that image's cloud-init absence is UNCHECKED; the trace holds: $(tr '\n' ' ' <"$CLOUD_TRACE")" >&2; exit 1; }
+  done
+done
+[ "$(wc -l <"$CLOUD_TRACE")" = "$(( 2 * $(printf '%s\n' "$IMAGES" | wc -l) ))" ] \
+  || { echo "FAIL the cloud-init checks ran $(wc -l <"$CLOUD_TRACE") times over the images this test built, want two (a tree scan and a package-list read) per image; the trace holds: $(tr '\n' ' ' <"$CLOUD_TRACE")" >&2; exit 1; }
+unset CLOUD_TRACE
 
 # --- each of the two live-image checks is shown to be able to say its other answer -------------------------------------
 # Every branch of both helpers is exercised here on a throwaway ISO built in $WORK. Two of them are otherwise unreachable: an
