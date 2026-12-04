@@ -19,6 +19,7 @@ import urllib.request
 from collections.abc import Iterable
 
 from . import inuse_partition_editor
+from . import root_backends
 from .actions import ActionError, ActionTimeout, ActionUnreapable, HostActions
 from .config import (
     IO_BENCHMARK_OUTER_TIMEOUT_S,
@@ -393,6 +394,10 @@ class Installer:
 
     def _is_btrfs_root(self) -> bool:
         return getattr(self, "root_fs", "ext4") == "btrfs"
+
+    def _root_backend(self) -> root_backends.RootBackend:
+        """The filesystem-specific half of the plan (see root_backends.py)."""
+        return root_backends.backend_for(getattr(self, "root_fs", "ext4"))
 
     @property
     def _partition_base(self) -> str:
@@ -4405,20 +4410,22 @@ MaxFileSec=1month
             for number, (start, size) in zip(tail_numbers, tail_partitions)
         )
         layout.sort(key=lambda item: item[1])
+        backend = self._root_backend()
         fstab_entries = []
-        discard = ",discard=once" if self.config.swap_discard else ""
         for offset, (number, _start, _size, was_retained) in enumerate(layout, start=1):
             path = f"{prefix}{number}"
             label = f"vbpub-swap-pre{offset}" if was_retained else f"vbpub-swap{offset}"
             partuuid = "dry-run" if self.actions.dry_run else self._run(["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", path])
             if not self.actions.dry_run and not partuuid:
                 raise InstallerError(f"expected swap partition has no PARTUUID after partitioning: {path}")
-            self._run(["/usr/sbin/mkswap", "-L", label, path], f"format {path}", dangerous=True)
+            backend.format_swap(self, path=path, label=label)
             self._run(["/usr/sbin/swapon", "-p", str(self.config.swap_priority), path], f"enable {path}", dangerous=True)
             refreshed = partuuid if self.actions.dry_run else self._run(["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", path])
             if not refreshed:
                 raise InstallerError(f"PARTUUID disappeared after mkswap: {path}")
-            fstab_entries.append(f"PARTUUID={refreshed} none swap sw,pri={self.config.swap_priority}{discard} 0 0")
+            fstab_entries.append(backend.fstab_swap_row(
+                partuuid=refreshed, priority=self.config.swap_priority, discard=self.config.swap_discard
+            ))
         self._persist_fstab(fstab_entries)
         self._mark_step(
             "swap_partitions",
@@ -4789,9 +4796,10 @@ MaxFileSec=1month
             and (self.actions.dry_run or self._kernel_partition_sectors() == current_size)
         ):
             return
-        # The planner only grows supported ext filesystems. This read-only
+        # The planner only grows supported root filesystems. This read-only
         # probe also refuses unknown root filesystems before sfdisk edits GPT.
-        self._root_filesystem_facts()
+        backend = self._root_backend()
+        backend.probe_growable_root(self)
         self._mark_step("root_resize", "started", f"current={current_size} target={target_size}")
         if target_size > current_size:
             self._run(
@@ -4807,11 +4815,7 @@ MaxFileSec=1month
                 dangerous=True,
             )
         if self.actions.dry_run:
-            self._run(
-                ["/usr/sbin/resize2fs", self.root_partition_path],
-                "grow root filesystem to the enlarged partition",
-                dangerous=True,
-            )
+            backend.grow_root(self, dry_run=True)
             self._mark_step("root_resize", "planned", f"grow root partition/filesystem to {target_size} sectors")
             return
         if target_size > current_size:
@@ -4861,20 +4865,10 @@ MaxFileSec=1month
                     f"kernel reports root partition {kernel_sectors} sectors but the table says {grown_size} "
                     "after partx -u; refusing to resize the filesystem or record success (reboot, then re-run)"
                 )
-        self._run(
-            ["/usr/sbin/resize2fs", self.root_partition_path],
-            "grow root filesystem to fill its partition",
-            dangerous=True,
-        )
-        fs_bytes = self._root_filesystem_bytes()
-        partition_bytes = kernel_sectors * 512
-        # resize2fs fills the partition up to a partial block/group; a filesystem more than 1 MiB + 0.1 percent
-        # short of the partition means the resize did not happen.
-        if fs_bytes > partition_bytes or partition_bytes - fs_bytes > 1048576 + partition_bytes // 1000:
-            raise InstallerError(
-                f"root filesystem is {fs_bytes} bytes but the partition is {partition_bytes} bytes after resize2fs; "
-                "refusing to record root_resize success"
-            )
+        backend.grow_root(self, dry_run=False)
+        refusal = backend.grown_root_refusal(self, partition_sectors=kernel_sectors)
+        if refusal:
+            raise InstallerError(refusal)
         self._mark_step("root_resize", "success", f"root partition/filesystem grown to {grown_size} sectors")
 
     def _kernel_partition_sectors(self) -> int:
