@@ -4011,7 +4011,8 @@ MaxFileSec=1month
                 "; the pre-change partition table was restored and the read-back matches it, but the "
                 f"KERNEL still reports {kernel_sectors} sectors for the root partition instead of "
                 f"{expected_kernel_sectors}, so the restore is unconfirmed; the kernel is still holding "
-                "the grown root, reboot or re-run partx -u before re-running"
+                f"the grown root, so run `partx -u --nr {self.root_number} /dev/{self.root_disk}` "
+                "(or reboot) and check the live table before re-running"
             )
         return "; the pre-change partition table was restored and confirmed (table and kernel)"
 
