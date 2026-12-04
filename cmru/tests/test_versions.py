@@ -43,6 +43,7 @@ def _result(
     age_cutoff: datetime | None = None,
     owner: str = "demo",
     tag: str | None = None,
+    age_window_days: int = 14,
 ) -> versions.TargetResult:
     resolved_at = datetime(2026, 9, 24, tzinfo=timezone.utc)
     candidate = registry.Candidate(version, released_at, "fixture", tag)
@@ -56,6 +57,7 @@ def _result(
         reason=None,
         expires=None,
         owner=owner,
+        age_window_days=age_window_days,
     )
 
 
@@ -803,7 +805,7 @@ def test_rolling_oci_check_compares_digest_even_when_tag_is_unchanged():
         sources={"oci": registry.Candidate(
             "26-slim", now - timedelta(days=30), "oci-registry-last-modified", "26-slim", new_digest,
         )},
-        override=False, reason=None, expires=None, owner="project",
+        override=False, reason=None, expires=None, owner="project", age_window_days=14,
     )
     record = result.state()
     record["sources"]["oci"]["digest"] = old_digest
@@ -2585,12 +2587,13 @@ def test_apply_state_age_policy_and_native_output_collision_edges(tmp_path, monk
             "pypi": _candidate("1.0.0", result.resolved_at),
             "oci": registry.Candidate("1.0.0", result.resolved_at, "fixture", "v1.0.0"),
         }, override=False, reason=None, expires=None, owner="demo",
+        age_window_days=14,
     )
     pypi_only = versions.TargetResult(
         target_id="pypi-only", version="1.0.0", resolved_at=result.resolved_at,
         age_cutoff=result.age_cutoff,
         sources={"pypi": _candidate("1.0.0", result.resolved_at)},
-        override=False, reason=None, expires=None, owner="demo",
+        override=False, reason=None, expires=None, owner="demo", age_window_days=14,
     )
     multi_files = versions._native_output_files(
         tmp_path, {"multi": pypi_result},
@@ -3664,13 +3667,13 @@ def test_go_commit_time_and_oci_created_fallback_emit_warnings(capsys):
         target_id="go.example.mod", version="1.0.0", resolved_at=now,
         age_cutoff=now - timedelta(days=14),
         sources={"go": _candidate("1.0.0", now - timedelta(days=30), "go-proxy-info-vcs-commit-time")},
-        override=False, reason=None, expires=None, owner="root",
+        override=False, reason=None, expires=None, owner="root", age_window_days=14,
     )
     oci_result = versions.TargetResult(
         target_id="oci.app", version="1.0.0", resolved_at=now,
         age_cutoff=now - timedelta(days=14),
         sources={"oci": _candidate("1.0.0", now - timedelta(days=30), "oci-image-created-fallback")},
-        override=False, reason=None, expires=None, owner="demo",
+        override=False, reason=None, expires=None, owner="demo", age_window_days=14,
     )
     versions._emit_age_evidence_warnings(
         {"go.example.mod": go_result}, {"demo": {"oci.app": oci_result}},
@@ -4402,3 +4405,42 @@ def test_python_constraints_refuse_conflicts_markers_and_tool_errors(monkeypatch
     missing_auth = {"pypi.a": {"pypi": {"name": "a", "registry": "https://pypi.org", "token_env": "CMRU_ABSENT_TOKEN"}}}
     with pytest.raises(versions.VersionsPrerequisiteError, match="CMRU_ABSENT_TOKEN"):
         versions._compile_python_constraints(tmp_path / "other", {"pypi.a": result}, missing_auth)
+
+
+def test_target_age_window_grammar_accepts_zero_and_refuses_negatives():
+    """KI-229: a target may declare `age_window_days`; 0 = no minimum age."""
+    parsed = parse_versions_section(
+        {"targets": {"own": _pypi_target(age_window_days=0), "tool": _pypi_target(age_window_days=30)}},
+        "project",
+    )
+    assert parsed["targets"]["own"]["age_window_days"] == 0
+    assert parsed["targets"]["tool"]["age_window_days"] == 30
+    assert parsed["targets"]["tool"].get("age_window_days") is not None
+    assert parse_versions_section({"targets": {"plain": _pypi_target()}}, "project")["targets"]["plain"].get("age_window_days") is None
+    # `age_window_days` is an allowed target key, so this refusal must come from
+    # the value check and not from the unknown-key check (which a lazily cached
+    # allowed-key set could otherwise masquerade as).
+    for invalid in (-1, True, False, 1.5, "0", [0]):
+        with pytest.raises(ValueError, match="must be an integer >= 0 \\(0 = no minimum age\\)"):
+            parse_versions_section({"targets": {"own": _pypi_target(age_window_days=invalid)}}, "project")
+    with pytest.raises(ValueError, match="unknown keys"):
+        parse_versions_section({"targets": {"own": _pypi_target(window_days=0)}}, "project")
+    assert parse_versions_section(
+        {"targets": {"own": _pypi_target(age_window_days=0)}}, "project",
+    )["targets"]["own"]["age_window_days"] == 0
+
+
+def test_report_shows_the_age_window_actually_applied():
+    """KI-229: the window each target was judged by is visible in review."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    own = _result("own", "pypi", "1.0.0", now - timedelta(days=1), age_window_days=0)
+    external = _result("requests", "pypi", "2.32.0", now - timedelta(days=30))
+    rows = [
+        versions._report_record(own, {"mode": "single", "constraint": "*"}),
+        versions._report_record(external, {"mode": "single", "constraint": "*"}),
+    ]
+    assert rows[0]["age_window_days"] == 0
+    assert rows[1]["age_window_days"] == 14
+    report = versions._render_report(rows)
+    assert "AGE WINDOW" in report
+    assert "0d" in report and "14d" in report
