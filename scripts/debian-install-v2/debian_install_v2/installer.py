@@ -3952,6 +3952,17 @@ MaxFileSec=1month
         so the restore passes ``update_numbers`` to `partx -u` the root, and
         the sentence never says "restored and confirmed" unless both halves
         are. A refusal never claims a restore it did not confirm.
+
+        The FAILURE arm reads the live table back too, because
+        `_restore_partition_table` writes the table FIRST and rescans the kernel
+        second: one `except` covers a failed table write, a failed `partx`
+        rescan after a successful write, and a failed `udevadm settle`. WHICH
+        call raised does not say WHICH half is stale, so the sentence derives
+        that from the live table (review, L1 fix run 7): a table that is still
+        grown keeps the "could NOT be restored" wording and the persisted
+        backup's `sfdisk` remedy, while a table that reads back correct may
+        only be offered the `partx -u` its stale kernel actually needs. A
+        read-back that FAILS is not evidence of a restore either.
         """
         expected_kernel_sectors = self._root_sectors_of(dump)
         try:
@@ -3961,28 +3972,18 @@ MaxFileSec=1month
                 update_numbers=(self.root_number,),
             )
         except ActionError as exc:  # ActionTimeout/ActionUnreapable are ActionError subclasses
-            return (
-                f"; the pre-change partition table could NOT be restored ({exc}): the growth is still "
-                f"live, restore it by hand from {backup_path}"
+            return self._failed_restore_sentence(
+                exc, dump, backup_path, expected_kernel_sectors=expected_kernel_sectors
             )
         try:
-            readback = self._run(
-                ["/usr/sbin/sfdisk", "--dump", f"/dev/{self.root_disk}"],
-                "read the partition table back after the restore",
+            expected, actual = self._table_readback(
+                dump, "read the partition table back after the restore"
             )
         except ActionError as exc:
             return (
                 f"; the pre-change partition table was written back but could NOT be read back ({exc}), "
                 "so the restore is unconfirmed; check the live table before re-running"
             )
-        expected = {
-            number: self._geometry_for_comparison(entry)
-            for number, entry in self._parse_partition_entries(dump).items()
-        }
-        actual = {
-            number: self._geometry_for_comparison(entry)
-            for number, entry in self._parse_partition_entries(readback).items()
-        }
         if actual != expected:
             return (
                 "; the pre-change partition table was written back but the read-back does NOT match it "
@@ -4016,10 +4017,98 @@ MaxFileSec=1month
             )
         return "; the pre-change partition table was restored and confirmed (table and kernel)"
 
-    # ------------------------------------------------------------------
-    # Installer benchmark: iobench temporarily uses the full tail-swap span.
-    # The stage-two transaction later wipes it and restores the regular swaps.
-    # ------------------------------------------------------------------
+    def _failed_restore_sentence(
+        self,
+        exc: ActionError,
+        dump: str,
+        backup_path: str,
+        *,
+        expected_kernel_sectors: int | None,
+    ) -> str:
+        """The failure arm's sentence, derived from the live table (never assumed).
+
+        `_restore_partition_table` writes the table and THEN rescans the kernel,
+        so a raising call may have left either half stale. The read-back below
+        is what decides which sentence is true; every branch names the evidence
+        it read, and a read-back that could not run claims nothing.
+        """
+        try:
+            expected, actual = self._table_readback(
+                dump, "read the partition table back after the failed restore"
+            )
+        except ActionError:
+            return (
+                f"; the pre-change partition table could NOT be restored ({exc}): the live table could "
+                "not be read back to confirm it, so treat the growth as still live; the pre-change table "
+                f"is persisted at {backup_path}"
+            )
+        if actual != expected:
+            return (
+                f"; the pre-change partition table could NOT be restored ({exc}): the live table still "
+                f"does not match the pre-change one (expected {expected}, read back {actual}), so the "
+                f"growth is still live; restore it by hand from {backup_path}"
+            )
+        # The TABLE half IS restored. The failure that reached this arm was a
+        # rescan (`partx -d/-u/-a`) or a `udevadm settle`, so the KERNEL is the
+        # half that may still hold the grown root -- and it is read, not assumed.
+        remedy = (
+            f"run `partx -u --nr {self.root_number} /dev/{self.root_disk}` (or reboot) and check the "
+            "live table"
+        )
+        if expected_kernel_sectors is None:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the restore "
+                f"still reported a failure ({exc}) and the captured table does not state the root "
+                "partition's size, so the kernel half cannot be confirmed; "
+                f"{remedy} and the kernel's view before re-running"
+            )
+        try:
+            kernel_sectors = self._kernel_partition_sectors()
+        except (ActionError, InstallerError) as kernel_exc:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the restore "
+                f"still reported a failure ({exc}) and the kernel's root size could not be read back "
+                f"({kernel_exc}), so the kernel half is unconfirmed; {remedy} and the kernel's view before "
+                "re-running"
+            )
+        if kernel_sectors != expected_kernel_sectors:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the KERNEL "
+                f"is still stale: it reports {kernel_sectors} sectors for the root partition instead of "
+                f"{expected_kernel_sectors} ({exc}); {remedy} before re-running"
+            )
+        # Both halves read back clean, so the failure changed neither: say that,
+        # and do not offer a restore command that would be a no-op.
+        return (
+            f"; the pre-change partition table IS restored (the read-back matches it) and the kernel "
+            f"reports the pre-change root size, so the failure ({exc}) left neither a stale table nor a "
+            "stale kernel; both were re-read before this sentence, so re-run once the cause is clear"
+        )
+
+    def _table_readback(
+        self, dump: str, why: str
+    ) -> tuple[
+        dict[int, dict[str, str | None]], dict[int, dict[str, str | None]],
+    ]:
+        """Read the live table back and project it beside the captured one.
+
+        One `sfdisk --dump` plus the same `_geometry_for_comparison` mapping the
+        success path already uses, so a comparison can never be made against a
+        differently-projected pair of tables. Raises ActionError when the
+        read-back itself fails: an unread table is not a compared one.
+        """
+        readback = self._run(
+            ["/usr/sbin/sfdisk", "--dump", f"/dev/{self.root_disk}"], why
+        )
+        expected = {
+            number: self._geometry_for_comparison(entry)
+            for number, entry in self._parse_partition_entries(dump).items()
+        }
+        actual = {
+            number: self._geometry_for_comparison(entry)
+            for number, entry in self._parse_partition_entries(readback).items()
+        }
+        return expected, actual
 
     def _root_sectors_of(self, dump: str) -> int | None:
         """The root partition's size in the given table dump, or None when unstated."""
