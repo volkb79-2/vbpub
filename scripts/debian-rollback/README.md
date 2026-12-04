@@ -86,7 +86,8 @@ nothing else; on a stick it boots other machines too, and both files are readabl
 it. The predicate is `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`, a file the installer bakes into the
 root filesystem, so the pair refuses to run on anything but a system this product installed — including
 the live image, which carries no `cloud-init` at all. A seeded system's default account, `debian`,
-keeps cloud-init's `sudo: ALL=(ALL) NOPASSWD:ALL` and its `Ubuntu` gecos (DR-183). No build stages the
+keeps cloud-init's `Ubuntu` gecos, and cloud-init's passwordless `sudo` rule, written from the value
+as given so that it names `ubuntu`, is left in place (DR-183). No build stages the
 pair. With no seed attached the installed
 system prints one console line saying cloud-init found no seed, so a forgotten stick is not mistaken
 for a slow boot.

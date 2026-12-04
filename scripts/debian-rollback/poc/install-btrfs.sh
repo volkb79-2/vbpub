@@ -706,15 +706,15 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #                          (SOLE producer of a password is the first-boot generator, DR-154), and its shell is bash:
   #                          /etc/profile.d/dr-firstboot-password.sh is sourced by /etc/profile in every login shell,
   #                          and no user may be handed a shell the installed login files could break.
-  #                          TWO DEFAULT USER VALUES ARE DELIBERATELY LEFT ALONE because they decide how an operator
-  #                          reaches an account this installer named, and no test or run has settled that yet:
-  #                          `sudo: ALL=(ALL) NOPASSWD:ALL` and the gecos `Ubuntu`. cloud-init sets sudo from its
-  #                          distro-specific default user and NOT from this block's four values, so the installer's
-  #                          default user is legitimately named while its sudoers rule keeps cloud-init's name; verify
-  #                          both on a booted target before changing such a default (DR-183).
-  #   datasource_list        NoCloud is a LABEL on a local medium: cloud-init does no network-discovery and waits for
-  #                          no network, DHCP or metadata service. None
-  #                          last ends the search after it, so a seedless boot records "no datasource" instead of
+  #                          TWO DEFAULT-USER VALUES ARE DELIBERATELY LEFT ALONE because cloud-init supplies them from its
+  #                          distro default, because they decide how an operator reaches an account this installer names, and
+  #                          because no test or run has settled either: `sudo: ALL=(ALL) NOPASSWD:ALL` and the gecos
+  #                          `Ubuntu`. cloud-init's sudo template inserts the value as written, so the rule this installer
+  #                          leaves in place names cloud-init's own account (`ubuntu`), not the account above, unless a boot
+  #                          says otherwise; verify both on a booted target before changing such a default (DR-183).
+  #   datasource_list        NoCloud is a LABEL on a local medium: cloud-init does no network-discovery and waits for no
+  #                          network, DHCP or metadata service; the target's own DHCP client is a different thing and is
+  #                          unchanged. None last ends the search after it, so a seedless boot records "no datasource" instead of
   #                          walking to EC2/OpenStack with timeouts.
   #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
   #                          own stricter 99-debian-install-v2-root-cap.cfg on a capped root; these two keys agree.
