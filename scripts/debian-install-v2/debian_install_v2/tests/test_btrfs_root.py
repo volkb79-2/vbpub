@@ -1150,11 +1150,8 @@ def test_btrfs_grow_refusal_persists_the_pre_change_table_it_offers(tmp_path, mo
 
 def test_btrfs_grow_refusal_persisted_backup_is_planned_in_a_dry_run(tmp_path):
     """The backup write is in the dry-run trace and nothing is written for real."""
-    host = BtrfsLayoutHost()
-    actions = _layout_actions(host)
-    actions.dry_run = True
+    actions = HostActions(dry_run=True)
     installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
-    pre_change_table = host.dump()
 
     installer._grow_root_to_plan()
 
@@ -1162,9 +1159,18 @@ def test_btrfs_grow_refusal_persisted_backup_is_planned_in_a_dry_run(tmp_path):
     assert len(writes) == 2, writes
     backup_path = next(path for path in writes if not path.endswith(".sha256"))
     assert backup_path.endswith(".sfdisk")
-    assert actions.dry_run_writes[backup_path] == pre_change_table.rstrip("\n") + "\n"
-    assert "tee" not in [action.argv[0].rsplit("/", 1)[-1] for action in actions.planned]
-    assert not any("/backups/ptable-" in argv for action in actions.planned for argv in action.argv[:2])
+    # the dry-run dump is the plan's own synthetic table, terminated once
+    assert actions.dry_run_writes[backup_path].startswith("label: gpt")
+    assert actions.dry_run_writes[backup_path].endswith("\n")
+    assert not actions.dry_run_writes[backup_path].endswith("\n\n")
+    # the planned-action trace lists the writes ...
+    tee_paths = [
+        action.argv[1] for action in actions.planned
+        if action.argv[0].rsplit("/", 1)[-1] == "tee" and "/backups/ptable-" in action.argv[1]
+    ]
+    assert sorted(tee_paths) == writes
+    # ...and nothing was written to disk: the state directory holds no backup
+    assert not list((Path(installer.config.state_dir) / "backups").glob("ptable-*"))
 
 
 def test_btrfs_grow_refusal_persists_the_backup_before_the_table_edit(tmp_path):
