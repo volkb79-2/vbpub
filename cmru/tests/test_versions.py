@@ -25,6 +25,11 @@ from cmru import config as config_module
 from cmru.version_config import deep_merge_versions, parse_versions_section
 
 
+def _pages_hook(_monkeypatch):
+    """The listing seam: ``_OCIClient.iter_pages`` (KI-123 page-time filtering)."""
+    return registry._OCIClient
+
+
 def _candidate(version: str, released_at: datetime, age_source: str = "fixture") -> registry.Candidate:
     return registry.Candidate(version, released_at, age_source)
 
@@ -710,7 +715,7 @@ def test_oci_rolling_source_uses_literal_tag_and_rejects_incompatible_policy():
 def test_oci_rolling_candidate_captures_tag_digest(monkeypatch):
     digest = "sha256:" + "a" * 64
     stamp = datetime(2026, 8, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["26-slim"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["26-slim"]])
     monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, _tag: (
         stamp, "oci-registry-last-modified", digest,
     ))
@@ -724,7 +729,7 @@ def test_oci_rolling_candidate_captures_tag_digest(monkeypatch):
 
 def test_oci_rolling_candidate_refuses_missing_or_malformed_digest(monkeypatch):
     stamp = datetime(2026, 8, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["26-slim"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["26-slim"]])
     for digest in ("", "sha256:abc", "sha512:" + "a" * 128):
         monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, _tag, d=digest: (
             stamp, "oci-registry-last-modified", d,
@@ -736,7 +741,7 @@ def test_oci_rolling_candidate_refuses_missing_or_malformed_digest(monkeypatch):
 
 
 def test_oci_rolling_candidate_queries_exact_tag_without_listing_registry(monkeypatch):
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: pytest.fail("rolling tags must not enumerate registry"))
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: pytest.fail("rolling tags must not enumerate registry"))
     monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda *_: (_ for _ in ()).throw(
         registry.RegistryNotFoundError("OCI registry returned HTTP 404 for /manifests/26-slim"),
     ))
@@ -1405,6 +1410,73 @@ def test_oci_tag_listing_accepts_exact_page_and_item_limits(monkeypatch):
     assert len(tags) == 100
 
 
+def test_oci_template_filter_resolves_a_repository_listing_more_than_the_ceiling(monkeypatch):
+    """KI-123: a 9k-tag raw listing with a few dozen matches no longer aborts.
+
+    ``docker.io/library/node`` lists 9357 tags (10 pages at ``n=1000``); its
+    ``{version}-slim`` / ``>=26,<27`` match set is a few dozen, so the ceiling
+    (defined on matches) never trips. The unfiltered listing aborted at 5000,
+    which made that declaration unresolvable. This fake registry reproduces the
+    sizes without a network call: pages are filtered as they arrive and only
+    matches are fetched for age evidence.
+    """
+    matches = [f"{major}.{minor}-slim" for major in (24, 25, 26) for minor in range(0, 20)]
+    unrelated = [
+        f"26.{minor}.{patch}-{flavour}"
+        for minor in range(0, 3) for patch in range(0, 3)
+        for flavour in ("alpine3.21", "bookworm", "bullseye")
+    ]
+    raw = [*matches, *unrelated, *[f"old-{index}" for index in range(9300)]]
+    pages = [raw[start:start + 1000] for start in range(0, len(raw), 1000)]
+    assert len(raw) > 5000 and len(pages) > 5
+
+    fetched: list[str] = []
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: list(pages))
+    monkeypatch.setattr(
+        registry._OCIClient, "tag_timestamp",
+        lambda _self, tag: (fetched.append(tag) or datetime(2026, 9, 1, tzinfo=timezone.utc), "fixture"),
+    )
+    found = registry.oci_candidates(
+        {"image": "docker.io/library/node", "tag": "{version}-slim"}, ">=26,<27",
+    )
+    assert set(found) == {f"26.{minor}" for minor in range(0, 20)}
+    assert set(fetched) == {f"26.{minor}-slim" for minor in range(0, 20)}
+
+
+def test_oci_match_ceiling_refuses_and_names_the_match_ceiling(monkeypatch):
+    """KI-123: a repository whose MATCHES exceed the ceiling still refuses."""
+    monkeypatch.setattr(registry, "MAX_OCI_TAG_MATCHES", 2)
+    monkeypatch.setattr(
+        registry._OCIClient, "iter_pages",
+        lambda _self: [["v1.0.0", "v2.0.0", "v3.0.0"]],
+    )
+    with pytest.raises(registry.RegistryError, match="more than 2 tags matching"):
+        registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
+
+
+def test_oci_pages_are_filtered_as_they_arrive(monkeypatch):
+    """KI-123: the raw listing is never accumulated; only matches are retained."""
+    pages = iter([[f"v1.{minor}.0" for minor in range(0, 3)], ["latest", "main", "edge"]])
+    stamps = {f"v1.{minor}.0": datetime(2026, 9, 1, tzinfo=timezone.utc) for minor in range(0, 3)}
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: pages)
+    monkeypatch.setattr(
+        registry._OCIClient, "tag_timestamp", lambda _self, tag: (stamps[tag], "fixture"),
+    )
+    found = registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
+    assert set(found) == {"1.0.0", "1.1.0", "1.2.0"}
+
+
+def test_oci_matching_tag_count_counts_matches_not_raw_tags(monkeypatch):
+    """KI-230's cap status comes from this count, so it must not count raw tags."""
+    monkeypatch.setattr(
+        registry._OCIClient, "iter_pages",
+        lambda _self: [["v1.0.0", "latest", "v2.0.0", "main"], ["v3.0.0"]],
+    )
+    assert registry.oci_matching_tag_count(
+        {"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*",
+    ) == 3
+
+
 def test_oci_credentials_do_not_follow_external_bearer_realm(monkeypatch):
     client = registry._OCIClient(
         "https://registry.example", "acme/app",
@@ -1484,7 +1556,7 @@ def test_oci_bearer_challenge_authenticates_and_validates_token(monkeypatch):
 
 
 def test_oci_candidates_extract_template_versions_and_reject_empty_tags(monkeypatch):
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda self: ["v1.0.0", "v2.0.0", "latest"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda self: [["v1.0.0", "v2.0.0", "latest"]])
     monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda self, tag: (
         datetime(2026, 1, 1, tzinfo=timezone.utc), "oci-registry-last-modified",
     ))
@@ -1493,7 +1565,7 @@ def test_oci_candidates_extract_template_versions_and_reject_empty_tags(monkeypa
     )
     assert set(found) == {"1.0.0", "2.0.0"}
     assert registry._oci_identity("docker.io/library/alpine") == ("https://registry-1.docker.io", "library/alpine")
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["latest"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["latest"]])
     with pytest.raises(registry.RegistryError, match="no tags matching"):
         registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
 
@@ -1962,7 +2034,7 @@ def test_registry_exact_candidate_and_redundant_oci_tags(monkeypatch):
     assert registry.candidate_for("pypi", {}, "1.2.3").version == "1.2.3"
 
     original_oci_candidates = registry.oci_candidates
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["1.0.0", "v1.0.0"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["1.0.0", "v1.0.0"]])
     monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=tag.startswith("v")),
         "oci-registry-last-modified",
@@ -1972,7 +2044,7 @@ def test_registry_exact_candidate_and_redundant_oci_tags(monkeypatch):
     )
     assert found["1.0.0"].tag == "v1.0.0"
 
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "1.0.0"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
     stamp = datetime(2026, 9, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, _tag: (
         stamp, "oci-registry-last-modified",
@@ -1992,14 +2064,14 @@ def test_registry_dispatch_and_oci_candidate_limit(monkeypatch):
     ):
         monkeypatch.setattr(registry, function, lambda *args, _family=family: {_family: args})
         assert registry.candidates(family, {"x": "y"}, "*")
-    monkeypatch.setattr(registry, "MAX_REGISTRY_ITEMS", 1)
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0"])
+    monkeypatch.setattr(registry, "MAX_OCI_TAG_MATCHES", 1)
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0"]])
     monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda *_: (
         datetime(2026, 9, 1, tzinfo=timezone.utc), "oci-registry-last-modified",
     ))
     assert set(original_oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")) == {"1.0.0"}
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "v2.0.0"])
-    with pytest.raises(registry.RegistryError, match="too many matching tags"):
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "v2.0.0"]])
+    with pytest.raises(registry.RegistryError, match="more than 1 tags matching"):
         original_oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
 
 
@@ -2155,7 +2227,7 @@ def test_oci_tag_listing_refuses_pages_without_a_string_array(monkeypatch, paylo
 
 def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
     monkeypatch.setattr(registry, "as_completed", lambda futures: list(futures))
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["1.0.0", "v1.0.0", "bad"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["1.0.0", "v1.0.0", "bad"]])
     monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=1 if tag.startswith("v") else 0),
         "oci-registry-last-modified",
@@ -2167,7 +2239,7 @@ def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
 
     timestamp = datetime(2026, 9, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(registry, "as_completed", lambda futures: list(futures))
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "1.0.0"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
     monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda *_: (
         timestamp, "oci-registry-last-modified",
     ))
@@ -2175,7 +2247,7 @@ def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
     )
     assert candidates["1.0.0"].tag == "v1.0.0"
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "1.0.0"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
     monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=tag == "v1.0.0"),
         "oci-registry-last-modified",
@@ -2184,7 +2256,7 @@ def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
     )
     assert candidates["1.0.0"].tag == "v1.0.0"
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["vlatest"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["vlatest"]])
     with pytest.raises(registry.RegistryError, match="no tags matching"):
         registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
 

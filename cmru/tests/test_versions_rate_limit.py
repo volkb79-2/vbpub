@@ -19,6 +19,14 @@ OLD = NOW - timedelta(days=30)
 FRESH = NOW - timedelta(days=2)
 
 
+_oci_client = registry._OCIClient
+
+
+def _pages_hook(_monkeypatch):
+    """The listing seam: ``_OCIClient.iter_pages`` (KI-123 page-time filtering)."""
+    return _oci_client
+
+
 def _http_error(code: int, **headers: str) -> urllib.error.HTTPError:
     message = Message()
     for key, value in headers.items():
@@ -99,7 +107,7 @@ def test_authorized_request_once_maps_429_before_auth_challenge(monkeypatch):
 
 def _scan(monkeypatch, tags: list[str], stamps: dict[str, datetime], cutoff, constraint="*"):
     asked: list[str] = []
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: tags)
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [list(tags)])
 
     def stamp(_self, tag):
         asked.append(tag)
@@ -139,7 +147,7 @@ def test_cutoff_scan_falls_back_when_merged_spelling_is_too_new(monkeypatch, old
     # stamp (too new), so the scan must continue to the older eligible version.
     stamps = {old_tag: OLD, new_tag: FRESH, "1.0.0": OLD, "0.9.0": OLD}
     asked: list[str] = []
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: list(stamps))
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [list(stamps)])
     monkeypatch.setattr(
         registry._OCIClient, "tag_timestamp", lambda _self, tag: (asked.append(tag) or stamps[tag], "fixture"),
     )
