@@ -4,7 +4,7 @@
 # machine whose disk matters. It wipes the device you name.
 #
 #   install-btrfs.sh --device /dev/vdb --yes [--bootloader grub|systemd-boot]
-#                    [--suite trixie] [--mirror URL] [--security-mirror URL]
+#                    [--root-gib N] [--suite trixie] [--mirror URL] [--security-mirror URL]
 #                    [--hostname NAME] [--root-password PW] [--root-password-hash HASH]
 #                    [--root-password-first-boot] [--root-ssh-authorized-key KEY]... [--dry-run]
 #
@@ -20,7 +20,10 @@
 # they can be pinned without first-contact trust (parse them with iso/dr-parse-hostkeys).
 #
 # Layout (flat, default subvolume stays the top level, id 5):
-#   p1 ESP (vfat) at /boot/efi      p2 btrfs "drroot"
+#   p1 ESP (vfat) at /boot/efi      p2 btrfs "drroot", ENDING at ROOT_GIB GiB (default 10)
+#   the tail of the disk after ROOT_GIB stays UNPARTITIONED on purpose: debian-install-v2 grows the btrfs root
+#   into it and carves the data and swap partitions there (ROOT_GIB is the root's END, not its size, so a disk of
+#   at least ROOT_GIB GiB minus 1 GiB ESP minus 4 GiB of tail is what dr-plan accepts)
 #   @os-000001-YYYYMMDD-HHMMSSZ-install  the initial OS state (root, /boot, /etc, /opt, ...)
 #   @home @root @srv @www @log   outside the state (D18)
 #   @docker @containers @postgresql @mysql @usr-local
@@ -32,6 +35,11 @@ set -euo pipefail
 DEVICE="" ; YES=0 ; DRY=0 ; BOOTLOADER=grub
 SUITE=trixie ; MIRROR=http://deb.debian.org/debian ; SECURITY_MIRROR=http://deb.debian.org/debian-security
 HOSTNAME_=drpoc ; ROOTPW=root ; ROOTPW_HASH="" ; ROOTPW_FIRSTBOOT=0 ; ROOTPW_EXPLICIT=0
+# ROOT_GIB: where the btrfs root partition ENDS, in whole GiB from the disk start (default 10). dr-plan validates it
+# against the target disk and passes it as --root-gib; this script validates it again (it can also be run by hand, and
+# the value decides a geometry that is written to a disk). Same bounds as dr-plan (iso/dr-plan ROOTGIB_MIN/TAIL).
+ROOT_GIB=${ROOT_GIB:-}
+ROOT_GIB_DEFAULT=10 ; ROOT_GIB_MIN=8 ; ROOT_GIB_ESP_GIB=1 ; ROOT_GIB_TAIL_GIB=4
 ROOT_SSH_KEYS=()   # --root-ssh-authorized-key is repeatable: one validated key per occurrence, written in this order
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -185,6 +193,7 @@ while [ $# -gt 0 ]; do
     --root-password-hash) ROOTPW_HASH=${2:?}; ROOTPW_EXPLICIT=1; shift 2 ;;   # crypt(3) hash; replaces --root-password
     --root-password-first-boot) ROOTPW_FIRSTBOOT=1; shift ;;
     --root-ssh-authorized-key) ROOT_SSH_KEYS+=("${2:?}"); shift 2 ;;   # one OpenSSH public key for root; repeatable
+    --root-gib) ROOT_GIB=${2:?}; shift 2 ;;   # where the root partition ENDS (GiB); the tail stays unpartitioned
     --bootloader) BOOTLOADER=${2:?}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     *) die "unknown argument: $1" ;;
@@ -232,6 +241,35 @@ if [ "$DRY" != 1 ]; then
   case "$rootsrc" in "$DEVICE"*) die "$DEVICE holds the running root; refusing" ;; esac
 fi
 
+# BEGIN root-gib geometry
+# --- geometry: where the root partition ENDS ----------------------------------------------------------------# Default is a policy choice (the operator's 2026-12-04 geometry: ESP + a small root, the tail left free), not a
+# stand-in for a value that exists elsewhere: an explicit value is used or refused, never quietly replaced.
+ROOT_GIB=${ROOT_GIB:-$ROOT_GIB_DEFAULT}
+# A whole number of GiB only: "10.5", "10G", "-2", "ten" and "" (an empty --root-gib) are all refused by name.
+[[ "$ROOT_GIB" =~ ^[0-9]{1,4}$ ]] \
+  || die "ROOT_GIB must be a whole number of GiB (${ROOT_GIB_MIN} GiB up to the device size minus $((ROOT_GIB_ESP_GIB + ROOT_GIB_TAIL_GIB)) GiB); got '$ROOT_GIB'"
+ROOT_GIB=$((10#$ROOT_GIB))   # 10# : a leading zero is not an octal prefix, so 010 is ten and not eight
+[ "$ROOT_GIB" -ge "$ROOT_GIB_MIN" ] \
+  || die "ROOT_GIB=$ROOT_GIB is below the minimum of $ROOT_GIB_MIN GiB: the btrfs root holds the base system and one OS state before debian-install-v2 grows it"
+# The device-dependent bound. The size is READ from the device (never assumed from a model name or a listing), and a
+# read that fails is a refusal: a geometry whose bounds could not be checked must not be written to a disk.
+if [ "$DRY" != 1 ]; then
+  dev_bytes=$(blockdev --getsize64 "$DEVICE") \
+    || die "cannot read the size of $DEVICE (blockdev --getsize64 failed); refusing to write a geometry whose bounds are unknown"
+  [[ "$dev_bytes" =~ ^[0-9]+$ ]] \
+    || die "blockdev returned an unreadable size for $DEVICE ('$dev_bytes'); refusing"
+  dev_gib=$((dev_bytes / 1073741824))
+  max_gib=$((dev_gib - ROOT_GIB_ESP_GIB - ROOT_GIB_TAIL_GIB))
+  [ "$max_gib" -ge "$ROOT_GIB_MIN" ] \
+    || die "ROOT_GIB needs a target of at least $((ROOT_GIB_MIN + ROOT_GIB_ESP_GIB + ROOT_GIB_TAIL_GIB)) GiB ($ROOT_GIB_ESP_GIB GiB ESP + at least $ROOT_GIB_MIN GiB root + $ROOT_GIB_TAIL_GIB GiB free tail for debian-install-v2); $DEVICE is $dev_gib GiB"
+  [ "$ROOT_GIB" -le "$max_gib" ] \
+    || die "ROOT_GIB=$ROOT_GIB is above the maximum of $max_gib GiB on $DEVICE ($dev_gib GiB, minus $ROOT_GIB_ESP_GIB GiB ESP, minus $ROOT_GIB_TAIL_GIB GiB free tail for debian-install-v2); it is refused, never shrunk"
+else
+  # A dry run has no disk to read; say so instead of implying the default was checked against one.
+  echo "install-btrfs: dry run: ROOT_GIB=$ROOT_GIB is not checked against a device size" >&2
+fi
+# END root-gib geometry
+
 part() { case "$DEVICE" in *[0-9]) echo "${DEVICE}p$1" ;; *) echo "${DEVICE}$1" ;; esac; }
 ESP=$(part 1) ; ROOT=$(part 2)
 T=/mnt/drtarget ; TOP=/mnt/drtop
@@ -274,8 +312,21 @@ DATA_SUBVOLS="@home:/home @root:/root @srv:/srv @www:/var/www @log:/var/log @doc
 # the database and container directories must not be copy-on-write
 NOCOW="@docker @containers @postgresql @mysql"
 
+# The root partition's END, as GPT's inclusive last sector: exactly ROOT_GIB GiB from the disk start, aligned DOWN
+# to the 1 MiB boundary sgdisk aligns the ESP's start to (a whole GiB is always on that boundary, so this is a no-op
+# today and keeps the rule honest if the unit ever changes). The START stays "0" (sgdisk's first aligned free sector):
+# nothing about this install may move the root's start.
+SECTORS_PER_MIB=2048                       # 2048 x 512 B = 1 MiB
+SECTORS_PER_GIB=$((1024 * SECTORS_PER_MIB)) # 2097152 x 512 B = 1 GiB
+root_end_offset=$((ROOT_GIB * SECTORS_PER_GIB))
+root_end_offset=$((root_end_offset / SECTORS_PER_MIB * SECTORS_PER_MIB))   # align down to 1 MiB
+ROOT_END_SECTOR=$((root_end_offset - 1))   # the inclusive last sector of p2
+
 run sgdisk --zap-all "$DEVICE"
-run sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:0 -t2:8300 -c2:drroot "$DEVICE"
+# p2 ends at ROOT_END_SECTOR and NOTHING is written after it: the tail (ROOT_END_SECTOR+1 .. disk end) stays free
+# for debian-install-v2, which grows this root into it and carves the data and swap partitions there. An older form
+# `-n2:0:0` (end of disk) left the installer no tail to work with.
+run sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:"$ROOT_END_SECTOR" -t2:8300 -c2:drroot "$DEVICE"
 run partprobe "$DEVICE"
 run udevadm settle
 run mkfs.vfat -F32 -n ESP "$ESP"
