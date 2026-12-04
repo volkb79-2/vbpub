@@ -4847,6 +4847,12 @@ MaxFileSec=1month
                     f"{covering} start before it; the plan permits at most {maximum_size} sectors "
                     f"({permitted_end} on the disk); refusing to resize the filesystem over them"
                 )
+            # This exact-size check IS the end-at-plan proof: the grown root must
+            # END where the plan ends it, and `root_start` is unchanged, so
+            # `grown_size == target_size` is the same statement. Do not add a
+            # second `root_start + grown_size != root_start + target_size`
+            # refusal for it -- two integers of equal value give equal sums, so
+            # a comparison built that way can never fire (review finding M2).
             if grown_size != target_size:
                 raise InstallerError(
                     f"sfdisk produced root size {grown_size} sectors; the plan requires exactly "
@@ -4876,20 +4882,6 @@ MaxFileSec=1month
         refusal = backend.grown_root_refusal(self, partition_sectors=kernel_sectors)
         if refusal:
             raise InstallerError(refusal)
-        # The grown root must END at the plan's own boundary. This was only
-        # ever shown as "no overlap with the following partition", which also
-        # holds for a root that stopped short of the space the plan allotted
-        # it: the tail swaps are placed at the planned root end, so a gap
-        # there is a layout that silently disagrees with the preview, the
-        # swap table and `new_root_size_sectors` in the transaction manifest.
-        planned_end = root_start + target_size
-        grown_end = root_start + grown_size
-        if grown_end != planned_end:
-            raise InstallerError(
-                f"root partition ends at sector {grown_end}, but the plan ends it at "
-                f"{planned_end} ({target_size} sectors from {root_start}); refusing to record "
-                "root_resize success for a layout that leaves a gap before the following partition"
-            )
         self._mark_step("root_resize", "success", f"root partition/filesystem grown to {grown_size} sectors")
 
     def _kernel_partition_sectors(self) -> int:
