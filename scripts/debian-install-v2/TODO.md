@@ -671,7 +671,9 @@ snapshot without omitting changes.
 - After a `partx` failure, a resume without reboot runs on a stale kernel table,
   so the benchmark can end `warned`.
 - The extent probe sees signatures at the span's start and end only.
-- `_validate_btrfs_raw_plan` keeps an unused `run_io_benchmark` parameter.
+- `_validate_btrfs_raw_plan` kept an unused `run_io_benchmark` parameter
+  (closed by the btrfs layout package: that function is deleted, so there is
+  no parameter to keep).
 
 **Do.** Fix or document each item.
 

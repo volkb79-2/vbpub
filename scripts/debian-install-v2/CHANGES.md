@@ -27,9 +27,18 @@ All notable changes to debian-install-v2 are recorded here.
   gate verifies the activated swaps (PARTUUID, active, present in fstab)
   instead of naming a skip.
 - `_grow_root_to_plan` refuses a grown root extent that covers a partition
-  starting at the old root end, and refuses a root that ends short of the
-  planned end (`maximum_size` is now enforced, not only reported). This holds
-  for every root filesystem; the ext4 proofs are unchanged.
+  starting at the old root end, and an exact-size guard refuses a root the
+  table did not grow to the planned size (`maximum_size` is now enforced, not
+  only reported). This holds for every root filesystem; the ext4 proofs are
+  unchanged. The pre-change table is captured before `sfdisk -N` and every
+  refusal past it restores that table, reading it back before the refusal says
+  whether the restore was confirmed.
+- An ext4 root's `swap_policy: "on"` with `swap_partition_count: 0` on schema 2
+  changed its error contract: it used to fail at load with exit 2
+  (`invalid installation configuration`); it now loads and fails during
+  `inspect()` as an exit-1 `InstallerError` carrying
+  `ext4_swap_partition_count_required`. `validate_config` cannot know the
+  discovered root filesystem, so the refusal has to wait for it.
 - `show_plan` returns the resolved plan for both root filesystems (only
   `root_fs`/`data_subvolumes` differ). A dry-run btrfs preview refuses with
   `btrfs_plan_requires_real_geometry` instead of printing an invented table.

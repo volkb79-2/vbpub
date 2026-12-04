@@ -1095,7 +1095,11 @@ def test_btrfs_stage_one_records_resize_skips_without_calling_ext4_hooks(tmp_pat
 
     step = installer.state.data["steps"]["root_shrink"]
     assert step["status"] == "skipped"
-    assert "btrfs_root_resize_unsupported" in step["detail"]
+    # The retired refusal code must not survive in the record: CHANGES.md names
+    # it retired, and a record that still carries it reads as a refusal that
+    # can be matched. The detail says what is absent instead.
+    assert "btrfs_root_resize_unsupported" not in step["detail"]
+    assert "no btrfs shrink hook" in step["detail"]
     assert not actions.planned
 
 

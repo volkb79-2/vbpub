@@ -5714,12 +5714,11 @@ MaxFileSec=1month
 
         Only the SHRINK is absent on btrfs (there is no shrink hook): the cap
         guards are now the same shared decision as on ext4 (`_root_guarded()`
-        reads partitioning.root).
+        reads partitioning.root). The record names the absent step, not a
+        refusal code: `btrfs_root_resize_unsupported` is retired (CHANGES.md),
+        and a step detail is read by an operator, not by a refusal handler.
         """
-        self._mark_step(
-            "root_shrink", "skipped",
-            "btrfs_root_resize_unsupported: no shrink hook on a btrfs root",
-        )
+        self._mark_step("root_shrink", "skipped", "no btrfs shrink hook: the root cannot be shrunk")
 
     def _swap_partitions_already_planned_in_table(self) -> bool:
         """Whether the configured swap policy already matches live disk geometry."""

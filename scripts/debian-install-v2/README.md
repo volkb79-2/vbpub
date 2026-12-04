@@ -479,8 +479,14 @@ with `findmnt -n -o SOURCE,FSTYPE --nofsroot /`; the root type is a host fact,
 never a configuration key. A btrfs root owns the SAME disk plan as an ext4
 root: it grows the root partition and filesystem, places the tail swap
 partitions, lays out the data area and creates the configured data
-subvolumes. The only absence is a *shrink*: there is no btrfs shrink hook, so
-`partitioning.root: "keep"` is not a btrfs shape.
+subvolumes. `partitioning.root: "keep"` is accepted on btrfs exactly as on
+ext4: it means "do not grow the root", and the tail plan still places the swap
+partitions and the data area. Because nothing grows, every sector between the
+kept root's end and the swap/reserve must be allocated deliberately: a keep
+whose tail space is neither taken by data partitions nor reserved with
+`reserve_gb: "*"` is refused, and so is a swap/data plan that does not fit
+without shrinking the kept root. The only absence is a *shrink* itself: there
+is no btrfs shrink hook.
 Multi-device btrfs is refused as `root_multi_device`. ZFS roots are detected
 and refused as `root_fs_unsupported`; v2 ZFS-root support is IC-M6.
 
