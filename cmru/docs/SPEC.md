@@ -2266,15 +2266,18 @@ the SemVer, rolling and override paths alike; the record keeps a real timestamp 
 The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve
 report's `AGE WINDOW` column and in `check --json`, so a `0` is visible in review.
 
-Every age-window refusal MUST state, in the one message it prints: the cutoff date and how many
-days remain for the failed candidate (`eligible from <ISO timestamp> (<n> days remaining)`); and
-only remedies CMRU itself would honour, each with the value to write — a literal versioned tag
+Every age-window refusal MUST state, in the one message it prints, the cutoff date and the
+remedies CMRU itself would honour, each with the value to write — a literal versioned tag
 that is age-eligible now (naming the newest one when it is cheaply known), SemVer selection with
 the exact `tag` template and its measured match count (offered only when that count is at or
 below the OCI match ceiling, otherwise the message states the ceiling and the measured count and
 that a SemVer target would be refused), the target's own `age_window_days` including
 `0` for an own artifact, and the fact that an exact `version` + `reason` override is not
-supported for rolling selection while it is for SemVer selection. A refusal MUST NOT print a
+supported for rolling selection while it is for SemVer selection. Whenever the refusal names one
+failed candidate, it MUST also state when that candidate becomes eligible
+(`eligible from <ISO timestamp> (<n> days remaining)`); an aligned target that finds no version
+shared by its sources names no single candidate and reports the per-source facts plus the same
+remedy list instead. A refusal MUST NOT print a
 remedy CMRU would then refuse. When an age-window refusal
 is determined by Go `.info` commit time or publisher-created OCI time, the refusal diagnostic MUST
 include the corresponding weaker-evidence warning as the tail of that same message.
