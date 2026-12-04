@@ -519,6 +519,10 @@ contains root-gib-non-integer-message "$WORK/root-gib-non-integer.err" 'ROOT_GIB
 refuses_before_zap root-gib-suffix --root-gib 10G
 contains root-gib-suffix-message "$WORK/root-gib-suffix.err" 'ROOT_GIB must be a whole number of GiB'
 refuses_before_zap root-gib-negative --root-gib -2
+# An EXPLICITLY EMPTY value is not an absent one: the default is a policy choice for an absent value, never a stand-in
+# for an empty --root-gib a caller supplied. It must be refused by name, before the zap, exactly like "10G".
+refuses_before_zap root-gib-empty --root-gib ''
+contains root-gib-empty-names-the-key "$WORK/root-gib-empty.err" 'ROOT_GIB must be a whole number of GiB'
 # --- the device-dependent bound, EXECUTED: the installer's own geometry block ----------------------------------
 # A dry run has no disk, so the size-dependent half of the rule never runs there. It is extracted between its BEGIN/END
 # comments and run in a driver whose DEVICE is a stub path, whose `die` records the refusal, and whose blockdev is a stub
@@ -544,7 +548,11 @@ set -uo pipefail
 GEO=$1; ROOT_GIB_ARG=$2; DRY_ARG=$3
 DEVICE=/dev/dr-stub
 DRY=$DRY_ARG
-ROOT_GIB=$ROOT_GIB_ARG
+# `<unset>` models an ABSENT value (no --root-gib, no ROOT_GIB); every other argument is the value as given, empty included.
+case "$ROOT_GIB_ARG" in
+  '<unset>') unset ROOT_GIB ;;
+  *) ROOT_GIB=$ROOT_GIB_ARG ;;
+esac
 die() { printf 'DIED %s\n' "$*"; exit 1; }
 # shellcheck disable=SC1090  # the block is extracted from the installer by this test
 . "$GEO"
@@ -575,13 +583,14 @@ DRIVER
         grep -Fq -- "$text" <<<"$out" || bad "$label: the refusal does not say '$text': $out" ;;
     esac
   }
-  gibcase gib-default-fits-20GiB           ''   20 ok        20971519
+  gibcase gib-default-fits-20GiB           '<unset>' 20 ok  20971519
+  gibcase gib-empty-REFUSES               ''   20 refused   'ROOT_GIB must be a whole number of GiB'
   gibcase gib-12-fits-20GiB               '12' 20 ok        25165823
   gibcase gib-at-max-fits-exactly         '15' 20 ok        31457279
   gibcase gib-18-above-max-REFUSES        '18' 20 refused   'ROOT_GIB=18 is above the maximum of 15 GiB'
   gibcase gib-8-needs-a-13GiB-device-REFUSES '8' 12 refused 'ROOT_GIB needs a target of at least 13 GiB'
   gibcase gib-barely-fits                 '8' 13 ok        16777215
-  gibcase gib-default-above-a-small-device-REFUSES '' 12 refused 'needs a target of at least 13 GiB'
+  gibcase gib-default-above-a-small-device-REFUSES '<unset>' 12 refused 'needs a target of at least 13 GiB'
   gibcase gib-leading-zero-is-decimal     '010' 20 ok      20971519
   gibcase gib-device-size-unreadable-REFUSES '10' 20 refused 'cannot read the size of /dev/dr-stub' fail
   gibcase gib-device-size-unparsable-REFUSES '10' '' refused 'blockdev returned an unreadable size' ''
