@@ -3245,6 +3245,14 @@ check_mode_rule_paragraph() {
   contains "$IMPLEMENTER_RULES" 'outer PIDs' 'the implementer rule explains the visible host procfs PIDs'
   # shellcheck disable=SC2016 # the backticks are the DOCUMENT's literal text
   contains "$IMPLEMENTER_RULES" '`kill -0 1` succeeds' 'the implementer rule documents the namespace PID 1 behavior'
+  # Operator 2026-12-04: the implementer reviews its own change before it reports
+  # DONE, so the independent review that follows knows what it already settled.
+  contains "$IMPLEMENTER_RULES" 'review your own change as a reviewer would' \
+    'the implementer rule carries the self-review step'
+  contains "$IMPLEMENTER_RULES" 'does each new test fail when its behaviour is reverted' \
+    'the self-review asks whether the tests are witnesses'
+  contains "$IMPLEMENTER_RULES" 'does not replace it' \
+    'the self-review says it is not the independent review'
   contains "$REVIEW_RULES" 'The review is read from' 'the review rule names what the review is read from'
   contains "$REVIEW_RULES" 'say that it is unknown' 'the review rule names the honest report of an unreadable fact'
 }
