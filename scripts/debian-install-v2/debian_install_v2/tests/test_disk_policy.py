@@ -251,6 +251,25 @@ def test_pre_root_swap_is_activated_and_formatted_with_tail_swaps(tmp_path, monk
     assert "vbpub-swap-pre1" in commands[0][commands[0].index("-L") + 1]
 
 
+def test_the_swap_step_records_the_achieved_total_not_only_the_requested_one(tmp_path, monkeypatch):
+    """The step detail is the record an operator reads after the install.
+
+    "4 native GPT swaps activated" says how many partitions exist, never how
+    much swap they add up to, so a target that alignment truncated was
+    invisible in the state file as well as in the report.
+    """
+    installer = make_planner(tmp_path, disk_gib=20, swap_disk_total_gb=2, swap_partition_count=3)
+    installer.state.dry_run = False  # the step record is written, not skipped
+    monkeypatch.setattr(installer, "_run", lambda argv, *args, **kwargs: "")
+    monkeypatch.setattr(installer, "_persist_fstab", lambda entries: None)
+
+    installer._activate_swap_partitions()
+
+    detail = installer.state.data["steps"]["swap_partitions"]["detail"]
+    assert "3 native GPT swaps activated" in detail
+    assert "2046 of 2048 MiB achieved" in detail
+
+
 def test_pre_root_swap_larger_than_total_is_kept_without_tail_partitions(tmp_path):
     installer, _live = _planner_with_pre_root_swap(tmp_path, pre_root_gib=5)
 
