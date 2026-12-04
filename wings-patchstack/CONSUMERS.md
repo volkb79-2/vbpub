@@ -86,6 +86,16 @@ BUILDX_BUILDER=mdt-managed nice -n 19 ionice -c 3 \
   wings-patchstack/scripts/build-image.sh pterodactyl
 ```
 
+Registry credentials come from the devcontainer's Docker credential store, the
+single holder named in `mdt-cockpit/docs/DESIGN-GUIDE.md` ("Docker Hub login has
+one holder"). If a pull or base-image resolve fails with
+`error getting credentials - err: exit status 255`, this terminal is bound to a
+different VS Code window's generation: `eval "$(mdt-docker-auth env)"` in that
+shell. If the configured store's server is gone entirely,
+`mdt-docker-auth repair --source ~/.config/dockerhub/credentials.env` re-establishes
+the login (never print the file's values). Do not make a routine rebuild use an
+empty `DOCKER_CONFIG`: that resolves anonymously and only hides the account.
+
 Use the `built:` tag printed by the script after a new build. Every successful
 build gets a new suffix, including a rebuild of unchanged source, so do not
 derive the tag from the source digest.
