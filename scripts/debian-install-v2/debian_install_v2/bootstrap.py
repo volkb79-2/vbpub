@@ -238,28 +238,28 @@ def _render_plan(plan: dict[str, Any]) -> str:
             "Assumptions:",
             *(f"  - {item}" for item in plan["assumptions"]),
         ))
-    if plan.get("root_fs") == "btrfs":
-        lines = [
-            f"Release: {plan['release']}",
-            f"Root device: {plan['root_device']} (btrfs, ISO layout retained)",
-            "Root policy: untouched; no partition table, root growth or root shrink",
-            "Swap policy: off; btrfs swap is deferred to WP-10 P3",
-            "Data subvolumes:",
-        ]
-        lines.extend(
-            f"  {volume['name']} -> {volume['mount']} (nocow={'yes' if volume['nocow'] else 'no'})"
-            for volume in plan["data_subvolumes"]
-        )
-        if not plan["data_subvolumes"]:
-            lines.append("  none")
-        return "\n".join(lines)
     lines = [
         f"Release: {plan['release']}",
-        f"Root device: {plan['root_device']}",
+        f"Root device: {plan['root_device']}"
+        + (" (btrfs)" if plan.get("root_fs") == "btrfs" else ""),
         f"New root size: {plan['new_root_size_sectors']} sectors",
         f"Root-shrink safety: {plan['root_shrink_check']}",
         "Swap partitions:",
     ]
+    base_lines = list(lines)
+    if plan.get("root_fs") == "btrfs":
+        subvolumes = plan.get("data_subvolumes") or []
+        lines = [
+            f"Root filesystem: btrfs ({len(subvolumes)} configured data subvolume(s))",
+            *(
+                f"  {volume['name']} -> {volume['mount']}"
+                f" (nocow={'yes' if volume['nocow'] else 'no'})"
+                for volume in subvolumes
+            ),
+            *base_lines,
+        ]
+    else:
+        lines = base_lines
     if plan["swap_policy"] == "on":
         lines.insert(
             3,
@@ -285,9 +285,9 @@ def _planned_actions(actions: HostActions) -> list[dict[str, Any]]:
 def _install_intro(plan: dict[str, Any]) -> str:
     if plan.get("root_fs") == "btrfs":
         return (
-            "This fresh install will configure data subvolumes on the existing "
-            "btrfs root. It will not write a partition table, resize the root, "
-            "or change the swap layout.\n"
+            "This fresh install owns the disk plan on the btrfs root: it grows the "
+            "root partition and filesystem, lays out the configured swap partitions "
+            "and data area, and creates the configured data subvolumes.\n"
             + _render_plan(plan)
         )
     return (
