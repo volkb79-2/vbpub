@@ -667,6 +667,39 @@ def test_show_plan_lists_the_data_partitions(tmp_path):
     assert "Resolved plan table (GiB):" in rendered and "iobench-raw" not in rendered
 
 
+def test_show_plan_reports_the_achieved_swap_total_beside_the_requested_one(tmp_path):
+    """A 2 GiB target over 3 tail partitions aligns down to 2046 of 2048 MiB.
+
+    Every tail partition is floored to whole MiB, so the table a plan writes
+    can allocate less than the configured target. Only the REQUESTED figure
+    was reported, so the plan read as exactly 2 GiB while the partition table
+    behind it held 2 MiB less. The plan must carry the achieved total too,
+    beside (never in place of) the requested one: swap_total_gb stays the
+    configured target because two consumers render it as the target.
+    """
+    plan = _planner(tmp_path, swap_count=3, swap_total=2).show_plan()
+
+    sectors = sum(swap["sectors"] for swap in plan["swap_partitions"])
+    assert sectors * 512 == 2046 * 1024 * 1024  # not the 2048 MiB requested
+    assert plan["swap_total_gb"] == 2, "swap_total_gb still means the requested target"
+    assert plan["swap_achieved_mib"] == 2046
+
+
+def test_the_start_report_states_the_achieved_swap_total(tmp_path, monkeypatch):
+    installer = _planner(tmp_path, swap_count=3, swap_total=2)
+    monkeypatch.setattr("debian_install_v2.installer.collect_host_facts", lambda _installer: {})
+    monkeypatch.setattr("debian_install_v2.installer.format_facts_html", lambda _facts: "")
+
+    assert "2046 of 2048 MiB achieved" in installer._initial_report_message()
+
+
+def test_render_plan_states_the_achieved_swap_total(tmp_path):
+    from debian_install_v2.bootstrap import _render_plan
+
+    plan = _planner(tmp_path, swap_count=3, swap_total=2).show_plan()
+    assert "2046 of 2048 MiB achieved" in _render_plan(plan)
+
+
 def test_show_plan_omits_legacy_false_iobench_key(tmp_path):
     plan = _planner(tmp_path, {"root": "*", "iobench_raw_gb": False}).show_plan()
 
