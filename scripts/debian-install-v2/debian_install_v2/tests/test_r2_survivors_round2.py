@@ -1062,6 +1062,15 @@ def test_installer_line_5397_a_data_kind_none_plan_does_not_configure_a_data_are
         monkeypatch.setattr(installer, name, lambda *args, **kwargs: None)
     calls = []
     monkeypatch.setattr(installer, "_configure_data_area", lambda: calls.append(True))
+    # Stage two now reaches the real layout plan (table read, grow, swap
+    # activation); this pin is about the data-area guard alone.
+    installer._swap_partitions_already_planned_in_table = lambda: False
+    for name in (
+        "_disable_active_swap", "_ensure_disk_transaction_manifest",
+        "_apply_known_swap_shape", "_grow_root_to_plan",
+        "_configure_root_cap_boot_guards", "_activate_swap_partitions",
+    ):
+        monkeypatch.setattr(installer, name, lambda *args, **kwargs: None)
 
     installer._stage2_btrfs()
 
