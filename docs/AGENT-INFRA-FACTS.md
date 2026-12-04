@@ -5,6 +5,41 @@ calls deducing them. Gathered 2026-12-04 from live runs in the vbpub cockpit. Wh
 file disagrees with a project's own `run-gate.toml` or with `AGENTS.md`, both win — file
 the correction here in the same change.
 
+## 0. Your context window, before you start
+
+Three separate numbers, and confusing them wastes a session:
+
+| what | where it is set | what it does |
+|---|---|---|
+| `autoCompactWindow` | `~/.claude/settings.json` (per-model and top-level) and `~/.config/claude-od/settings.json` (top-level) | the size at which the harness **auto-compacts**; a top-level value in the file passed with `--settings` (`claude-od`) outranks the per-model value |
+| the pressure ladder | `scripts/controller/hooks/ctx-hooks.py` named values: `CTX_INFORM_AT` 200k, `CTX_URGE_AT` 250k, `CTX_FORCE_AT` 300k, `CTX_FORCE_GRACE` 5 | the **notes and the forced-yield deny** you receive |
+| the pi yield block | `scripts/controller/context-policy.json`: soft 120 000, hard 250 000 | when a pi implementer yields |
+
+**The ladder does not read `autoCompactWindow`** (operator 2026-11-24: no ceiling, no
+window value enters the thresholds). Raising the window therefore does **not** move the
+200k/250k/300k notes — it only moves what the harness does on its own.
+
+**Settings are read at process START.** `/compact` summarises the same process in place
+and does not re-exec, so a settings edit reaches only sessions started afterwards. Verify,
+never infer:
+
+```bash
+stat -c '%y' ~/.config/claude-od/settings.json     # when the value changed
+ps -o lstart= -p <your-claude-pid>                 # when your window was fixed
+```
+
+If the settings file is newer than your process, you are on the old value until you
+restart. A pane's "N% until auto-compact" and a post-compact "ctx 49k" both describe the
+value the process started with.
+
+**Never compact yourself from inside a turn.** An interactive session cannot `/compact` or
+`/clear` itself; the supported route is `scripts/controller/compact-resume.sh <your-pane>
+<guidance-file> <prompt-file> <log>`, launched DETACHED (`setsid nohup … &`, never a
+`run_in_background` Bash call, which dies with the session), after writing the handover and
+ending the turn. `/compact` keeps background work (pi runs, Monitors, subagents) alive;
+`/clear` kills it. Procedure and exit codes: `AGENTS.md` "Successor restart of an
+interactive session". A pi implementer never compacts: it yields (section 3).
+
 ## 1. Running a gate from the cockpit
 
 The doctrine is `AGENTS.md` "The gate is never the devcontainer". The mechanism is:
@@ -114,5 +149,18 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
 - `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
   the yield block. It does **not** append `implementer-run-and-selfcheck-block.md` — the
   caller must. Rendered, with the package's own project and lanes.
+- **A successor's prompt, beyond the primed brief:** the wrapper appends its blocks on
+  every launch, so re-appending them duplicates. Give it, in order: the successor head
+  (rendered from `scripts/controller/implementer-successor-block.md`), the original brief,
+  the run-and-selfcheck block (rendered `@PROJECT@`/`@LANES@`), the predecessor's
+  check-primed brief, and an **amendment** that supersedes rather than repeats. Check the
+  rendered prompt for residual `@PLACEHOLDER@` tokens and for the right lanes before you
+  launch — a `@LANES@` that renders as the 3-hour lane by accident costs the run half a
+  session. The priming brief is gated once, before launch:
+  `python3 -I .controller-state/platform/briefs/e021-pi-measure.py check-prime <priming-brief>`
+  must print `PRIME OK`.
+- Mid-flight steering is impossible on a `print`-transport run (section 2), so a
+  mid-chain fact goes into the **decisions file** the successor is told to read, not into
+  a message the running agent will never see.
 - Red-first applies to your own tests: one lane run proves the test fails for the reason
   it names before the fix exists.

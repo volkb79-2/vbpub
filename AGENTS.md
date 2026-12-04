@@ -318,7 +318,10 @@ facts, are in [`docs/AGENT-INFRA-FACTS.md`](docs/AGENT-INFRA-FACTS.md)** — the
 exact `remote-gate.sh` command, how to choose a lane, which intermediate reds are
 normal (`UNCOVERED_LINES` on a code-before-tests commit, `COMMAND_FAILED` on a
 deliberately red-first one), why `pi-run-ctl.sh steer` refuses a `print`-transport
-run, and what a YIELD looks like before you treat it as a failure. Read it
+run, what a YIELD looks like before you treat it as a failure, and — for the
+session itself — **which of the three context numbers is actually yours**: the
+`autoCompactWindow` the harness reads at process start, the 200k/250k/300k
+pressure ladder that does *not* read it, and the pi yield thresholds. Read it
 before your first tool call in a gate or a pi-run role: it exists so an agent
 does not spend its first twenty calls deriving them.
 
