@@ -65,15 +65,16 @@ cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
 | **landed code head** | `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f` | `rgw-tester-unified-20261204T082724-r1002` | **PASS** — `run-gate.commit=2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`, `exit_code 0` |
 | **HEAD (all three items)** | `bcb84e6f61267d18e97815a3c627191e4f2cb874` | `rgw-tester-unified-20261204T083152-r1002` | **PASS** — `run-gate.commit=bcb84e6f61267d18e97815a3c627191e4f2cb874`, `exit_code 0` |
 | report-only commit after it | `753950f28b88b5cb34a0417d9e8ef9d7e1a60802` | `rgw-tester-unified-20261204T083539-r1002` | **PASS** — `run-gate.commit=753950f28b88b5cb34a0417d9e8ef9d7e1a60802`, `exit_code 0` |
+| head B (`--help` fix, find. 10) | `09b3623c539a5e72ba2f9ac2fd4749ad592ec2ef` | `rgw-tester-unified-20261204T084401-r1002` | **PASS** — `run-gate.commit=09b3623c539a5e72ba2f9ac2fd4749ad592ec2ef`, `exit_code 0` |
 
 A report cannot name a sha that includes the commit naming it (the next commit
-moves HEAD again), so the assurance chain is stated instead of chased: from the
-**landed code head** `2ff5b4aed` forward, **every** `nyxloom/` code, test and
-CHANGES path is byte-identical — `git diff --stat 2ff5b4aed..HEAD` lists only
-`docs/AGENT-INFRA-FACTS.md` and this report — and three successive heads each
-PASSED the lane with `run-gate.commit=` bound to that head. The judged facts
-therefore hold for any head from `2ff5b4aed` on; the newest one judged is in the
-last row above.
+moves HEAD again), so the assurance chain is stated instead of chased: from
+**code head B** `09b3623c5` forward, **every** `nyxloom/` code, test and CHANGES
+path is byte-identical — `git diff --stat 09b3623c5..HEAD` lists only
+`docs/AGENT-INFRA-FACTS.md` and this report — and each successive head that was
+judged PASSED with `run-gate.commit=` bound to itself. The judged facts therefore
+hold for any head from `09b3623c5` on; the newest one judged is in the last row
+above.
 
 Every run printed its binding line, e.g.
 
@@ -161,6 +162,15 @@ Read `git diff 248be3e13..HEAD` whole. What it turned up:
    witness passed even with the diff section absent. Both now assert figures and
    the diff section's own lines.
 
+10. **`orient --help` printed no auto-detection text** (caught while verifying
+   the docs claim). `sub.add_parser(..., help=...)` feeds only the parent
+   command's LIST; a subcommand's `--help` prints `description`, and neither
+   `orient` nor `orient-pi` had one. Both now do, and the witness asserts it from
+   `--help` (red on `cb6a1e484`, green on `09b3623c5`). The witness flattens
+   argparse's wrapping because a 4-space paragraph splits `AUTO-DETECTS` across
+   two lines — an assertion on the layout instead of the text would go green on a
+   mangled sentence.
+
 Consciously left alone:
 
 - The `else:` branch naming a non-path tool (a pi extension tool) is not
@@ -178,8 +188,10 @@ Consciously left alone:
   auto-detect, the alias, the partial-snapshot rule, `--handoff`/`--json` reuse,
   and why `tools/` does not move R1).
 - `tools/jsonl-metrics.py`: module docstring gains the pi run-stream schema and
-  the `orient` line; the `orient`/`orient-pi` `--help` text states the
-  auto-detection and how to force the pi engine.
+  the `orient` line. The `--help` text states the auto-detection and how to force
+  the pi engine: `sub.add_parser(help=...)` only feeds the parent command's LIST,
+  so the *subcommand's* `--help` needed a `description` (finding 10); it now has
+  one, and a witness asserts it from `--help` itself.
 - **`docs/AGENT-INFRA-FACTS.md` §4 gained one bullet** (commit `e24c5c264`, a
   repo-root file so a SEPARATE commit, and NOT lane-judged — the `tester-unified`
   lane judges `nyxloom/` only): the orientation cost is measurable with
