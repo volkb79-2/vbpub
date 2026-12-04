@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -387,3 +388,39 @@ def test_multi_file_bash_result_is_not_attributed_to_every_file(metrics, tmp_pat
     assert sum(v["chars"] for v in d["per_file"].values()) == 400   # but costed once
     assert d["total_chars"] == 400                       # the call's cost is intact
     assert d["tool_split"]["bash"]["chars"] == 400
+
+
+# ---------------------------------------------------------------------------
+# 9. the --help text says what the code does, and is reachable as `--help`
+# ---------------------------------------------------------------------------
+
+def _run_help(module, monkeypatch, capsys, *argv) -> str:
+    """Run the tool's CLI with `--help` and return its stdout, unwrapped.
+
+    argparse exits, so the SystemExit(0) it raises is the success signal, not an
+    error. Help text is WRAPPED to the terminal width, so `AUTO-DETECTS` can arrive
+    split as `AUTO-\nDETECTS`; flattening whitespace and re-joining a hyphen split
+    across a line break is what makes the assertions below read the text, not the
+    layout."""
+    monkeypatch.setattr(sys, "argv", ["jsonl-metrics.py", *argv])
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    return re.sub(r"-\s+", "-", " ".join(out.split()))
+
+
+def test_help_states_auto_detection_and_the_alias(metrics, monkeypatch, capsys):
+    """`sub.add_parser(..., help=...)` only feeds the parent command's LIST; the
+    subcommand's own `--help` prints `description`, so a parser built with `help`
+    alone documents the auto-detection to nobody who asks `orient --help`. That
+    was true here until the description was added."""
+    out = _run_help(metrics, monkeypatch, capsys, "orient", "--help")
+    assert "AUTO-DETECTS" in out                     # the auto-detection, in orient's own help
+    assert "Claude Code transcript" in out
+    assert "tool split" in out                       # why the pi engine prints the extra line
+    assert "orient-pi" in out                        # the escape hatch is named here
+
+    alias = _run_help(metrics, monkeypatch, capsys, "orient-pi", "--help")
+    assert "Force the pi engine" in alias
+    assert "auto-detection" in alias                 # says what it skips, and why
