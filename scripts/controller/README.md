@@ -157,8 +157,13 @@ Use this order for each implementation task.
    Before it claims the run name, the launcher probes the wrapper with
    `-c true`; a missing extension or wrapper, missing bwrap, or failed
    namespace setup refuses the launch with exit 2. Every implementer prompt also
-   carries two tracked texts: `implementer-prompt-rules.md` — batch evidence
-   gathering by phase (one call per phase, a variant matrix written up front,
+   carries two tracked texts: `implementer-prompt-rules.md` — the SELF-REVIEW it
+   performs before reporting DONE (read the whole diff, per hunk ask whether it
+   is reachable, whether each new test fails on a reverted behaviour, whether the
+   message and the docs say what the code does, what it touched by accident; fix,
+   lane again, report both what it fixed and what it consciously left, since an
+   independent review follows and does not replace it), batch evidence gathering
+   by phase (one call per phase, a variant matrix written up front,
    capture-and-parse in the same call; `BRIEF-TEMPLATE.md` 5a), and signal and
    TERM-trap tests run only inside a capped container against exact PIDs the test
    recorded itself; no shell experiments in the shared devcontainer — and, after

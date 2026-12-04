@@ -162,5 +162,13 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
 - Mid-flight steering is impossible on a `print`-transport run (section 2), so a
   mid-chain fact goes into the **decisions file** the successor is told to read, not into
   a message the running agent will never see.
+- **The implementer self-reviews before DONE**, and you do not have to ask for it:
+  `pi-impl.sh` appends `implementer-prompt-rules.md` to every implementer prompt and that
+  text carries the step (whole-diff read, reachability, "does each new test fail when its
+  behaviour is reverted", message/doc accuracy, unintended changes → fix → lane again →
+  report what it fixed and what it left). It is not in the brief on purpose, so a brief
+  cannot omit it. The independent review you order afterwards still runs: tell it the
+  implementer's self-review outcome, and do not let it or the report treat the self-review
+  as a substitute.
 - Red-first applies to your own tests: one lane run proves the test fails for the reason
   it names before the fix exists.

@@ -282,6 +282,18 @@ run.
 
 ### 9h. Run and self-check: every new brief carries the block
 
+The implementer's **self-review** needs nothing added: `pi-impl.sh` appends
+`implementer-prompt-rules.md` to every implementer prompt, and that text now
+carries it (read `git diff <base>..HEAD` whole, answer the reachability/witness/
+doc-accuracy questions per hunk, fix what it finds, run the lane again, report
+what it fixed and what it left). It is deliberately NOT in the brief: a brief
+that forgets it must not be able to omit it, and the step belongs to the
+definition of DONE rather than to one package. Do not restate it in briefs; if a
+package needs a different self-review shape, put it in the brief as a delta and
+say the tracked rule still applies. The independent review that the controller
+runs afterwards is told it exists, so it does not re-file what the implementer
+already fixed.
+
 Every NEW pi implementer or fix brief carries
 [`implementer-run-and-selfcheck-block.md`](implementer-run-and-selfcheck-block.md)
 with its two placeholders rendered (the tracked file keeps them unrendered).
