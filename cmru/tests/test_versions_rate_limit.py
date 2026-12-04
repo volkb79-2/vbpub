@@ -229,7 +229,7 @@ def _result(target_id: str = "oci.alpine", resolved_at: datetime = NOW) -> versi
         target_id=target_id, version="3.20.1", resolved_at=resolved_at,
         age_cutoff=resolved_at - timedelta(days=14),
         sources={"oci": registry.Candidate("3.20.1", OLD, "oci-registry-last-modified", "3.20.1", "sha256:" + "a" * 64)},
-        override=True, reason="why", expires="2026-12-01", owner="root",
+        override=True, reason="why", expires="2026-12-01", owner="root", age_window_days=14,
     )
 
 
@@ -386,3 +386,82 @@ def test_resolve_targets_without_resume_does_not_touch_the_cache(monkeypatch, ca
         {"oci.a": _oci_target()}, age_window_days=14, resolved_at=NOW, owner="root",
     )
     assert set(results) == {"oci.a"} and capsys.readouterr().err == ""
+
+
+# --- KI-229: the effective age window is per target ---------------------------------------
+
+def test_target_zero_window_resolves_a_freshly_published_version(monkeypatch, tmp_path):
+    """KI-229: `age_window_days = 0` accepts a version published yesterday.
+
+    An own tool or own release is supposed to be the latest, so its target opts
+    out of the minimum age (`0`), while a neighbouring target keeps the project's
+    window and still refuses the same fresh release. This fails if the target's
+    own window is not what `_resolve_target` compares against.
+    """
+    fresh = [registry.Candidate("1.0.0", FRESH, "fixture")]
+    monkeypatch.setattr(versions, "candidates", lambda *_args, **_kwargs: {"1.0.0": fresh[0]})
+    own = {"mode": "single", "constraint": "*", "age_window_days": 0, "oci": {"image": "ghcr.io/acme/own", "tag": "{version}"}}
+    external = {"mode": "single", "constraint": "*", "oci": {"image": "ghcr.io/acme/tool", "tag": "{version}"}}
+
+    results = versions._resolve_targets(
+        {"oci.own": own, "oci.tool": external}, age_window_days=14, resolved_at=NOW, owner="root",
+    )
+    assert results["oci.own"].version == "1.0.0"
+    assert results["oci.own"].age_window_days == 0
+    assert results["oci.own"].age_cutoff == NOW
+    assert results["oci.tool"].age_window_days == 14
+    assert results["oci.tool"].age_cutoff == NOW - timedelta(days=14)
+
+    with pytest.raises(versions.VersionsError, match="no age-eligible version"):
+        versions._resolve_targets({"oci.tool": external}, age_window_days=14, resolved_at=NOW, owner="root")
+
+
+def test_zero_window_still_records_its_digest_and_cutoff(monkeypatch):
+    """A `0` target reports normally: it records the digest and a real cutoff."""
+    digest = "sha256:" + "a" * 64
+    rolling = {
+        "mode": "single", "constraint": "*", "age_window_days": 0,
+        "oci": {"image": "ghcr.io/acme/own", "tag": "latest", "selection": "rolling"},
+    }
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: registry.Candidate(
+        "latest", FRESH, "oci-registry-last-modified", "latest", digest,
+    ))
+    result = versions._resolve_targets(
+        {"oci.own": rolling}, age_window_days=14, resolved_at=NOW, owner="project",
+    )["oci.own"]
+    assert result.age_window_days == 0
+    assert result.state()["sources"]["oci"]["digest"] == digest
+    assert versions._result_record(result)["age_window_days"] == 0
+    assert versions._result_record(result)["age_cutoff"] == "2026-11-05T12:00:00Z"
+
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: registry.Candidate(
+        "latest", FRESH, "oci-registry-last-modified", "latest", digest,
+    ))
+    with pytest.raises(versions.VersionsError, match="rolling OCI tag 'latest' is newer than the 14-day age cutoff"):
+        versions._resolve_targets(
+            {"oci.own": {**rolling, "age_window_days": 14}}, age_window_days=14, resolved_at=NOW, owner="project",
+        )
+
+
+def test_resume_fingerprint_changes_with_the_effective_window(monkeypatch, tmp_path):
+    """KI-229: editing a target's window must invalidate its resume entry."""
+    monkeypatch.setattr(versions, "_resolve_target", lambda target_id, target, **kw: _result(target_id, kw["resolved_at"]))
+    target = {**_oci_target(), "age_window_days": 0}
+    store = versions._ResumeStore(tmp_path / "r.json", NOW)
+    _run({"oci.a": target}, store)
+    cached = versions._ResumeStore(store.path, NOW + timedelta(hours=1))
+    calls = _resolve_counting(monkeypatch)
+    _run({"oci.a": target}, cached, NOW + timedelta(hours=1))
+    assert calls == [], "an unchanged window must reuse the cached result"
+
+    calls.clear()
+    _run({"oci.a": {**_oci_target(), "age_window_days": 7}}, cached, NOW + timedelta(hours=1))
+    assert calls == ["oci.a"], "a changed window must re-resolve instead of reusing"
+    assert (versions._ResumeStore.fingerprint(target, 0, "root")
+            != versions._ResumeStore.fingerprint({**_oci_target(), "age_window_days": 7}, 14, "root"))
+
+
+def test_project_level_zero_window_is_still_refused(monkeypatch):
+    """A project-wide `0` would exempt every external target at once, so it stays refused."""
+    with pytest.raises(versions.VersionsError, match="positive integer"):
+        versions._age_window({"age_window_days": 0})
