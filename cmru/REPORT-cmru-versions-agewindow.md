@@ -236,7 +236,7 @@ The lane runs `/opt/tester-venv/bin/python -m pytest tests -q
 | `rgw-r0-r1-20261204T075625-r1002` | `7c4e04d0d46860a98fe8302b5ace499399215ce7` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
 | `rgw-r0-r1-20261204T081607-r1002` | `25c4ea6664f1f04f449909fddce675eb658e706e` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
 | `rgw-r0-r1-20261204T084138-r1002` | `843c7ff736654422a1446ccdd7ac11901aaf8593` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
-| `rgw-r0-r1-20261204T085620-r1002` (run id prefix; lane run of the final head below) | `847439dd7b4e09ab77cd27be795ca05d78690640` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
+| `rgw-r0-r1-20261204T085620-r1002` | `847439dd7b4e09ab77cd27be795ca05d78690640` | PASS | PASS | PASS — 100.0 %: 17824/17824 lines, 7466/7466 branches |
 
 **What certifies the tests, stated exactly.** The lane's own log contains ONE pytest summary
 line, `520 passed in 59.32s`, and it belongs to the `release-preconditions` sub-lane, whose
