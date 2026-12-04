@@ -851,7 +851,8 @@ def oci_matching_tag_count(source: Mapping[str, str], constraint: str) -> int:
     This is the number the OCI tag ceiling is defined on (:data:`MAX_OCI_TAG_MATCHES`),
     and the number a caller must compare against it before it recommends
     ``selection = "semver"`` to an operator (KI-230). It pages the registry, so it
-    costs requests but fetches no manifests.
+    costs requests but fetches no manifests, and it holds only a counter: the raw
+    listing is never accumulated here either.
     """
     registry, repository = _oci_identity(source["image"])
     client = _OCIClient(registry, repository, source)
