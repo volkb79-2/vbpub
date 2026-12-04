@@ -166,14 +166,16 @@ done
 # remains is about a clean image, which a removed check reports just as quietly as a passing one.
 # The images are DISCOVERED from what the loop produced, not listed again here: a third bootloader added to the loop is
 # then covered without anyone remembering to extend this assertion.
-IMAGES=$(printf '%s\n' "$WORK"/debian-rollback-*.iso)
-[ -n "$IMAGES" ] || { echo "FAIL no built ISO was found, so this assertion would prove nothing" >&2; exit 1; }
-# ... and the images this test is FOR are both there: this file exists to prove the target bootloader is fixed in an ISO
-# payload for EACH of them, so a loop narrowed to one bootloader must not leave the suite green with the other unbuilt.
+# The images this test is FOR are both there: this file exists to prove the target bootloader is fixed in an ISO payload
+# for EACH declared bootloader, so a loop narrowed to one of them must not leave the suite green with the other unbuilt.
 for bootloader in grub systemd-boot; do
   [ -f "$WORK/debian-rollback-$bootloader.iso" ] \
     || { echo "FAIL no ISO was built for the $bootloader target, so this suite no longer covers that bootloader at all" >&2; exit 1; }
 done
+# ... and the set to trace is read from what the loop actually produced, so a THIRD bootloader added there is covered
+# without anyone remembering to extend this assertion. (An unmatched glob would name a file that does not exist; the two
+# readable ISOs asserted just above rule that out for every bootloader declared today.)
+IMAGES=$(printf '%s\n' "$WORK"/debian-rollback-*.iso)
 for iso in $IMAGES; do
   for surface in tree packages; do
     grep -Fqx -- "$surface $iso" "$CLOUD_TRACE" \
