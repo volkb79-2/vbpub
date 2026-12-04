@@ -69,6 +69,83 @@ cdbuild success --out "$SUCCESS/cidata.img"
   || bad "success: the image mode is $(stat -c %a "$SUCCESS/cidata.img" 2>/dev/null), want 600 under a caller's umask 022"
 cd_member "$SUCCESS/cidata.img" /dr-install.conf "$WORK/success.conf" || bad "success: no /dr-install.conf in the image"
 cmp -s "$CONF" "$WORK/success.conf" || bad "success: /dr-install.conf differs from the input config"
+
+# --- ONE medium carries BOTH: the install config and cloud-init's NoCloud seed, at the image's TOP LEVEL ---------------
+# dr-autoinstall reads dr-install.conf from the medium's top level and cloud-init reads user-data/meta-data from the
+# medium's top level: the same stick serves both, so both must be there, named exactly, unrenamed.
+USER_DATA=$WORK/seed-user-data
+META_DATA=$WORK/seed-meta-data
+cat >"$USER_DATA" <<'SEED'
+#cloud-config
+bootcmd:
+  - [ sh, -c, "test -e /etc/dr-installed || exit 1" ]
+runcmd:
+  - [ sh, -c, "echo this is the operator's own command" ]
+SEED
+printf 'instance-id: iid-l2\nlocal-hostname: host-l2\n' >"$META_DATA"
+BOTH=$WORK/both
+mkdir -p "$BOTH"
+cdbuild both --out "$BOTH/cidata.img" --user-data "$USER_DATA" --meta-data "$META_DATA"
+[ "$CDBUILD_RC" = 0 ] || bad "both: build failed ($(tr '\n' ' ' <"$WORK/both.err"))"
+[ -f "$BOTH/cidata.img" ] || bad "both: the build wrote no image"
+[ "$(stat -c %a "$BOTH/cidata.img")" = 600 ] \
+  || bad "both: the image mode is $(stat -c %a "$BOTH/cidata.img" 2>/dev/null), want 600 (a user-data can hold a password hash)"
+for member in dr-install.conf user-data meta-data; do
+  cd_member "$BOTH/cidata.img" "/$member" "$WORK/both.$member" \
+    || bad "both: the medium carries no /$member at its top level"
+done
+cmp -s "$CONF" "$WORK/both.dr-install.conf" || bad "both: /dr-install.conf differs from the input config"
+cmp -s "$USER_DATA" "$WORK/both.user-data" || bad "both: /user-data differs from the input file"
+cmp -s "$META_DATA" "$WORK/both.meta-data" || bad "both: /meta-data differs from the input file"
+# the members are files at the TOP LEVEL, not wrapped in a directory: cloud-init looks for /user-data on the medium
+top=$(xorriso -osirrox on -indev "$BOTH/cidata.img" -find / -maxdepth 1 -type f 2>/dev/null | tr -d "'" | sed 's#^/##' | LC_ALL=C sort | tr '\n' ' ')
+[ "$top" = "dr-install.conf meta-data user-data " ] \
+  || bad "both: the medium's top-level files are '$top', want exactly the three names"
+no_part_left both "$BOTH"
+no_tmp_left both
+
+# --- the seed options are OPTIONAL: without them the medium is exactly what it was before -----------------------------
+# A build with no --user-data/--meta-data is the install-only medium this product has always shipped. A file list that
+# grew a seed member, or one that lost the config, has to fail here.
+PLAIN=$WORK/plain
+mkdir -p "$PLAIN"
+cdbuild plain --out "$PLAIN/cidata.img"
+[ "$CDBUILD_RC" = 0 ] || bad "plain: build failed ($(tr '\n' ' ' <"$WORK/plain.err"))"
+top=$(xorriso -osirrox on -indev "$PLAIN/cidata.img" -find / -maxdepth 1 -type f 2>/dev/null | tr -d "'" | sed 's#^/##' | LC_ALL=C sort | tr '\n' ' ')
+[ "$top" = "dr-install.conf " ] \
+  || bad "plain: a build with no seed options carries '$top', want exactly 'dr-install.conf'"
+no_part_left plain "$PLAIN"
+no_tmp_left plain
+
+# --- only one of the two seed files is allowed: cloud-init needs both, and half a seed is a defect -------------------
+ONEHALF=$WORK/onehalf
+mkdir -p "$ONEHALF"
+cdbuild onehalf --out "$ONEHALF/cidata.img" --user-data "$USER_DATA"
+[ "$CDBUILD_RC" != 0 ] || bad "onehalf: a build with --user-data and no --meta-data succeeded (cloud-init needs both names)"
+grep -Fq -- '--meta-data' "$WORK/onehalf.err" \
+  || bad "onehalf: the refusal does not name --meta-data: $(tr '\n' ' ' <"$WORK/onehalf.err")"
+[ ! -e "$ONEHALF/cidata.img" ] || bad "onehalf: a refused build left an image at --out"
+
+# --- a seed path that is a symlink, a directory or unreadable is refused BY NAME -------------------------------------
+# The seed files are credentials now (a user-data may carry a password hash or a provider token), so the build never
+# follows a link, never images a directory, and never reads a file it cannot read.
+MISSING=$WORK/no-such-seed
+cdbuild missing-user-data --out "$WORK/missing.img" --user-data "$MISSING" --meta-data "$META_DATA"
+[ "$CDBUILD_RC" != 0 ] || bad "missing-user-data: a build with a nonexistent --user-data succeeded"
+grep -Fq -- "$MISSING" "$WORK/missing-user-data.err" \
+  || bad "missing-user-data: the refusal does not name the path: $(tr '\n' ' ' <"$WORK/missing-user-data.err")"
+SYMLINK=$WORK/link-user-data
+ln -s "$USER_DATA" "$SYMLINK"
+cdbuild symlink-user-data --out "$WORK/link.img" --user-data "$SYMLINK" --meta-data "$META_DATA"
+[ "$CDBUILD_RC" != 0 ] || bad "symlink-user-data: a build followed a symlink as --user-data"
+grep -Fq -- "$SYMLINK" "$WORK/symlink-user-data.err" \
+  || bad "symlink-user-data: the refusal does not name the link: $(tr '\n' ' ' <"$WORK/symlink-user-data.err")"
+DIRSEED=$WORK/dir-seed
+mkdir -p "$DIRSEED"
+cdbuild dir-user-data --out "$WORK/dir.img" --user-data "$DIRSEED" --meta-data "$META_DATA"
+[ "$CDBUILD_RC" != 0 ] || bad "dir-user-data: a build imaged a directory as --user-data"
+grep -Fq -- "$DIRSEED" "$WORK/dir-user-data.err" \
+  || bad "dir-user-data: the refusal does not name the directory: $(tr '\n' ' ' <"$WORK/dir-user-data.err")"
 # dr-autoinstall finds the config medium by the CIDATA label and by nothing else, so one wrong -V on the writer makes
 # the whole image useless on the physical host while every other assertion here still passes.
 VOLID=$(xorriso -indev "$SUCCESS/cidata.img" -pvd_info 2>/dev/null \
