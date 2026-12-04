@@ -271,6 +271,14 @@ SECURITY_MIRROR=https://mirror.example/debian-security" \
   argv_is config-password-bookworm first-boot "SUITE=bookworm
 ROOT_PASSWORD=$CFG_PW" \
     "--device /dev/vda --yes --bootloader grub --suite bookworm $BAKED_ARGS --root-password $CFG_PW"
+  # 9. ROOT_GIB reaches the installer as its own option, in the declared position (after the mirrors, before the keys):
+  # dr-plan has already validated it against the target disk, so the runner passes the value through and never re-derives
+  # the geometry. An absent setting adds no option at all, so the installer's own default (and its own bound check) applies.
+  argv_is root-gib first-boot "HOSTNAME=h1
+ROOT_GIB=12" \
+    "--device /dev/vda --yes --bootloader grub --hostname h1 --root-gib 12 $BAKED_ARGS --root-password-first-boot"
+  argv_is root-gib-absent first-boot 'HOSTNAME=h1' \
+    "--device /dev/vda --yes --bootloader grub --hostname h1 $BAKED_ARGS --root-password-first-boot"
   # 8. an argv with no password option at all must refuse, whatever produced the empty list
   run_argv first-boot '' broken
   if [ "$ARGV_RC" = 0 ] || ! grep -q '^REFUSED ' "$WORK/argv.out"; then

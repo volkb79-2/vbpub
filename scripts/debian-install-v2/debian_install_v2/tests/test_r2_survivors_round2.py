@@ -198,37 +198,49 @@ def test_config_line_502_accepts_the_upper_bound_swap_count() -> None:
         load_config(raw_json='{"swap_partition_count": 65}')
 
 
-def test_config_line_508_the_zero_swap_rule_is_scoped_to_the_btrfs_schema() -> None:
-    """config.py:508 `config.schema_version == BTRFS_SCHEMA_VERSION`.
+def test_config_line_508_a_swap_plan_cannot_own_zero_partition_slots() -> None:
+    """The schema-2 zero-slot config rule is gone; the plan states the rule.
 
-    Eq->NotEq inverts the schema scope of the zero-swap rule. Schema 2 with
-    `swap_partition_count=0` and `swap_policy=on` is a plan that owns no swap
-    partition while telling the installer to lay swap out: the original refuses
-    it, the mutant's first conjunct is false so the whole guard is skipped and
-    the config loads.
+    `swap_policy: "on"` with `swap_partition_count: 0` asks for a swap layout
+    with no partition to hold it. The retired config guard used to refuse it
+    for schema 2 only; each root filesystem's own named refusal now carries
+    that contract, and no shape slips through to a swap-on/no-slot plan.
     """
-    with pytest.raises(ConfigError, match="swap_partition_count may be 0 only when swap_policy=off"):
-        load_config(
-            raw_json='{"schema_version": 2, "swap_partition_count": 0, "swap_policy": "on"}'
-        )
+    config = load_config(
+        raw_json='{"schema_version": 2, "swap_partition_count": 0, "swap_policy": "on"}'
+    )
+    expected = {
+        "ext4": "ext4_swap_partition_count_required",
+        "btrfs": "at least one when swap_policy=on",
+    }
+    for root_fs, match in expected.items():
+        with pytest.raises(lp.LayoutPolicyError, match=match):
+            lp.disk_spec(
+                config.partitioning, root_fs=root_fs,
+                schema_version=config.schema_version,
+                swap_policy=config.swap_policy,
+                swap_partition_count=config.swap_partition_count,
+            )
 
 
-def test_config_line_509_zero_swap_needs_swap_policy_off_and_a_nonzero_count_stays_legal() -> None:
-    """config.py:509 `and config.swap_partition_count == 0`.
+def test_config_line_509_a_btrfs_swap_on_plan_keeps_its_positive_count() -> None:
+    """The btrfs-era zero-count rule removed no positive-count contract.
 
-    Eq->NotEq under schema 2 does two wrong things at once: it lets the
-    zero-count/swap-on plan through (first assertion) and it refuses an
-    ordinary schema-2 plan that keeps swap on with a positive count (second
-    assertion, which the original accepts).
+    A btrfs plan may now carry `swap_policy: "on"` with a positive
+    `swap_partition_count` (that is the whole point of this wave), and an
+    ordinary schema-2 plan still loads with its count.
     """
-    with pytest.raises(ConfigError, match="swap_partition_count may be 0 only when swap_policy=off"):
-        load_config(
-            raw_json='{"schema_version": 2, "swap_partition_count": 0, "swap_policy": "on"}'
-        )
     optimistic = load_config(
         raw_json='{"schema_version": 2, "swap_partition_count": 4, "swap_policy": "on"}'
     )
     assert optimistic.swap_partition_count == 4
+    spec = lp.disk_spec(
+        optimistic.partitioning, root_fs="btrfs",
+        schema_version=optimistic.schema_version,
+        swap_policy=optimistic.swap_policy,
+        swap_partition_count=optimistic.swap_partition_count,
+    )
+    assert spec.partition_count == 0
 
 
 # --------------------------------------------------------- layout_policy.py
@@ -365,15 +377,16 @@ def _btrfs_report_plan(**overrides) -> dict:
         "release": "trixie",
         "root_fs": "btrfs",
         "root_device": "/dev/vda2",
-        "new_root_size_sectors": 0,
-        "root_shrink_check": "not_applicable",
-        "root_policy": "untouched",
+        "new_root_size_sectors": 33554432,
+        "root_shrink_check": "not required",
+        "root_policy": "resize",
         "partitioning": {"root": "*", "reserve_gb": 0},
         "data_partitions": [],
         "data_subvolumes": [{"name": "@cow", "mount": "/srv/cow", "nocow": False}],
-        "plan_table": [],
+        "plan_table": [{"entry": "root", "gib": 16.0, "start": 2048}],
         "swap_policy": "off",
         "swap_total_gb": None,
+        "swap_achieved_mib": None,
         "swap_retained_before_root_gb": None,
         "swap_after_root_gb": None,
         "swap_partition_count": 0,
@@ -400,6 +413,7 @@ def _ext4_report_plan(**overrides) -> dict:
         "plan_table": [{"entry": "root", "gib": 8.0, "start": 100}],
         "swap_policy": "on",
         "swap_total_gb": 8,
+        "swap_achieved_mib": 8192,
         "swap_retained_before_root_gb": 0.0,
         "swap_after_root_gb": 8.0,
         "swap_partition_count": 4,
@@ -423,32 +437,33 @@ def _report_message(tmp_path: Path, monkeypatch, plan: dict) -> str:
 SORTED_PARTITIONING = '{"reserve_gb": 0, "root": "*"}'
 
 
-def test_installer_line_426_a_btrfs_root_reports_the_retained_iso_layout(
+def test_installer_line_426_a_btrfs_root_reports_its_planned_root_size(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:426 `if plan.get("root_fs") == "btrfs"` (root_detail).
+    """installer.py:426 `f"-> {plan['new_root_size_sectors']} sectors"`.
 
-    Eq->NotEq renders a btrfs plan as an ext4 resize ("-> 0 sectors") and an
-    ext4 plan as the retained btrfs layout. Only the btrfs branch is asserted
-    here (line 449 pins the matching top-level branch).
+    A btrfs root takes the same resolved plan as an ext4 root now, so the
+    report prints the planned root size for both; a plan whose numbers are
+    dropped (the old btrfs-shaped preview) would print a zero-sector root.
     """
     message = _report_message(tmp_path, monkeypatch, _btrfs_report_plan())
-    assert "ISO-installed btrfs layout retained" in message
+    assert "-> 33554432 sectors" in message
     assert "-> 0 sectors" not in message
 
 
-def test_installer_line_438_btrfs_data_is_reported_instead_of_a_partition_table(
+def test_installer_line_438_a_btrfs_root_reports_its_data_subvolumes(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:438 `if plan.get("root_fs") == "btrfs"` (partitioning details).
+    """installer.py:438 `if plan.get("data_subvolumes")` (subvolume line).
 
-    Eq->NotEq sends a btrfs plan down the ext4 branch, which then announces
-    "Partitioning: ... 0 planned data-area partition(s)" for a plan that has no
-    partition table at all.
+    A btrfs plan's data area is named by its subvolumes, not by a partition
+    count, so the report must name them; a btrfs plan that loses that line
+    leaves an operator without the one data-area fact it has.
     """
     message = _report_message(tmp_path, monkeypatch, _btrfs_report_plan())
-    assert "Btrfs data:" in message
-    assert "Partitioning:" not in message
+    assert "Btrfs data subvolumes:" in message
+    assert "@cow" in message and "/srv/cow" in message
+    assert "0 planned data-area partition(s)" in message
 
 
 def test_installer_line_440_btrfs_data_json_is_key_sorted(
@@ -477,19 +492,19 @@ def test_installer_line_445_partitioning_json_is_key_sorted(
     assert SORTED_PARTITIONING in message
 
 
-def test_installer_line_449_a_btrfs_root_has_no_sfdisk_table(
+def test_installer_line_449_a_btrfs_root_reports_its_resolved_disk_table(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:449 `if plan.get("root_fs") == "btrfs"`.
+    """installer.py:449 `plan_lines.append("Resolved disk table (GiB):")`.
 
-    Eq->NotEq falls into the ext4 table branch and prints "Resolved disk
-    table (GiB):" plus an empty sfdisk plan for a btrfs root that never gets
-    a partition table. `sfdisk_plan` is present in the plan so the mutant
-    produces the wrong table instead of a KeyError.
+    A btrfs root owns a partition plan now, so its report carries the same
+    resolved disk table as an ext4 root (and the sfdisk plan that comes with
+    it); skipping it would hide the table the install is about to write.
     """
     message = _report_message(tmp_path, monkeypatch, _btrfs_report_plan())
-    assert "Btrfs root: ISO layout retained; no sfdisk plan" in message
-    assert "Resolved disk table" not in message
+    assert "Resolved disk table (GiB):" in message
+    assert "root: 16.00 GiB at sector 2048" in message
+    assert "sfdisk plan:" in message
 
 
 def test_installer_line_457_swap_off_plans_report_no_swap_allocation(
@@ -502,7 +517,7 @@ def test_installer_line_457_swap_off_plans_report_no_swap_allocation(
     a real line rather than crashing).
     """
     plan = _ext4_report_plan(
-        swap_policy="off", swap_total_gb=None, swap_partition_count=0,
+        swap_policy="off", swap_total_gb=None, swap_achieved_mib=None, swap_partition_count=0,
         swap_partitions=[], swap_retained_before_root_gb=0.0, swap_after_root_gb=0.0,
     )
     message = _report_message(tmp_path, monkeypatch, plan)
@@ -678,9 +693,20 @@ def test_installer_line_856_show_plan_carries_the_configured_partitioning(
 
     Or->And turns any non-empty partitioning dict into `{}` (a truthy dict
     `and {}` is `{}`), so the btrfs plan preview loses the layout the operator
-    configured.
+    configured. A btrfs plan needs the live geometry now, so this drives the
+    real preview with a scripted `blockdev`/`sfdisk --dump`.
     """
-    installer = _btrfs_installer(tmp_path, partitioning=VALID_PARTITIONING)
+    installer = _btrfs_installer(
+        tmp_path,
+        partitioning=VALID_PARTITIONING,
+        actions=BoundaryActions(outputs={
+            ("/usr/sbin/blockdev", "--getsize64", "/dev/vda"): str(512 * 1024 ** 3),
+            ("/usr/sbin/sfdisk", "--dump", "/dev/vda"): (
+                "label: gpt\ndevice: /dev/vda\n\n"
+                "/dev/vda2 : start=2048, size=20971520, type=abc\n"
+            ),
+        }),
+    )
     assert installer.show_plan()["partitioning"] == VALID_PARTITIONING
 
 
@@ -1038,6 +1064,15 @@ def test_installer_line_5397_a_data_kind_none_plan_does_not_configure_a_data_are
         monkeypatch.setattr(installer, name, lambda *args, **kwargs: None)
     calls = []
     monkeypatch.setattr(installer, "_configure_data_area", lambda: calls.append(True))
+    # Stage two now reaches the real layout plan (table read, grow, swap
+    # activation); this pin is about the data-area guard alone.
+    installer._swap_partitions_already_planned_in_table = lambda: False
+    for name in (
+        "_disable_active_swap", "_ensure_disk_transaction_manifest",
+        "_apply_known_swap_shape", "_grow_root_to_plan",
+        "_configure_root_cap_boot_guards", "_activate_swap_partitions",
+    ):
+        monkeypatch.setattr(installer, name, lambda *args, **kwargs: None)
 
     installer._stage2_btrfs()
 

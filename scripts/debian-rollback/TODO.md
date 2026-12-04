@@ -49,6 +49,13 @@ state. The install and runtime history remains in the
 ## Work order
 
 - Done:
+  - Root-partition end as an install setting (`ROOT_GIB` in `dr-install.conf`,
+    `--root-gib` on `install-btrfs.sh`): default 10 GiB, minimum 8, maximum the
+    disk minus 1 GiB ESP and the 4 GiB tail debian-install-v2 grows into.
+    `dr-plan` validates it against the chosen disk, and an explicitly empty
+    value is refused rather than replaced by the default
+    ([INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) "Where
+    the btrfs root ends").
   - Status documents (P-rollback-02).
   - vm-lab inspector (P-rollback-03).
   - Lint of the disk-wiping guards (P-rollback-04).

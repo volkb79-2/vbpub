@@ -325,6 +325,48 @@ is no `untouched` mode because it would leave the pool boundary unknown.
 Automatic swap sizing uses actual block-device bytes and guest `MemTotal`:
 `min(ceil(2 × RAM in GiB), round-half-up(20% of disk capacity in GiB))`.
 
+### Why the swap report carries an ACHIEVED figure
+
+The configured total is the REQUESTED figure. The planner splits it into
+aligned 1 MiB tail partitions and floors each one, so for a target that does
+not divide evenly by the partition count the table itself holds slightly less
+(2 GiB over 3 partitions: 2046 of 2048 MiB). Reporting only the request let
+the start report, the printed plan and the state record all read as exactly
+the target while the disk behind them held less.
+
+Three alternatives were rejected. Making the alignment exact is not possible
+without moving every existing geometry: the per-partition 1 MiB floor is the
+plan's own rule, not an accident. Refusing a non-divisible target would refuse
+the shipped default layouts (automatic sizing plus the default count is
+regularly not divisible). Silently reporting the achieved figure in place of
+the requested one would hide what was configured. The plan therefore publishes
+both (`swap_total_gb` stays the requested target because two surfaces render
+it as one, and `swap_achieved_mib` is the arithmetic result), and one helper
+renders the one sentence all three surfaces show, so they cannot drift into
+three copies of the same fact. That sentence names the pair neutrally and adds
+`short of the target` only for the achieved-below-requested case: a retained
+pre-root swap larger than the configured total allocates MORE than was
+requested, and the earlier `N of M MiB achieved` shape read that over-delivery
+as a shortfall (review finding D3).
+
+### Why the offline preview has no achieved figure
+
+The three surfaces above all read a LIVE plan: `show_plan` builds the table
+from the host's own partition table, so `swap_partitions[].sectors` are bytes
+that already exist on the disk. An offline `plan --disk-size` preview
+(`plan_preview.resolve_plan`) is a different contract: it resolves an
+imaginary layout from the supplied size and RAM alone, with no device to read
+and no truncation step to report. Its output keys are `disk_size_gib`,
+`disk_sectors`, `root_start_sector`, `root_number`, `root_start_gib`,
+`swap_policy`, `swap_total_gib`, `partitioning`, `plan_table` and
+`assumptions` -- there is no `swap_achieved_mib` among them, and none is
+invented for it. When the supplied size cannot hold a divisible layout the
+resolver refuses (`PlanPreviewError`) instead of reporting a truncated one.
+So the offline preview shows the REQUESTED total only (`swap_total_gib`), and
+nothing in it claims to be an achieved figure. Adding the key here would mean
+two definitions of "achieved" for two different contracts, which is exactly
+the drift the single helper above exists to prevent.
+
 Managed swap partitions deliberately have no GPT PARTLABEL. Their stable
 identity is the partition GUID plus the swap filesystem label written by
 `mkswap`: `vbpub-swap<N>`, or `vbpub-swap-pre<N>` for a retained pre-root
@@ -337,6 +379,18 @@ Root shrinks use the offline ext4 hook after current-use and filesystem-minimum
 checks, including the 256 MiB safety margin. Growth updates only the root
 partition with `sfdisk -N`, then runs `partx -u` and checks the exact geometry;
 it cannot absorb a planned reserve. Table updates are crash-safe and verified.
+The root grow's own capture is persisted to `<state_dir>/backups/` before the
+`sfdisk -N` that edits the table, because every refusal past that edit has to
+put the table back: a grown root over a partition starting at the OLD root end
+makes every later run refuse with "overlap the current root extent". The
+restore is therefore two-sided: the table is read back AND the kernel's own
+root size (`blockdev --getsize64`) must be back at the captured size, which is
+what the restore's `partx -u` does. `sfdisk --no-reread` alone would leave the
+kernel holding the enlarged root while the table read back correct -- a check
+that compares only the table certifies a state it never looked at. The refusal
+says "restored and confirmed (table and kernel)" only when both read back,
+and the failure sentence names the persisted backup rather than the stage-two
+transaction manifest, which a resumed stage-one/offline path need not have.
 The plan orders partitions by sector extent and preserves complete partitions
 before root, including the Debian genericcloud boot partitions numbered 14
 and 15 before root partition 1. Unknown partitions after root are refused.
@@ -399,15 +453,39 @@ fail closed. ZFS is detected only to refuse it with `root_fs_unsupported`;
 IC-M6 owns ZFS-root support.
 
 `schema_version: 2` adds the root-aware validation. Schema 1 remains loadable
-and retains its legacy ext4 meaning. With a discovered btrfs root, the only
-valid shape released by IC-M1a is root `"*"`, reserve 0, data kind `"none"`
-or `"subvolumes"`, and
-`swap_policy: "off"` with `swap_partition_count: 0`. The root type is never a
-config key. The refusal codes are deliberately part of the contract because
-the ISO layout facts, not generic schema errors, determine the remedy.
-Swap remains refused as `btrfs_swap_needs_p3`. The `run_io_benchmark`
-request is accepted when `iobench_raw_gb` is absent or false, then stage two
-records the skipped benchmark detail `iobench_raw_unavailable_on_btrfs`.
+and retains its legacy ext4 meaning. The root type is never a config key.
+A discovered btrfs root takes the SAME plan as ext4 (root size, reserve,
+data kind, swap on with a positive `swap_partition_count`); the single
+filesystem-specific difference is the absence of a btrfs *shrink* hook, so the
+only btrfs refusal is `btrfs_config_requires_schema_version_2` and the shape
+rules themselves are shared. That is why the refusal codes stay part of the
+contract: a mismatch names the rule, never a generic schema error.
+The `run_io_benchmark` request is accepted when `iobench_raw_gb` is absent or
+false, then stage two records the skipped benchmark detail
+`iobench_raw_unavailable_on_btrfs`.
+
+The btrfs root grow and swap activation run the SAME sequence as ext4, because
+that sequence is filesystem-agnostic: one guarded `sfdisk --force` table write
+(data area + tail swaps), `sfdisk -N <root>` to grow the root partition,
+`partx -u` to tell the kernel, then the root backend's `btrfs filesystem resize
+max /`, then `mkswap`/`swapon` per tail swap with the shared fstab row. Only the
+filesystem half changes, which is what the `root_backends.py` seam exists for.
+
+One consequence is worth naming, because it is the reason the grow check is
+stricter than "no overlap": the tail swaps are placed AT the plan's root end, so
+a grow that stopped short would leave a gap between the root and the swaps that
+the preview, the manifest's `new_root_size_sectors` and the swap table all say
+cannot exist. `_grow_root_to_plan` therefore refuses two shapes: a grown root
+extent that runs over a partition starting at the OLD root end (that partition
+is inside the extent the root now claims, so `following_start - root_start` is a
+bound to enforce, not a number to print), and a root that ends anywhere but the
+planned end.
+The filesystem half of the grow lives behind `root_backends.py`: `Ext4Backend`
+(`resize2fs` + `dumpe2fs` byte check) and `BtrfsBackend` (`btrfs filesystem
+resize max /` + `btrfs filesystem show --raw` device size) share the partition
+plan and differ only in how the filesystem is grown and how success is
+verified. A preview of a btrfs root needs the live geometry, so `plan
+--dry-run` refuses it (`btrfs_plan_requires_real_geometry`).
 
 For `data.kind: "subvolumes"`, v2 requires `/.top` to be mounted at
 `subvolid=5` on the same backing partition as `/`; a tmpfs or another btrfs

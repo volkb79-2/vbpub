@@ -378,15 +378,18 @@ For r1002's CoW area, use `@cow` mounted at `/srv/cow`:
 }
 ```
 
-This shape is required because IC-M1a accepts only root `"*"`, reserve 0,
-`data.kind: "none"` or `"subvolumes"`, and no managed swap. Unsupported
-combinations name their code rather than falling back:
-`btrfs_config_requires_schema_version_2`, `btrfs_root_resize_unsupported`,
-`btrfs_reserve_unsupported`, `btrfs_data_kind_unsupported`,
-`btrfs_swap_needs_p3`. A benchmark request with `iobench_raw_gb` absent or
-false is accepted for compatibility; the btrfs stage records it as skipped
-with `iobench_raw_unavailable_on_btrfs` and
-swap as skipped with `btrfs_swap_needs_p3`.
+A btrfs root owns the same disk plan as an ext4 root: the shape below is the
+one the rollback ISO already installs, and v2 accepts every shape ext4
+accepts (fixed or percent root sizes, a reserve, every `data.kind`, swap on
+with a positive `swap_partition_count`). Unsupported combinations name their
+code rather than falling back: only `btrfs_config_requires_schema_version_2`
+(and the shared `swap_partition_count must be at least one when
+swap_policy=on`). A benchmark request with `iobench_raw_gb` absent or false is
+accepted for compatibility; the btrfs stage records it as skipped with
+`iobench_raw_unavailable_on_btrfs`. Swap activation and the root grow are
+applied by stage two; a `swap_policy: "on"` btrfs host ends up with the planned
+tail swaps active and in `/etc/fstab`, and its root partition and filesystem
+grown to the planned end.
 
 v2 creates only top-level `@...` children under `/.top` (subvolid 5) on the
 same btrfs backing partition as `/`. Per-volume `nocow` is applied with
@@ -818,6 +821,22 @@ sudo ./debian-install-v2.py plan --config /root/target-host.json --json
 A plan is read-only, so it does not need a synthetic dry-run mode. A plan on
 the controller would describe the controller’s own root disk, not a remote
 server.
+
+When the swap target does not divide evenly by `swap_partition_count`, the
+plan allocates slightly less than requested (2 GiB over 3 partitions holds
+2046 of 2048 MiB), so read BOTH swap figures instead of only the target:
+`swap_total_gb` is the requested target and `swap_achieved_mib` is what the
+partition table actually holds. The start report, the human-readable output
+and the `swap_partitions` step detail print the same
+pair as an `achieved N MiB against a requested M MiB` clause on the swap line
+(plus `, short of the target` when the plan really holds less). If a consumer needs
+the exact allocated bytes, sum `swap_partitions[].sectors` and multiply by
+512 — do not derive it from `swap_total_gb`. The offline `plan --disk-size`
+preview is the one surface WITHOUT the achieved figure: it resolves a layout
+from the supplied size alone, so `swap_total_gib` there is the requested
+TARGET and not an achieved figure (`resolve_plan` publishes no achieved key,
+so the offline preview shows the requested target only; use the live
+`show_plan` form when you need the pair).
 
 ## Install directly on a Debian host
 

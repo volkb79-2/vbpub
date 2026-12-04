@@ -4,6 +4,63 @@ All notable changes to debian-install-v2 are recorded here.
 
 ## [Unreleased]
 
+### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
+- A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
+  and filesystem are grown to the planned size, the tail swap partitions are
+  placed at the end of the disk, and the data area is laid out as configured.
+  `layout_policy.disk_spec` applies the shared shape rules to btrfs and keeps
+  only `btrfs_config_requires_schema_version_2`; the retired codes are
+  `btrfs_root_resize_unsupported`, `btrfs_reserve_unsupported`,
+  `btrfs_data_kind_unsupported` and `btrfs_swap_needs_p3`. The schema-2
+  `swap_partition_count == 0` config guard is gone: each root filesystem's own
+  named plan rule refuses that shape (ext4 keeps
+  `ext4_swap_partition_count_required`).
+- `root_backends.py` gains `BtrfsBackend` (`btrfs filesystem resize max /`,
+  verified by the backing device size from `btrfs filesystem show --raw`,
+  because btrfs has no `dumpe2fs` block-count equivalent). `btrfs filesystem
+  resize` joined the argv allowlist.
+- Stage two now APPLIES the plan on a btrfs root: the guarded table write, the
+  root grow through the backend, the tail-swap activation (`mkswap` +
+  `swapon -p` + the shared fstab row) and the btrfs data-subvolume area, in the
+  same order as ext4. The `btrfs_swap_stage_two_pending` and
+  `btrfs_root_grow_stage_two_pending` records are gone, and the btrfs health
+  gate verifies the activated swaps (PARTUUID, active, present in fstab)
+  instead of naming a skip.
+- `_grow_root_to_plan` refuses a grown root extent that covers a partition
+  starting at the old root end, and an exact-size guard refuses a root the
+  table did not grow to the planned size (`maximum_size` is now enforced, not
+  only reported). This holds for every root filesystem; the ext4 proofs are
+  unchanged. The pre-change table is captured before `sfdisk -N`, PERSISTED to
+  `<state_dir>/backups/ptable-<time_ns>.sfdisk` (+ its `.sha256` sibling)
+  before that edit, and every refusal past it restores that table AND passes
+  `update_numbers` to the restore's `partx -u`, so the kernel's own view of
+  the root shrinks back too; the refusal says "restored and confirmed (table
+  and kernel)" only when both are read back at the captured size, and a failed
+  restore names the persisted backup file instead of a transaction manifest a
+  resumed stage-one/offline path need not have.
+- An ext4 root's `swap_policy: "on"` with `swap_partition_count: 0` on schema 2
+  changed its error contract: it used to fail at load with exit 2
+  (`invalid installation configuration`); it now loads and fails during
+  `inspect()` as an exit-1 `InstallerError` carrying
+  `ext4_swap_partition_count_required`. `validate_config` cannot know the
+  discovered root filesystem, so the refusal has to wait for it.
+- `show_plan` returns the resolved plan for both root filesystems (only
+  `root_fs`/`data_subvolumes` differ). A dry-run btrfs preview refuses with
+  `btrfs_plan_requires_real_geometry` instead of printing an invented table.
+- Swap totals now report the ACHIEVED figure beside the REQUESTED one. Each
+  tail swap partition is floored to whole MiB, so the table a plan writes can
+  hold less than the configured target (2 GiB over 3 partitions reaches 2046
+  of 2048 MiB); only the requested figure was shown, so the plan read as
+  exactly the target. `show_plan` gained the `swap_achieved_mib` key, and the
+  start report, the live `plan` rendering (built from `show_plan`'s output) and
+  the `swap_partitions` step detail each
+  append the same `"achieved <achieved> MiB against a requested <requested> MiB"`
+  sentence (`short of the target` added when the plan holds less), which
+  the earlier surfaces computed separately. `swap_total_gb` keeps its
+  meaning (the configured target). The offline `plan --disk-size` preview is
+  unchanged and carries no achieved figure: it resolves an imaginary layout
+  with no device to read.
+
 ### Changed (WP-10 P3: benchmark the temporary tail swap span)
 - Removed the permanent `iobench-raw` allocation. On ext4, install-time
   iobench temporarily uses a guarded `vbpub-swap-span` partition covering the

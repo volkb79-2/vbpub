@@ -172,24 +172,48 @@ def test_offline_preview_accepts_schema_two_subvolumes():
     assert [row["entry"] for row in result["plan_table"]] == ["root"]
 
 
-def test_btrfs_plan_and_install_intro_do_not_describe_disk_or_swap_changes():
+def test_btrfs_plan_and_install_intro_describe_a_planned_root():
     plan = {
         "release": "trixie",
         "root_fs": "btrfs",
         "root_device": "/dev/vda2",
-        "new_root_size_sectors": 0,
+        "new_root_size_sectors": 33554432,
+        "root_shrink_check": "not required",
+        "root_policy": "resize",
         "data_subvolumes": [
             {"name": "@cow", "mount": "/srv/cow", "nocow": False},
         ],
+        "data_partitions": [
+            {"device": "/dev/vda3", "start": 2048, "sectors": 1, "partlabel": "MDT_COW"},
+        ],
+        "plan_table": [{
+            "entry": "root", "device": "/dev/vda2", "number": 2,
+            "identifier": "PARTLABEL=root", "start": 2048, "start_gib": 0.001,
+            "sectors": 20971520, "gib": 10.0,
+        }, {
+            "entry": "data", "device": "/dev/vda3", "number": 3,
+            "identifier": "PARTLABEL=MDT_COW", "start": 20973568, "start_gib": 10.001,
+            "sectors": 1048576, "gib": 0.5,
+        }],
+        "swap_policy": "off",
+        "swap_total_gb": None,
+        "swap_achieved_mib": None,
+        "swap_retained_before_root_gb": None,
+        "swap_after_root_gb": None,
+        "swap_partition_count": 0,
+        "swap_partitions": [],
+        "sfdisk_plan": "",
     }
 
     rendered = bootstrap._render_plan(plan)
     intro = bootstrap._install_intro(plan)
 
-    assert "New root size: 0 sectors" not in rendered
+    assert "New root size: 33554432 sectors" in rendered
+    assert "Root filesystem: btrfs (1 configured data subvolume(s))" in rendered
+    assert "@cow -> /srv/cow" in rendered
+    assert "root" in rendered and "PARTLABEL=MDT_COW" in rendered
     assert "modify the root disk and create the configured swap layout" not in intro
-    assert "existing btrfs root" in intro
-    assert "no partition table, root growth or root shrink" in intro
+    assert "owns the disk plan on the btrfs root" in intro
 
 
 def test_cli_resume_reports_a_completed_stage_two_noop(monkeypatch):

@@ -210,7 +210,26 @@ rounds to the nearest GiB, with half-GiB ties upward.
 `swap_partition_count` defaults to 4; an explicit integer
 `swap_disk_total_gb` overrides only the total size. A retained pre-root swap
 partition also counts toward this configured total size; if it already meets
-or exceeds the target, no new tail swap partition is needed. Example totals for nominal
+or exceeds the target, no new tail swap partition is needed. Every tail swap
+partition is floored to a whole MiB, so a target that does not divide evenly
+by the partition count is allocated slightly short (2 GiB over 3 partitions
+holds 2046 of 2048 MiB). The installer therefore reports both figures —
+`swap_total_gb` (the requested target) and `swap_achieved_mib` (what the plan
+actually partitions) — in the start report, in `show_plan`'s output (which is
+what `plan --json` prints when it reads the target host, and what the
+human-readable `plan` rendering is built from) and in the
+`swap_partitions` step detail. The
+clause names the pair neutrally and adds
+`short of the target` only when the plan really holds less: a retained pre-root
+swap that already exceeds the request over-delivers (`achieved 5120 MiB against
+a requested 4096 MiB`), and that must not read as a shortfall. Why it reports
+the pair rather than changing
+the geometry: [the swap report's achieved figure](docs/DESIGN-GUIDE.md#why-the-swap-report-carries-an-achieved-figure).
+The offline `plan --disk-size` preview is not one of those surfaces: it renders
+the resolved layout instead of reading a device, so it shows the REQUESTED
+total only and carries no achieved figure (see
+[why the offline preview has no achieved figure](docs/DESIGN-GUIDE.md#why-the-offline-preview-has-no-achieved-figure)).
+Example totals for nominal
 provider capacities (decimal GB; actual sizing uses bytes):
 
 | Disk | 4 GB RAM | 8 GB | 16 GB | 32 GB | 64 GB | 128 GB |
@@ -241,7 +260,13 @@ from that entry: `"keep"` preserves its current geometry; a size, percentage,
 or `"*"` sets the target. Shrinks use the offline ext4 hook and are refused
 when current use or the filesystem minimum plus a 256 MiB safety margin does
 not fit. Growth uses `sfdisk -N` to update only the root partition, then
-refreshes and verifies it. `swap_policy` must be `on` or `off`; `untouched` is
+refreshes and verifies it. The table captured before that edit is written to
+`<state_dir>/backups/ptable-<time_ns>.sfdisk` with its `.sha256` sibling
+BEFORE the edit, and every refusal past it restores the table AND runs the
+`partx -u` that shrinks the kernel's own view of the root back; the refusal
+says "restored and confirmed (table and kernel)" only when both read back at
+the pre-change size, and names the backup file to restore from when the
+restore itself fails. `swap_policy` must be `on` or `off`; `untouched` is
 refused because the disk plan must own its boundary.
 
 Unknown non-swap partitions after root, overlaps, and incomplete geometry are
@@ -352,7 +377,8 @@ the `io_benchmark` step:
 | Any other mix or geometry | any | Refuse by name without writing the table |
 
 Dry-run records both table writes. Installed-host re-benchmarking remains a
-separate follow-up, and btrfs swap and benchmark support are not implemented.
+separate follow-up; btrfs swap and the root grow ARE implemented, btrfs
+benchmark support is not.
 Known limitation DIV2-BL-23: the second span table write replaces the original disk-transaction manifest; its checksummed backup remains available.
 - **`data.kind = "partitions"`**: one GPT partition per volume `{size, fs, mount, label}`,
   `fs` is `btrfs`, `ext4`, `xfs` or `none` (a raw partition; `type: "zfs"` sets the ZFS
@@ -475,8 +501,17 @@ planning also checks the actual root number before any table write.
 This mode configures a host whose root is already a **single-device btrfs
 filesystem created by the rollback ISO installer**. v2 discovers the root
 with `findmnt -n -o SOURCE,FSTYPE --nofsroot /`; the root type is a host fact,
-never a configuration key. It does not write a partition table, grow, shrink
-or otherwise resize the root, and it skips the ext4 cloud-init/growroot guards.
+never a configuration key. A btrfs root owns the SAME disk plan as an ext4
+root: it grows the root partition and filesystem, places the tail swap
+partitions, lays out the data area and creates the configured data
+subvolumes. `partitioning.root: "keep"` is accepted on btrfs exactly as on
+ext4: it means "do not grow the root", and the tail plan still places the swap
+partitions and the data area. Because nothing grows, every sector between the
+kept root's end and the swap/reserve must be allocated deliberately: a keep
+whose tail space is neither taken by data partitions nor reserved with
+`reserve_gb: "*"` is refused, and so is a swap/data plan that does not fit
+without shrinking the kept root. The only absence is a *shrink* itself: there
+is no btrfs shrink hook.
 Multi-device btrfs is refused as `root_multi_device`. ZFS roots are detected
 and refused as `root_fs_unsupported`; v2 ZFS-root support is IC-M6.
 
@@ -485,16 +520,19 @@ and keep their legacy ext4 meaning. A btrfs root therefore requires
 `schema_version: 2`; an ext4 root keeps working with schema 1, and schema 2 on
 ext4 retains the existing ext4 behavior.
 
-On btrfs, `layout_policy.disk_spec` accepts only `partitioning.root: "*"`,
-`reserve_gb: 0`, and `data.kind: "none"` or `"subvolumes"`. IC-M1a also requires `swap_policy: "off"` and
-`swap_partition_count: 0`. The named refusals are
-`btrfs_config_requires_schema_version_2`,
-`btrfs_root_resize_unsupported`, `btrfs_reserve_unsupported`,
-`btrfs_data_kind_unsupported`, and `btrfs_swap_needs_p3`. A benchmark request
-with `iobench_raw_gb` absent or false is accepted for compatibility; the btrfs
-stage records it as skipped with
-`iobench_raw_unavailable_on_btrfs`, and records swap as skipped with
-`btrfs_swap_needs_p3`.
+The only btrfs-specific refusal left is `btrfs_config_requires_schema_version_2`
+(a btrfs root needs the root-aware schema). `partitioning.root`, `reserve_gb`
+and every `data.kind` are accepted exactly as on ext4, including
+`swap_policy: "on"` with a positive `swap_partition_count`; a swap-on plan
+still needs at least one partition slot.
+A benchmark request with `iobench_raw_gb` absent or false is accepted for
+compatibility; the btrfs stage records it as skipped with
+`iobench_raw_unavailable_on_btrfs`. The tail swaps and the root grow are applied
+by stage two exactly as on ext4 (`sfdisk -N` + `partx -u` for the partition, the
+root backend for the filesystem), so the applied layout is the previewed one.
+A btrfs root plan needs the live disk geometry, so `plan --dry-run` refuses it
+with `btrfs_plan_requires_real_geometry` instead of previewing an invented
+ext4-shaped table.
 Config load also refuses `unsafe_state_path` on every root, ext4 included:
 `state_dir` must be absolute and contain only `[A-Za-z0-9._/-]`, with no
 `..` segment and no trailing slash.
@@ -573,8 +611,9 @@ with it. C4's deletion of `/root/.vbpub/firstboot.json` and
 `/root/.vbpub/firstboot.started`, which live in `@root` outside every state,
 is what prevents v2's install from replaying on that rollback.
 
-Not implemented: swapping on btrfs (`btrfs_swap_needs_p3`) and benchmarking a
-btrfs root (`iobench_raw_unavailable_on_btrfs`).
+Not implemented yet: benchmarking a btrfs root
+(`iobench_raw_unavailable_on_btrfs`), and the installed-host re-benchmark that
+follows.
 Re-benchmarking an installed ext4 host is also a later package. IC-M1b/c items
 (the dr first-boot hook and ISO netcup option, `/.top` mode 0700, the btrfs VM
 lane, and the runner's btrfs CoW mount) remain separate. The old C6 `@swap` swapfile design is

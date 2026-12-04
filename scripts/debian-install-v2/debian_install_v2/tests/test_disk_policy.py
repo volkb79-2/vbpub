@@ -8,7 +8,8 @@ from debian_install_v2 import layout_policy as lp
 from debian_install_v2.actions import HostActions
 from debian_install_v2.config import Config
 from debian_install_v2.disk_layout import GIB
-from debian_install_v2.installer import Installer, InstallerError
+from debian_install_v2.installer import Installer, InstallerError, _swap_total_clause
+from debian_install_v2.state import StateStore
 
 from .argv_guard import validate_argv
 
@@ -251,6 +252,27 @@ def test_pre_root_swap_is_activated_and_formatted_with_tail_swaps(tmp_path, monk
     assert "vbpub-swap-pre1" in commands[0][commands[0].index("-L") + 1]
 
 
+def test_the_swap_step_records_the_achieved_total_not_only_the_requested_one(tmp_path, monkeypatch):
+    """The step detail is the record an operator reads after the install.
+
+    "4 native GPT swaps activated" says how many partitions exist, never how
+    much swap they add up to, so a target that alignment truncated was
+    invisible in the state file as well as in the report.
+    """
+    installer = make_planner(tmp_path, disk_gib=20, swap_disk_total_gb=2, swap_partition_count=3)
+    # The step record is written, not skipped: a dry-run store drops mark_step().
+    installer.state.dry_run = False
+    installer.state.save_new(StateStore.new(installer.config))
+    monkeypatch.setattr(installer, "_run", lambda argv, *args, **kwargs: "")
+    monkeypatch.setattr(installer, "_persist_fstab", lambda entries: None)
+
+    installer._activate_swap_partitions()
+
+    detail = installer.state.load()["steps"]["swap_partitions"]["detail"]
+    assert "3 native GPT swaps activated" in detail
+    assert "achieved 2046 MiB against a requested 2048 MiB, short of the target" in detail
+
+
 def test_pre_root_swap_larger_than_total_is_kept_without_tail_partitions(tmp_path):
     installer, _live = _planner_with_pre_root_swap(tmp_path, pre_root_gib=5)
 
@@ -261,6 +283,35 @@ def test_pre_root_swap_larger_than_total_is_kept_without_tail_partitions(tmp_pat
     assert plan["swap_partition_count"] == 1
     assert plan["swap_retained_before_root_gb"] == pytest.approx(5.0)
     assert plan["swap_after_root_gb"] == 0
+
+
+def test_the_swap_total_clause_does_not_read_as_a_shortfall_when_it_exceeds(tmp_path, monkeypatch):
+    """A retained pre-root swap larger than the target: 5 GiB retained beats a 4 GiB request.
+
+    The figure is arithmetically correct, but 'N of M achieved' reads as a
+    shortfall clause while the plan actually holds MORE swap than configured. A
+    plan that over-delivers must not look like one that came up short (the
+    equal and short cases keep their existing wording).
+    """
+    monkeypatch.setattr("debian_install_v2.installer.collect_host_facts", lambda _installer: {})
+    monkeypatch.setattr("debian_install_v2.installer.format_facts_html", lambda _facts: "")
+    installer, _live = _planner_with_pre_root_swap(tmp_path, pre_root_gib=5)
+    plan = installer.show_plan()
+
+    assert plan["swap_total_gb"] == 4
+    assert plan["swap_achieved_mib"] == 5120  # 5 GiB retained, more than requested
+
+    clause = _swap_total_clause(plan["swap_total_gb"], plan["swap_achieved_mib"])
+
+    assert "short" not in clause
+    assert clause == "achieved 5120 MiB against a requested 4096 MiB"
+
+    from debian_install_v2.bootstrap import _render_plan
+    rendered = _render_plan(plan)
+    reported = installer._initial_report_message()
+    for surface in (rendered, reported):
+        assert "short" not in surface
+        assert "achieved 5120 MiB against a requested 4096 MiB" in surface
 
 
 def test_a_plan_needs_no_tail_swap_when_a_pre_root_swap_meets_the_target(tmp_path):

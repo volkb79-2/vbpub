@@ -27,6 +27,11 @@
 #     or only keys like `TARGET_DISK=`) is refused, by --check-config too, so the ISO and config-medium builds refuse it.
 #     It would otherwise install unattended on a one-disk host with none of the operator's settings.
 #   * config hygiene: only known KEYs, KEY=VALUE with a restricted character set, no duplicates, no unknown keys.
+#   * ROOT_GIB: the btrfs root partition size in whole GiB. Absent = 10. The installer writes the ESP (512 MiB) and a
+#     root ENDING at ROOT_GIB, so the tail of the disk (ROOT_GIB..end) stays UNPARTITIONED: debian-install-v2 grows the
+#     root into it and carves the data and swap partitions there. Minimum 8 GiB; maximum (target GiB - 1 GiB for the
+#     ESP - 4 GiB of tail reserved for debian-install-v2). A value outside that range is refused by name, never clamped.
+#     --check-config can only check the static part (whole number, >= 8): the disk-dependent maximum needs a target.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,7 +63,7 @@ if [ "$NOCONFIG" = 0 ] && [ -z "$CONFIG" ]; then echo "dr-plan: give --config FI
 
 refuse() { echo "DECISION=refuse"; echo "dr-plan: refusing: $*" >&2; exit 3; }
 
-KNOWN=" TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL "
+KNOWN=" TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL ROOT_GIB "
 declare -A CFG=()
 if [ "$NOCONFIG" = 0 ]; then
   [ -r "$CONFIG" ] || refuse "config file $CONFIG is not readable"
@@ -98,9 +103,33 @@ if [ "$NOCONFIG" = 0 ]; then
     || refuse "the config sets nothing: $CONFIG has no known key with a value. Set at least one setting (for example TARGET_DISK, HOSTNAME, ROOT_PASSWORD or ROOT_SSH_AUTHORIZED_KEY), or remove the config (the medium, or --config) and install again without it"
 fi
 
+# ROOT_GIB: where the btrfs root partition ENDS, in whole GiB from the disk start. Absent = the default below, which is
+# a policy choice (the operator's 2026-12-04 geometry), never a stand-in for a value that exists somewhere else: the
+# config is the only place it can be set, and a value that is present is used or refused, never quietly replaced.
+ROOTGIB_DEFAULT=10
+ROOTGIB_MIN=8
+ROOTGIB_ESP_GIB=1          # the ESP budget (install-btrfs writes 512 MiB of it; a whole GiB is reserved here)
+ROOTGIB_TAIL_GIB=4         # the tail debian-install-v2 needs free to grow the root and carve data + swap partitions
+# `${CFG[ROOT_GIB]:-}` would fold ROOT_GIB= (present, empty) into "absent" and install the default instead -- exactly
+# the quiet replacement the rule above forbids. Presence is read from the key set itself; an empty value then falls
+# through to the whole-number rule, which refuses it by name.
+rootgib_raw=${CFG[ROOT_GIB]-}
+if [ -z "${CFG[ROOT_GIB]+set}" ]; then
+  ROOTGIB=$ROOTGIB_DEFAULT
+else
+  # a whole number of GiB only: "10.5", "10G", "+10", "0x10" and an empty value are all refused by name
+  [[ "$rootgib_raw" =~ ^[0-9]{1,4}$ ]] \
+    || refuse "ROOT_GIB must be a whole number of GiB (${ROOTGIB_MIN} GiB up to the target size minus $((ROOTGIB_ESP_GIB + ROOTGIB_TAIL_GIB)) GiB); got '$rootgib_raw'"
+  # 10# : a leading zero is not an octal prefix, so ROOT_GIB=010 is ten and not eight
+  ROOTGIB=$((10#$rootgib_raw))
+  [ "$ROOTGIB" -ge "$ROOTGIB_MIN" ] \
+    || refuse "ROOT_GIB=$rootgib_raw is below the minimum of $ROOTGIB_MIN GiB: the btrfs root holds the base system and one OS state before debian-install-v2 grows it"
+fi
+
 if [ "$CHECK" = 1 ]; then
   echo "CONFIG=ok"
   for k in TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR; do [ -z "${CFG[$k]:-}" ] || echo "$k=${CFG[$k]}"; done
+  echo "ROOT_GIB=$ROOTGIB"   # the effective value, default included: the disk-dependent maximum needs a target
   [ -z "${CFG[ROOT_PASSWORD]:-}" ] || echo "ROOT_PASSWORD=(set)"   # never echoed back
   [ -z "${CFG[ROOT_PASSWORD_HASH]:-}" ] || echo "ROOT_PASSWORD_HASH=(set)"
   [ -z "${CFG[ROOT_SSH_AUTHORIZED_KEY]:-}" ] || echo "ROOT_SSH_AUTHORIZED_KEY=(set)"
@@ -174,6 +203,32 @@ emit_settings() {
   for k in HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL; do
     [ -z "${CFG[$k]:-}" ] || echo "$k=${CFG[$k]}"
   done
+  # always, default included: the installer must never have to invent the geometry itself, and a caller cannot tell
+  # an absent key from an explicit 10.
+  echo "ROOT_GIB=$ROOTGIB"
+}
+
+# check_root_gib_fits NAME: refuse when ROOT_GIB leaves less than ROOTGIB_TAIL_GIB GiB of free tail on this disk. Called
+# once the target is known (the maximum is a fact about that disk); the static rules above already ran.
+# A listing without the disk's SIZE is a refusal: the bound cannot be checked, and "cannot check" must never read as
+# "fits".
+check_root_gib_fits() { # check_root_gib_fits DISKNAME (kernel name, no /dev/)
+  local name=$1 line="" size_gib="" max
+  local name_re="(^|[[:space:]])NAME=\"$name\"( |\$)"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ $name_re ]] || continue
+    [[ "$line" =~ (^|[[:space:]])SIZE=\"([0-9]+)\" ]] \
+      || refuse "cannot read the size of $name from the lsblk listing, so ROOT_GIB=$ROOTGIB cannot be checked against it (no numeric SIZE on its row); refusing rather than installing a geometry that may not fit"
+    size_gib=$(( BASH_REMATCH[2] / 1073741824 ))
+    break
+  done <<<"$input"
+  [ -n "$size_gib" ] \
+    || refuse "the lsblk listing has no row for $name, so ROOT_GIB=$ROOTGIB cannot be checked against it; refusing"
+  max=$((size_gib - ROOTGIB_ESP_GIB - ROOTGIB_TAIL_GIB))
+  [ "$max" -ge "$ROOTGIB_MIN" ] \
+    || refuse "ROOT_GIB needs a target of at least $((ROOTGIB_MIN + ROOTGIB_ESP_GIB + ROOTGIB_TAIL_GIB)) GiB ($ROOTGIB_ESP_GIB GiB ESP + at least $ROOTGIB_MIN GiB root + $ROOTGIB_TAIL_GIB GiB free tail); $name is $size_gib GiB"
+  [ "$ROOTGIB" -le "$max" ] \
+    || refuse "ROOT_GIB=$ROOTGIB is above the maximum of $max GiB on $name ($size_gib GiB disk, minus $ROOTGIB_ESP_GIB GiB ESP, minus $ROOTGIB_TAIL_GIB GiB free tail for debian-install-v2); it is refused, never shrunk"
 }
 
 target_spec=${CFG[TARGET_DISK]:-}
@@ -187,11 +242,14 @@ case "$target_spec" in
   "")
     [ "$ncand" -ge 1 ] || refuse "no qualifying disk"
     [ "$ncand" -eq 1 ] && [ "$nall" -eq 1 ] && [ "$nother" -eq 0 ] || refuse "$ncand qualifying of $nall internal disks (+$nother other storage devices) and the config names no TARGET_DISK (set TARGET_DISK=/dev/X, or TARGET_DISK=first-ssd to take the first SSD else the first rotational disk)"
+    check_root_gib_fits "${candidates#/dev/}"
     echo "DECISION=install"; echo "TARGET=$candidates"; emit_settings; exit 0 ;;
   first-ssd)
     [ "$ncand" -ge 1 ] || refuse "no qualifying disk"
     [ "$nother" -eq 0 ] || refuse "first-ssd is a rule, not a named disk: $nother other storage devices (md/lvm/crypt/mpath) are present; name the disk with TARGET_DISK=/dev/X"
-    echo "DECISION=install"; echo "TARGET=$(printf '%s\n' "$candidates" | sed -n 1p)"; emit_settings; exit 0 ;;
+    chosen=$(printf '%s\n' "$candidates" | sed -n 1p)
+    check_root_gib_fits "${chosen#/dev/}"
+    echo "DECISION=install"; echo "TARGET=$chosen"; emit_settings; exit 0 ;;
   *)
     name=${target_spec#/dev/}
     [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "TARGET_DISK '$target_spec' is not a disk name"
@@ -199,6 +257,7 @@ case "$target_spec" in
     # no pipeline into grep: grep -q exits at its first match, the producer is still writing on a large list, and pipefail
     # would report SIGPIPE, the same non-zero status that reads as "not a qualifying disk".
     if grep -qx "/dev/$name" <<<"$candidates"; then
+      check_root_gib_fits "$name"
       echo "DECISION=install"; echo "TARGET=/dev/$name"; emit_settings; exit 0
     fi
     refuse "TARGET_DISK /dev/$name is not a qualifying disk (missing, partition, removable, USB, too small, or the install medium)" ;;
