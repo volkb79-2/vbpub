@@ -500,7 +500,7 @@ contains geometry-8-root-end "$WORK/root-gib-8.err" \
   '+ sgdisk -n1:0:+512M -t1:ef00 -c1:ESP -n2:0:16777215 -t2:8300 -c2:drroot /dev/dr-not-used'
 run_dry root-gib-010 --root-gib 010
 contains geometry-010-leading-zero-is-ten "$WORK/root-gib-010.err" -n2:0:20971519
-contains geometry-010-not-octal "$WORK/root-gib-010.err" -n2:0:16777215 && bad "geometry-010-leading-zero: 010 was read as octal 8"
+absent geometry-010-not-octal "$WORK/root-gib-010.err" '-n2:0:16777215'   # 010 is ten, not octal eight
 # the zap still comes first: an old table (whatever it said) must be gone before these two partitions are written
 refuses_before_zap() { # refuses_before_zap LABEL ARGS...
   local label=$1; shift
