@@ -109,8 +109,9 @@ no_tmp_left both
 # The medium is an install config first (dr-plan --check-config sees dr-install.conf and nothing else), and cloud-init is
 # the only reader of the two seed files. A build that grew a seed check of its own would refuse a perfectly good seed for
 # a reason this product is not entitled to have, and one that it only half checks would be a false certification. The
-# test is that a seed that fails every install-config rule still images byte for byte: a `KEY=VALUE` line with an unknown
-# key, a duplicate key, a `ROOT_PASSWORD` (which the config path refuses to combine with a hash) and a non-ASCII byte.
+# test is that a seed dr-plan refuses on several counts still images byte for byte: an unknown key (the first refusal),
+# a duplicate key, a value with a non-ASCII byte, a line the yaml/jinja shape of cloud-init does not share, and a
+# `ROOT_PASSWORD` in clear text, which is ordinary in a config and meaningless in a seed.
 BADSEED=$WORK/hostile-user-data
 printf 'ROOT_PASSWORD=leaked\nUNKNOWN_KEY=1\nUNKNOWN_KEY=2\nHOSTNAME=h\xc3\xa9\n# {{ jinja }}\n' >"$BADSEED"
 BADMETA=$WORK/hostile-meta-data

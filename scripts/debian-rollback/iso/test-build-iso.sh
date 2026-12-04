@@ -143,6 +143,14 @@ grep -qF 'PasswordAuthentication no' "$WORK/default.iso.credentials.md" 2>/dev/n
   || bad "default-mode: the document does not say SSH password login is refused"
 grep -qF 'credentials: ' "$WORK/default-mode.out" || bad "default-mode: the build did not print the document's path"
 no_part_left default-mode "$WORK"
+# The document must describe what the installed system now does with a seed: the operator reads this file, not the
+# source, so a document that stayed silent about cloud-init would leave the one stick and its seed unfindable. The three
+# facts named are the medium (one stick, both purposes), the option pair that builds it, and the seedless line.
+for term in 'cloud-init' 'ONE CIDATA medium carries both purposes' 'build-cidata.sh --user-data' \
+            'ONE console line' 'nothing of debian-install-v2' 'NO-CLOUD SEED RUN ON THE FIRST BOOT'; do
+  grep -qF -- "$term" "$WORK/default.iso.credentials.md" \
+    || bad "default-mode: the credentials document does not state '$term' (the installed system carries cloud-init and the same stick's seed)"
+done
 
 # the key file: comments, a blank line and CRLF are skipped; both accepted types are staged in the given order
 build with-keys --out "$WORK/keys.iso" --root-ssh-keys "$WORK/keys.authorized"
