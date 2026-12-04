@@ -170,7 +170,11 @@ def btrfs_device_bytes(show_output: str, *, partition: str) -> int:
         if not match:
             continue
         if match.group("path") == partition:
+            # Keep the FIRST line naming this partition: a listing that
+            # repeats it (one section per filesystem) must not let a later
+            # line's size answer for the one the installer grew.
             matched = match
+            break
     if matched is None:
         raise InstallerError(
             f"could not read the btrfs backing device size for {partition} "
