@@ -313,6 +313,15 @@ static analysis that does not execute tests, and drive the registered gate.
 Installing pytest or Hypothesis in the cockpit venv does not make a test run a
 valid gate and must not be used as a fallback.
 
+**How to drive that gate from here, and the rest of the agent-infrastructure
+facts, are in [`docs/AGENT-INFRA-FACTS.md`](docs/AGENT-INFRA-FACTS.md)** — the
+exact `remote-gate.sh` command, how to choose a lane, which intermediate reds are
+normal (`UNCOVERED_LINES` on a code-before-tests commit, `COMMAND_FAILED` on a
+deliberately red-first one), why `pi-run-ctl.sh steer` refuses a `print`-transport
+run, and what a YIELD looks like before you treat it as a failure. Read it
+before your first tool call in a gate or a pi-run role: it exists so an agent
+does not spend its first twenty calls deriving them.
+
 When installing a locally built wheel for inspection, use the estate venv:
 `/opt/mdt/venv/bin/python -m pip install ...` (the image's primary venv, group
 `mdt` writable; what it receives lives in the container's writable layer and is
