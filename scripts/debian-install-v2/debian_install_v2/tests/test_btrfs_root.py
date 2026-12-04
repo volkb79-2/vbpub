@@ -381,7 +381,9 @@ def _sequence_names(actions: BoundaryActions) -> list[str]:
         name = Path(action.argv[0]).name
         if name in {"env", "tee"}:
             continue
-        if action.argv[1:4] == ("filesystem", "show", "--raw"):
+        if action.argv[1:2] == ("--show=NAME,TYPE,SIZE,PRIO",):
+            name = "swapon-show"
+        elif action.argv[1:4] == ("filesystem", "show", "--raw"):
             name = "btrfs-show"
         elif action.argv[1:4] == ("filesystem", "resize", "max"):
             name = "btrfs-resize"
@@ -872,8 +874,8 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
     installer._stage2()
 
     assert events == [
-        "_disable_active_swap", "_ensure_disk_transaction_manifest",
-        "_apply_known_swap_shape", "_grow_root_to_plan",
+        "_disable_active_swap", "_apply_known_swap_shape",
+        "_ensure_disk_transaction_manifest", "_grow_root_to_plan",
         "_configure_root_cap_boot_guards", "_activate_swap_partitions",
     ], events
     steps = installer.state.data["steps"]
@@ -908,6 +910,7 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
     assert names.count("btrfs-resize") == 1, names
     assert grow < _first_index(names, "mkswap"), names
     assert _first_index(names, "mkswap") < _first_index(names, "swapon"), names
+    assert installer.state.data["steps"]["root_resize"]["status"] == "success"
     assert names.count("partx") >= 2, names  # the plan write and the root grow rescan
     # the table, the kernel view and the filesystem all end at the plan boundary
     entries = installer._parse_partition_entries(host.dump())
