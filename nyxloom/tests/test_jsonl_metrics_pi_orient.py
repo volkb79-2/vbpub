@@ -81,6 +81,9 @@ def _run_cli(module, monkeypatch, capsys, *argv) -> str:
 # ---------------------------------------------------------------------------
 
 def test_boundary_is_the_first_edit_and_only_pre_edit_calls_count(metrics, tmp_path):
+    """Also witnesses the two-pass read: every result FOLLOWS its own call in a
+    real stream, so an engine that costs a call where it sees its start reports
+    0 chars for all of them (measured: three real chain runs all read ~0 tok)."""
     stream = _write(tmp_path, "chain.jsonl", [
         _session(),
         _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
@@ -175,7 +178,7 @@ def test_kind_slice_for_sed_range_and_full_for_whole_file(metrics, tmp_path):
     assert "slice" in out and "full" in out
     # the per-tool split is the line `orient` cannot print for Claude Code
     assert "tool split: bash" in out
-    assert "~190 tokens read" in out        # (800 + 400 + 40) // 4
+    assert "~310 tokens read" in out        # (800 + 400 + 40) // 4
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +202,30 @@ def test_stream_without_mutation_reports_no_boundary(metrics, tmp_path):
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
     assert "no file mutation" in out
     assert "2 tool calls" in out or "2 calls" in out
+
+
+# ---------------------------------------------------------------------------
+# 4b. a path under the RUN'S OWN cwd counts, even when that directory is not in
+#     the estate's REPO_TOP_DIRS list (`cmru/` is exactly that case)
+# ---------------------------------------------------------------------------
+
+def test_paths_relative_to_the_stream_cwd_are_classified(metrics, tmp_path):
+    cwd = "/workspaces/vbpub/.worktrees/branch-x"
+    stream = _write(tmp_path, "cwd.jsonl", [
+        {"type": "session", "version": 3, "id": "01a2-cwd", "cwd": cwd},
+        # relative to the run's cwd; `cmru/` matches no REPO_TOP_DIRS entry
+        _start("c1", "bash", {"command": "cat cmru/src/cmru/versions.py"}),
+        _end("c1", "bash", "a" * 400),
+        # absolute, inside the same run's worktree: the same file afterwards
+        _start("c2", "bash", {"command": f"cat {cwd}/cmru/src/cmru/versions.py"}),
+        _end("c2", "bash", "b" * 400),
+        _start("c3", "edit", {"path": "cmru/src/cmru/versions.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["per_file"]["cmru/src/cmru/versions.py"]["count"] == 2
+    assert d["per_file"]["cmru/src/cmru/versions.py"]["chars"] == 800
+    assert len(d["per_file"]) == 1
+    assert d["total_tokens"] == 200
 
 
 # ---------------------------------------------------------------------------

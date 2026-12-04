@@ -15,12 +15,27 @@ Transcript line schema (Claude Code subagent/session JSONL):
     list of blocks, tool_use blocks carry {type:"tool_use", name, input}
   - top-level `timestamp` is ISO-8601 UTC ("...Z") on every line
 
+pi run-stream line schema (`pi --mode json`, the shape the controller keeps
+under `artifacts/*/codex/runs/*.jsonl`):
+  - `session` header record, then `turn_start`/`message_*`/`tool_execution_*`
+    records; a tool CALL is `tool_execution_start` {toolCallId, toolName,
+    args} (toolName is lowercase: bash|read|edit|write|grep|find|ls) and its
+    OUTCOME is `tool_execution_end` {toolCallId, result.content[].text}
+  - `message_update` and `tool_execution_update` are cumulative PARTIAL
+    snapshots (one real run stream carried 210 of them against 88 completed
+    calls) and are always ignored here
+
 Subcommands:
   curve     per-agent context-growth summary + percentile growth table
   simulate  checkpoint-restart cost simulation at N%/of-calls checkpoints
   simulate-multi  multi-checkpoint simulation: uniform N-schedules (N=1..max)
             + optimal schedule via dynamic programming over placements
   readset   extract the deduplicated file read-set from Read/Bash tool calls
+  orient    the self-directed orientation phase before the first file mutation
+            (auto-detects a Claude Code transcript vs a `pi --mode json` run
+            stream; `orient-pi` forces the pi engine). For pi it also prints the
+            per-tool split, because a pi implementer's orientation cost is almost
+            all bash
   overlap   compare a transcript's read-set against an orientation pack
             (read-list.txt + slice headers parsed from pack.md)
   boundaries        (E-008) detect COHERENT checkpoint boundaries from
@@ -601,7 +616,9 @@ GATE_ARTIFACT_RE = re.compile(
 )
 
 
-def _looks_like_repo_path(tok: str) -> bool:
+def _looks_like_repo_path(tok: str, extra_prefixes: tuple[str, ...] = ()) -> bool:
+    if tok.startswith(extra_prefixes) and extra_prefixes:
+        return True
     if tok.startswith(REPO_ROOT_PREFIXES):
         return True
     if tok.startswith(REPO_TOP_DIRS):
@@ -609,15 +626,46 @@ def _looks_like_repo_path(tok: str) -> bool:
     return False
 
 
-def _normalize_path(tok: str) -> str:
+def _looks_like_cwd_path(tok: str) -> bool:
+    """A path relative to the transcript's own cwd (`cmru/src/cmru/versions.py`).
+
+    `REPO_TOP_DIRS` is an ESTATE list of the projects that existed when it was
+    written, so a project outside it (`cmru/`, `witness/`, a new tool's dir) reads
+    as "no file at all" and its whole orientation cost silently becomes zero.
+    Only the stream that KNOWS its cwd (a pi run, whose `session` record carries
+    one and whose commands run in it) may accept these."""
+    if not tok or tok.startswith(("/", "-")):
+        return False
+    if ">" in tok or "<" in tok or tok.startswith("/dev/"):
+        return False
+    return "/" in tok and "." in Path(tok).name
+
+
+def _normalize_path(tok: str, extra_prefixes: tuple[str, ...] = ()) -> str:
+    """Strip a repo-root prefix so paths are comparable across checkouts.
+
+    `extra_prefixes` carries prefixes that belong to the stream being read, not
+    to the estate -- a pi run's own `cwd` from its `session` header, which is
+    often a worktree (`.worktrees/<branch>/`), so a path under it must become
+    relative to THAT checkout before it can mean anything."""
+    for prefix in extra_prefixes:
+        if prefix and tok.startswith(prefix):
+            return tok[len(prefix):]
     for prefix in REPO_ROOT_PREFIXES:
         if tok.startswith(prefix):
             return tok[len(prefix):]
     return tok
 
 
-def extract_bash_paths(command: str) -> list[tuple[str, str]]:
-    """Return list of (path, subtool) tuples found in a Bash command string."""
+def extract_bash_paths(command: str,
+                       extra_prefixes: tuple[str, ...] = (),
+                       accept_cwd_paths: bool = False) -> list[tuple[str, str]]:
+    """Return list of (path, subtool) tuples found in a Bash command string.
+
+    `extra_prefixes` are absolute prefixes belonging to the stream being read
+    (its own `cwd`, usually a worktree); `accept_cwd_paths` accepts a
+    cwd-RELATIVE `dir/file.ext` token as a path even when the directory is not in
+    the estate's `REPO_TOP_DIRS` list."""
     found = []
     for sub in SPLIT_RE.split(command):
         sub = sub.strip()
@@ -642,8 +690,11 @@ def extract_bash_paths(command: str) -> list[tuple[str, str]]:
         if prog == "grep" and non_flags:
             non_flags = non_flags[1:]  # drop the search pattern
         for t in non_flags:
-            if _looks_like_repo_path(t) and "." in Path(t).name:
-                found.append((_normalize_path(t), prog))
+            known = _looks_like_repo_path(t, extra_prefixes)
+            if not known and accept_cwd_paths:
+                known = _looks_like_cwd_path(t)
+            if known and "." in Path(t).name:
+                found.append((_normalize_path(t, extra_prefixes), prog))
     return found
 
 
@@ -993,6 +1044,258 @@ def compute_orientation(path: Path) -> dict:
     )
 
 
+# --------------------------------------------------------------------------
+# orient-pi -- the same boundary questions, asked of a pi run stream
+# --------------------------------------------------------------------------
+
+PI_MUTATING_TOOLS = {"edit", "write"}
+PI_RESULT_TOOLS = {"read", "grep", "find", "ls"}
+PI_LINE_PEEK = 16
+
+
+def is_pi_stream(path: Path) -> bool:
+    """Does this file hold a `pi --mode json` RUN STREAM rather than a Claude
+    Code transcript? Decided from the head of the file only, so a 90k-line run
+    stream costs a handful of parsed lines: a `{"type":"session"...}` header
+    record, or any `tool_execution_start` record (the Claude shape has no such
+    event and nests tool calls inside an assistant message instead)."""
+    try:
+        with open(path, "r", errors="replace") as f:
+            for _ in range(PI_LINE_PEEK):
+                line = f.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                if "tool_execution_start" in line:
+                    return True
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("type") == "session":
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _pi_result_chars(obj: dict) -> int:
+    """Character length of a `tool_execution_end` result's text, measured and
+    discarded -- the result body is never retained."""
+    content = (obj.get("result") or {}).get("content")
+    if isinstance(content, list):
+        return sum(len(b.get("text") or "") for b in content
+                   if isinstance(b, dict) and b.get("type") == "text")
+    if isinstance(content, str):
+        return len(content)
+    return 0
+
+
+def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
+                   ) -> tuple[list[tuple[str, str]], bool]:
+    """([(path, subtool)], is_range_read) for a pi bash command. The pair shape
+    matches `extract_bash_paths`, so an event reads `Bash:sed` / `Bash:cat` exactly
+    as the Claude engine prints it. `range` reuses the `slice` vocabulary `orient`
+    already prints: any `sed -n` segment is a partial extraction of a file
+    (`sed -n '500,720p' f.py`, `sed -n '/re/p' f.py`), while a bare `cat f.py` reads
+    the whole file. `extra_prefixes` is the stream's own `cwd`, so an absolute
+    path inside the run's worktree still classifies."""
+    paths = extract_bash_paths(command, extra_prefixes, accept_cwd_paths=True)
+    return paths, _pi_has_sed_range(command)
+
+
+def _pi_has_sed_range(command: str) -> bool:
+    """True when the command runs `sed` with a `-n`-family flag somewhere.
+
+    Split per SPLIT_RE segment (the same split `extract_bash_paths` uses) and
+    shlex-split each segment, so an argument inside a quoted python heredoc or a
+    `grep` pattern cannot be read as a sed invocation."""
+    for sub in SPLIT_RE.split(command):
+        sub = sub.strip()
+        if not sub:
+            continue
+        try:
+            tokens = shlex.split(sub)
+        except ValueError:
+            tokens = sub.split()
+        if not tokens or Path(tokens[0]).name != "sed":
+            continue
+        if any(t == "--quiet" or t == "-n" or t.startswith("-n")
+               for t in tokens[1:]):
+            return True
+    return False
+
+
+def _pi_relevant_lines(f, wanted: str):
+    """Yield the parsed `wanted` records of a pi run stream, in file order.
+
+    The pre-filter keeps the cost of a 90k-line stream low and drops every cumulative
+    PARTIAL snapshot (`tool_execution_update`, `message_update`) before it is
+    parsed -- those carry the same call hundreds of times, never its outcome.
+    `wanted` is an exact record type, so a `tool_execution_end` never matches a
+    `tool_execution_start` and no call is lost."""
+    needle = '"' + wanted + '"'
+    for line in f:
+        if needle not in line:
+            continue
+        line = line.strip()
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or obj.get("type") != wanted:
+            continue
+        yield obj
+
+
+def _pi_stream_prefixes(path: Path) -> tuple[str, ...]:
+    """The path prefixes this stream's own checkout lives under: its `session`
+    record's `cwd`, plus that cwd with a trailing slash. A pi run usually works
+    in a WORKTREE (`.worktrees/<branch>/`), so without this a real `cat
+    /abs/worktree/path` classifies as no file at all and the cost silently reads
+    as zero."""
+    try:
+        with open(path, "r", errors="replace") as f:
+            for _ in range(PI_LINE_PEEK):
+                line = f.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if not line or '"session"' not in line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("type") == "session":
+                    cwd = str(obj.get("cwd") or "").rstrip("/")
+                    if cwd:
+                        return (cwd + "/", cwd)
+                    break
+    except OSError:
+        pass
+    return ()
+
+
+def _pi_args_repr(tin: dict) -> str:
+    """A short, single-line label for a call whose tool has no path semantics --
+    the arguments only, never a result body."""
+    return ", ".join(f"{k}={str(v)[:40]}" for k, v in sorted(tin.items()))
+
+
+def compute_orientation_pi(path: Path) -> dict:
+    """What a pi implementer run did BEFORE its first file mutation, measured
+    from a `pi --mode json` run stream.
+
+    Pairing is BY `toolCallId`, never by adjacency: a killed call can leave a
+    `tool_execution_start` with no `..._end`. `tool_execution_update` is a
+    cumulative PARTIAL snapshot and is ignored outright -- measured on a real
+    run stream, 210 partial records against 88 completed calls, each partial
+    potentially larger than the final result, so counting them multiplies the
+    orientation cost by several times. Likewise `message_update` (a delta
+    carrying partial tool-call arguments) is ignored; the finished call is
+    already in `tool_execution_start.args`.
+
+    The boundary is the FIRST `edit`/`write` call, the same unambiguous rule
+    `compute_orientation` uses for Edit/Write/NotebookEdit: classifying which
+    bash calls are read-only is fragile enough not to be worth it for a
+    calibration tool. pi has no NotebookEdit-equivalent alias to exclude.
+
+    Returns a dict shaped like `compute_orientation`'s (boundary_idx /
+    orientation_calls / events / per_file) plus `total_chars`, `total_tokens`,
+    `tool_split` and `engine`, so one printer serves both.
+    """
+    end_chars: dict[str, int] = {}
+    events: list[dict] = []
+    per_file: dict[str, dict] = {}
+    tool_split: dict[str, dict] = {}
+    boundary_idx = None
+    call_no = 0
+    prefixes = _pi_stream_prefixes(path)
+
+    def bump(path_key: str, kind: str, chars: int, idx: int) -> None:
+        d = per_file.get(path_key)
+        if d is None:
+            d = per_file[path_key] = dict(kind=kind, count=0, chars=0, first_idx=idx)
+        d["count"] += 1
+        d["chars"] += chars
+        if d["count"] == 1:
+            d["kind"] = kind
+        elif kind == "full":
+            d["kind"] = "full"
+
+    # Pass 1 (the ENDs), measured and discarded. In a real stream a call's result
+    # always FOLLOWS its own start record, so one forward pass cannot cost a call
+    # whose result text it has not read yet: a single-pass engine reports every
+    # pre-edit call as 0 chars (measured on all three real chain runs).
+    with open(path, "r", errors="replace") as f:
+        for obj in _pi_relevant_lines(f, "tool_execution_end"):
+            tid = obj.get("toolCallId")
+            if tid:
+                end_chars[tid] = end_chars.get(tid, 0) + _pi_result_chars(obj)
+
+    # Pass 2 (the CALLs), in order, up to the first mutation.
+    with open(path, "r", errors="replace") as f:
+        for obj in _pi_relevant_lines(f, "tool_execution_start"):
+            name = (obj.get("toolName") or "").lower()
+            tin = obj.get("args") or {}
+            tid = obj.get("toolCallId") or ""
+            if name in PI_MUTATING_TOOLS:
+                boundary_idx = call_no
+                break
+            call_no += 1
+            chars = end_chars.get(tid, 0)
+            slot = tool_split.setdefault(name or "?", dict(calls=0, chars=0))
+            slot["calls"] += 1
+            slot["chars"] += chars
+            idx = call_no - 1
+            if name == "read":
+                fp = _normalize_path(tin.get("path") or "?", prefixes)
+                kind = "slice" if ("offset" in tin or "limit" in tin) else "full"
+                events.append(dict(idx=idx, tool="Read", path=fp, kind=kind, chars=chars))
+                bump(fp, kind, chars, idx)
+            elif name in PI_RESULT_TOOLS:
+                # a discovery call, not a read of a file: it contributes its
+                # cost to the total and to the per-tool split, and no per_file
+                # entry -- the same rule compute_orientation applies to Grep/Glob
+                arg = tin.get("pattern") or tin.get("path") or ""
+                fp = _normalize_path(str(arg), prefixes) if arg else name
+                events.append(dict(idx=idx, tool=name, path=fp, kind=None, chars=chars))
+            elif name == "bash":
+                cmd = tin.get("command") or ""
+                bpaths, is_range = _pi_bash_paths(cmd, prefixes)
+                kind = "slice" if is_range else "full"
+                if bpaths:
+                    for fp, subtool in bpaths:
+                        events.append(dict(idx=idx, tool=f"Bash:{subtool}", path=fp,
+                                           kind=kind, chars=chars))
+                        bump(fp, kind, chars, idx)
+                else:
+                    events.append(dict(idx=idx, tool="Bash", path=cmd[:80],
+                                       kind=None, chars=chars))
+            else:
+                events.append(dict(idx=idx, tool=name,
+                                   path=str(tin.get("path") or _pi_args_repr(tin))[:80],
+                                   kind=None, chars=chars))
+
+    for row in tool_split.values():
+        row["tokens"] = row["chars"] // 4
+    total_chars = sum(row["chars"] for row in tool_split.values())
+    orientation_calls = sum(row["calls"] for row in tool_split.values())
+    return dict(
+        engine="pi",
+        boundary_idx=boundary_idx,
+        orientation_calls=orientation_calls,
+        total_chars=total_chars,
+        total_tokens=total_chars // 4,
+        events=events,
+        per_file=per_file,
+        tool_split=tool_split,
+    )
+
+
 def _handoff_touch_paths(text: str) -> set[str]:
     """`scope.touch` entries only — never regex the whole file, `escalate_if`
     is the same `- "..."` YAML-list shape and would pollute the set. Frontmatter
@@ -1029,49 +1332,80 @@ def _handoff_touch_paths(text: str) -> set[str]:
     return set(out)
 
 
+def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
+                       as_json: bool, boundary_phrase: str, calls_noun: str,
+                       tool_split: bool):
+    """The shared printer for both engines: the boundary line, the IN ORDER
+    FIRST-SEEN table, the optional --handoff diff and --json, and (pi only)
+    the per-tool split. Never prints a tool RESULT body, only its length."""
+    per_file = d["per_file"]
+    print(f"=== {name} ===")
+    if d["boundary_idx"] is None:
+        print(f"  no file mutation in this stream; the whole stream is orientation: "
+              f"{d['orientation_calls']} {calls_noun}, {len(per_file)} distinct "
+              f"files/paths, ~{d['total_tokens']:,} tokens read (chars/4 estimate)")
+    else:
+        print(f"  orientation ends at call #{d['boundary_idx']} "
+              f"({boundary_phrase}); {d['orientation_calls']} {calls_noun} "
+              f"before it, {len(per_file)} distinct files/paths, "
+              f"~{d['total_tokens']:,} tokens read (chars/4 estimate)")
+    print(f"\n  IN ORDER FIRST-SEEN (kind, calls, ~tokens, path):")
+    seen = set()
+    for ev in d["events"]:
+        fp = ev["path"]
+        if fp in seen or ev["tool"] not in ("Read",) and not ev["tool"].startswith("Bash:"):
+            continue
+        seen.add(fp)
+        fd = per_file.get(fp, {})
+        flag = ""
+        if handoff_scope is not None:
+            flag = "  [in scope.touch]" if fp in handoff_scope else "  [NOT in scope.touch]"
+        print(f"    {fd.get('kind', '?'):<5}  {fd.get('count', 1):>2}x  "
+              f"~{fd.get('chars', ev['chars']) // 4:>6,}tok  {fp}{flag}")
+    if tool_split and d.get("tool_split"):
+        parts = [f"{tool} {row['calls']} calls ~{row['tokens']:,} tok"
+                 for tool, row in sorted(d["tool_split"].items(),
+                                         key=lambda kv: -kv[1]["chars"])]
+        print(f"\n  tool split: " + " | ".join(parts))
+    if handoff_scope is not None:
+        derived = set(per_file)
+        missing_from_scope = sorted(derived - handoff_scope)
+        unread_in_scope = sorted(handoff_scope - derived)
+        print(f"\n  READ BUT NOT IN scope.touch ({len(missing_from_scope)}) — "
+              f"candidates pack.py's derivation is missing:")
+        for fp in missing_from_scope:
+            print(f"    {fp}")
+        print(f"\n  IN scope.touch BUT NEVER READ during orientation "
+              f"({len(unread_in_scope)}):")
+        for fp in unread_in_scope:
+            print(f"    {fp}")
+    if as_json:
+        print(json.dumps(d, indent=2, default=str))
+    print()
+
+
 def cmd_orient(args):
     handoff_scope: set[str] | None = None
     if args.handoff:
         text = Path(args.handoff).read_text()
         handoff_scope = _handoff_touch_paths(text)
+    force_pi = getattr(args, "force_pi", False)
     for path_str in args.files:
         path = Path(path_str)
-        d = compute_orientation(path)
-        per_file = d["per_file"]
-        total_chars = sum(v["chars"] for v in per_file.values())
-        print(f"=== {path.name} ===")
-        print(f"  orientation ends at call #{d['boundary_idx']} "
-              f"(first Edit/Write/NotebookEdit); {d['orientation_calls']} read-tool "
-              f"calls before it, {len(per_file)} distinct files/paths, "
-              f"~{total_chars // 4:,} tokens read (chars/4 estimate)")
-        print(f"\n  IN ORDER FIRST-SEEN (kind, calls, ~tokens, path):")
-        seen = set()
-        for ev in d["events"]:
-            fp = ev["path"]
-            if fp in seen or ev["tool"] not in ("Read",) and not ev["tool"].startswith("Bash:"):
-                continue
-            seen.add(fp)
-            fd = per_file.get(fp, {})
-            flag = ""
-            if handoff_scope is not None:
-                flag = "  [in scope.touch]" if fp in handoff_scope else "  [NOT in scope.touch]"
-            print(f"    {fd.get('kind', '?'):<5}  {fd.get('count', 1):>2}x  "
-                  f"~{fd.get('chars', ev['chars']) // 4:>6,}tok  {fp}{flag}")
-        if handoff_scope is not None:
-            derived = set(per_file)
-            missing_from_scope = sorted(derived - handoff_scope)
-            unread_in_scope = sorted(handoff_scope - derived)
-            print(f"\n  READ BUT NOT IN scope.touch ({len(missing_from_scope)}) — "
-                  f"candidates pack.py's derivation is missing:")
-            for fp in missing_from_scope:
-                print(f"    {fp}")
-            print(f"\n  IN scope.touch BUT NEVER READ during orientation "
-                  f"({len(unread_in_scope)}):")
-            for fp in unread_in_scope:
-                print(f"    {fp}")
-        if args.json:
-            print(json.dumps(d, indent=2, default=str))
-        print()
+        if force_pi or is_pi_stream(path):
+            d = compute_orientation_pi(path)
+            _print_orientation(path.name, d, handoff_scope, args.json,
+                               boundary_phrase="first edit/write",
+                               calls_noun="tool calls", tool_split=True)
+        else:
+            d = compute_orientation(path)
+            per_file = d["per_file"]
+            d = dict(d, total_chars=sum(v["chars"] for v in per_file.values()),
+                     total_tokens=sum(v["chars"] for v in per_file.values()) // 4,
+                     engine="claude")
+            _print_orientation(path.name, d, handoff_scope, args.json,
+                               boundary_phrase="first Edit/Write/NotebookEdit",
+                               calls_noun="read-tool calls", tool_split=False)
 
 
 def load_tool_results(path: Path) -> dict:
@@ -1724,14 +2058,28 @@ def main():
     p_ov.add_argument("--json", action="store_true")
     p_ov.set_defaults(func=cmd_overlap)
 
-    p_or = sub.add_parser("orient", help="derive what a pack SHOULD contain from a "
-                           "vanilla (no pre-built pack) agent's own self-directed "
-                           "orientation reads, up to its first file mutation")
+    orient_help = ("derive what a pack SHOULD contain from a vanilla (no pre-built "
+                   "pack) agent's own self-directed orientation reads, up to its "
+                   "first file mutation. AUTO-DETECTS the stream shape: a file "
+                   "starting with a pi `{\"type\":\"session\"}` record (or containing "
+                   "`tool_execution_start`) is read as a `pi --mode json` run stream, "
+                   "anything else as a Claude Code transcript.")
+    p_or = sub.add_parser("orient", help=orient_help)
     p_or.add_argument("files", nargs="+")
     p_or.add_argument("--handoff", help="a handoff .md to diff the derived read-set "
                        "against its scope.touch (shows curation gaps both directions)")
     p_or.add_argument("--json", action="store_true")
-    p_or.set_defaults(func=cmd_orient)
+    p_or.set_defaults(func=cmd_orient, force_pi=False)
+
+    p_opi = sub.add_parser("orient-pi", help="the pi-only alias of `orient`: read every "
+                            "given file as a `pi --mode json` run stream, never as a "
+                            "Claude Code transcript (force it when auto-detection cannot "
+                            "see the head of the file)")
+    p_opi.add_argument("files", nargs="+")
+    p_opi.add_argument("--handoff", help="a handoff .md to diff the derived read-set "
+                        "against its scope.touch (shows curation gaps both directions)")
+    p_opi.add_argument("--json", action="store_true")
+    p_opi.set_defaults(func=cmd_orient, force_pi=True)
 
     p_b = sub.add_parser("boundaries",
                           help="detect coherent checkpoint boundaries from transcript content")

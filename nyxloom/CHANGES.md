@@ -10,6 +10,23 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   every previously valid value remains valid.
 
 ### Added
+- `tools/jsonl-metrics.py orient` now measures a `pi --mode json` run stream, not
+  only a Claude Code transcript, and `orient-pi` is the explicit alias that forces
+  the pi engine (`--help` says so; `orient` auto-detects from the file's head — a
+  `{"type":"session"...}` record or any `tool_execution_start` selects the pi
+  engine, anything else keeps the Claude path). Tool calls are paired by
+  `toolCallId` and the ORIENTATION cost is the paired `tool_execution_end`
+  result's character length, so the cumulative
+  `tool_execution_update`/`message_update` partial snapshots (210 of them against 88 completed calls in one real run
+  stream) are never counted; the boundary is the first `edit`/`write`, bash counts
+  as orientation and its paths and `sed -n` ranges are classified with
+  `extract_bash_paths` into the existing `full`/`slice` vocabulary, and the
+  run's own `session` `cwd` is accepted as a path prefix so a worktree-relative
+  `cmru/src/...` is not read as no file at all. Output keeps `orient`'s shape
+  (`--json`, `--handoff` against a handoff's `scope.touch`) plus one `tool split:`
+  line only the pi engine can print. `tools/jsonl-metrics.py` is not under the
+  lane's `--cov=src/nyxloom` target, so the witnesses in
+  `tests/test_jsonl_metrics_pi_orient.py` judge behaviour without moving R1.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`
