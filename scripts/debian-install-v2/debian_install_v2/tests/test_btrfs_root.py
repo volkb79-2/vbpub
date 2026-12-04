@@ -381,11 +381,11 @@ def _sequence_names(actions: BoundaryActions) -> list[str]:
         name = Path(action.argv[0]).name
         if name in {"env", "tee"}:
             continue
-        if action.argv[1:4] == ["filesystem", "show", "--raw"]:
+        if action.argv[1:4] == ("filesystem", "show", "--raw"):
             name = "btrfs-show"
-        elif action.argv[1:4] == ["filesystem", "resize", "max"]:
+        elif action.argv[1:4] == ("filesystem", "resize", "max"):
             name = "btrfs-resize"
-        elif action.argv[1:3] in (["subvolume", "create"], ["subvolume", "show"]) or (
+        elif action.argv[1:3] in (("subvolume", "create"), ("subvolume", "show")) or (
             name == "findmnt" and action.argv[-1].startswith("/.top")
         ):
             name = "btrfs-data"
@@ -838,17 +838,30 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
 
     for name in (
         "_disable_active_swap", "_ensure_disk_transaction_manifest",
-        "_apply_known_swap_shape", "_grow_root_to_plan",
-        "_configure_root_cap_boot_guards",
+        "_grow_root_to_plan", "_configure_root_cap_boot_guards",
     ):
         setattr(installer, name, record(name))
+    installer._apply_known_swap_shape = apply_swap_shape
+
+    def apply_swap_shape():
+        # stand in for the plan's one table write: the tail swaps the plan owns
+        record("_apply_known_swap_shape")()
+        partitions, _target = installer._plan_swap_partitions()
+        for number, (start, size) in zip(
+            installer._tail_swap_numbers(len(partitions), {}), partitions,
+        ):
+            host.table[number] = {
+                "start": str(start), "size": str(size),
+                "type": "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f",
+            }
+        installer._swap_numbers = list(
+            installer._tail_swap_numbers(len(partitions), {})
+        )
 
     def activate_swaps():
-        # what the real step does, standing in for it: read the plan's tail
-        # swaps back from the table it just wrote, then mkswap/swapon/fstab each
+        # stand in for the activation: mkswap/swapon/fstab for the planned tails
         record("_activate_swap_partitions")()
-        numbers = sorted(host.table)
-        numbers = [n for n in numbers if n != 2]
+        numbers = installer._swap_numbers
         installer._persist_fstab([
             f"PARTUUID=partuuid{number} none swap sw,pri=10 0 0" for number in numbers
         ])
