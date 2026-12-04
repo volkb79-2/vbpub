@@ -58,15 +58,6 @@ class RootBackend(abc.ABC):
     name = ""
 
     @abc.abstractmethod
-    def root_grow_target(self, *, current_root_sectors: int, plan_root_sectors: int) -> int:
-        """The sector size the ROOT PARTITION must reach for this plan.
-
-        This is the only place a filesystem may disagree with the plan: the
-        512-byte sector arithmetic of `_plan_swap_partitions` is shared, and a
-        volume-managed root (btrfs) may need alignment of its own.
-        """
-
-    @abc.abstractmethod
     def probe_growable_root(self, installer) -> None:
         """Read-only proof that the root filesystem can be grown at all.
 
@@ -88,10 +79,6 @@ class RootBackend(abc.ABC):
         """
 
     @abc.abstractmethod
-    def tail_plan_supported(self) -> bool:
-        """Whether this root filesystem can take the tail data/swap plan."""
-
-    @abc.abstractmethod
     def format_swap(self, installer, *, path: str, label: str) -> None:
         """Write a swap signature with the fstab-stable label."""
 
@@ -104,12 +91,6 @@ class BtrfsBackend(RootBackend):
     """A btrfs root: same partition plan, `btrfs filesystem resize` instead."""
 
     name = "btrfs"
-
-    def root_grow_target(self, *, current_root_sectors: int, plan_root_sectors: int) -> int:
-        # The partition arithmetic is the shared one: a btrfs root takes
-        # exactly the planned sector extent, so nothing is lost to alignment
-        # beyond what the planner already applied to every boundary.
-        return plan_root_sectors
 
     def probe_growable_root(self, installer) -> None:
         # `btrfs filesystem show --raw` is the read-only proof that the root
@@ -161,9 +142,6 @@ class BtrfsBackend(RootBackend):
             )
         return ""
 
-    def tail_plan_supported(self) -> bool:
-        return True
-
     def format_swap(self, installer, *, path: str, label: str) -> None:
         # A swap partition is a plain block device: the same `mkswap` ran on
         # ext4 hosts before this seam existed, so there is nothing
@@ -206,9 +184,6 @@ class Ext4Backend(RootBackend):
 
     name = "ext4"
 
-    def root_grow_target(self, *, current_root_sectors: int, plan_root_sectors: int) -> int:
-        return plan_root_sectors
-
     def probe_growable_root(self, installer) -> None:
         # dumpe2fs -h + resize2fs -P: read-only, safe against a mounted root.
         installer._root_filesystem_facts()
@@ -233,9 +208,6 @@ class Ext4Backend(RootBackend):
                 "after resize2fs; refusing to record root_resize success"
             )
         return ""
-
-    def tail_plan_supported(self) -> bool:
-        return True
 
     def format_swap(self, installer, *, path: str, label: str) -> None:
         installer._run(["/usr/sbin/mkswap", "-L", label, path], f"format {path}", dangerous=True)
