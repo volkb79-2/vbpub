@@ -231,12 +231,21 @@ out=$("$PLAN" --check-config --config "$(conf 'HOSTNAME=h1' 'ROOT_GIB=12')" 2>/d
 if [ "$rc" != 0 ] || ! grep -qx 'ROOT_GIB=12' <<<"$out"; then echo "FAIL root-gib-check-config-nameable: rc=$rc $out"; fail=1; fi
 "$PLAN" --check-config --config "$(conf 'HOSTNAME=h1' 'ROOT_GIB=6')" >/dev/null 2>&1; rc=$?
 [ "$rc" = 3 ] || { echo "FAIL root-gib-check-config-min: rc=$rc, want 3"; fail=1; }
-# a target row without a SIZE cannot be checked against: that is a refusal, not a pass
+# A disk whose row carries no SIZE cannot be checked against, and "cannot check" must never read as "fits". Two shapes:
+# the ordinary one (dr-pick-disk already refuses such a row, so the refusal does not come from the geometry check) and
+# one where the picker named the disk anyway -- that is the geometry check's own fail-closed branch, and it must refuse
+# by name rather than compute a bound from nothing.
 NOSIZE=$WORK/nosize.lsblk; printf 'NAME="vda" TYPE="disk" ROTA="0" RM="0" TRAN=""\n' >"$NOSIZE"
-# shellcheck disable=SC2016  # the value must reach the config file literally
 out=$("$PLAN" --lsblk "$NOSIZE" --config "$(conf 'HOSTNAME=h1' 'TARGET_DISK=/dev/vda' 'ROOT_GIB=10')" 2>"$WORK/nosize.err"); rc=$?
-[ "$rc" = 3 ] || { echo "FAIL root-gib-target-without-size-REFUSES: rc=$rc ($(head -c 200 "$WORK/nosize.err" | tr '\n' ' '))"; fail=1; }
-grep -q 'cannot read the size' "$WORK/nosize.err" || { echo "FAIL root-gib-target-without-size-REFUSES: $(head -c 200 "$WORK/nosize.err" | tr '\n' ' ')"; fail=1; }
+if [ "$rc" != 3 ] || ! grep -q 'not a qualifying disk' "$WORK/nosize.err"; then
+  echo "FAIL root-gib-target-without-size-REFUSES: rc=$rc ($(head -c 200 "$WORK/nosize.err" | tr '\n' ' '))"; fail=1
+fi
+PICKSIZE=$WORK/pick-no-size; mkdir -p "$PICKSIZE"
+printf '#!/bin/sh\ncat >/dev/null\nprintf "/dev/vda\\n"\n' >"$PICKSIZE/dr-pick-disk"; chmod +x "$PICKSIZE/dr-pick-disk"
+out=$(DR_PICK_DISK="$PICKSIZE/dr-pick-disk" "$PLAN" --lsblk "$NOSIZE" --config "$(conf 'HOSTNAME=h1' 'ROOT_GIB=10')" 2>"$WORK/nosize2.err"); rc=$?
+if [ "$rc" != 3 ] || ! grep -q 'cannot read the size' "$WORK/nosize2.err"; then
+  echo "FAIL root-gib-size-unreadable-REFUSES: rc=$rc ($(head -c 200 "$WORK/nosize2.err" | tr '\n' ' '))"; fail=1
+fi
 # the range check reads the DISK that was chosen, so it runs for each of the three selection paths
 rroot root-gib-explicit-target-fits          'ROOT_GIB=14' install ''
 out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'ROOT_GIB=18' 'TARGET_DISK=first-ssd')" 2>"$WORK/fs.err"); rc=$?
