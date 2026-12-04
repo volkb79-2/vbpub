@@ -176,10 +176,10 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
 - **That orientation cost is measured by the estate's own tool**, offline and stdlib-only:
   `python3 nyxloom/tools/jsonl-metrics.py orient <run.jsonl>` prints calls, ~tokens and
   files read before the first `edit`/`write`, auto-detecting a `pi --mode json` run stream
-  from its head (`orient-pi` forces the pi engine on a file detection would read as
-  Claude). The pi engine costs each call from its paired `tool_execution_end` result and
-  IGNORES the cumulative `tool_execution_update` partial snapshots — counting those
-  multiplies the cost several times over.
+  from the record TYPE in its head (`orient-pi` forces the pi engine on a file detection
+  would read as Claude). The pi engine costs each call from its paired
+  `tool_execution_end` result and IGNORES the cumulative `tool_execution_update` partial
+  snapshots — counting those multiplies the cost several times over.
 - `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
   the yield block. It does **not** append `implementer-run-and-selfcheck-block.md` — the
   caller must. Rendered, with the package's own project and lanes.
