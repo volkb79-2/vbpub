@@ -4444,3 +4444,18 @@ def test_report_shows_the_age_window_actually_applied():
     report = versions._render_report(rows)
     assert "AGE WINDOW" in report
     assert "0d" in report and "14d" in report
+
+
+def test_target_age_window_guard_refuses_a_value_the_grammar_would_have_refused():
+    """The resolver's own guard: a non-integer window is refused, never arithmetic.
+
+    The grammar (`parse_versions_section`) already refuses these, so this is the
+    second lock: a table that reached resolution some other way must not turn a
+    bool or a negative into a `timedelta` argument.
+    """
+    assert versions._target_age_window({}, 14) == 14
+    assert versions._target_age_window({"age_window_days": 0}, 14) == 0
+    assert versions._target_age_window({"age_window_days": 30}, 14) == 30
+    for invalid in (-1, True, False, 1.5, "0"):
+        with pytest.raises(versions.VersionsError, match="age_window_days must be an integer >= 0"):
+            versions._target_age_window({"age_window_days": invalid}, 14)
