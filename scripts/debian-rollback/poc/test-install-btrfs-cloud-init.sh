@@ -101,6 +101,40 @@ done
 ok_case
 grep -Fq -- '99-dr.cfg' "$CFG" || grep -Fq -- 'cloud-init' "$CFG" \
   || bad "/$CLOUD_CFG does not say what it is"
+
+# --- the values the installer DELIBERATELY does not set must stay unset (DR-183's open state, made load-bearing) -----
+# Debian's packaged /etc/cloud/cloud.cfg already carries, under the same `system_info.default_user`, `gecos: Debian` and
+# `sudo: ["ALL=(ALL) NOPASSWD:ALL"]`, and a file in cloud.cfg.d is merged AHEAD of it, so a value written here would
+# override Debian's. The installer sets exactly the three values above and nothing else: that is why the gecos and the
+# sudo rule survive as Debian wrote them, and it is the fact DR-183 leaves open (which ACCOUNT the sudo rule names on a
+# first boot) rather than settled by a guess. A fourth key appearing here would silently change that, which is what these
+# cases catch. They do not and cannot prove what /etc/sudoers.d/90-cloud-init-users holds on a booted target.
+# The block is read structurally, not by matching whole lines: the three shipped keys are counted inside it, so any
+# extra key - `gecos`, `sudo`, `groups`, or one nobody has thought of - fails here without the test knowing its name.
+default_user_block=$(awk '
+  /^system_info:$/ { in_si = 1; next }
+  in_si && /^  default_user:$/ { in_du = 1; next }
+  in_du && !/^    / { in_du = 0; in_si = 0 }
+  in_du && /^    [^#[:space:]][^:]*:/ { sub(/^    /, ""); sub(/:.*/, ""); print }
+  in_si && !/^  / { in_si = 0 }
+' "$CFG")
+cases=$((cases + 1))
+[ -n "$default_user_block" ] || bad "/$CLOUD_CFG carries no system_info.default_user block, so the default account's values are inherited rather than stated (DR-154)"
+ok_case
+printf '%s\n' "$default_user_block" | grep -qx 'name' || bad "/$CLOUD_CFG's default_user block does not set name"
+ok_case
+printf '%s\n' "$default_user_block" | grep -qx 'lock_passwd' || bad "/$CLOUD_CFG's default_user block does not set lock_passwd"
+ok_case
+printf '%s\n' "$default_user_block" | grep -qx 'shell' || bad "/$CLOUD_CFG's default_user block does not set shell"
+for key in gecos sudo groups gecos2 uids; do
+  ok_case
+  if printf '%s\n' "$default_user_block" | grep -qx "$key"; then
+    bad "/$CLOUD_CFG's default_user block sets '$key'; the installer sets exactly name, lock_passwd and shell, so Debian's own gecos (Debian) and sudo rule (ALL=(ALL) NOPASSWD:ALL) survive and DR-183's open question stays open"
+  fi
+done
+ok_case
+[ "$(printf '%s\n' "$default_user_block" | grep -c .)" = 3 ] \
+  || bad "/$CLOUD_CFG's default_user block sets $(printf '%s\n' "$default_user_block" | grep -c .) keys ($(printf '%s\n' "$default_user_block" | tr '\n' ' ')), want exactly the 3 the code documents (name, lock_passwd, shell); a fourth key silently overrides a Debian default that DR-183 leaves open"
 owned() { # owned PATH -> the installer asserted root:root on it (through its run/own_target helpers)
   # In this file `own_target` is the recorder, so each of its lines is the absolute path it was given, and the install
   # path is relative to the target: the line must END with "/PATH".
