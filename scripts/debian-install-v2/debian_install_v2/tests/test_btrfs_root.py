@@ -1592,6 +1592,19 @@ def test_btrfs_complete_summary_names_the_layer_skip(tmp_path, monkeypatch):
 # ------------------------------------------------------------- stage2 rerun
 
 
+def test_btrfs_stage_two_dry_run_does_not_create_the_completion_marker(tmp_path):
+    """A planned run must not look like a finished host (TODO B2)."""
+    actions = BoundaryActions()
+    actions.dry_run = True
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    _stub_layout_steps(installer)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+
+    installer._stage2()
+
+    assert not marker.exists()
+
+
 def test_stage_two_rerun_after_completion_marker_plans_nothing(tmp_path, monkeypatch):
     actions = BoundaryActions()
     installer = _btrfs_installer(tmp_path, actions=actions)

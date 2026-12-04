@@ -43,7 +43,7 @@
 - B1: **closed** by `btrfs_plan_requires_real_geometry` (a dry-run btrfs
   preview refuses instead of reaching `_disk_facts()`). Build on it, do not
   re-open the invent-a-table fallback.
-- B2: `_stage2_btrfs` touches `stage2_done` without the ext4 path's dry-run guard; apply the same guard when btrfs dry-run support lands.
+- B2: **closed** — `_stage2_btrfs` now guards the `stage2_done` marker with `not dry_run`, the same rule `resume()` applies to the ext4 path.
 - B3: **closed** — the btrfs completion summary now heads the list "Btrfs skips/warnings", because a btrfs stage two really warns now (the benchmark skip) and no longer only skips.
 
 ## IMPLEMENTED (DIV2-BL-06, unreleased): bound KSM advisor work and scanner wakeups

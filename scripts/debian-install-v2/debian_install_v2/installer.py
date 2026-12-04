@@ -6024,5 +6024,10 @@ MaxFileSec=1month
         )
         self._cleanup_cloud_init_cache()
         self.state.save(phase="done", status="success")
-        self._completion_marker.touch(mode=0o600)
+        # A dry run must not create the marker a real run's pollers watch for
+        # (TODO B2): stage two now writes the partition table and the swaps on
+        # a btrfs root, so "what a dry run planned" and "this host is done"
+        # must not be confused.
+        if not self.actions.dry_run:
+            self._completion_marker.touch(mode=0o600)
         self._snapshot_host_setup_once()
