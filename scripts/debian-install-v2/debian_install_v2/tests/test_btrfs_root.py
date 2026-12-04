@@ -1253,6 +1253,7 @@ def test_btrfs_both_halves_clean_after_an_udev_failure_claims_no_stale_state(tmp
     settle_argv = ("/usr/bin/udevadm", "settle")
     restore_argv = ("/usr/sbin/sfdisk", "--force", "--no-reread", "/dev/vda")
     state = {"restored": False}
+    host_run = host.run
 
     def dynamic(key, input):
         if key == restore_argv and input:
