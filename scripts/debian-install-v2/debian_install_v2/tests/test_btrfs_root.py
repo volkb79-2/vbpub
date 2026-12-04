@@ -206,9 +206,10 @@ class BtrfsLayoutHost:
     # plan never asked for.
     grow_sectors: int | None = None
 
-    # When cleared, `partx -u` does not move the kernel's view (a rescan the
-    # kernel ignored): the table moves, the kernel does not.
-    kernel_follows_rescan: bool = True
+    # When cleared, `partx -u` never SHRINKS the kernel's view (a kernel that
+    # ignores a rescan that would shrink it): the table moves down, the kernel
+    # stays where the grow put it -- the real stale-kernel hazard.
+    kernel_shrinks_on_rescan: bool = True
 
     def __init__(self, *, root_sectors: int = OLD_ROOT_SECTORS):
         self.table = {2: {"start": str(ROOT_START), "size": str(root_sectors),
@@ -281,11 +282,13 @@ class BtrfsLayoutHost:
             return True, ""
 
         if key[:3] == ("/usr/bin/partx", "-u", "--nr"):
-            # The ONE command that moves the kernel's view to the table's root
-            # size. `sfdisk -N` (--no-tell-kernel) and the restore write
-            # (--no-reread) deliberately leave the kernel where it was.
-            if self.kernel_follows_rescan:
-                self.kernel_sectors = self.root_sectors()
+            # `partx -u` moves the kernel to the table's root size. `sfdisk -N`
+            # (--no-tell-kernel) and the restore write (--no-reread) deliberately
+            # leave the kernel where it was, so this is the ONLY command that
+            # resizes the kernel's view of the root.
+            table_sectors = self.root_sectors()
+            if table_sectors >= self.kernel_sectors or self.kernel_shrinks_on_rescan:
+                self.kernel_sectors = table_sectors
             return True, ""
         if key[:3] == ("/usr/bin/partx", "-a", "--nr"):
             for number in self.table:
@@ -1105,19 +1108,24 @@ def test_btrfs_grow_restores_the_pre_change_table_when_it_refuses(tmp_path):
     assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
 
-def test_btrfs_grow_refusal_persists_the_pre_change_table_it_offers(tmp_path):
+def test_btrfs_grow_refusal_persists_the_pre_change_table_it_offers(tmp_path, monkeypatch):
     """The refusal's remedy names a file that EXISTS (review finding D2).
 
     The old sentence pointed at the transaction manifest's `backup` file, but
     the manifest is written by stage two only: a resumed stage-one/offline
     path need not have one, so the remedy could name a file that is not
     there. The capture is therefore persisted beside `sfdisk -N` itself, with
-    the same backup+checksum pair the disk transaction uses.
+    the same backup+checksum pair the disk transaction uses, and the remedy of
+    a restore that FAILED names that very path.
     """
     host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
     actions = _layout_actions(host)
     installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
     pre_change_table = host.dump()
+    # The restore itself FAILS (the one branch that offers a manual remedy):
+    # `sfdisk --force` --no-reread of the old table is refused by the tool.
+    restore_argv = ("/usr/sbin/sfdisk", "--force", "--no-reread", "/dev/vda")
+    actions.errors[restore_argv] = ActionError("action failed (1): the device refused the write")
 
     with pytest.raises(InstallerError, match="start before it") as excinfo:
         installer._grow_root_to_plan()
@@ -1133,10 +1141,30 @@ def test_btrfs_grow_refusal_persists_the_pre_change_table_it_offers(tmp_path):
     digest = hashlib.sha256(actions.files[backup_path].encode("utf-8")).hexdigest()
     assert actions.files[backup_path + ".sha256"] == f"{digest}  {backup_path.rsplit('/', 1)[-1]}\n"
     assert actions.modes[backup_path + ".sha256"] == 0o644
-    # ...and the refusal's remedy names the very path that was written
+    # ...and the remedy names the very path that was written, not a manifest
     message = str(excinfo.value)
+    assert "could NOT be restored" in message
     assert backup_path in message
-    assert "restore it by hand from the transaction manifest" not in message
+    assert "transaction manifest" not in message
+
+
+def test_btrfs_grow_refusal_persisted_backup_is_planned_in_a_dry_run(tmp_path):
+    """The backup write is in the dry-run trace and nothing is written for real."""
+    host = BtrfsLayoutHost()
+    actions = _layout_actions(host)
+    actions.dry_run = True
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    pre_change_table = host.dump()
+
+    installer._grow_root_to_plan()
+
+    writes = sorted(path for path in actions.dry_run_writes if "/backups/ptable-" in path)
+    assert len(writes) == 2, writes
+    backup_path = next(path for path in writes if not path.endswith(".sha256"))
+    assert backup_path.endswith(".sfdisk")
+    assert actions.dry_run_writes[backup_path] == pre_change_table.rstrip("\n") + "\n"
+    assert "tee" not in [action.argv[0].rsplit("/", 1)[-1] for action in actions.planned]
+    assert not any("/backups/ptable-" in argv for action in actions.planned for argv in action.argv[:2])
 
 
 def test_btrfs_grow_refusal_persists_the_backup_before_the_table_edit(tmp_path):
@@ -1171,7 +1199,7 @@ def test_btrfs_grow_refusal_does_not_claim_kernel_restore_it_did_not_confirm(tmp
     to remove.
     """
     host = _swap_plan_host(swap_start=OLD_ROOT_SECTORS + ROOT_START)
-    host.kernel_follows_rescan = False
+    host.kernel_shrinks_on_rescan = False
     actions = _layout_actions(host)
     installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
 
@@ -1182,9 +1210,10 @@ def test_btrfs_grow_refusal_does_not_claim_kernel_restore_it_did_not_confirm(tmp
     # the TABLE half succeeded, so it is not the read-back-mismatch sentence
     assert "the read-back does NOT match" not in message
     # ...but the kernel kept the grown root, so "restored and confirmed" is
-    # the one thing it must NOT say
+    # NOT sayable here (and neither is the read-back-mismatch variant, which
+    # would blame the TABLE for a KERNEL that did not follow the rescan)
     assert "restored and confirmed" not in message
-    assert "kernel" in message and str(host.kernel_sectors) in message
+    assert "KERNEL still reports" in message and str(host.kernel_sectors) in message
     assert host.kernel_sectors != OLD_ROOT_SECTORS
     assert installer.state.data["steps"]["root_resize"]["status"] != "success"
 
