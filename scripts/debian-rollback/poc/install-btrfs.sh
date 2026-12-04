@@ -38,7 +38,8 @@ HOSTNAME_=drpoc ; ROOTPW=root ; ROOTPW_HASH="" ; ROOTPW_FIRSTBOOT=0 ; ROOTPW_EXP
 # ROOT_GIB: where the btrfs root partition ENDS, in whole GiB from the disk start (default 10). dr-plan validates it
 # against the target disk and passes it as --root-gib; this script validates it again (it can also be run by hand, and
 # the value decides a geometry that is written to a disk). Same bounds as dr-plan (iso/dr-plan ROOTGIB_MIN/TAIL).
-ROOT_GIB=${ROOT_GIB:-}
+# NOT pre-set to "": under `${ROOT_GIB+x}` semantics that would make an absent value look present-but-empty and turn the
+# policy default into a refusal. "Unset" is the only encoding of "the caller gave no value".
 ROOT_SSH_KEYS=()   # --root-ssh-authorized-key is repeatable: one validated key per occurrence, written in this order
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -192,7 +193,7 @@ while [ $# -gt 0 ]; do
     --root-password-hash) ROOTPW_HASH=${2:?}; ROOTPW_EXPLICIT=1; shift 2 ;;   # crypt(3) hash; replaces --root-password
     --root-password-first-boot) ROOTPW_FIRSTBOOT=1; shift ;;
     --root-ssh-authorized-key) ROOT_SSH_KEYS+=("${2:?}"); shift 2 ;;   # one OpenSSH public key for root; repeatable
-    --root-gib) ROOT_GIB=${2:?}; shift 2 ;;   # where the root partition ENDS (GiB); the tail stays unpartitioned
+    --root-gib) ROOT_GIB=${2-}; ROOT_GIB_SET=1; shift 2 ;;   # where the root partition ENDS (GiB); the tail stays unpartitioned. ${2-}: an empty value is a value this script refuses by name below, not an absent one
     --bootloader) BOOTLOADER=${2:?}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     *) die "unknown argument: $1" ;;
@@ -245,8 +246,11 @@ fi
 # can also be run by hand and the value it decides is written to a disk.
 ROOT_GIB_DEFAULT=10 ; ROOT_GIB_MIN=8 ; ROOT_GIB_ESP_GIB=1 ; ROOT_GIB_TAIL_GIB=4
 # Default is a policy choice (the operator's 2026-12-04 geometry: ESP + a small root, the tail left free), not a
-# stand-in for a value that exists elsewhere: an explicit value is used or refused, never quietly replaced.
-ROOT_GIB=${ROOT_GIB:-$ROOT_GIB_DEFAULT}
+# stand-in for a value that exists elsewhere: an explicit value is used or refused, never quietly replaced. `${X:-}`
+# would fold a present-but-empty value into "absent" and install a geometry the caller never asked for, so presence is
+# tracked separately (--root-gib, or ROOT_GIB in this script's environment) and emptiness is refused below by name.
+if [ -n "${ROOT_GIB+x}" ]; then ROOT_GIB_SET=1; else ROOT_GIB_SET=0; fi
+[ "$ROOT_GIB_SET" = 1 ] || ROOT_GIB=$ROOT_GIB_DEFAULT
 # A whole number of GiB only: "10.5", "10G", "-2", "ten" and "" (an empty --root-gib) are all refused by name.
 [[ "$ROOT_GIB" =~ ^[0-9]{1,4}$ ]] \
   || die "ROOT_GIB must be a whole number of GiB (${ROOT_GIB_MIN} GiB up to the device size minus $((ROOT_GIB_ESP_GIB + ROOT_GIB_TAIL_GIB)) GiB); got '$ROOT_GIB'"
