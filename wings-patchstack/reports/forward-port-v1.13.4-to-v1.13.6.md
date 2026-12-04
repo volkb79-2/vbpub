@@ -116,11 +116,25 @@ The `.6` image is built by `scripts/build-image.sh` from the exported series,
 which re-applies all 13 patches to the pinned tree and requires the resulting
 tree hash to equal the reviewed checkout before it builds. Provenance labels
 carry the series digest above, upstream commit `4ff4cae`, patchseries `0.1.0`,
-and the UTC build date. The build uses the managed `mdt-managed` builder under
-`nice -n 19 ionice -c 3`; `golang:1.27.2-alpine` resolved to
+and the UTC build date; they were read back from the built image. The build
+uses the managed `mdt-managed` builder under `nice -n 19 ionice -c 3`;
+`golang:1.27.2-alpine` resolved to
 `sha256:f92b6ef800e499660581efdabdf25d9d817a9d124eaf900924f0504e7e27e12d`,
-the same digest recorded for the `.4.1` build. Image ID and binary SHA-256 are
-recorded in the README image table and in `image-ledger.json` after the build.
+the same digest recorded for the `.4.1` build.
+
+| Field | Value |
+| --- | --- |
+| Tag | `wings-local:1.13.6-cgroup.1` |
+| Image ID | `sha256:aa8af3f64dfce6908eb7c3059145337eb11c6b379238a6f40e65fdf1c773c121` |
+| Build date label | `2026-12-04T00:59:28Z` |
+| Series digest (= image label) | `a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f` |
+| Binary version (`wings version`) | `wings v1.13.6-cgroup.1` |
+| Binary SHA-256 | `a491feb99c16f6b54cbee56ec3f08c31186ce6ab433bf331f7b0f93a7062c6c4` |
+| Binary size | 28,790,944 bytes |
+
+The image is built on `gcr.io/distroless/static`, so it has no shell; the
+binary hash was taken from the image layer rather than by running `sha256sum`
+inside it.
 
 ### Build-environment note
 
