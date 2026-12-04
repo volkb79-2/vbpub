@@ -47,7 +47,9 @@ for term in \
   dr-firstboot-password.service \
   /run/issue.d \
   /etc/dr-firstboot-password.pending \
-  /etc/profile.d/dr-firstboot-password.sh; do
+  /etc/profile.d/dr-firstboot-password.sh \
+  ROOT_GIB \
+  --root-gib; do
   cases=$((cases + 1))
   found=0
   for doc in "${DOCS[@]}"; do
