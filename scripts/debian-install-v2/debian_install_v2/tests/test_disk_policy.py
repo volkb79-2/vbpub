@@ -9,6 +9,7 @@ from debian_install_v2.actions import HostActions
 from debian_install_v2.config import Config
 from debian_install_v2.disk_layout import GIB
 from debian_install_v2.installer import Installer, InstallerError
+from debian_install_v2.state import StateStore
 
 from .argv_guard import validate_argv
 
@@ -259,13 +260,15 @@ def test_the_swap_step_records_the_achieved_total_not_only_the_requested_one(tmp
     invisible in the state file as well as in the report.
     """
     installer = make_planner(tmp_path, disk_gib=20, swap_disk_total_gb=2, swap_partition_count=3)
-    installer.state.dry_run = False  # the step record is written, not skipped
+    # The step record is written, not skipped: a dry-run store drops mark_step().
+    installer.state.dry_run = False
+    installer.state.save_new(StateStore.new(installer.config))
     monkeypatch.setattr(installer, "_run", lambda argv, *args, **kwargs: "")
     monkeypatch.setattr(installer, "_persist_fstab", lambda entries: None)
 
     installer._activate_swap_partitions()
 
-    detail = installer.state.data["steps"]["swap_partitions"]["detail"]
+    detail = installer.state.load()["steps"]["swap_partitions"]["detail"]
     assert "3 native GPT swaps activated" in detail
     assert "2046 of 2048 MiB achieved" in detail
 
