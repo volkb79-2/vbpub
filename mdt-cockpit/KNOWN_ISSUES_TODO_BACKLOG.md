@@ -2110,3 +2110,41 @@ Reading: a recorded result of ONE run; after-effects of the lane are not strictl
 - R2: document the no-polling rule: no ssh, helper or remote-gate follower on the measured host during a run. Run 1 (`accept-20261127T114041Z-1`) ran with two ssh pollers and failed step 0 on `user.slice` pressure (a correlation, not proven cause). Start the gate lane detached and collect it after the run.
 - R3: the load criterion was met on only 62-71 % of judged ticks (80 % needed) in failing steps, so such a step is not load-bearing; the load generator's margin is thin.
 - R4: the kit could record external sshd logins during the judged windows, so a disturbed run is visible in its evidence.
+
+## MDT-117 - the Dev Containers credential store leaks one server (and one IPC socket) per VS Code window (2026-12-04)
+
+**Status:** OPEN (low severity, high recurrence). Measured while porting the Wings stack; the
+mechanism and the precedence rules are written up in `docs/DESIGN-GUIDE.md` "Docker Hub login has
+one holder" (new measured subsection) and in `scripts/mdt-docker-auth.py`'s header.
+
+**Observed.** `~/.docker/config.json` named `credsStore=dev-containers-<generation>`; that helper
+forwards over the socket of the window that last connected (`$REMOTE_CONTAINERS_IPC`), and it answers
+only requests from its own generation. This devcontainer had **11
+`vscode-remote-containers-server-<gen>.js` processes (~90 MiB)** and 11 sockets; every one still
+answered its own generation, and every shell from another window got
+`error getting credentials - err: exit status 255` on `docker pull`, on every BuildKit base-image
+resolve and on `docker login`'s attempt to store. A store of an *older* generation answered `list`
+(so `mdt doctor` said a login exists) while its `get` returned the token-seed placeholder, and a
+`credsStore` outranks `auths`/`credHelpers`, so no inline login could paper over it. The same cohort
+is MDT-104's orphaned helper that held a release's output pipe for 11 minutes on 2026-11-17.
+
+**Shipped with the fix.** `mdt-docker-auth sessions [--end-stale]` lists the generations and
+SIGTERMs the ones whose socket is gone (reporting never signals); `mdt doctor` now reports
+`check`'s verdict (`ok`/`env`/`failing`/`absent`, fail-closed when the configured helper fails).
+
+**Wanted.**
+1. Nothing in the image reaps a generation when its window goes away; decide where it belongs - a
+   `mdt-tmux prune`-style periodic hook (the tmux detach hook runs on the same events) or a
+   `mdt finalize` step - and measure the process/RSS effect on a reconnect cycle. Do not add a
+   blanket `pkill`; `mdt-docker-auth sessions --end-stale` is the only sanction for ending one.
+2. When the shell scripts apply `mdt-docker-auth env` (profile.sh), say so in the VS Code template
+   docs if a future terminal hook ever exports a client-side socket literal that differs in form;
+   the current `env` rewrites the generation inside the existing literal and keeps the rest.
+3. The repair path writes the login to `auths` when the configured store's socket is gone entirely;
+   decide whether a later window should instead adopt it back into its own store (this repo keeps
+   the conditional one-holder rule of the design guide, so the config's `auths` is the holder
+   then).
+
+**Acceptance.** A scripted two-generation scenario (one live, one reaped) shows the doctor notice,
+`env`'s export, and `sessions --end-stale` against fake servers; the reconnect cycle leaves at most
+the current generation's server.

@@ -140,19 +140,27 @@ inside it.
 
 The first build attempt failed before compiling anything, at
 `load metadata for docker.io/library/golang:1.27.2-alpine`, with
-`error getting credentials - err: exit status 255`. The devcontainer's
-`~/.docker/config.json` names a `credsStore` whose helper is a shim pointing at
-a `/tmp/vscode-remote-containers-*.js` file that no longer exists, so every
-credential lookup in this environment returns exit 255, including plain
-`docker pull`. The build was re-run with `DOCKER_CONFIG` pointing at an empty
-config, which resolves Docker Hub and `gcr.io` anonymously. This is a
-devcontainer-environment defect, not a stack defect; it is why the build
-command below carries `DOCKER_CONFIG` when the helper is broken:
+`error getting credentials - err: exit status 255`. Root cause, measured later
+the same day: the devcontainer's `~/.docker/config.json` names a Dev Containers
+`credsStore` whose helper forwards over `$REMOTE_CONTAINERS_IPC`, and each
+editor window's server answers only its own generation. With several VS Code
+windows open, a shell from another window passes a socket the configured helper
+does not serve, so every credential lookup returns exit 255, including plain
+`docker pull`. The `/tmp/vscode-remote-containers-*.js` files the shim calls
+were present all along; they were not dangling. This is a devcontainer
+environment defect, not a stack defect, and it is fixed in `mdt-cockpit` by
+`mdt-docker-auth` (commit `04db917d9`): the Docker Hub login now lives in the
+config's `auths` and `docker pull`, `crane` and the `mdt-managed` builder all
+resolve without an override. The first `.6` build used `DOCKER_CONFIG` pointing
+at an empty config (anonymous), so the command recorded for it was:
 
 ```bash
 DOCKER_CONFIG=/tmp/dockercfg-anon BUILDX_BUILDER=mdt-managed nice -n 19 ionice -c 3 \
   wings-patchstack/scripts/build-image.sh pterodactyl
 ```
+
+No `DOCKER_CONFIG` override is needed for a rebuild from a fixed environment;
+see `CONSUMERS.md`.
 
 ## Open items
 

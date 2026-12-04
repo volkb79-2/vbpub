@@ -28,11 +28,15 @@ deployed**: the live container is still `ptero-wings-patched-134-wings-1` on
 Evidence and the open items are in the
 [`.6` forward-port report](../wings-patchstack/reports/forward-port-v1.13.4-to-v1.13.6.md).
 
-Build-environment defect found while doing this: the devcontainer's
-`~/.docker/config.json` names a `credsStore` whose helper points at a
-`/tmp/vscode-remote-containers-*.js` file that no longer exists, so every
-credential lookup returns exit 255 and plain `docker pull` fails. The image was
-built with `DOCKER_CONFIG=/tmp/dockercfg-anon`.
+Build-environment defect found while doing this (root cause measured 2026-12-04,
+not a dangling helper): the devcontainer's `~/.docker/config.json` names a Dev
+Containers `credsStore` that only answers over the IPC socket of the VS Code
+window that last connected, so a terminal from another window gets
+`error getting credentials - err: exit status 255` on every lookup and plain
+`docker pull` fails. The first `.6` build used `DOCKER_CONFIG=/tmp/dockercfg-anon`;
+it is fixed now (`mdt-cockpit` commit `04db917d9`, `mdt-docker-auth`; the login
+lives in the config's `auths`, and `docker pull`, `crane` and the `mdt-managed`
+buildx base resolve all pass without the workaround).
 
 ## OPEN — the registered `wings` gate cannot run in this devcontainer
 
