@@ -241,7 +241,11 @@ The verdict JSON for the last run carries
 package and not to another session's lane in the shared log directory (the fourth run below is
 the same head after this report row was added).
 `7c4e04d0d` added no executable line (backlog only), so its R1 numbers are the same as
-`8ff5ad8fb`'s. A final PASS on the exact head of this package is the last row of the table.
+`8ff5ad8fb`'s. Each row binds its own commit. Every commit after a tabulated run in this
+package is documentation-only (no executable line), so it cannot change R0/R1. The final head
+of the chain is verified by one more `r0-r1` run whose run id and `run-gate.commit=` binding are
+quoted in the hand-back to the controller, because a report commit moves the head each time it
+is amended.
 
 ## Reproduced figures against the real registry (2026-12-04, from this cockpit)
 
