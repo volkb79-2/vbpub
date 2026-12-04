@@ -1,0 +1,27 @@
+#cloud-config
+# ----------------------------------------------------------------------------------------------------------------------------------
+# A NoCloud `user-data` for a system this product installed; the sibling `no-cloud-meta-data` carries its instance identity.
+#
+# This is an EXAMPLE to copy, not something any build consumes: `iso/build-iso.sh` does not stage it, and the image carries
+# nothing of it. It holds no installer, no repository URL, no branch, no template and no credential. `iso/build-cidata.sh
+# --user-data FILE --meta-data FILE` images a copy of a seed like this one onto the config medium beside `dr-install.conf`,
+# so ONE stick serves the install and the installed system's first boot.
+#
+# ONLY RUNS ON A dr-state INSTALL. The guard below is the first thing this seed does, and it is repeated in every
+# `runcmd` item: cloud-init runs each bootcmd and each runcmd item as its own command, so a guard in `bootcmd` does not
+# stop a `runcmd` item on its own. The predicate reads `/.top/.dr-state/format`, which dr-state itself writes on the
+# top-level btrfs subvolume (`/.top`) of a system it installed; nothing else creates it. `/.top` does not exist on the
+# live ISO (its root is a squashfs overlay), so a stick left attached at the Live boot runs nothing here, and this stays
+# true across a `cloud-init clean`. It is deliberately NOT `/etc/dr-state.conf`: DR-86 removes that file in favour of the
+# ESP marker, and a rolled-back state has its own copy of it.
+#
+# Add your own first-boot commands under `runcmd:` and keep the guard predicate first in each item. Keep this file
+# credential-free: cloud-init's own log, `journalctl -u cloud-config`, keeps every byte of a `write_files` entry, and the
+# installer's root password comes from `/usr/local/sbin/dr-firstboot-password`, never from a seed.
+bootcmd:
+  - [ sh, -c, "test -f /.top/.dr-state/format || { echo 'dr-no-cloud: this system was not installed by dr-state (no /.top/.dr-state/format), so the seed does nothing' >&2; exit 1; }" ]
+
+runcmd:
+  # Your commands go here, keeping the guard first in EVERY item:
+  #   - [ sh, -c, "test -f /.top/.dr-state/format || exit 1; your command; your command" ]
+  - [ sh, -c, "test -f /.top/.dr-state/format || exit 1; echo 'dr-no-cloud: the guard passed and no commands were added to this item'" ]

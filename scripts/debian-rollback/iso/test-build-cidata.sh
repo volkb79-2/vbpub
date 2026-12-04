@@ -104,6 +104,28 @@ top=$(xorriso -osirrox on -indev "$BOTH/cidata.img" -find / -maxdepth 1 -type f 
 no_part_left both "$BOTH"
 no_tmp_left both
 
+# --- NOTHING validates the seed: these bytes are not this product's, so no rule of dr-plan or dr-install.conf applies to
+# them -----------------------------------------------------------------------------------------------------------------------------
+# The medium is an install config first (dr-plan --check-config sees dr-install.conf and nothing else), and cloud-init is
+# the only reader of the two seed files. A build that grew a seed check of its own would refuse a perfectly good seed for
+# a reason this product is not entitled to have, and one that it only half checks would be a false certification. The
+# test is that a seed that fails every install-config rule still images byte for byte: a `KEY=VALUE` line with an unknown
+# key, a duplicate key, a `ROOT_PASSWORD` (which the config path refuses to combine with a hash) and a non-ASCII byte.
+BADSEED=$WORK/hostile-user-data
+printf 'ROOT_PASSWORD=leaked\nUNKNOWN_KEY=1\nUNKNOWN_KEY=2\nHOSTNAME=h\xc3\xa9\n# {{ jinja }}\n' >"$BADSEED"
+BADMETA=$WORK/hostile-meta-data
+printf 'instance-id: x\nlocal-hostname: y\n' >"$BADMETA"
+HOSTILE=$WORK/hostile
+mkdir -p "$HOSTILE"
+cdbuild hostile --out "$HOSTILE/cidata.img" --user-data "$BADSEED" --meta-data "$BADMETA"
+[ "$CDBUILD_RC" = 0 ] \
+  || bad "hostile: the build refused a seed that only fails the INSTALL CONFIG rules ($(tr '\n' ' ' <"$WORK/hostile.err")); a seed is cloud-init's, not this product's, so nothing here may validate it"
+cd_member "$HOSTILE/cidata.img" /user-data "$WORK/hostile.user-data" || bad "hostile: no /user-data in the image"
+cmp -s "$BADSEED" "$WORK/hostile.user-data" \
+  || bad "hostile: /user-data differs from the input file; the seed must be imaged byte for byte, never parsed and rewritten"
+no_part_left hostile "$HOSTILE"
+no_tmp_left hostile
+
 # --- the seed options are OPTIONAL: without them the medium is exactly what it was before -----------------------------
 # A build with no --user-data/--meta-data is the install-only medium this product has always shipped. A file list that
 # grew a seed member, or one that lost the config, has to fail here.
