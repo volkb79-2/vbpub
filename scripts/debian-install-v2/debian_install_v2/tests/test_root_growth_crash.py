@@ -127,7 +127,9 @@ def test_clean_run_orders_sfdisk_partx_resize_and_converges(tmp_path, monkeypatc
     assert host.table == host.kernel == TARGET
     assert abs(host.fs - TARGET * 512) <= 4096
     assert host.steps["root_resize"]["status"] == "success"
-    sfdisk = next(c for c in host.calls if c[0].endswith("sfdisk"))
+    # the FIRST sfdisk call is the pre-change capture (`--dump`); the grow is
+    # the one that carries `-N`
+    sfdisk = next(c for c in host.calls if c[0].endswith("sfdisk") and "-N" in c)
     assert "--no-reread" in sfdisk and "--no-tell-kernel" in sfdisk
     assert sfdisk[sfdisk.index("-N") + 1] == "3"
 
