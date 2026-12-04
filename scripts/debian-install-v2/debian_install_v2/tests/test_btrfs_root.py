@@ -58,11 +58,12 @@ class BoundaryActions(HostActions):
     """
 
     def __init__(self, *, outputs=None, errors=None, existing=None, dynamic=None,
-                 fallback=None):
+                 fallback=None, nodes=None):
         super().__init__(dry_run=False)
         self.outputs = dict(outputs or {})
         self.errors = dict(errors or {})
         self.existing = set(existing or ())
+        self.nodes = nodes
         self.dynamic = dynamic
         self.fallback = fallback
         self.files: dict[str, str] = {}
@@ -98,6 +99,8 @@ class BoundaryActions(HostActions):
         self.planned.append(PlannedAction(("/usr/bin/rm", "-f", path), f"remove {path}", True))
 
     def exists(self, path: str) -> bool:
+        if self.nodes is not None and path.startswith("/dev/"):
+            return path in self.nodes
         return path in self.existing
 
 
@@ -199,6 +202,8 @@ class BtrfsLayoutHost:
         self.active_swaps: list[str] = []
         self.resize_calls = 0
         self.show_output: str | None = None
+        self.nodes: set[str] = {"/dev/vda2"}
+        self.writes: list[str] = []
 
     # --- the live facts -------------------------------------------------
 
@@ -248,6 +253,7 @@ class BtrfsLayoutHost:
         if key == _BTRFS_SHOW:
             return True, self.show()
         if key == _SFDISK_WRITE and input:
+            self.writes.append(input)
             self.apply_plan(input)
             return True, ""
         if key == _SFDISK_GROW and input:
@@ -255,12 +261,18 @@ class BtrfsLayoutHost:
             return True, ""
         if key == _KERNEL_RESCAN:
             return True, ""
+        if key[:3] == ("/usr/bin/partx", "-a", "--nr"):
+            for number in self.table:
+                self.nodes.add(f"/dev/vda{number}")
+            return True, ""
         if key == _BTRFS_RESIZE:
             self.fs_bytes = self.root_sectors() * 512
             self.resize_calls += 1
             return True, ""
         if key == _SWAPON_SHOW:
             return True, self.swapon_show()
+        if key[:2] == ("/usr/bin/udevadm", "settle"):
+            return True, ""
         if key[0] == "/usr/sbin/mkswap":
             self.active_swaps.append(key[-1])
             return True, ""
@@ -313,8 +325,13 @@ def _swap_plan_host(*, root_sectors: int = OLD_ROOT_SECTORS, swap_start: int | N
 
 def _layout_actions(host, *, existing=None) -> BoundaryActions:
     def fallback(key, _input):
+        if key[:2] == ("/usr/bin/stat", "-c"):
+            return "1" if key[-1] in host.nodes else None
         return host.other(key)
-    return BoundaryActions(existing=existing, dynamic=host.run, fallback=fallback)
+    return BoundaryActions(
+        existing=existing, dynamic=host.run, fallback=fallback,
+        nodes=host.nodes,
+    )
 
 
 def _unreadable_show() -> BtrfsLayoutHost:
@@ -798,7 +815,8 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
     installer = _stage_two_installer(
         tmp_path, _layout_actions(host),
         partitioning=partitioning, config_overrides=SWAP_ON_OVERRIDES,
-        fstab_rows=lambda: ["UUID=root / btrfs noatime,compress=zstd:3 0 0"],
+        fstab_rows=lambda: ["UUID=root / btrfs noatime,compress=zstd:3 0 0"]
+        + [f"PARTUUID=partuuid{number} none swap sw,pri=10 0 0" for number in (3, 4, 5, 6)],
     )
     events: list[str] = []
 
@@ -813,6 +831,13 @@ def test_btrfs_stage_two_applies_the_shared_layout_in_the_ext4_order(tmp_path):
         "_configure_root_cap_boot_guards", "_activate_swap_partitions",
     ):
         setattr(installer, name, record(name))
+    # the recorded layout steps are stubs, so the gate must be given the
+    # swaps they would have left behind
+    host.table.update({number: {"start": str(SWAP_START + (number - 3) * SWAP_SIZE),
+                                "size": str(SWAP_SIZE),
+                                "type": "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"}
+                       for number in (3, 4, 5, 6)})
+    host.active_swaps = [f"/dev/vda{number}" for number in (3, 4, 5, 6)]
 
     installer._stage2()
 

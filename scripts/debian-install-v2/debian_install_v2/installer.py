@@ -4821,6 +4821,10 @@ MaxFileSec=1month
                     )
                 start = int(entry["start"])
                 size = int(entry["size"])
+                # A partition that begins AT the old root's end does not
+                # overlap the root: it is the boundary the grow must stop at
+                # (the first swap, or the data area, is normally there). Only
+                # a partition that starts INSIDE the old root extent overlaps it.
                 if start < original_root_end and start + size > root_start:
                     raise InstallerError(
                         f"partition {number} overlaps the original root extent; refusing root growth"
@@ -4858,6 +4862,20 @@ MaxFileSec=1month
         refusal = backend.grown_root_refusal(self, partition_sectors=kernel_sectors)
         if refusal:
             raise InstallerError(refusal)
+        # The grown root must END at the plan's own boundary. This was only
+        # ever shown as "no overlap with the following partition", which also
+        # holds for a root that stopped short of the space the plan allotted
+        # it: the tail swaps are placed at the planned root end, so a gap
+        # there is a layout that silently disagrees with the preview, the
+        # swap table and `new_root_size_sectors` in the transaction manifest.
+        planned_end = root_start + target_size
+        grown_end = root_start + grown_size
+        if grown_end != planned_end:
+            raise InstallerError(
+                f"root partition ends at sector {grown_end}, but the plan ends it at "
+                f"{planned_end} ({target_size} sectors from {root_start}); refusing to record "
+                "root_resize success for a layout that leaves a gap before the following partition"
+            )
         self._mark_step("root_resize", "success", f"root partition/filesystem grown to {grown_size} sectors")
 
     def _kernel_partition_sectors(self) -> int:
