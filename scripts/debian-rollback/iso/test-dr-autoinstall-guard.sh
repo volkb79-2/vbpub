@@ -624,10 +624,10 @@ DRIVER
     || { echo "FAIL config-medium-mounted-medium-cannot-mount-REFUSES: the medium was never mounted: $CM_LOG"; fail=1; }
   # 4. a mounted medium without a top-level dr-install.conf REFUSES; a directory of that name is not the file either
   run_config x 0 0 "$MEDIUM_NOCONF"
-  cm_case mounted-medium-without-config-REFUSES 3 'has no dr-install.conf' 'CONFIG_SRC=iso-embedded'
+  cm_case mounted-medium-without-config-REFUSES 3 'has no top-level dr-install.conf' 'CONFIG_SRC=iso-embedded'
   MEDIUM_DIRCONF=$WORK/medium-dirconf; mkdir -p "$MEDIUM_DIRCONF/dr-install.conf"
   run_config x 0 0 "$MEDIUM_DIRCONF"
-  cm_case mounted-medium-config-is-a-directory-REFUSES 3 'has no dr-install.conf'
+  cm_case mounted-medium-config-is-a-directory-REFUSES 3 'has no top-level dr-install.conf'
   # 5. no medium announces itself: no refusal, no config, and mount is never called for a disk that is not one
   for devices in '/dev/sda\n/dev/sdb\n' '/dev/sda\n/dev/sdb1 CIDATA2\n' '/dev/sda\n/dev/sdb1 xcidata\n'; do
     printf '%s' "$devices" >"$WORK/cm.devices"

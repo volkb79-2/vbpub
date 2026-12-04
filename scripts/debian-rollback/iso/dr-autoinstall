@@ -221,7 +221,12 @@ if [ -n "$stick" ]; then
   # every refusal after a successful mount unmounts the medium first: else a rerun with the same stick mounts it again on
   # the same directory (EBUSY) and the console blames the mount instead of the cause.
   if mount -o ro "$stick" "$RUN/cidata" 2>/dev/null; then
-    [ -f "$RUN/cidata/dr-install.conf" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "the CIDATA medium $stick has no dr-install.conf: put the install config in the medium's top level or remove the medium, then install again"; }
+    # A medium labelled cidata without dr-install.conf has TWO possible causes now, and the message names both: the
+    # operator's own stick (which carries dr-install.conf AND cloud-init's seed, see iso/build-cidata.sh) lost its
+    # config, or the attached medium is a cloud-init-only seed - the FIRST-BOOT data of the installed system, which this
+    # install cannot use as a configuration. The seed files themselves are never read, copied or touched here: they
+    # belong to the installed system's first boot, not to this run.
+    [ -f "$RUN/cidata/dr-install.conf" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "the CIDATA medium $stick has no top-level dr-install.conf (a cloud-init-only seed is not an install config): put the install config in the medium's top level (one medium may carry it together with cloud-init's user-data and meta-data), or remove the medium, then install again"; }
     stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
     case "$stype" in
       part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
