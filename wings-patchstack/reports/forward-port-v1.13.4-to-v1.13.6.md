@@ -90,8 +90,12 @@ None of these interact with a patch, but three are worth recording.
 
 ## Validation
 
-The registered `wings` Run-Gate lane (`scripts/test.sh pterodactyl`) ran in
-`tester-unified:local` with Go 1.27.2 under `$CGROUP_PARENT_DEV_GATES`:
+The registered `wings` Run-Gate lane (`scripts/test.sh pterodactyl`) runs in
+`tester-unified:local` with Go 1.27.2 under `$CGROUP_PARENT_DEV_GATES`. It was
+run twice on the ported tree, once against the working branch and once from a
+linked worktree at the committed head `d441201f7` — verdict **PASS**,
+`run-tests-in-gate.sh: ALL OK (pterodactyl)`, exit 0, every package `ok` and
+no skips. The lane executes:
 
 - `go build ./...`
 - `go vet` over all packages except the configured pre-existing-dirty set
@@ -99,10 +103,12 @@ The registered `wings` Run-Gate lane (`scripts/test.sh pterodactyl`) ran in
   ./internal/cgroups/... ./sftp/...`
 - `go vet -tags dockerintegration ./environment/docker/` and
   `go vet -tags systemdintegration ./internal/cgroups/`
+- the pytest workflow contracts, including the ledger/digest and doc-anchor
+  checks updated for this port
 
-All passed, with every package `ok` and no skips. The same suite was run
-directly against the freshly replayed series before export, with identical
-results.
+Run-Gate refuses container lanes on the plain shared main checkout, so the gate
+run needs a linked worktree with `scripts/clone.sh` + `scripts/apply.sh`
+executed inside it first (`build/` is git-ignored and therefore not shared).
 
 ## Image
 
