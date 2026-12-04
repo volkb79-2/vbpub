@@ -536,5 +536,41 @@ for term in \
   grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (a VM-only fact must be filed)"
 done
 
+# --- the seed's guard and the medium's filesystem are stated in the documents, not only in the code -----------------
+# `test-no-cloud-example.sh` pins the example's own bytes; these terms pin what the three documents tell an OPERATOR,
+# because an adopter never reads the example's source. Each term is a behaviour that a false document could hide: the
+# guard's scope (bootcmd and runcmd only, one /bin/sh list), the safe predicate and why the stamp is not it, the live
+# image carrying no cloud-init, the filesystems cloud-init reads a seed from, and the two default-user values this
+# installer leaves alone (DR-183).
+for doc in "$GUIDE" "$README"; do
+  # shellcheck disable=SC2016  # literal document phrases with backticks, never expansions
+  for term in 'their guard covers `bootcmd` and `runcmd` ONLY' 'ONE `/bin/sh` script' 'test -f /etc/cloud/cloud.cfg.d/99-dr.cfg'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") lacks '$term' (the seed's guard covers bootcmd and runcmd only, and its predicate is the marker the installer bakes into the root filesystem)"
+  done
+done
+for doc in "$GUIDE" "$README" "$ARCH"; do
+  cases=$((cases + 1))
+  grep -Fq -- 'reads only a vfat or ISO9660 volume' "$doc" \
+    || bad "$(basename "$doc") lacks 'reads only a vfat or ISO9660 volume' (the medium's filesystem decides whether cloud-init reads the seed at all)"
+done
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # a literal document phrase with backticks, never an expansion
+grep -Fq -- 'carries no `/etc/cloud` at all' "$ARCH" \
+  || bad "docs/INSTALLATION-ARCHITECTURE.md does not say that the live image carries no /etc/cloud at all"
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # a literal document phrase with backticks, never an expansion
+grep -Fq '`sudo: ALL=(ALL) NOPASSWD:ALL`' "$README" \
+  || bad "README.md does not say that the seeded default account keeps cloud-init's passwordless sudo (DR-183)"
+# DR-183 and DR-184 are filed, so the two facts this package could not settle or had to decide are in the backlog too
+# shellcheck disable=SC2016  # literal id lines with backticks, never an expansion
+for term in \
+  'DR-183 — The seeded default user keeps cloud-init sudoers and a foreign gecos' \
+  'DR-184 — A NoCloud medium cloud-init does not read is accepted and its seed is silently lost'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (a VM-only or design fact must be filed)"
+done
+
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi
 exit "$fail"

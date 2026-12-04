@@ -73,6 +73,23 @@ for bootloader in grub systemd-boot; do
     }
     END { exit !(auto == 1 && !bad) }' "$WORK/grub.cfg" \
     || { echo "FAIL $bootloader: want one linux line with dr.mode=auto and noeject and no other linux line with noeject" >&2; exit 1; }
+
+  # The live image must carry NO cloud-init: it is the stock Debian live squashfs with only this build's additions, so the
+  # installed system's cloud-init arrives from the installer and never from here (an image that shipped it would read the
+  # CIDATA seed at the LIVE boot, before anything installed, the very thing the seed example's guard exists for).
+  # `xorriso -find` exits 0 with EMPTY output both when a name is absent and when the whole search fails, so "no output"
+  # alone certifies nothing: a search that found nothing is only a witness when the SAME invocation, in the SAME way, is
+  # shown to report what IS there. The positive control is the expansion's own marker.
+  xorriso -indev "$out" -find / -type f >"$WORK/iso-files" 2>/dev/null \
+    || { echo "FAIL $bootloader: the ISO's own file listing failed, so the cloud-init absence check below could not be run" >&2; exit 1; }
+  grep -Fqx '/dr/target-bootloader' "$WORK/iso-files" \
+    || { echo "FAIL $bootloader: the ISO file listing does not name /dr/target-bootloader, the marker this build just wrote, so an empty cloud-init search below would prove nothing" >&2; exit 1; }
+  xorriso -indev "$out" -find / -name '*cloud*' >"$WORK/iso-cloud-names" 2>/dev/null \
+    || { echo "FAIL $bootloader: the cloud-init search over the ISO failed, so its absence is UNKNOWN (the search exits 0 with empty output when it finds nothing, so a failed search must not read as 'no cloud-init')" >&2; exit 1; }
+  if grep -q 'cloud' "$WORK/iso-cloud-names"; then
+    echo "FAIL $bootloader: the live image carries cloud-init: $(tr '\n' ' ' <"$WORK/iso-cloud-names")" >&2
+    exit 1
+  fi
 done
 
 if "$HERE/build-iso.sh" --base "$WORK/base.iso" --out "$WORK/no-choice.iso" >"$WORK/missing.out" 2>&1; then

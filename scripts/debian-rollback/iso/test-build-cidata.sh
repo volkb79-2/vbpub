@@ -175,6 +175,18 @@ VOLID=$(xorriso -indev "$SUCCESS/cidata.img" -pvd_info 2>/dev/null \
   | awk '/^Volume Id[[:space:]]*:/ { sub(/^Volume Id[[:space:]]*:[[:space:]]*/, ""); print }')
 [ "$VOLID" = CIDATA ] \
   || bad "success: the image's volume label is '$VOLID', want exactly CIDATA (dr-autoinstall finds the medium by that label only)"
+# Two tools answer two different questions, and both are needed for the ONE stick: `xorriso -pvd_info` above reports the
+# ISO's own primary-volume-descriptor field, which is what the writer set; `blkid` reports what a BLOCK-DEVICE probe reads
+# off the finished bytes, the labelled filesystem dr-autoinstall actually mounts. A defect in the published PVD against
+# the real volume header would leave -pvd_info green and blkid empty. cloud-init's NoCloud datasource reads only a vfat
+# or ISO9660 volume, so the TYPE is asserted too: an image that stopped being ISO9660 keeps its label and loses its seed
+# silently (DR-184). blkid needs no root for a regular file.
+BLKID_TYPE=$(blkid -o export "$SUCCESS/cidata.img" 2>/dev/null | sed -n 's/^TYPE=//p')
+[ "$BLKID_TYPE" = iso9660 ] \
+  || bad "success: blkid reads the finished image's filesystem TYPE as '$BLKID_TYPE', want 'iso9660' (cloud-init's NoCloud datasource reads a seed from vfat or iso9660 only; -pvd_info reports the label the writer set and not the filesystem type)"
+BLKID_LABEL=$(blkid -o export "$SUCCESS/cidata.img" 2>/dev/null | sed -n 's/^LABEL=//p')
+[ "$BLKID_LABEL" = CIDATA ] \
+  || bad "success: blkid reads the image's LABEL as '$BLKID_LABEL', want exactly CIDATA (a block-device probe is what dr-autoinstall's listing sees)"
 no_part_left success "$SUCCESS"
 no_tmp_left success
 

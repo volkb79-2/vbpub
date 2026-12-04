@@ -706,7 +706,14 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #                          (SOLE producer of a password is the first-boot generator, DR-154), and its shell is bash:
   #                          /etc/profile.d/dr-firstboot-password.sh is sourced by /etc/profile in every login shell,
   #                          and no user may be handed a shell the installed login files could break.
-  #   datasource_list        NoCloud is a LABEL on a local medium: no network, no DHCP or metadata-service wait. None
+  #                          TWO DEFAULT USER VALUES ARE DELIBERATELY LEFT ALONE because they decide how an operator
+  #                          reaches an account this installer named, and no test or run has settled that yet:
+  #                          `sudo: ALL=(ALL) NOPASSWD:ALL` and the gecos `Ubuntu`. cloud-init sets sudo from its
+  #                          distro-specific default user and NOT from this block's four values, so the installer's
+  #                          default user is legitimately named while its sudoers rule keeps cloud-init's name; verify
+  #                          both on a booted target before changing such a default (DR-183).
+  #   datasource_list        NoCloud is a LABEL on a local medium: cloud-init does no network-discovery and waits for
+  #                          no network, DHCP or metadata service. None
   #                          last ends the search after it, so a seedless boot records "no datasource" instead of
   #                          walking to EC2/OpenStack with timeouts.
   #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
@@ -736,7 +743,8 @@ system_info:
     name: debian
     lock_passwd: true
     shell: /bin/bash
-# NoCloud is a local medium (no network, no DHCP/IMDS wait). None last stops the search and records the miss.
+# NoCloud is a local medium: cloud-init waits for no network, DHCP or metadata service. None last stops the search and
+# records the miss.
 datasource_list: [ NoCloud, None ]
 # The root partition is sized by this installer and later by debian-install-v2, never grown on a boot.
 growpart: {mode: off}

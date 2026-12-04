@@ -74,9 +74,20 @@ medium's top level, beside `dr-install.conf`. Both names or neither (`cloud-init
 half a seed cannot run), `--config` stays required, and a seed path that is missing, a symlink, not
 a regular file or unreadable is refused by name because a seed may also hold a password hash or
 a token. Nothing in the seed is validated — `dr-plan --check-config` judges `dr-install.conf` only
-and `cloud-init` is the seed's only reader. `iso/examples/no-cloud-user-data` and
-`iso/examples/no-cloud-meta-data` are a copy-ready pair; they refuse to run on anything but a
-system this product installed, and no build stages them. With no seed attached the installed
+and `cloud-init` is the seed's only reader. The medium must be ISO9660 or vfat: `cloud-init`'s
+NoCloud datasource reads only a vfat or ISO9660 volume, so the same `CIDATA` label on a btrfs or
+ext4 stick is an install config `cloud-init` never reads (the install itself still works).
+
+`iso/examples/no-cloud-user-data` and `iso/examples/no-cloud-meta-data` are a copy-ready pair, and
+their guard covers `bootcmd` and `runcmd` ONLY: cloud-init runs those two as separate shells and the
+whole `runcmd` list as ONE `/bin/sh` script, so the guard goes first in the list's first item and any
+other top-level key would run on ANY machine the stick is attached to. That is why the pair carries
+nothing else; on a stick it boots other machines too, and both files are readable by anyone who mounts
+it. The predicate is `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`, a file the installer bakes into the
+root filesystem, so the pair refuses to run on anything but a system this product installed — including
+the live image, which carries no `cloud-init` at all. A seeded system's default account, `debian`,
+keeps cloud-init's `sudo: ALL=(ALL) NOPASSWD:ALL` and its `Ubuntu` gecos (DR-183). No build stages the
+pair. With no seed attached the installed
 system prints one console line saying cloud-init found no seed, so a forgotten stick is not mistaken
 for a slow boot.
 
