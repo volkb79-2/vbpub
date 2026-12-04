@@ -203,14 +203,18 @@ def test_config_line_508_a_swap_plan_cannot_own_zero_partition_slots() -> None:
 
     `swap_policy: "on"` with `swap_partition_count: 0` asks for a swap layout
     with no partition to hold it. The retired config guard used to refuse it
-    for schema 2 only; the shared plan rule now refuses it for every root
-    filesystem, which is the contract this test keeps.
+    for schema 2 only; each root filesystem's own named refusal now carries
+    that contract, and no shape slips through to a swap-on/no-slot plan.
     """
     config = load_config(
         raw_json='{"schema_version": 2, "swap_partition_count": 0, "swap_policy": "on"}'
     )
-    for root_fs in ("ext4", "btrfs"):
-        with pytest.raises(lp.LayoutPolicyError, match="at least one when swap_policy=on"):
+    expected = {
+        "ext4": "ext4_swap_partition_count_required",
+        "btrfs": "at least one when swap_policy=on",
+    }
+    for root_fs, match in expected.items():
+        with pytest.raises(lp.LayoutPolicyError, match=match):
             lp.disk_spec(
                 config.partitioning, root_fs=root_fs,
                 schema_version=config.schema_version,

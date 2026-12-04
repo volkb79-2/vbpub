@@ -186,7 +186,15 @@ def test_btrfs_plan_and_install_intro_describe_a_planned_root():
         "data_partitions": [
             {"device": "/dev/vda3", "start": 2048, "sectors": 1, "partlabel": "MDT_COW"},
         ],
-        "plan_table": [{"entry": "root", "gib": 16.0, "start": 2048}],
+        "plan_table": [{
+            "entry": "root", "device": "/dev/vda2", "number": 2,
+            "identifier": "PARTLABEL=root", "start": 2048, "start_gib": 0.001,
+            "sectors": 20971520, "gib": 10.0,
+        }, {
+            "entry": "data", "device": "/dev/vda3", "number": 3,
+            "identifier": "PARTLABEL=MDT_COW", "start": 20973568, "start_gib": 10.001,
+            "sectors": 1048576, "gib": 0.5,
+        }],
         "swap_policy": "off",
         "swap_total_gb": None,
         "swap_retained_before_root_gb": None,
@@ -202,6 +210,7 @@ def test_btrfs_plan_and_install_intro_describe_a_planned_root():
     assert "New root size: 33554432 sectors" in rendered
     assert "Root filesystem: btrfs (1 configured data subvolume(s))" in rendered
     assert "@cow -> /srv/cow" in rendered
+    assert "root" in rendered and "PARTLABEL=MDT_COW" in rendered
     assert "modify the root disk and create the configured swap layout" not in intro
     assert "owns the disk plan on the btrfs root" in intro
 
