@@ -212,9 +212,10 @@ PATH="$WORK/cloudfail-bin:$PATH" check_iso_tree_cloud "$WORK/witness-cloudnone.i
   || { echo "FAIL witness-cloudfail: a failing cloud-init search answered $CLOUD_RC, want 2 (UNKNOWN), so it reads as a pass" >&2; exit 1; }
 grep -qF 'is UNKNOWN' "$WORK/witness-cloudfail.txt" \
   || { echo "FAIL witness-cloudfail: the message does not say the answer is unknown: $(cat "$WORK/witness-cloudfail.txt")" >&2; exit 1; }
-# (b) the package list: a cloud-init entry is caught; the stock list (whose cloud-SUBSTRING names are inside the base
-# fixture) passes; one with no /live/filesystem.packages at all is UNKNOWN, not clean; and one whose list is NOT the base
-# tree's own copy is UNKNOWN too, because then the check judges a list it never accounted for.
+# (b) the package list: a cloud-init entry is caught; a list carrying only the stock cloud-SUBSTRING names passes; and one
+# with no /live/filesystem.packages at all is UNKNOWN, not clean. (Whether the member is the base tree's OWN copy is a
+# separate assertion in the loop above: that is a fact about this build, not about the parser, so it is not one of the
+# helper's outcomes.)
 witness_pkgs() { # witness_pkgs LABEL CONTENT -> $WORK/witness-LABEL.iso carrying /live/filesystem.packages of CONTENT
   local label=$1 content=$2 dir=$WORK/witness-pkg-src-$1
   rm -rf -- "$dir"
