@@ -67,12 +67,28 @@ staged. `iso/build-cidata.sh` creates the `CIDATA` config image owner-only
 (`0600`) the same way, in a fresh `.dr-cidata.*` directory beside `--out`: the
 config it carries may hold a clear-text password.
 
+**One `CIDATA` stick serves the install and the installed system's first boot.**
+The installed system carries `cloud-init`, so its first boot can be seeded; `iso/build-cidata.sh
+--user-data FILE --meta-data FILE` images those two files under cloud-init's own names at the
+medium's top level, beside `dr-install.conf`. Both names or neither (`cloud-init` reads both, so
+half a seed cannot run), `--config` stays required, and a seed path that is missing, a symlink, not
+a regular file or unreadable is refused by name because a seed may also hold a password hash or
+a token. Nothing in the seed is validated — `dr-plan --check-config` judges `dr-install.conf` only
+and `cloud-init` is the seed's only reader. `iso/examples/no-cloud-user-data` and
+`iso/examples/no-cloud-meta-data` are a copy-ready pair; they refuse to run on anything but a
+system this product installed, and no build stages them. With no seed attached the installed
+system prints one console line saying cloud-init found no seed, so a forgotten stick is not mistaken
+for a slow boot.
+
 **A medium labelled as the config medium is used, or the install is refused.**
 The label counts in any letter case (`CIDATA`, `cidata`, `CiData`), and a label
 padded with leading or trailing blanks counts too. A medium so labelled that cannot
 be mounted, or that has no top-level `dr-install.conf`, refuses the install instead
 of falling back to the ISO-embedded or URL config (which may name another disk). A
-cloud-init NoCloud seed (also labelled `cidata`) or an old disk carrying that label
+cloud-init NoCloud seed on its own — a medium with `user-data`/`meta-data` and no
+`dr-install.conf`, which is how the cloud-image builder guest is seeded — is
+therefore refused as a config medium; with the two files beside a top-level
+`dr-install.conf` it is the same stick this product builds, and it installs. An old disk carrying that label
 without a top-level `dr-install.conf` therefore refuses the install too; an old
 medium that still holds the top-level `dr-install.conf` IS USED, however old, when
 it is the only labelled medium, so check `lsblk -o NAME,LABEL` before attaching

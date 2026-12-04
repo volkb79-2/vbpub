@@ -82,7 +82,7 @@ directory, not in Git.
 | Official Debian Live ISO | Yes | Upstream Live installer and GRUB boot path; read-only input to the M2 remaster | Read-only input |
 | M2 Debian rollback Live ISO, GRUB target | Yes | Debian Live plus `/dr` installer payload, live-config hook, and added GRUB entries; installs GRUB on the target | Product ISO variant |
 | M2 Debian rollback Live ISO, systemd-boot target | Yes | Same Live install experience, with the build-time choice passed to the target installer | Product ISO variant |
-| M2 `CIDATA` configuration ISO | No; attach to the M2 Live guest | A `dr-install.conf` volume for `dr-autoinstall`; not a cloud-init seed | Optional configuration medium |
+| M2 `CIDATA` configuration ISO | No; attach to the M2 Live guest | A `dr-install.conf` volume for `dr-autoinstall`, and, when the build was given `--user-data`/`--meta-data`, cloud-init's NoCloud seed beside it: ONE medium serves the install and the installed system's first boot | Optional configuration medium and first-boot seed |
 | NoCloud seed ISO | No; attach to the cloud-image builder guest | `user-data`, `meta-data`, installer scripts, and a `bootloader` marker | Automated builder input |
 | Debian generic cloud image | Yes | Boots the automated builder guest; it is not the rollback product image | Builder input |
 | Installed target disk | Yes, after installation | UEFI ESP, btrfs OS state and separate persistent-data subvolumes, plus the selected target bootloader | Installed system |
@@ -526,7 +526,8 @@ state:
   cannot leave a machine that shows no password and has none. **That includes a
   password set without an interactive root login:** while the flag exists, a
   password set by `ssh -t root@host passwd`, by `ssh root@host chpasswd`, by
-  automation or by a later cloud-init step is overwritten at the next boot, so
+  automation or by a NoCloud seed's `runcmd`/`bootcmd` on that first boot
+  is overwritten at the next boot, so
   log in interactively first (the hook then removes the flag) and change the
   password after that.
 - **Before the first boot has set a password root's password is locked.** There
@@ -612,13 +613,17 @@ The target bootloader changes how each OS state is made bootable:
    `live-config`.
 3. Optionally provide install settings from one source: an attached `CIDATA`
    medium containing `dr-install.conf`, a config embedded in the ISO, or the
-   `dr.config=https://…` kernel parameter. The medium's label counts in any
+   `dr.config=https://…` kernel parameter. The same medium may also carry the
+   INSTALLED SYSTEM's first-boot seed: `user-data` and `meta-data` in its top
+   level beside `dr-install.conf` are read by cloud-init after the target boots
+   for the first time. The medium's label counts in any
    letter case (`CIDATA`, `cidata`, `CiData`), and a label padded with leading
    or trailing blanks counts too. A medium so labelled is USED or the install
    is REFUSED: one that cannot be mounted, or that has no top-level
    `dr-install.conf`, refuses the install instead of falling back to the
-   embedded or URL config, so a cloud-init NoCloud seed (also labelled
-   `cidata`) or an old disk carrying that label **without a top-level
+   embedded or URL config, so a cloud-init NoCloud seed carrying only
+   `user-data`/`meta-data` (which is how the builder guest is seeded) or an old
+   disk carrying that label **without a top-level
    `dr-install.conf`** refuses it too; an old medium that still holds the
    top-level file IS USED, however old, when it is the only labelled medium. Attach exactly one medium carrying the label: with two
    or more the install is refused before anything is mounted (a hybrid image
@@ -682,12 +687,25 @@ The target bootloader changes how each OS state is made bootable:
    `prune --keep N` removes excess older snapshots. User and service data
    stays in separate subvolumes.
 
-The optional M2 `CIDATA` medium is a **configuration medium**, not a NoCloud
-cloud-init seed. It supplies `dr-install.conf` directly to `dr-autoinstall`.
-Its label counts in any letter case, and a label padded with leading or trailing
+The optional M2 `CIDATA` medium is a **configuration medium**: it supplies
+`dr-install.conf` directly to `dr-autoinstall`. The installed system carries
+cloud-init and runs it on every boot, so the same medium can also carry the
+seed of that first boot — `iso/build-cidata.sh --user-data FILE --meta-data FILE`
+imaged both under cloud-init's own names at the medium's top level, beside
+`dr-install.conf`, so ONE stick serves the install and the installed system's
+first boot (D44). The seed is the operator's file: the build copies it byte for
+byte, validates nothing in it (cloud-init is its only reader), requires both
+names together, and refuses a missing, symlinked, non-regular or unreadable one
+by name.
+
+A medium that carries only a seed and no `dr-install.conf` is not a config
+medium: `dr-autoinstall` refuses that install, and its message names both causes
+(a seed is not an install config, and shifting the installer's own config off
+the stick). The medium's label counts in any letter case, and a label padded with
+leading or trailing
 blanks counts too; a medium so labelled is either used or the install is
-refused (D41): a NoCloud seed, which carries the same label and no
-`dr-install.conf`, refuses it, so such a seed must be removed before
+refused (D41): without a top-level
+`dr-install.conf` it refuses it, so a cloud-init-only seed must be removed before
 the install; so does an old disk with that label **without a top-level
 `dr-install.conf`**, a medium that cannot be mounted and one without a
 top-level `dr-install.conf`. An old medium that still holds the top-level
