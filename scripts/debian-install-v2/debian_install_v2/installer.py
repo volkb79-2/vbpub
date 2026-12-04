@@ -4833,6 +4833,20 @@ MaxFileSec=1month
                     following_starts.append(start)
             permitted_end = min(following_starts) if following_starts else disk_sectors
             maximum_size = min(permitted_end - root_start, target_size)
+            if root_start + grown_size > permitted_end:
+                # A partition that starts at the OLD root end is not an
+                # overlap of the old root, but it does sit inside the extent
+                # the grown root now claims: the grow may not swallow it, and
+                # `maximum_size` above must be enforced, not only printed.
+                covering = sorted(
+                    number for number, entry in entries.items()
+                    if number != self.root_number and int(entry["start"]) < root_start + grown_size
+                )
+                raise InstallerError(
+                    f"the grown root extent ends at {root_start + grown_size} sectors but partition(s) "
+                    f"{covering} start before it; the plan permits at most {maximum_size} sectors "
+                    f"({permitted_end} on the disk); refusing to resize the filesystem over them"
+                )
             if grown_size != target_size:
                 raise InstallerError(
                     f"sfdisk produced root size {grown_size} sectors; the plan requires exactly "
