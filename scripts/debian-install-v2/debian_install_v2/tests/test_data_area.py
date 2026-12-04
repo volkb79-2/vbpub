@@ -690,14 +690,14 @@ def test_the_start_report_states_the_achieved_swap_total(tmp_path, monkeypatch):
     monkeypatch.setattr("debian_install_v2.installer.collect_host_facts", lambda _installer: {})
     monkeypatch.setattr("debian_install_v2.installer.format_facts_html", lambda _facts: "")
 
-    assert "2046 of 2048 MiB achieved" in installer._initial_report_message()
+    assert "achieved 2046 MiB against a requested 2048 MiB, short of the target" in installer._initial_report_message()
 
 
 def test_render_plan_states_the_achieved_swap_total(tmp_path):
     from debian_install_v2.bootstrap import _render_plan
 
     plan = _planner(tmp_path, swap_count=3, swap_total=2).show_plan()
-    assert "2046 of 2048 MiB achieved" in _render_plan(plan)
+    assert "achieved 2046 MiB against a requested 2048 MiB, short of the target" in _render_plan(plan)
 
 
 def test_show_plan_omits_legacy_false_iobench_key(tmp_path):

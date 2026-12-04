@@ -216,7 +216,11 @@ by the partition count is allocated slightly short (2 GiB over 3 partitions
 holds 2046 of 2048 MiB). The installer therefore reports both figures —
 `swap_total_gb` (the requested target) and `swap_achieved_mib` (what the plan
 actually partitions) — in the start report, in `plan`'s output and in the
-`swap_partitions` step detail. Why it reports the pair rather than changing
+`swap_partitions` step detail. The clause names the pair neutrally and adds
+`short of the target` only when the plan really holds less: a retained pre-root
+swap that already exceeds the request over-delivers (`achieved 5120 MiB against
+a requested 4096 MiB`), and that must not read as a shortfall. Why it reports
+the pair rather than changing
 the geometry: [the swap report's achieved figure](docs/DESIGN-GUIDE.md#why-the-swap-report-carries-an-achieved-figure).
 Example totals for nominal
 provider capacities (decimal GB; actual sizing uses bytes):

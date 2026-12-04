@@ -270,7 +270,7 @@ def test_the_swap_step_records_the_achieved_total_not_only_the_requested_one(tmp
 
     detail = installer.state.load()["steps"]["swap_partitions"]["detail"]
     assert "3 native GPT swaps activated" in detail
-    assert "2046 of 2048 MiB achieved" in detail
+    assert "achieved 2046 MiB against a requested 2048 MiB, short of the target" in detail
 
 
 def test_pre_root_swap_larger_than_total_is_kept_without_tail_partitions(tmp_path):
@@ -286,7 +286,7 @@ def test_pre_root_swap_larger_than_total_is_kept_without_tail_partitions(tmp_pat
 
 
 def test_the_swap_total_clause_does_not_read_as_a_shortfall_when_it_exceeds(tmp_path, monkeypatch):
-    """A retained pre-root swap larger than the target: '5120 of 4096 MiB achieved'.
+    """A retained pre-root swap larger than the target: 5 GiB retained beats a 4 GiB request.
 
     The figure is arithmetically correct, but 'N of M achieved' reads as a
     shortfall clause while the plan actually holds MORE swap than configured. A
