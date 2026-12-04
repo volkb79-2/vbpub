@@ -693,6 +693,35 @@ Rejected alternatives: **cmru-only env vars** (`username_env`/`token_env`) - a s
 that only one tool reads; **an mdt env file** - a plaintext secret in the persisted home next to the real
 store; **ciu secrets** - the login is a property of the host user's Docker client, not of any stack.
 
+### The editor's credential store, measured (2026-12-04)
+
+The store the rule names is, in a VS Code devcontainer, the Dev Containers extension's own: `config.json`
+sets `"credsStore": "dev-containers-<generation>"`, and that helper is a shim that forwards a JSON request
+over the Unix socket named by `$REMOTE_CONTAINERS_IPC` to the extension server of *its window's generation*.
+Measured in this devcontainer:
+
+* A helper of one generation answers only requests from that generation. Every VS Code window attached to
+  one devcontainer has its own generation and its own socket, and the window that connected last owns
+  `config.json`. A terminal belonging to another window exports the other generation's socket, so every
+  credential lookup there fails with `error getting credentials - err: exit status 255` - and with it a plain
+  `docker pull`, every BuildKit base-image resolve, and `docker login`'s attempt to store the login.
+* The store is not inherently read-only: reached with the right socket, `store`, `get`, `erase` and `list`
+  all work. A store of an *older* generation can even answer `list` while its `get` returns the token-seed
+  placeholder - the reason the doctor's old "an entry exists" check was a false green.
+* Precedence is docker's, not ours: `credsStore` is consulted before `credHelpers`, the config's own `auths`,
+  and the image registry's inferred entry (`docker/cli` `resolveAuthConfigFromImage`), and a failing helper
+  is an error, not a fall-through. An inline `auths` entry alone therefore cannot paper over a broken store.
+* Nothing reaps a generation's server when its window goes away: this devcontainer had 11 generations and
+  ~90 MiB of server processes, and an orphaned helper held a release's output pipe for 11 minutes on
+  2026-11-17 (MDT-104).
+
+So the conditional rule stands, with the environment repaired rather than the config rewritten: the
+configured generation's socket is applied to the shell (`mdt-docker-auth env`, `customization/profile.sh`
+for interactive shells), the login is written through the store while it is reachable, and only a store
+whose socket is gone entirely is detached (0600 backup) for an `auths` entry. `mdt doctor` reports the
+measured verdict (`ok` / `env` / `failing` / `absent`), and `mdt-docker-auth sessions --end-stale` ends the
+generations that can no longer answer.
+
 ## The oci-push test runs where its tools are
 
 `scripts/test_oci_layout_push.py` exercises the active `RELEASE_IMAGE_FLOW=load` path against a

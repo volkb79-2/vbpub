@@ -102,6 +102,28 @@ mdt_ksm_banner() {
     esac
 }
 
+# Docker credential source - applies the configured socket (silent when fine; a
+# wrong REMOTE_CONTAINERS_IPC is per VS Code window, and the helper fails with
+# exit 255 on it) and prints the remediation line otherwise. The tool's header
+# has the measured story; the doctor applies the same rule. A non-interactive
+# shell (git hooks, agents) only gets the state recorded there, so it never
+# waits on a credential helper. See docs/DESIGN-GUIDE.md "Docker Hub login has one holder".
+mdt_docker_auth_note() {
+    case $- in
+        *i*) ;;
+        *) return 0 ;;
+    esac
+    command -v mdt-docker-auth >/dev/null 2>&1 || return 0
+    _mdt_docker_auth_out=$(mdt-docker-auth check 2>/dev/null)
+    case "$_mdt_docker_auth_out" in
+        # The configured window's socket: the helper and every pull need it in this shell.
+        export\ REMOTE_CONTAINERS_IPC=*) eval "$_mdt_docker_auth_out" ;;
+        # A login exists but this shell cannot reach it. Silent when none is configured at
+        # all: absence is `mdt doctor`'s line, not one per shell.
+        docker\ auth:\ env*|docker\ auth:\ failing*) printf '  docker auth %s\n' "$_mdt_docker_auth_out" ;;
+    esac
+}
+
 case "$-" in
     *i*)
         for aliases_file in \
@@ -115,5 +137,6 @@ case "$-" in
         done
         mdt_cgroup_banner
         mdt_ksm_banner
+        mdt_docker_auth_note
         ;;
 esac

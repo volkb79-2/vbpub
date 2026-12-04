@@ -5,6 +5,21 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Added
+- `mdt-docker-auth`: the docker.io credential source for a VS Code devcontainer's shell. Measured
+  2026-12-04: the Dev Containers extension's `credsStore` helper forwards over the Unix socket of the
+  window that last connected (`$REMOTE_CONTAINERS_IPC`); a terminal from another window gets `err: exit
+  status 255` on every lookup, so plain pulls, BuildKit base-image resolves and `docker login` all fail,
+  and `credsStore` outranks `auths`/`credHelpers` (docker/cli `resolveAuthConfigFromImage`), so no inline
+  login can paper over it. `env` applies the configured generation's socket, `check` classifies the source
+  (`ok`/`env`/`failing`/`absent`, `list` only, never `get`), `repair --source` logs in through the store
+  from `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` (detaching an entirely dead store with a 0600 backup), and
+  `sessions [--end-stale]` lists or SIGTERMs the leaked Dev Containers server generations (11 generations,
+  ~90 MiB on this devcontainer). `customization/profile.sh` evaluates `env` in interactive shells;
+  `mdt doctor` reports `check`'s verdict instead of the old config-key guess that read a dead store as
+  "cannot confirm" and an old generation's answering `list` as a login. New script
+  `scripts/mdt-docker-auth.py`, installed as `/usr/local/bin/mdt-docker-auth`; tests in
+  `scripts/test_mdt_docker_auth.py`. Documented in README ("Docker Hub login"), CONSUMERS ("Docker Hub
+  login") and DESIGN-GUIDE ("Docker Hub login has one holder", new measured subsection).
 - `mdt-tmux`: inspect, reconnect to, and clean up the per-terminal tmux sessions a VS Code
   reconnect leaves behind. Every VS Code terminal starts its own `vscode-<UTC>-<pid>` session; a
   reconnect starts *new* ones and leaves the old ones, so a container accumulates empty remnants

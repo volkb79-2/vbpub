@@ -159,6 +159,34 @@ usage_error() {
 # helper's `list` verb (server URLs and usernames; the output is never printed) - never `get`, which returns the secret.
 mdt_hub_login_notice() {
     local config="${DOCKER_CONFIG:-${HOME:-}/.docker}/config.json" state
+    # The scripted path first: mdt-docker-auth applies the three measured precedence rules
+    # (credsStore > credHelpers > auths > inferred image-registry entry, an origin-window
+    # socket, and a failing helper that docker -- not this check -- treats as error), so a
+    # present-and-failing store is reported failing instead of "present"/"cannot confirm".
+    if command -v mdt-docker-auth >/dev/null 2>&1; then
+        mdt-docker-auth check --record --quiet
+        state="$(python3 -I - 2>/dev/null <<'PY'
+import json, os
+path = os.path.expanduser("~/.local/state/mdt/docker-auth.json")
+try:
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+except (OSError, ValueError):
+    print("unknown")
+else:
+    print(f"{data.get('state', 'unknown')}|{data.get('detail', '')}")
+PY
+)"
+        case "${state%%|*}" in
+            ok | ok-inline) return 0 ;;
+            env)
+                echo "[mdt doctor] notice: a docker.io login exists but this shell's REMOTE_CONTAINERS_IPC points at a generation whose helper socket is gone or answers from another window, so every credential lookup and pull fails with exit 255. Apply it: eval \"\$(mdt-docker-auth env)\" - the interactive shells do this themselves (customization/profile.sh). See docs/CONSUMERS.md \"Docker Hub login\"." >&2
+                return 0 ;;
+            failing)
+                echo "[mdt doctor] notice: no docker.io login is reachable from this shell (${state#*|}); anonymous Docker Hub pulls are limited to 100/hour per IP. Repair: mdt-docker-auth repair --source ~/.config/dockerhub/credentials.env, or log in once (docs/CONSUMERS.md \"Docker Hub login\")." >&2
+                return 0 ;;
+        esac
+    fi
     state=$(python3 -I - "$config" <<'PY' 2>/dev/null
 import json, sys
 HUB = {"docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com",

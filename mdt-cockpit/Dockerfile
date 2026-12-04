@@ -970,6 +970,13 @@ RUN chmod 0755 /usr/local/bin/mdt /usr/local/bin/host-escape /usr/local/bin/clau
 # at this point, and it uses the stdlib only, so the image's python3 runs it as-is.
 COPY --chmod=0755 scripts/mdt-tmux /usr/local/bin/mdt-tmux
 
+# mdt-docker-auth: the docker.io credential source for this shell - the configured VS Code
+# generation's socket when one is exported (the helper forwards over it and fails with exit
+# 255 otherwise), a one-time repair from an estate credential file, and the measured verdict
+# `mdt doctor` reports. Stdlib only; the script's header has the measurements and the
+# precedence rules. See docs/DESIGN-GUIDE.md "Docker Hub login has one holder".
+COPY --chmod=0755 scripts/mdt-docker-auth.py /usr/local/bin/mdt-docker-auth
+
 # Repo-owned consumer template: agents do not auto-discover files under
 # /usr/local/share, so projects explicitly copy/adapt this as AGENTS.md and use
 # a one-line CLAUDE.md adapter. Exact versions remain in the generated manifest.

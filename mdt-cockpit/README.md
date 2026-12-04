@@ -830,6 +830,14 @@ non-fatal notice when no `docker.io` entry exists (it checks the config's `auths
 [Docker Hub login](docs/DESIGN-GUIDE.md#docker-hub-login-has-one-holder); how:
 [CONSUMERS](docs/CONSUMERS.md#docker-hub-login).
 
+In a VS Code devcontainer the holder is the editor's own store, and its helper only answers over the socket
+of the window that last connected — a terminal from another window then fails every credential lookup with
+`err: exit status 255`, and a plain `docker pull` or BuildKit base-image resolve with it. `mdt-docker-auth`
+applies the configured socket (`env`, which `profile.sh` evaluates in interactive shells), reports the
+measured verdict (`check`, also what `mdt doctor` prints), logs in once from the estate credential file
+(`repair --source`), and lists or ends the Dev Containers server generations that can no longer answer
+(`sessions [--end-stale]`).
+
 ### Compression and layer topology
 
 BuildKit's generic registry exporter defaults to gzip. `cmru.toml` overrides that:
