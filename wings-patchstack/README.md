@@ -130,6 +130,8 @@ across upstream releases. `test.sh` delegates to the registered `wings`
 Run-Gate lane, which runs in tester-unified under `$CGROUP_PARENT_DEV_GATES`.
 The lane runs the Go build, vet, affected package tests, workflow contract
 tests, and integration compile checks without starting a nested container.
+Run-Gate refuses container lanes on the shared main checkout, so run it from a
+linked worktree after `scripts/clone.sh` + `scripts/apply.sh` inside it.
 Its wrapper refuses Run-Gate extra mounts and `DOCKER_HOST`; its worker checks
 that the standard host Docker socket is absent, and `INTEGRATION=1` is refused.
 The separate registered `coverage` lane runs Assay R1. Exporting a patch series
