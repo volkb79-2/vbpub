@@ -195,6 +195,11 @@ class BtrfsLayoutHost:
     entry. Every other argv is still validated by BoundaryActions' allowlist.
     """
 
+    # When set, `sfdisk -N` ignores the size it was told and writes this one
+    # instead -- the only way to model a tool that produced a boundary the
+    # plan never asked for.
+    grow_sectors: int | None = None
+
     def __init__(self, *, root_sectors: int = OLD_ROOT_SECTORS):
         self.table = {2: {"start": str(ROOT_START), "size": str(root_sectors),
                           "type": layout_policy.LINUX_FS_TYPE_GUID}}
@@ -257,8 +262,10 @@ class BtrfsLayoutHost:
             self.apply_plan(input)
             return True, ""
         if key == _SFDISK_GROW and input:
-            self.table[2]["size"] = str(int(input.strip().lstrip(",").split()[0]))
+            grown = int(input.strip().lstrip(",").split()[0])
+            self.table[2]["size"] = str(self.grow_sectors if self.grow_sectors is not None else grown)
             return True, ""
+
         if key == _KERNEL_RESCAN:
             return True, ""
         if key[:3] == ("/usr/bin/partx", "-a", "--nr"):
@@ -926,6 +933,91 @@ def test_btrfs_stage_two_activates_swaps_and_grows_the_root(tmp_path):
         actions,
         {"btrfs", "blkid", "blockdev", "chattr", "findmnt", "lsattr", "mkdir",
          "mkswap", "mount", "partx", "sfdisk", "swapon", "systemctl", "tee", "udevadm"},
+    )
+
+
+def test_btrfs_stage_two_writes_the_root_cap_boot_guards_when_root_is_capped(tmp_path):
+    """A capped btrfs root keeps cloud-init and initramfs from growing it later.
+
+    The ext4 stage-one test asserts these two files; on btrfs the same step ran
+    STUBBED in every stage-two test, so nothing proved the files are written at
+    all -- the ext4 assertions alone would stay green if the btrfs path silently
+    skipped them.
+    """
+    partitioning = {**VALID_PARTITIONING, "root": 160}
+    installer = _stage_two_installer(
+        tmp_path, BoundaryActions(),
+        partitioning=partitioning,
+        config_overrides={"run_zswap_config": False, "stage2_output": str(_stage2_log(tmp_path))},
+    )
+    # Everything else in the layout needs live geometry; the guards are the step
+    # under test, so they are NOT stubbed (`_stage_two_installer` already stubs
+    # the non-layout steps).
+    installer._swap_partitions_already_planned_in_table = lambda: False
+    for name in (
+        "_disable_active_swap", "_ensure_disk_transaction_manifest",
+        "_apply_known_swap_shape", "_grow_root_to_plan",
+        "_activate_swap_partitions", "_configure_data_area",
+        "_health_gate_swap_devices",
+    ):
+        setattr(installer, name, lambda *_a, **_k: None)
+
+    assert installer._root_guarded() is True  # partitioning.root is a fixed GiB count
+    installer._stage2()
+
+    files = installer.actions.files
+    assert files["/etc/cloud/cloud.cfg.d/99-debian-install-v2-root-cap.cfg"] == (
+        "growpart: {mode: off}\nresize_rootfs: false\n"
+    )
+    assert files["/etc/growroot-disabled"] == ""
+
+
+def test_btrfs_stage_two_writes_no_root_cap_boot_guards_for_an_unguarded_root(tmp_path):
+    """The same step writes nothing when the plan lets the root grow (`root: "*"`)."""
+    installer = _stage_two_installer(
+        tmp_path, BoundaryActions(),
+        config_overrides={"run_zswap_config": False, "stage2_output": str(_stage2_log(tmp_path))},
+    )
+    installer._swap_partitions_already_planned_in_table = lambda: False
+    for name in (
+        "_disable_active_swap", "_ensure_disk_transaction_manifest",
+        "_apply_known_swap_shape", "_grow_root_to_plan",
+        "_activate_swap_partitions", "_configure_data_area",
+        "_health_gate_swap_devices",
+    ):
+        setattr(installer, name, lambda *_a, **_k: None)
+
+    assert installer._root_guarded() is False
+    installer._stage2()
+
+    files = installer.actions.files
+    assert "/etc/cloud/cloud.cfg.d/99-debian-install-v2-root-cap.cfg" not in files
+    assert "/etc/growroot-disabled" not in files
+
+
+def test_btrfs_grow_refuses_a_table_size_the_plan_did_not_ask_for(tmp_path):
+    """`sfdisk -N` may report a size nobody planned; that is a refusal AND a restore.
+
+    The check is the end-at-plan proof: the grown root must END where the plan
+    ends it. A tool that produced a different boundary leaves a live table whose
+    root covers sectors the plan never granted, so the refusal must put the
+    pre-change table back (the M1 restore) rather than only report a surprise.
+    """
+    host = _swap_plan_host()
+    host.grow_sectors = PLAN_ROOT_SECTORS + 2048
+    actions = _layout_actions(host)
+    installer = _btrfs_installer(tmp_path, actions=actions, config_overrides=SWAP_ON_OVERRIDES)
+    pre_change_table = host.dump()
+
+    with pytest.raises(InstallerError, match="sfdisk produced root size") as excinfo:
+        installer._grow_root_to_plan()
+
+    message = str(excinfo.value)
+    assert f"sfdisk produced root size {PLAN_ROOT_SECTORS + 2048} sectors" in message
+    assert "the pre-change partition table was restored and confirmed" in message
+    assert (
+        installer._parse_partition_entries(host.dump())
+        == installer._parse_partition_entries(pre_change_table)
     )
 
 
