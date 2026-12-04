@@ -14,6 +14,11 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-229 | OPEN (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly) | — |
+| KI-230 | OPEN (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch) | — |
+| KI-232 | OPEN, DECISION PENDING (filed 2026-12-04: first refusal aborts the sweep; a policy refusal exits 2 `CONFIG_ERROR` although `REFUSED=4` exists) | — |
+| KI-233 | OPEN (filed 2026-12-04: a committed `resolved` record has no staleness signal, so a consumer that compares `released_at` against the record's own `resolved_at` passes forever) | — |
+| KI-123 | OPEN, FIX IN FLIGHT (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early) | — |
 | KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
 | KI-225 | OPEN (2026-11-28: recursive transaction mkdir can recreate a removed Git common directory or project root during an in-flight operation) | — |
 | KI-220 | CLOSED BY DESIGN (2026-11-27; controller ruling clarified the timeout contract, and the test now checks group disappearance with bounded polling) | branch |
@@ -3090,8 +3095,28 @@ registry requests, printing progress per target) so a 21-target project can be s
 
 ## KI-123 - OCI tag listing aborts at `MAX_REGISTRY_ITEMS` (5000) tags
 
-**Status:** OPEN; severity: minor. `otel/opentelemetry-collector-contrib` lists more than 5000 tags and the whole resolve aborts. Wanted: make the cap a per-source option
+**Status:** OPEN; severity: minor (raised to **blocking for the operator decision of 2026-12-04**, see below). `otel/opentelemetry-collector-contrib` lists more than 5000 tags and the whole resolve aborts. Wanted: make the cap a per-source option
 (`max_tags`) or filter pages by the target's template as they arrive (counting only matching tags), keeping a documented hard ceiling. `tags/list` is not pull-metered on Hub, so paging is cheap.
+
+**Operator decision 2026-12-04 (fix in flight).** The chosen fix is the page-time filter: filter each
+page against the target's template and constraint, count only matches, keep a documented hard
+ceiling on matches. Measured for the motivating case: `docker.io/library/node` lists **9357** tags
+(10 pages at `n=1000`), while its `{version}-slim` / `>=26,<27` match set is a few dozen, so the
+ceiling never trips. Two supporting facts, both measured 2026-12-04:
+
+- The OCI `tags/list` spec has no ordering, only a `last=` cursor, so a template-filtered page
+  cannot be assumed newest-first.
+- Docker Hub's v1 API *does* sort: `?ordering=last_updated` returns newest first, `?ordering=-last_updated`
+  oldest first, and `?name=<substr>` narrows the set (2898 of 9357 for `name=slim`). That makes an
+  optional Hub-only newest-first scan possible, after which an age-eligible match can stop the scan
+  after the first page instead of paging all 9357. This is an optimisation, not part of the unblock.
+
+Why it blocks: `nyxloom/cmru.toml` must move `oci.node-agent` off the forever-moving `26-slim`
+literal onto SemVer selection (`tag = "{version}-slim"`, `constraint = ">=26,<27"`) so it tracks
+the moving 26 line with vetted releases — the operator's decision D1 of 2026-12-04
+(`.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md`). Today that
+declaration refuses with `OCI registry listed more than 5000 tags for library/node` (reproduced
+2026-12-04 with cmru 7.5.0 through `cmru.version_registry.oci_candidates`).
 
 ## KI-124 - OCI scan follow-ups: HEAD evidence, aligned targets, per-tag evidence cache
 
@@ -4662,3 +4687,125 @@ The lanes under items 2 and 3 must stay byte-identical, because the whole-source
   call and requires empty caller streams; Git's trace makes capture removal
   observable, so `4c87eca3075d` is behaviorally killed. The all-30 probe
   confirmed 28 killed mutations and the two text-mode equivalents above.
+
+## KI-229 - the age window is project-wide only, so a project cannot keep its own published image current
+
+**Status:** OPEN (filed 2026-12-04; **operator decision made**, implementation in flight). Severity: should-fix.
+Operator ruling: "own tools/releases are supposed to be the latest. the 14 day window only shall apply to external tools by default."
+
+**Problem.** `age_window_days` is a project-level value (`version_config.py:246-252`,
+`versions.py:1296-1300`) applied to every target of that project (`_resolve_all_targets`,
+`versions.py:2254` and `:2267`). A project that mixes external and own targets therefore cannot
+express the operator's rule. Reproduced 2026-12-04 in `nyxloom/cmru.toml`: `oci.node-agent`
+(external, `docker.io/library/node`) is 11 days too young, and `oci.mdt-base`
+(`ghcr.io/volkb79-2/mdt-cockpit-devcontainer:trixie-py3.14-php8.5-latest` — our OWN published
+image) is 4 days too young. Raising `nyxloom`'s window would exempt the external node target too;
+keeping 14 leaves a fresh own-image release refused for its first weeks, which is backwards: a
+self-published image is *supposed* to be adopted at its release.
+
+**Decision (2026-12-04).** Add a per-target `age_window_days`, with **`0` meaning "no minimum
+age — record the digest only"**. Resolution order: the target's own value, else the project's,
+else the root default (14). `0` must be legal for a target and must not weaken a project or root
+setting for any other target. `oci.mdt-base` then declares `age_window_days = 0`; every other
+target keeps the estate default. The rule is reviewable in the config, which is the control the
+DESIGN-GUIDE already names.
+
+**Accept.** (a) Grammar: `version_config.py` `_keys` for a target gains `age_window_days`; a target
+value must be an integer >= 0 (a project value stays >= 1, or also accepts 0 — state which).
+(b) `_resolve_target` takes an effective window rather than always the project's, and a `0`
+window skips the cutoff comparison entirely (rolling, semver and override paths alike).
+(c) The `_ResumeStore` fingerprint (`versions.py:743-745`) includes the target's effective
+window, so an interrupted resolve resumes on the same policy.
+(d) Report/`--json` rows show the window actually applied, so a `0` is visible.
+(e) Docs: SPEC (the `[versions]` grammar and the cutoff rule), DESIGN-GUIDE (the
+external-versus-own distinction with the operator's wording), CONSUMERS (a worked example).
+(f) Tests: a project with one default and one `age_window_days = 0` target resolves when one
+target is freshly published; the default target in the same project still refuses; `0` on a
+project-level key behaves as decided; the fingerprint differs when the target window changes.
+
+**Related:** KI-124(c) (per-tag evidence cache) and KI-123 (the tag cap) are the other two
+parts of this resolve.
+
+## KI-230 - an age-window refusal names no way out, and the rolling form refuses the override escape hatch
+
+**Status:** OPEN (filed 2026-12-04). Severity: should-fix (operator: "error message is only half
+understood and it does not give constructive advice how to proceed").
+
+**Problem.** The shipped refusal is:
+
+```
+CMRU versions: target 'oci.node-agent' rolling OCI tag '26-slim' is newer than the 14-day age
+cutoff (2026-12-01T01:31:39Z > 2026-11-20T02:15:17Z); CMRU versions: warning: nyxloom:oci.node-agent
+uses publisher-supplied OCI image-created time because the registry has no Last-Modified timestamp
+```
+
+It states the fact and the weak-evidence warning, and nothing about what to do. Worse, the
+obvious remedy — an exact `version` + `reason` override with an `expires` date — is hard-refused
+for rolling targets (`versions.py:541-542`, "rolling OCI selection does not support exact
+overrides"), and the other obvious remedy, `selection = "semver"`, dead-ends on repositories
+above the tag cap (KI-123) unless the message checks the cap first. The message cannot be acted
+on by the operator who reads it.
+
+**Wanted.** Every age-window refusal states, in the same message: the cutoff date, how many days
+remain for the failed candidate ("eligible from <date>"), and the concrete alternatives with the
+numbers to write:
+- "pin a literal versioned tag (age-eligible now: <newest eligible tag>)";
+- "switch to SemVer selection (`tag = \"{version}-slim\"`) — only if the repository lists fewer
+  than the tag cap; today it lists <n>, so this fails until KI-123 is fixed";
+- "raise `age_window_days` for this target (per-target, KI-229; `0` = no minimum age)" — naming
+  the own-versus-external rule;
+- "an exact `version` + `reason` override is not supported for rolling selection; it is for
+  SemVer selection".
+Never print advice the tool would then refuse: compute the tag count or the cap status before
+recommending semver.
+
+**Accept.** A test per refusal shape (rolling too young, semver source with no eligible version)
+asserts the message contains each applicable remedy and the zero-day value, and asserts the semver
+advice is omitted (or qualified) when the repository exceeds the cap. SPEC's age-window refusal
+clause gains the required-content list.
+
+## KI-232 - a policy refusal exits 2 (CONFIG_ERROR) and aborts the whole sweep at the first target
+
+**Status:** OPEN, DECISION PENDING (filed 2026-12-04). Severity: minor. Two behaviours observed in
+one run; the operator deferred both to a later decision.
+
+1. **Exit code.** `cmru versions resolve` for `nyxloom` exited **2** (`CONFIG_ERROR`,
+   `exit_codes.py`) although nothing in the declaration is invalid — the tag is too young, a
+   policy condition. `REFUSED = 4` is documented as "refused or blocked by policy/verification;
+   nothing changed", which is this. Either the taxonomy is wrong here or the doc needs to say why
+   an age-window refusal is a configuration error; a CI consumer cannot currently tell a
+   misconfiguration from "wait two weeks".
+2. **First-failure abort.** The sweep stops at the first failing target and prints no report, so
+   the operator learns about one blocker per run. Reproduced 2026-12-04: with `oci.node-agent`
+   blocking, `oci.mdt-base` (also too young) was invisible until a second run. KI-176 set the
+   precedent for npm targets (report every target the manifest does not allow, one run, exit
+   non-zero). Wanted: the same shape for age-window refusals across the selected projects.
+
+**Close when.** The exit-code classification is decided and implemented (SPEC S8), and one
+`resolve` of a project with two too-young targets reports both in a single run with per-target
+reasons, writing nothing.
+
+## KI-233 - a committed `resolved` record has no staleness signal for consumers
+
+**Status:** OPEN (filed 2026-12-04, found while auditing base-image pins estate-wide). Severity:
+minor, but it silently defeats the freshness rule.
+
+**Problem.** A consumer that compares its Dockerfile pin against the committed record compares
+`released_at` against the cutoff derived from the record's own `resolved_at` — both historical
+values. `tester-base/tests/test_pins.py` (`check_entry(entry, record["resolved_at"], …)`) does
+exactly this, so a record from any date passes forever as long as it was correct when written;
+the pin never has to move. found while auditing: the record there is from 2026-10-19 and nothing
+requires it to be refreshed. mdt-cockpit owns the only staleness check in the estate
+(`scripts/stage_tool_artifacts.py`, `RECORD_MAX_AGE_DAYS = 28`) and had to implement it itself
+(KI-198 lists five independent implementations of the freshness rule; this is a sixth shape).
+
+**Wanted.** Either `cmru versions check` gains a record-age verdict (a record older than N days —
+the estate's 28 = 2 × the window — is reported as stale with the resolve command), or the docs
+and every consumer state that a pin check must compare `resolved_at` against *build time*, not
+against itself. Prefer the first: one tool owns the rule instead of per-project script copies.
+Reference the same mechanism when the per-target window lands (KI-229): a `age_window_days = 0`
+target still needs a record-age signal.
+
+**Close when.** A test drives a record aged past the limit and gets a non-zero `check` (or a
+documented stale status in `--json`), and the estate's pin tests either use that verdict or the
+docs name it as their contract.
