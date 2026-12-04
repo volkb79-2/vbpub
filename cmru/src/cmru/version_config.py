@@ -190,7 +190,11 @@ def _validate_auth_fields(raw: dict, where: str, *, allow_partial: bool) -> None
 def _resolved(raw: object, where: str) -> dict:
     if not isinstance(raw, dict):
         _fail(f"{where} must be a table")
-    _keys(raw, {"version", "resolved_at", "age_cutoff", "sources", "provenance"}, where)
+    _keys(
+        raw,
+        {"version", "resolved_at", "age_cutoff", "age_window_days", "sources", "provenance"},
+        where,
+    )
     version = _nonempty(raw.get("version"), f"{where}.version")
     resolved_at = _nonempty(raw.get("resolved_at"), f"{where}.resolved_at")
     age_cutoff = _nonempty(raw.get("age_cutoff"), f"{where}.age_cutoff")
@@ -230,6 +234,13 @@ def _resolved(raw: object, where: str) -> dict:
         _fail(f"{where}.age_cutoff must be an ISO timestamp")
     if cutoff.tzinfo is None:
         _fail(f"{where}.age_cutoff must include a timezone")
+    # Optional on read: a record written by a release before KI-229's follow-up
+    # carries no window, and its reader must keep accepting it.
+    window = raw.get("age_window_days")
+    if window is not None and (
+        not isinstance(window, int) or isinstance(window, bool) or window < 0
+    ):
+        _fail(f"{where}.age_window_days must be an integer >= 0 (0 = no minimum age)")
     return copy.deepcopy(raw)
 
 
