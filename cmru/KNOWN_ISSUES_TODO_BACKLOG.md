@@ -4854,3 +4854,35 @@ target still needs a record-age signal.
 **Close when.** A test drives a record aged past the limit and gets a non-zero `check` (or a
 documented stale status in `--json`), and the estate's pin tests either use that verdict or the
 docs name it as their contract.
+
+## KI-234 - a Docker Hub 429 can be reported with no window detail (`x-ratelimit-*` is not read)
+
+**Status:** OPEN (filed 2026-12-05, found from a live refusal during the estate base-pin work).
+
+**Problem.** `cmru/src/cmru/version_registry.py` `_rate_limited()` builds its operator-facing
+message and its `window` attribute from the **unprefixed** headers only (`ratelimit-limit`,
+`ratelimit-remaining`, `Retry-After`). Docker Hub sends **both** spellings
+(`ratelimit-remaining: 0;w=3600` *and* `x-ratelimit-remaining: 0;w=3600`, measured 2026-12-05 from
+`docker-ratelimit-source: 152.53.179.117`). When only the `x-` spelling is present — or the
+unprefixed one is absent from the 429 response — `window` is `None` and the parenthetical detail is
+dropped, so the whole operator-facing message degrades to:
+
+    registry rate limit (HTTP 429) for https://...
+
+Measured on the real path: `cmru versions resolve nyxloom` exited 5 at `oci.ntfy` during
+`p3-base-pins-20261205T0730` and the run log contains exactly `rate limit (HTTP 429)` with no
+`ratelimit-*` detail (the same log contains the `ratelimit-limit` string only from unrelated
+config text, not from the exception). The operator therefore cannot tell how long to wait, and
+had to reason about it from the outside — which is the exact question this message exists to answer.
+
+Note `x-ratelimit-*` is not read **anywhere** in cmru (`grep` over `src/`, `tests/`, `docs/`
+finds no occurrence), and `tests/test_versions_rate_limit.py:40` pins only the prefixed spelling,
+so the gap is locked in by the test that should have caught it.
+
+**Wanted.** `_rate_limited()` reads either spelling, preferring the prefixed one; its `window` and
+its message detail are populated from whichever is present. A test feeds a 429 header set carrying
+**only** `x-ratelimit-remaining: 0;w=3600` and asserts the message names the window. Keep the
+existing prefixed test as a positive control.
+
+**Close when.** A 429 carrying only the `x-` spelling produces a message that names the window and
+sets `exception.window`, and the case is covered by a test in `tests/test_versions_rate_limit.py`.
