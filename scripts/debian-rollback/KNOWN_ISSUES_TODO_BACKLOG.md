@@ -714,6 +714,6 @@ include a post-fix Secure Boot VM boot.
 
 **State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-84, P-rollback-42, P-rollback-43, P-rollback-44, scripts/debian-rollback/docs/ZFS-POC-PLAN.md, DR-96
 
-**Problem.** DR-84 closed the core/backend split before ZFS code existed. L3 has now ported `storage/zfs.py` and `boot/zbm.py` (merged `f4562cc8d`), but no ISO has been built from that candidate and the P-44 guest acceptance has not run.
-**Wanted.** Build the ZFS ISO from the candidate, then run P-44 on its installed disk and record the boot, rollback, and no-swap observations. This is the acceptance half of DR-96, kept as its own row because it is the next ladder step and needs its own guest run.
+**Problem.** The artifact-tooling half is built: `iso/build-zfs-iso.sh`, `iso/dr-zfs-autoinstall.sh`, `iso/zfs-config-hook.sh`, `iso/fetch-zbm-efi.sh`, and `poc/install-zfs.sh` now build and install the separate ZFS artifact on the merged runtime. The registered `offline` lane passes at `3390190bd`. Its synthetic-base test verifies the staged `files/` payload and excludes the dropped `dr-zfs-state`. No ISO was built from a real Debian base, and guest acceptance P-44 has NOT run.
+**Wanted.** Build an ISO from a verified Debian Live base, install it on the target box, then run P-44 and record the boot, rollback, and no-swap observations. This is the acceptance half of DR-96, kept as its own row because it is the next ladder step and needs its own guest run.
 
