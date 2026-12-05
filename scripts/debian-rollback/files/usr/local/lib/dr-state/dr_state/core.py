@@ -846,6 +846,33 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
             )
         requested = _managed_target(command[1], _stored(context))
     _publish(context, requested=requested)
+    # install-btrfs writes this delegator before install-grub, so that command
+    # cannot distinguish a fresh installer stub from one left by a prior run.
+    # gen-menu creates the target, so validate the target only after publication.
+    if _require_boot(context).name != "grub":
+        return 0
+    delegator = context.paths.esp_delegator_cfg
+    try:
+        delegator_status = os.lstat(delegator)
+    except FileNotFoundError:
+        return 0
+    except OSError as error:
+        raise Refused(f"cannot inspect GRUB delegator {delegator}: {error}") from error
+    if stat.S_ISLNK(delegator_status.st_mode) or not stat.S_ISREG(
+        delegator_status.st_mode
+    ):
+        raise Refused(f"GRUB delegator {delegator} is not a regular file")
+    menu = context.paths.esp_grub_cfg
+    try:
+        menu_status = os.lstat(menu)
+    except FileNotFoundError as error:
+        raise Refused(
+            f"GRUB delegator {delegator} points to missing menu {menu} after gen-menu"
+        ) from error
+    except OSError as error:
+        raise Refused(f"cannot inspect GRUB menu {menu}: {error}") from error
+    if stat.S_ISLNK(menu_status.st_mode) or not stat.S_ISREG(menu_status.st_mode):
+        raise Refused(f"GRUB menu {menu} is not a regular file after gen-menu")
     return 0
 
 
@@ -1333,16 +1360,6 @@ def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-grub takes no arguments")
     _ensure_esp(context)
-    try:
-        os.lstat(context.paths.esp_delegator_cfg)
-    except FileNotFoundError:
-        delegator_preexisted = False
-    except OSError as error:
-        raise Refused(
-            f"cannot inspect GRUB delegator {context.paths.esp_delegator_cfg}: {error}"
-        ) from error
-    else:
-        delegator_preexisted = True
     context.paths.esp_dir.mkdir(parents=True, exist_ok=True)
     (context.paths.esp / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
     if _boot_chain_value(context.paths) == BOOT_CHAIN_SIGNED:
@@ -1391,15 +1408,6 @@ def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
                 + (f": {detail}" if detail else "")
             )
     _grub(context).install()
-    # install-btrfs invokes install-grub before gen-menu on a first install. Preserve
-    # that order, but on a later invocation do not report success if an existing
-    # signed delegator now points at no menu.
-    if delegator_preexisted and not context.paths.esp_grub_cfg.exists():
-        raise Refused(
-            f"GRUB delegator {context.paths.esp_delegator_cfg} points to missing "
-            f"menu {context.paths.esp_grub_cfg}; run dr-state gen-menu before "
-            "install-grub"
-        )
     return 0
 
 
