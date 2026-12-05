@@ -577,9 +577,15 @@ mutant("scripts/controller/lib.sh", "usage-retry-time-only-lib.sh",
        'r"NEVER_MATCH_A_DATED_RETRY"')
 mutant("scripts/controller/lib.sh", "usage-retry-insufficient-balance.sh",
        'if current.get("code") == "insufficient_balance":', 'if False:')
+# An explicit caller value must survive the config load. The guard that enforces it
+# moved INTO the loader when config was centralised (`controller_apply_config_file`
+# refuses to replace a value the caller exported), so the mutant moves with it. The
+# old target -- a save/restore in `controller_init` -- became unreachable the moment
+# the loader took over, and mutating unreachable code is a SURVIVOR that proves
+# nothing: it was found surviving in the registered lane and the target was removed.
 mutant("scripts/controller/lib.sh", "controller-run-dir-override.sh",
-       '[[ -z $requested_runs_dir ]] || CONTROLLER_RUNS_DIR=$requested_runs_dir',
-       ': # ignore the explicit environment override')
+       '    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then',
+       '    if false && [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then')
 mutant("scripts/controller/resume-usage-limited.sh", "resume-usage-detection.sh",
        'if ! reset_time=$(usage_retry_text "$run_file" "$runs_dir/$run.err"); then continue; fi',
        'reset_time=unknown')
