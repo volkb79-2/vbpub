@@ -231,6 +231,56 @@ class SignedChainTest(_support.TemporaryRootTest):
         )
         self.assertEqual(self.delegator.read_text(encoding="utf-8"), DELEGATOR)
 
+    def test_gen_menu_refuses_delegator_with_inserted_set_root(self) -> None:
+        self.add_signed_sources()
+        context = self.installer_context()
+        self.delegator.parent.mkdir(parents=True, exist_ok=True)
+        self.delegator.write_text(DELEGATOR, encoding="utf-8")
+
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
+        self.delegator.write_text(
+            f"search --no-floppy --fs-uuid --set=root {ESP_UUID}\n"
+            "set root=(hd1,gpt2)\n"
+            "configfile /EFI/dr/grub.cfg\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(Refused, "extra non-empty line"):
+            execute(context, ("gen-menu",))
+
+    def test_gen_menu_refuses_delegator_with_extra_unrelated_line(self) -> None:
+        self.add_signed_sources()
+        context = self.installer_context()
+        self.delegator.parent.mkdir(parents=True, exist_ok=True)
+        self.delegator.write_text(DELEGATOR, encoding="utf-8")
+
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
+        self.delegator.write_text(
+            DELEGATOR + "echo unexpected\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(Refused, "extra non-empty line"):
+            execute(context, ("gen-menu",))
+
+    def test_gen_menu_refuses_delegator_with_wrong_esp_uuid(self) -> None:
+        self.add_signed_sources()
+        context = self.installer_context()
+        self.delegator.parent.mkdir(parents=True, exist_ok=True)
+        self.delegator.write_text(DELEGATOR, encoding="utf-8")
+
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
+        self.delegator.write_text(
+            DELEGATOR.replace(ESP_UUID, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(Refused, "wrong UUID"):
+            execute(context, ("gen-menu",))
+
     def test_gen_menu_refuses_missing_noncanonical_delegator_target(self) -> None:
         self.add_signed_sources()
         context = self.installer_context()
@@ -251,7 +301,9 @@ class SignedChainTest(_support.TemporaryRootTest):
             execute(context, ("gen-menu",))
 
         self.assertIn(str(self.delegator), str(refused.exception))
-        self.assertIn(str(missing_target), str(refused.exception))
+        self.assertIn("wrong target", str(refused.exception))
+        self.assertIn("/EFI/dr-alt/grub.cfg", str(refused.exception))
+        self.assertEqual(str(missing_target), str(self.paths.esp / "EFI" / "dr-alt" / "grub.cfg"))
 
     def test_the_signed_chain_keeps_the_marker_and_the_format(self) -> None:
         self.add_signed_sources()
@@ -307,6 +359,7 @@ class SignedChainTest(_support.TemporaryRootTest):
             self.paths.esp_grub_cfg.is_file(),
             "gen-menu did not restore the missing menu for the existing delegator",
         )
+        self.assertEqual(self.delegator.read_text(encoding="utf-8"), DELEGATOR)
 
     # --- the unsigned fallback ---------------------------------------------------
     def test_without_the_signed_sources_grub_mkimage_keeps_an_absolute_prefix(
