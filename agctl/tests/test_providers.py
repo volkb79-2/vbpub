@@ -163,12 +163,19 @@ def test_an_absent_registry_file_refuses_naming_the_path(tmp_path):
             '[provider."p".account."a"]\nkey_var = "V"\nkeyvar = "W"\n',
             "unknown key",
         ),
-        # Required service facts, and their type/emptiness.
+        # Required service facts, and their type/emptiness. A provider that declares an
+        # account is a real provider table (not a bare dotted id), so it reaches the normal
+        # field checks.
         (
-            'schema_version = 1\n[provider."p"]\napi_dialect = "openai-codex"\n',
+            'schema_version = 1\n[provider."p"]\napi_dialect = "openai-codex"\n'
+            '[provider."p".account."a"]\nkey_var = "V"\n',
             "missing the required key 'kind'",
         ),
-        ('schema_version = 1\n[provider."p"]\nkind = "x"\n', "missing the required key 'api_dialect'"),
+        (
+            'schema_version = 1\n[provider."p"]\nkind = "x"\n'
+            '[provider."p".account."a"]\nkey_var = "V"\n',
+            "missing the required key 'api_dialect'",
+        ),
         ('schema_version = 1\n[provider."p"]\nkind = 3\napi_dialect = "openai-codex"\n', "non-empty string"),
         (
             'schema_version = 1\n[provider."p"]\nkind = ""\napi_dialect = "openai-codex"\n',
