@@ -30,6 +30,13 @@ from pathlib import Path
 NYXLOOM_DIR = Path(__file__).resolve().parent
 REPO_ROOT = NYXLOOM_DIR.parent
 BAKE_FILE = NYXLOOM_DIR / "docker-bake.hcl"
+# The resolver's record for the agent-cli BASE image. `images.env` is written by
+# `cmru versions resolve nyxloom`; the bake target forwards it as `NODE_IMAGE`,
+# so the release build cannot name a node version of its own (v1 P2). A missing
+# or malformed file must fail HERE, before compose/buildx is involved: an empty
+# `NODE_IMAGE` would otherwise reach `FROM ${NODE_IMAGE}` and fail one layer late
+# with a message that names the Dockerfile rather than the missing resolution.
+AGENT_CLI_IMAGES_ENV = NYXLOOM_DIR / "infra" / "agent-cli" / "images.env"
 # GHCR package names this release publishes (for post-push visibility mirroring).
 GHCR_PACKAGE_NAMES = ["nyxloomd", "nyxloom-agent-cli"]
 
@@ -113,10 +120,36 @@ def sync_ghcr_package_visibility(package_names: list[str]) -> None:
             log(f"Synced {package_name} visibility to {synced}")
 
 
+def agent_cli_node_image() -> str:
+    """`NODE_IMAGE` from the resolver's record. Missing/empty/unparsable is a
+    configuration error (exit 1), never a silently invented default."""
+    try:
+        text = AGENT_CLI_IMAGES_ENV.read_text(encoding="utf-8")
+    except OSError as exc:
+        fail(
+            f"cannot read the agent-cli image record {AGENT_CLI_IMAGES_ENV}: {exc}. "
+            "It is rendered by `cmru versions resolve nyxloom` and committed; "
+            "run that resolve and commit infra/agent-cli/images.env"
+        )
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = (part.strip() for part in stripped.split("=", 1))
+        if key == "NODE_IMAGE" and value:
+            return value
+    fail(
+        f"{AGENT_CLI_IMAGES_ENV} declares no NODE_IMAGE. It is the resolver's "
+        "record of the agent-cli base image; re-run `cmru versions resolve nyxloom` "
+        "rather than naming a node version by hand"
+    )
+    raise AssertionError("unreachable: fail() exits")
+
+
 def _bake(extra: list[str], version: str) -> None:
-    env = {**os.environ, "NYXLOOM_VERSION": version}
+    env = {**os.environ, "NYXLOOM_VERSION": version, "NODE_IMAGE": agent_cli_node_image()}
     argv = ["docker", "buildx", "bake", "-f", str(BAKE_FILE), "all", *extra]
-    log(f"$ NYXLOOM_VERSION={version} {' '.join(argv)}")
+    log(f"$ NYXLOOM_VERSION={version} NODE_IMAGE={env['NODE_IMAGE']} {' '.join(argv)}")
     subprocess.run(argv, check=True, cwd=str(NYXLOOM_DIR), env=env)
 
 

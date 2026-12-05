@@ -36,6 +36,8 @@ NYXLOOM = Path(__file__).resolve().parents[1]
 REPO = NYXLOOM.parent
 DOCKERFILE = NYXLOOM / "infra" / "agent-cli" / "Dockerfile"
 IMAGES_ENV = NYXLOOM / "infra" / "agent-cli" / "images.env"
+BAKE_FILE = NYXLOOM / "docker-bake.hcl"
+BUILD_PUSH = NYXLOOM / "build-push.py"
 
 
 def _target(project: str, target_id: str) -> dict:
@@ -230,3 +232,62 @@ def test_a_template_suffix_outside_the_version_group_keeps_the_variant_tags_out(
     _pat, excluding = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0-0")
     assert excluding("v2.0.0-alpha-noble") is None
     assert excluding("v1.62.0-noble") == "1.62.0"
+
+
+# --- the RECORD reaches the build that actually publishes -------------------------------
+
+def _load_build_push():
+    """`build-push.py` is a script, not an importable package module."""
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location("nyxloom_build_push", BUILD_PUSH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_bake_target_forwards_the_node_image_from_the_record():
+    """D4 (reachability): `docker-bake.hcl` is what `build-push.py` bakes, so the
+    `NODE_IMAGE` build arg must be supplied THERE. Without this the manual
+    `docker build` in the README works while the RELEASE path fails at
+    `FROM ${NODE_IMAGE}` -- a base chosen by nothing on the only build that ships.
+
+    Either half turns this red when reverted: drop `NODE_IMAGE` from the target's
+    `args` and the Dockerfile's defaultless ARG goes unset; add a `variable
+    "NODE_IMAGE" { default = ... }` and a hand-typed version is back.
+    """
+    code = "\n".join(
+        line for line in BAKE_FILE.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    assert re.search(r'NODE_IMAGE\s*=\s*"\$\{NODE_IMAGE\}"', code), (
+        "the nyxloom-agent-cli bake target must forward NODE_IMAGE as a build arg"
+    )
+    # No default: a literal here is the hand-typed base version the record replaces.
+    assert not re.search(r'variable\s+"NODE_IMAGE"\s*\{[^}]*default', code, re.DOTALL), (
+        "NODE_IMAGE must have NO bake-file default; it comes from images.env"
+    )
+    source = BUILD_PUSH.read_text(encoding="utf-8")
+    assert '"NODE_IMAGE": agent_cli_node_image()' in source, (
+        "build-push.py must read NODE_IMAGE from images.env and export it to bake"
+    )
+
+
+def test_build_push_reads_the_node_image_from_the_record_and_refuses_without_it():
+    """The value comes from the committed record; absence FAILS, never defaults."""
+    import tempfile
+
+    module = _load_build_push()
+    assert module.agent_cli_node_image() == _env_values()["NODE_IMAGE"]
+    # A record with no NODE_IMAGE is a configuration error (fail() exits 1), not
+    # an empty string handed to `FROM ${NODE_IMAGE}` one layer later.
+    with tempfile.TemporaryDirectory() as directory:
+        empty = Path(directory) / "images.env"
+        empty.write_text("# only comments\n", encoding="utf-8")
+        module.AGENT_CLI_IMAGES_ENV = empty
+        with pytest.raises(SystemExit) as exited:
+            module.agent_cli_node_image()
+        assert exited.value.code == 1, "an absent NODE_IMAGE must fail loudly (exit 1)"
