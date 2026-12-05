@@ -624,10 +624,10 @@ DRIVER
     || { echo "FAIL config-medium-mounted-medium-cannot-mount-REFUSES: the medium was never mounted: $CM_LOG"; fail=1; }
   # 4. a mounted medium without a top-level dr-install.conf REFUSES; a directory of that name is not the file either
   run_config x 0 0 "$MEDIUM_NOCONF"
-  cm_case mounted-medium-without-config-REFUSES 3 'has no dr-install.conf' 'CONFIG_SRC=iso-embedded'
+  cm_case mounted-medium-without-config-REFUSES 3 'has no top-level dr-install.conf' 'CONFIG_SRC=iso-embedded'
   MEDIUM_DIRCONF=$WORK/medium-dirconf; mkdir -p "$MEDIUM_DIRCONF/dr-install.conf"
   run_config x 0 0 "$MEDIUM_DIRCONF"
-  cm_case mounted-medium-config-is-a-directory-REFUSES 3 'has no dr-install.conf'
+  cm_case mounted-medium-config-is-a-directory-REFUSES 3 'has no top-level dr-install.conf'
   # 5. no medium announces itself: no refusal, no config, and mount is never called for a disk that is not one
   for devices in '/dev/sda\n/dev/sdb\n' '/dev/sda\n/dev/sdb1 CIDATA2\n' '/dev/sda\n/dev/sdb1 xcidata\n'; do
     printf '%s' "$devices" >"$WORK/cm.devices"
@@ -694,7 +694,25 @@ DRIVER
   # the operator had just added the missing file
   printf '/dev/sdb\n/dev/sdb1 CIDATA\n' >"$WORK/cm.devices"
   run_config x 0 0 "$MEDIUM_NOCONF"
-  cm_case no-config-medium-REFUSES 3 'has no dr-install.conf'
+  # The refusal names BOTH causes a seed-only medium can have now: one stick may carry the installer's config AND
+  # cloud-init's seed (L2), so a medium labelled cidata without dr-install.conf is either an operator's stick that lost its
+  # config or a cloud-init-only seed attached to the wrong stage. It must not read as "put the install config there".
+  cm_case no-config-medium-REFUSES 3 'has no top-level dr-install.conf (a cloud-init-only seed is not an install config)'
+  # 12b. ONE medium carrying BOTH is the product's shape (L2): the install config and cloud-init's NoCloud seed live on
+  # the same stick, so a medium holding all three files still installs from its dr-install.conf and its seed is never
+  # read, copied or unmounted away. A refusal here would make the shipped one-stick flow impossible.
+  MEDIUM_BOTH=$WORK/medium-both; mkdir -p "$MEDIUM_BOTH"
+  printf 'TARGET_DISK=/dev/sda\nHOSTNAME=one-stick\n' >"$MEDIUM_BOTH/dr-install.conf"
+  printf '#cloud-config\nruncmd:\n  - [ true ]\n' >"$MEDIUM_BOTH/user-data"
+  printf 'instance-id: one-stick\n' >"$MEDIUM_BOTH/meta-data"
+  run_config x 0 0 "$MEDIUM_BOTH"
+  cm_case config-and-seed-on-one-medium-INSTALLS 0 'CONFIG_SRC=cidata:/dev/sdb1' 'has no dr-install.conf'
+  [ -f "$WORK/cm-run/config" ] || { echo "FAIL config-medium-config-and-seed-on-one-medium-INSTALLS: no config was copied"; fail=1; }
+  cmp -s "$MEDIUM_BOTH/dr-install.conf" "$WORK/cm-run/config" \
+    || { echo "FAIL config-medium-config-and-seed-on-one-medium-INSTALLS: the copied config is not the medium's own dr-install.conf"; fail=1; }
+  # the seed is not this script's business: it neither copies it nor copies it over the config
+  [ ! -e "$WORK/cm-run/user-data" ] && [ ! -e "$WORK/cm-run/meta-data" ] \
+    || { echo "FAIL config-medium-config-and-seed-on-one-medium-INSTALLS: dr-autoinstall copied the seed files into $WORK/cm-run"; fail=1; }
   printf '%s\n' "$CM_LOG" | grep -Fq 'umount ' \
     || { echo "FAIL config-medium-no-config-medium-unmounts-first: the medium was left mounted: $CM_LOG"; fail=1; }
   # 13. `udevadm settle` is BOUNDED and its failure is NOT a refusal: it only waits for pending udev events, so a
