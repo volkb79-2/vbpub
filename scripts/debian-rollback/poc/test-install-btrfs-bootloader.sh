@@ -382,9 +382,15 @@ sed -n '/^# BEGIN target tool helpers$/,/^# END target tool helpers$/p' \
 # shellcheck disable=SC1091  # extracted from the installer under test
 source "$WORK/target-helpers.sh"
 cases=$((cases + 1))
-[ "$(target_tools_for grub)" = "grub-mkimage grub-editenv" ] || bad "grub target tools are not derived"
+[ "$(target_tools_for grub 0)" = "grub-mkimage grub-editenv" ] \
+  || bad "grub target tools are not derived"
+# The signed chain copies Debian's two signed stages instead of building an image, so grub-mkimage is not a target
+# tool there: requiring it would refuse an install that never runs it.
 cases=$((cases + 1))
-[ "$(target_tools_for systemd-boot)" = "bootctl" ] || bad "systemd-boot target tools are not derived"
+[ "$(target_tools_for grub 1)" = "grub-editenv" ] \
+  || bad "signed grub target tools still require grub-mkimage"
+cases=$((cases + 1))
+[ "$(target_tools_for systemd-boot 0)" = "bootctl" ] || bad "systemd-boot target tools are not derived"
 T=$WORK/target-root
 mkdir -p "$T/usr/bin" "$T/usr/sbin"
 touch "$T/usr/bin/bootctl" "$T/usr/sbin/grub-mkimage"

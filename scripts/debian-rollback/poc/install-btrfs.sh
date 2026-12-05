@@ -6,7 +6,12 @@
 #   install-btrfs.sh --device /dev/vdb --yes [--bootloader grub|systemd-boot]
 #                    [--root-gib N] [--suite trixie] [--mirror URL] [--security-mirror URL]
 #                    [--hostname NAME] [--root-password PW] [--root-password-hash HASH]
-#                    [--root-password-first-boot] [--root-ssh-authorized-key KEY]... [--dry-run]
+#                    [--root-password-first-boot] [--root-ssh-authorized-key KEY]... [--secure-boot] [--dry-run]
+#
+# Secure Boot: --secure-boot installs Debian's signed boot chain (shim as the first stage, its signed GRUB as the
+# second) instead of a grub-mkimage image, and it works with --bootloader grub only: there is no signed systemd-boot
+# chain here. Without the flag the installed chain is the unsigned GRUB image (recorded as `os` in
+# /etc/dr-boot-chain, against `signed-shim` for this one).
 #
 # SSH: with --root-ssh-authorized-key (repeatable, one OpenSSH public key per occurrence) the keys are written in the
 # order given to /root/.ssh/authorized_keys (0700 directory, 0600 file, root:root; an identical line only once). Every
@@ -32,7 +37,7 @@
 # dr-state copies the newest bootable pair per state to a deduplicated ESP pool.
 set -euo pipefail
 
-DEVICE="" ; YES=0 ; DRY=0 ; BOOTLOADER=grub
+DEVICE="" ; YES=0 ; DRY=0 ; BOOTLOADER=grub ; SECURE_BOOT=0
 SUITE=trixie ; MIRROR=http://deb.debian.org/debian ; SECURITY_MIRROR=http://deb.debian.org/debian-security
 HOSTNAME_=drpoc ; ROOTPW=root ; ROOTPW_HASH="" ; ROOTPW_FIRSTBOOT=0 ; ROOTPW_EXPLICIT=0
 # ROOT_GIB: where the btrfs root partition ENDS, in whole GiB from the disk start (default 10). dr-plan validates it
@@ -195,6 +200,7 @@ while [ $# -gt 0 ]; do
     --root-ssh-authorized-key) ROOT_SSH_KEYS+=("${2:?}"); shift 2 ;;   # one OpenSSH public key for root; repeatable
     --root-gib) ROOT_GIB=${2-}; ROOT_GIB_SET=1; shift 2 ;;   # where the root partition ENDS (GiB); the tail stays unpartitioned. ${2-}: an empty value is a value this script refuses by name below, not an absent one
     --bootloader) BOOTLOADER=${2:?}; shift 2 ;;
+    --secure-boot) SECURE_BOOT=1; shift ;;
     --dry-run) DRY=1; shift ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -203,6 +209,11 @@ done
 [ -n "$DEVICE" ] || die "--device is required"
 [ "$YES" = 1 ] || die "refusing to wipe $DEVICE without --yes"
 case "$BOOTLOADER" in grub|systemd-boot) ;; *) die "--bootloader must be grub or systemd-boot" ;; esac
+# Secure Boot needs a signed second stage, and the only one Debian publishes for this chain is GRUB's. Refusing here
+# (before the disk is touched) keeps the choice a decision the caller makes, never a fallback this script picks.
+[ "$SECURE_BOOT" = 0 ] \
+  || [ "$BOOTLOADER" = grub ] \
+  || die "--secure-boot needs --bootloader grub; systemd-boot has no signed chain here, so --secure-boot and --bootloader systemd-boot cannot both be honoured"
 # the same rule dr-plan applies to ROOT_SSH_AUTHORIZED_KEY: this script can also be run by hand, so it validates itself.
 # Each occurrence is validated on its own and the value is never echoed back (a key is credential-shaped).
   for key in "${ROOT_SSH_KEYS[@]}"; do
@@ -371,6 +382,12 @@ BOOT_PACKAGES=grub-efi-amd64
 # bootctl is Debian's `systemd-boot-tools` package, not `systemd`: the booted system needs it for `set-default`/
 # `boot-once`/`gen-menu`, and this install needs it for `install-systemd-boot`.
 [ "$BOOTLOADER" = systemd-boot ] && BOOT_PACKAGES=systemd-boot,systemd-boot-efi,systemd-boot-tools
+# Secure Boot: Debian's signed first stage is shim (`shim-signed`, which ships /usr/lib/shim/shimx64.efi.signed) and
+# its signed second stage is `grub-efi-amd64-signed` (/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed). The
+# unsigned `grub-efi-amd64` is NOT installed on this chain: it is what grub-mkimage would come from, and this chain
+# copies the two signed bytes dr-state finds on the target instead. This is a second list, never a replacement for
+# the unsigned one above.
+if [ "$SECURE_BOOT" = 1 ]; then BOOT_PACKAGES=grub-efi-amd64-signed,shim-signed; fi
 run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
 # cloud-init is in the list for one reason: the provider/host-owner runs debian-install-v2 afterwards, from its own
 # repository, the way a netcup image is installed and then v2 is started (PLAN-2026-12-04-layout §0 answer 7). v2 needs
@@ -383,6 +400,10 @@ run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initram
 # nothing. debootstrap does not reliably choose among alternative dependencies, so the D-Bus side is spelled out.
 
 # BEGIN target tool helpers
+# The two bytes Debian signs, on the target: shim's first stage and the GRUB it hands over to. dr-state's signed
+# branch copies exactly these, so their paths are named here and in the completeness refusal as the same two facts.
+SIGNED_SHIM_SOURCE=/usr/lib/shim/shimx64.efi.signed
+SIGNED_GRUB_SOURCE=/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed
 target_has() { # target_has PROGRAM -> 0 when the target installs it in one of PATH's directories
   local program=$1 dir
   for dir in usr/local/sbin usr/local/bin usr/sbin usr/bin sbin bin; do
@@ -390,9 +411,11 @@ target_has() { # target_has PROGRAM -> 0 when the target installs it in one of P
   done
   return 1
 }
-target_tools_for() { # target_tools_for BOOTLOADER -> every program dr-state runs for that backend
+target_tools_for() { # target_tools_for BOOTLOADER SECURE_BOOT -> every program dr-state runs for that backend
   case "$1" in
-    grub) echo "grub-mkimage grub-editenv" ;;
+    # The signed chain runs no grub-mkimage: dr-state copies the two signed stages, and grub-editenv still writes the
+    # environment. The unsigned chain builds its image and needs grub-mkimage.
+    grub) if [ "${2:-0}" = 0 ]; then echo "grub-mkimage grub-editenv"; else echo "grub-editenv"; fi ;;
     systemd-boot) echo "bootctl" ;;
     *) return 1 ;;
   esac
@@ -401,10 +424,17 @@ target_tools_for() { # target_tools_for BOOTLOADER -> every program dr-state run
 
 if [ "$DRY" != 1 ]; then
   # Fail with the missing program named, before dr-state reports an exec failure from inside the chroot.
-  for tool in $(target_tools_for "$BOOTLOADER"); do
+  for tool in $(target_tools_for "$BOOTLOADER" "$SECURE_BOOT"); do
     target_has "$tool" \
       || die "the target has no $tool after debootstrap; the $BOOTLOADER bootloader cannot be installed or refreshed"
   done
+  # The signed chain copies these two files, so a missing one is named here and not left to a chroot copy failure.
+  if [ "$SECURE_BOOT" = 1 ]; then
+    for signed_file in $SIGNED_SHIM_SOURCE $SIGNED_GRUB_SOURCE; do
+      [ -f "$T$signed_file" ] \
+        || die "the target has no $signed_file after debootstrap; the signed Secure Boot chain cannot be installed without it"
+    done
+  fi
 fi
 
 if [ "$BOOTLOADER" = systemd-boot ] && [ "$DRY" != 1 ]; then
@@ -447,6 +477,24 @@ printf 'deb %s %s-updates main\ndeb %s %s-security main\n' "$MIRROR" "$SUITE" "$
 # in run 2a, see RESULTS; networkd/resolved is the better product answer and stays an open item.)
 run mkdir -p "$T/etc/network/interfaces.d"
 printf 'allow-hotplug eth0\niface eth0 inet dhcp\n' | write_file "$T/etc/network/interfaces.d/eth0"
+
+# Which boot chain this target carries, recorded once at install time so a reader (and a later operator) never has to
+# infer it from what happens to be in /usr/lib after an upgrade. `signed-shim` is the Secure Boot chain (shim +
+# signed GRUB), `os` the unsigned grub-mkimage image this installer has always written.
+if [ "$SECURE_BOOT" = 1 ]; then BOOT_CHAIN=signed-shim; else BOOT_CHAIN=os; fi
+echo "$BOOT_CHAIN" | write_file "$T/etc/dr-boot-chain"
+run chmod 644 "$T/etc/dr-boot-chain"
+# The signed GRUB image carries /EFI/debian as its embedded prefix, so the firmware chain reads
+# EFI/debian/grub.cfg and nothing the installer alone could put there would run: that stub is what hands over to the
+# menu dr-state owns and regenerates (EFI/dr/grub.cfg). Written here, where the ESP UUID is a known fact, and only on
+# this chain: an unsigned image needs no stub. The search names the ESP by UUID, never by label (two disks on one host
+# can both carry the installer's label) and never by partition number.
+if [ "$SECURE_BOOT" = 1 ]; then
+  run mkdir -p "$T/boot/efi/EFI/debian"
+  printf 'search --no-floppy --fs-uuid --set=root %s\nconfigfile /EFI/dr/grub.cfg\n' "$EUUID" \
+    | write_file "$T/boot/efi/EFI/debian/grub.cfg"
+  run chmod 644 "$T/boot/efi/EFI/debian/grub.cfg"
+fi
 
 # BEGIN payload-copy helpers
 payload_members() ( # payload_members SOURCE TARGET: NUL-delimited archive members

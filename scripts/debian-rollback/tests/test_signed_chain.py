@@ -31,6 +31,10 @@ GRUB_SIGNED = b"grub-signed-bytes\n"
 ROOT_UUID = "11111111-2222-3333-4444-555555555555"
 ESP_UUID = "66666666-7777-8888-9999-aaaaaaaaaaaa"
 
+SHIM_SOURCE = "/usr/lib/shim/shimx64.efi.signed"
+GRUB_SIGNED_SOURCE = "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
+DELEGATOR_PATH = "/boot/efi/EFI/debian/grub.cfg"
+
 DELEGATOR = (
     f"search --no-floppy --fs-uuid --set=root {ESP_UUID}\n"
     "configfile /EFI/dr/grub.cfg\n"
@@ -64,45 +68,51 @@ class SignedChainTest(_support.TemporaryRootTest):
             encoding="ascii",
         )
         self.runner = RecordingRunner()
+        self.shim_source = self.paths.absolute(SHIM_SOURCE)
+        self.grub_source = self.paths.absolute(GRUB_SIGNED_SOURCE)
+        self.delegator = self.paths.absolute(DELEGATOR_PATH)
 
     # --- fixtures ---------------------------------------------------------------
     def add_signed_sources(self) -> None:
         for source, payload in (
-            (self.paths.shim_efi_source, SHIM),
-            (self.paths.grub_signed_source, GRUB_SIGNED),
+            (self.shim_source, SHIM),
+            (self.grub_source, GRUB_SIGNED),
         ):
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(payload)
+        self.record_chain("signed-shim")
 
-    def write_chain_record(self, value: str) -> None:
-        record = self.paths.absolute("/etc/dr-boot-chain")
-        record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(value, encoding="ascii")
+    def record_chain(self, value: str) -> None:
+        """The install-time fact ``install-btrfs.sh`` writes; it decides the chain."""
 
-    def context(self) -> Context:
-        return Context(
-            paths=self.paths,
-            storage=_UnusedStorage(),
-            runner=self.runner,
-            clock=lambda: datetime(2026, 12, 5, tzinfo=UTC),
-            env={},
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-        )
+        self.paths.boot_chain_record.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.boot_chain_record.write_text(value + "\n", encoding="ascii")
 
-    def destinations(self) -> list[Path]:
+    def destinations(self) -> list[tuple[Path, bytes]]:
+        esp = self.paths.esp
         return [
-            self.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI",
-            self.paths.esp / "EFI" / "BOOT" / "grubx64.efi",
-            self.paths.esp / "EFI" / "debian" / "shimx64.efi",
-            self.paths.esp / "EFI" / "debian" / "grubx64.efi",
+            (esp / "EFI" / "BOOT" / "BOOTX64.EFI", SHIM),
+            (esp / "EFI" / "BOOT" / "grubx64.efi", GRUB_SIGNED),
+            (esp / "EFI" / "debian" / "shimx64.efi", SHIM),
+            (esp / "EFI" / "debian" / "grubx64.efi", GRUB_SIGNED),
         ]
 
     def grub_mkimage_calls(self) -> list[list[str]]:
         return [call for call in self.runner.calls if call[0] == "grub-mkimage"]
 
     def install(self) -> int:
-        return execute(self.context(), ("install-grub",))
+        return execute(
+            Context(
+                paths=self.paths,
+                storage=_UnusedStorage(),
+                runner=self.runner,
+                clock=lambda: datetime(2026, 12, 5, tzinfo=UTC),
+                env={},
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            ),
+            ("install-grub",),
+        )
 
     # --- the signed chain -------------------------------------------------------
     def test_the_signed_chain_copies_debian_stages_and_never_compiles_an_image(
@@ -116,13 +126,11 @@ class SignedChainTest(_support.TemporaryRootTest):
             "the signed chain must not run grub-mkimage: a Secure Boot firmware "
             "cannot start an unsigned image",
         )
-        for destination, payload in (
-            (self.destinations()[0], SHIM),
-            (self.destinations()[1], GRUB_SIGNED),
-            (self.destinations()[2], SHIM),
-            (self.destinations()[3], GRUB_SIGNED),
-        ):
-            self.assertTrue(destination.is_file(), f"{destination} was not written")
+        for destination, payload in self.destinations():
+            self.assertTrue(
+                destination.is_file(),
+                f"the signed chain did not write {destination}",
+            )
             self.assertEqual(
                 destination.read_bytes(),
                 payload,
@@ -137,9 +145,13 @@ class SignedChainTest(_support.TemporaryRootTest):
     def test_the_signed_chain_writes_the_delegator_stub_for_the_dr_menu(self) -> None:
         self.add_signed_sources()
         self.assertEqual(self.install(), 0)
-        delegator = self.paths.esp_delegator_cfg
-        self.assertEqual(delegator.read_text(encoding="utf-8"), DELEGATOR)
-        self.assertEqual(stat.S_IMODE(os.lstat(delegator).st_mode), 0o644)
+        self.assertTrue(
+            self.delegator.is_file(),
+            f"the signed chain did not write {self.delegator}; the signed GRUB "
+            "image's embedded prefix is /EFI/debian, so that stub is what it reads",
+        )
+        self.assertEqual(self.delegator.read_text(encoding="utf-8"), DELEGATOR)
+        self.assertEqual(stat.S_IMODE(os.lstat(self.delegator).st_mode), 0o644)
         # The delegator is not the menu: install-grub must leave EFI/dr/grub.cfg to
         # gen-menu, which owns it and checks its marker on every publish.
         self.assertFalse(
@@ -164,7 +176,11 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.assertEqual(len(calls), 1, "the unsigned install must build one image")
         argv = calls[0]
         prefix_index = argv.index("-p")
-        self.assertEqual(argv[prefix_index + 1], "/EFI/dr")
+        self.assertEqual(
+            argv[prefix_index + 1],
+            "/EFI/dr",
+            "the unsigned image's prefix must be the absolute /EFI/dr",
+        )
         self.assertNotIn(
             "(,gpt1)",
             " ".join(argv),
@@ -172,20 +188,36 @@ class SignedChainTest(_support.TemporaryRootTest):
             "correct on the disk the image was written for",
         )
         self.assertFalse(
-            self.paths.esp_delegator_cfg.exists(),
+            self.delegator.exists(),
             "the unsigned chain must not write the signed chain's delegator",
         )
 
     def test_one_signed_source_without_the_other_is_refused_by_name(self) -> None:
-        shim = self.paths.shim_efi_source
-        shim.parent.mkdir(parents=True, exist_ok=True)
-        shim.write_bytes(SHIM)
-        with self.assertRaisesRegex(
-            Refused, "usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
-        ):
+        self.record_chain("signed-shim")
+        self.shim_source.parent.mkdir(parents=True, exist_ok=True)
+        self.shim_source.write_bytes(SHIM)
+        with self.assertRaisesRegex(Refused, GRUB_SIGNED_SOURCE):
             self.install()
         self.assertEqual(self.grub_mkimage_calls(), [])
         self.assertFalse(self.paths.esp_marker.exists())
+
+    def test_a_malformed_chain_record_is_refused_by_name(self) -> None:
+        self.record_chain("signed")
+        with self.assertRaisesRegex(Refused, "signed-shim"):
+            self.install()
+        self.assertEqual(self.grub_mkimage_calls(), [])
+
+    def test_a_signed_record_without_its_sources_is_never_downgraded(self) -> None:
+        """The record is a fact: losing the files must be loud, not a silent unsigned image."""
+
+        self.record_chain("signed-shim")
+        with self.assertRaisesRegex(Refused, SHIM_SOURCE):
+            self.install()
+        self.assertEqual(
+            self.grub_mkimage_calls(),
+            [],
+            "a target recorded as signed must never be downgraded to an unsigned image",
+        )
 
 
 if __name__ == "__main__":
