@@ -2235,8 +2235,13 @@ families are rejected (exit 2). Target source tables use the closed values `.pyp
 common SemVer-compatible subset. That subset has NO prerelease exclusion: a prerelease sorts
 below its own release, so `<X` also matches `X.0.0-alpha...` (and, with a `{version}`-only OCI
 `tag` template, every hyphenated registry variant such as `-windowsservercore-ltsc2025`); an
-upper bound that excludes them MUST be written `<X.0.0-0`, as `docs/CONSUMERS.md` states with
-the measured case. A single target has exactly one source; an aligned target has
+upper bound that excludes the prereleases and variants OF THE VERSION IT NAMES MUST be written
+`<X.0.0-0`, as `docs/CONSUMERS.md` states with the measured case. That spelling does NOT
+filter a prerelease of an intermediate version inside the range (`26.15.0-rc.1` satisfies
+`>=26.0.0,<27.0.0-0`), so no constraint expresses "stable only" across a range; P4's planned
+`allow = stable|rc|any` release-kind filter is required for that policy. A lower bound `>=X`
+needs no such spelling because it already excludes the prereleases below `X`.
+A single target has exactly one source; an aligned target has
 at least two and CMRU MUST find the same version in every source whose timestamp is at or before
 the target's cutoff. OCI source tables name a fully-qualified image. Their `selection` field is
 `selection = "semver"` by default or `selection = "rolling"`. SemVer selection uses a tag template with exactly one

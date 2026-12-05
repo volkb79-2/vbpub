@@ -889,8 +889,10 @@ version shared by multiple sources. The constraint is a comma-separated SemVer-c
 ### An upper bound admits prereleases unless you write `<X.0.0-0`
 
 CMRU's SemVer subset has **no prerelease exclusion**: a prerelease sorts *below* its own
-release, so `<X` matches `X.0.0-alpha…` and `>=X` matches it too. Writing `<3.8.0` therefore
-does **not** mean "the 3.7 line" — `3.8.0-windowsservercore-ltsc2025` satisfies
+release, and the direction matters: an UPPER bound `<X` therefore
+matches `X.0.0-alpha…`, while a LOWER bound `>=X` does not (measured: `3.8.0-alpha` satisfies
+`<3.8.0` but not `>=3.8.0`; `>=3.7.0` rejects `3.7.0-alpha`). Writing `<3.8.0` therefore does
+**not** mean "the 3.7 line" — `3.8.0-windowsservercore-ltsc2025` satisfies
 `>=3.7.0,<3.8.0` and, being a 3.8.0 tuple, outranks every real `3.7.x`. Where the OCI `tag`
 template fixes a suffix outside `{version}` (`v{version}-noble`), Docker Hub's multi-arch
 variant tags (`-nanoserver-ltsc2022`, `-windowsservercore-*`, `-alpine`) cannot match at all;
@@ -913,10 +915,23 @@ image = "docker.io/library/traefik"
 tag = "v{version}"
 ```
 
-Use `<X.0.0-0` for every upper bound on an OCI target. Only the upper bound needs it: a `>=`
-lower bound written without a suffix already starts at the release itself and excludes the
-prereleases below it (measured: `>=3.7.0` rejects `3.7.0-alpha`), so adding `-0` to a lower
-bound would widen the range rather than narrow it.
+Use `<X.0.0-0` for every OCI upper bound to exclude prereleases and variants of the ceiling
+version `X`. It does not exclude prereleases or variants of intermediate versions inside the
+range. Only the upper bound needs it: a `>=` lower bound written without a suffix already
+starts at the release itself and excludes prereleases below it (measured: `>=3.7.0` rejects
+`3.7.0-alpha`), so adding `-0` to a lower bound would widen the range rather than narrow it.
+
+**What `-0` does and does not cover.** It removes the prereleases and variant tags *of the
+version named in the bound* — the `X.0.0` the ceiling is written on. It does **not** filter a
+prerelease or variant of an INTERMEDIATE version inside the range: `26.15.0-rc.1` satisfies
+`>=26.0.0,<27.0.0-0` (measured), and its sort key outranks the stable `26.14.0`. A constraint
+can therefore never mean "stable releases only" across the whole range. P4's planned
+`allow = stable|rc|any` release-kind filter is the fix; until then, the residual is bounded
+in practice because Docker Hub publishes variants only for versions that already have a
+plain tag. Measured on `library/node` (120 `-slim` matches, 84 with suffixes) and
+`library/traefik`, **no** admitted prerelease or variant carried a higher
+`(major, minor, patch)` than the newest plain stable. Treat `<X.0.0-0` as a ceiling guard, and
+review the chosen tag whenever the stack's release cadence changes.
 
 PyPI is unaffected. PEP 440 prereleases (`17.0.0b1`, `2.0.0rc2`) carry no hyphen, so they are
 not SemVer prereleases at all — CMRU cannot parse them as versions, they never match a
