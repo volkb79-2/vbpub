@@ -294,19 +294,22 @@ filesystem_check() { # filesystem_check LABEL VALUE WANT_RC EXPECTED_OUTPUT EXPE
   fi
   if [ "$want_rc" = 0 ]; then
     out=$("$PLAN" --lsblk "$ONE" --config "$cfg" 2>/dev/null); rc=$?
-    [ "$rc" = 0 ] && grep -qx -- "FILESYSTEM=$value" <<<"$out" \
-      || { echo "FAIL $label-plan-output: rc=$rc, expected FILESYSTEM=$value: $out"; fail=1; }
+    if [ "$rc" != 0 ] || ! grep -qx -- "FILESYSTEM=$value" <<<"$out"; then
+      echo "FAIL $label-plan-output: rc=$rc, expected FILESYSTEM=$value: $out"; fail=1
+    fi
   fi
 }
 filesystem_check filesystem-zfs-accepted zfs 0 FILESYSTEM=zfs ''
 filesystem_check filesystem-btrfs-accepted btrfs 0 FILESYSTEM=btrfs ''
 filesystem_check filesystem-ext4-REFUSES ext4 3 '' 'ext4'
 out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1')" 2>/dev/null); rc=$?
-[ "$rc" = 0 ] && grep -qx 'FILESYSTEM=btrfs' <<<"$out" \
-  || { echo "FAIL filesystem-absent-default: rc=$rc, expected FILESYSTEM=btrfs: $out"; fail=1; }
+if [ "$rc" != 0 ] || ! grep -qx 'FILESYSTEM=btrfs' <<<"$out"; then
+  echo "FAIL filesystem-absent-default: rc=$rc, expected FILESYSTEM=btrfs: $out"; fail=1
+fi
 out=$("$PLAN" --lsblk "$ONE" --no-config 2>/dev/null); rc=$?
-[ "$rc" = 0 ] && grep -qx 'FILESYSTEM=btrfs' <<<"$out" \
-  || { echo "FAIL filesystem-no-config-default: rc=$rc, expected FILESYSTEM=btrfs: $out"; fail=1; }
+if [ "$rc" != 0 ] || ! grep -qx 'FILESYSTEM=btrfs' <<<"$out"; then
+  echo "FAIL filesystem-no-config-default: rc=$rc, expected FILESYSTEM=btrfs: $out"; fail=1
+fi
 
 # --- an explicit TARGET_DISK in a candidate list LARGER than the pipe buffer (DR-162) ----------------------------
 # dr-plan matched the list with `printf '%s\n' "$candidates" | grep -qx "/dev/$name"` under `set -uo pipefail`: grep -q
