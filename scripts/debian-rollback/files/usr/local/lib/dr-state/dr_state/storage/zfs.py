@@ -324,10 +324,13 @@ class ZfsStorage:
         target_dataset = f"{ROOT_DATASET}/{target.bare}"
         snapshot = f"{source_dataset}@{target.bare}"
         datasets, snapshots = self._inventory()
-        if target_dataset in datasets or snapshot in snapshots:
+        conflicts = sorted(
+            name for name in snapshots if name.rsplit("@", 1)[-1] == target.bare
+        )
+        if target_dataset in datasets or conflicts:
+            blocker = target_dataset if target_dataset in datasets else conflicts[0]
             raise Refused(
-                f"cannot create checkpoint {target.name}; "
-                f"{target_dataset if target_dataset in datasets else snapshot} already exists"
+                f"cannot create checkpoint {target.name}; {blocker} already exists"
             )
         try:
             self._run(
