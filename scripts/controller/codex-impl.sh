@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Launch one Codex implementation or review job and persist its run stream locally.
 # Usage: codex-impl.sh <worktree> <prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Start a round-1 pi review on the Open Design account the implementer did NOT
 # use, and prove the review left the reviewed worktree exactly as it found it.
 # Usage: pi-review.sh <worktree> <absolute-prompt-file> <run-name>
@@ -407,7 +408,7 @@ marker_is_ours() {
 # refusal can run before this function writes anything.)
 review_prompt=''
 prepare_review_material() {
-  local wt=$1 base='' base_source= path=$REVIEW_MATERIAL_DIR
+  local wt=$1 base='' base_source='' path=$REVIEW_MATERIAL_DIR
   mkdir -p -- "$path" || return 1
   # THE BASE IS EXPLICIT OR IT IS THE BRANCH'S OWN FORK EDGE (CTL-103).
   #

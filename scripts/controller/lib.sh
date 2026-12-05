@@ -59,7 +59,11 @@ controller_apply_config_file() {
     # a newline; a command substitution or backtick is still expanded, exactly
     # like sourcing, which is why this file is host-owned and never committed.
     if [[ -n $value ]]; then
-      value=$(eval "printf '%s' \"$value\"") 2>/dev/null || value=$value
+      # On an expansion failure keep the RAW text rather than the empty result,
+      # so a broken value is visible instead of silently becoming "". (The
+      # `|| value=$value` form shellcheck reads as a self-assignment.)
+      expanded=$(eval "printf '%s' \"$value\"") 2>/dev/null || expanded=$value
+      value=$expanded
     fi
     if [[ -v $key && -n ${!key-} ]]; then
       # Present AND NON-EMPTY: replace it only when it came from the default set AND

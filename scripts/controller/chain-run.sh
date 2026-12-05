@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Run a fixed list of gate lanes one after another, detached-friendly, and leave a marker file for the controller.
 #
 # usage: chain-run.sh [--head <sha>] [--remote-host <alias>] [--stop-on-fail] [--unset-env <NAME>]... <worktree> <project-subdir> <log-prefix> <lane>...
