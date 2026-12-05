@@ -108,14 +108,18 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 ## Restart read (`resume-read.sh`)
 
-`resume-read.sh <main|platform|core|assay|hostobs|edge|rollback>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+`resume-read.sh <main|platform|core|assay|hostobs|edge|rollback|vbpub-<project>>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
-The role list is fixed (`resume-read.sh:35`, `TOPICS`): a **project sub-controller**
-such as `vbpub-agctl` is not one of them, so the hook's
-`resume-read.sh vbpub-agctl` exits 2 with a usage line and prints nothing.
-Until CTL-105 gives a project role a slice set, such a session reads its own
-`PRIME.md`, `HANDOFF.md` and latest `STATE.md` blocks directly — by absolute
-path, since its cwd may be a worktree.
+The registered topics are fixed (`resume-read.sh:35`, `TOPICS`). A **project
+sub-controller** such as `vbpub-agctl` is *derived* instead, at run time (CTL-105):
+the role names a state directory that holds a `STATE.md`, and a managed pane's
+`PI_CTL_NAME` supplies the suffix (`vbpub-<project>` -> `<project>`). So
+`resume-read.sh vbpub-agctl` and `resume-read.sh agctl` both print the topic
+slices, and a project keeps its `PRIME.md` beside its own `STATE.md` rather than
+copying it into the shared programme directory. The derivation requires the
+`STATE.md` to exist: a role naming a directory without one is still refused with
+exit 2, so a typo cannot become a silent empty read. A role whose `PI_CTL_NAME`
+does not match it is not consulted.
 
 ## Successor restart (`compact-resume.sh`, `clear-resume.sh`)
 

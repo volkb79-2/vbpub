@@ -97,7 +97,7 @@ together.
 | CTL-102 | `codex-impl.sh` lacks the pi wrappers' implementer scaffolding: no E-021 yield block with the priming-brief path, no `--report`/`NO-REPORT`, no `.live` progress sidecar, no steering, and no prompt-rules append. Measured 2026-12-05 from the operator's switch to Codex-luna implementers: a luna fix run stopped after its first subtask with **no report and no `.prime.md`**, so the successor-priming discipline did not exist for it | High | OPEN 2026-12-05 |
 | CTL-103 | `pi-review.sh` derives the reviewed diff from `merge-base HEAD origin/main`, which on a long-lived branch is the FORK POINT, not the series base: an L4 Secure Boot review was handed 46 commits and 23 files including L2's cloud-init/CIDATA work and then reported out-of-scope changes as a finding (the true series diff is 18 commits, 13 files, 0 CIDATA). Every review through this wrapper is silently widened or narrowed | High | OPEN 2026-12-05 |
 | CTL-104 | `start_job` resolves the repository from the controller's LAUNCH cwd, so a controller launched with `PI_CTL_CWD` inside a git worktree treats that worktree as the repository and refuses every job with `ENOENT ... lstat '<worktree>/.worktrees'`; the whole dispatch path is dead for a sub-controller that legitimately sits in its own worktree, and no `cd` in a tool call can fix it | High | OPEN 2026-12-05 |
-| CTL-105 | `resume-read.sh` has a fixed role list, so a project sub-controller role reads nothing after a compaction: the hook's own first command exits 2 with a usage line | Minor | OPEN 2026-12-05 |
+| CTL-105 | `resume-read.sh` has a fixed role list, so a project sub-controller role reads nothing after a compaction: the hook's own first command exits 2 with a usage line | Minor | FIXED 2026-12-05 |
 
 ---
 
@@ -2731,7 +2731,7 @@ where `PI_CTL_CWD` is described).
 
 ## CTL-105 — a project sub-controller has no restart read
 
-**State:** OPEN 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl` after an estate self-compaction
+**State:** FIXED 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl` after an estate self-compaction (hit twice)
 
 **Problem.** The SessionStart hook tells a restarting session to run
 `scripts/controller/resume-read.sh <role>`, but `resume-read.sh:35` fixes `TOPICS` to
@@ -2744,9 +2744,19 @@ instruction is unreliable — which is the worst thing a recovery instruction ca
 **Wanted.** Either accept a role whose project trove carries `PRIME-<role>.md`/`STATE.md` (slices: its
 STATE, its PRIME, its successor handover, the section 1-3 headings and section 8), or have the hook emit the
 role-appropriate command instead of a fixed one. The budget machinery (`fit_caps`, `RESUME_READ_TOTAL`)
-already supports an arbitrary slice set; only the role table is fixed. Workaround landed 2026-12-05: the
-project session reads `PRIME.md`, `HANDOFF.md` and the latest `STATE.md` blocks directly, by absolute path
-because its cwd is a worktree (`README.md`, "Restart read").
+already supports an arbitrary slice set; only the role table is fixed. **Resolution (2026-12-05).** The first option, done by DERIVING the role instead of extending the
+fixed table: `project_role` accepts a role that names a state directory holding a `STATE.md`, and takes the
+suffix from `PI_CTL_NAME` for a managed pane (`vbpub-<project>` -> `<project>`), so both
+`resume-read.sh vbpub-agctl` and `resume-read.sh agctl` work and a new project needs no edit to the script.
+A project's PRIME is read from `<project>/PRIME.md` when the programme directory has no
+`PRIME-<project>.md`. The `STATE.md` requirement is deliberate: without it a mistyped role would return a
+silent EMPTY read (exit 0) instead of a refusal -- the fail-open this estate treats as a hazard. Scored by
+two mutants (`resume-read-project-role-unguarded`, `resume-read-project-role-nopidns`), both verified to die
+for their OWN reason. A false certification found on the way: `test-resume-read.sh:230` asserted the usage
+line against the literal `resume-read.sh`, but the script prints `${0##*/}`, so every mutant copy failed that
+assertion whatever it mutated -- it certified a kill for a reason unrelated to the guarantee, and it masked
+a genuine survivor. Now asserts the role list instead. Docs updated in the same change: `README.md`
+"Restart read" (the limitation paragraph stated the gap as current fact), this entry, and the script header.
 
 ## CTL-106 — an explicit-empty `PI_EXTRA_ARGS` is honoured but nothing scores it
 
