@@ -260,16 +260,30 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.assertTrue(shadow.is_dir(), "the nonregular shadow path was changed")
         self.assertFalse(self.paths.esp_shim.exists())
 
-    def test_install_grub_refuses_an_existing_delegator_without_its_menu(self) -> None:
+    def test_previous_install_delegator_with_removed_menu_is_repaired(self) -> None:
         self.add_signed_sources()
+        context = self.installer_context()
 
-        # install-btrfs calls install-grub before gen-menu on a first install.
-        self.assertEqual(self.install(), 0)
+        # Complete one installer run, then model the prior install's menu being
+        # removed while its delegator remains on the ESP.
+        self.delegator.parent.mkdir(parents=True, exist_ok=True)
+        self.delegator.write_text(DELEGATOR, encoding="utf-8")
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
         self.assertTrue(self.delegator.is_file())
-        self.assertFalse(self.paths.esp_grub_cfg.exists())
+        self.assertTrue(self.paths.esp_grub_cfg.is_file())
+        self.paths.esp_grub_cfg.unlink()
 
-        with self.assertRaisesRegex(Refused, r"EFI/dr/grub\.cfg.*gen-menu"):
-            self.install()
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertFalse(
+            self.paths.esp_grub_cfg.exists(),
+            "install-grub must leave menu generation to gen-menu",
+        )
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
+        self.assertTrue(
+            self.paths.esp_grub_cfg.is_file(),
+            "gen-menu did not restore the missing menu for the existing delegator",
+        )
 
     # --- the unsigned fallback ---------------------------------------------------
     def test_without_the_signed_sources_grub_mkimage_keeps_an_absolute_prefix(
