@@ -530,13 +530,13 @@ mutant("scripts/controller/codex-impl.sh", "codex-pinned-route-effort.sh",
        '    route_record=$route\n'
        '    od_start_kind=pinned\n'
        '    default_model=deepseek-v4.1-flash-eco\n'
-       '    default_effort=max',
+       '    default_effort=high',
        '  deepseek-volker|deepseek-github2)\n'
        '    od_account=${route#deepseek-}\n'
        '    route_record=$route\n'
        '    od_start_kind=pinned\n'
        '    default_model=deepseek-v4.1-flash-eco\n'
-       '    default_effort=high')
+       '    default_effort=max')
 mutant("scripts/controller/opencode-impl.sh", "opencode-default-provider.sh",
        'provider=${OPENCODE_PROVIDER:-opendesign_github2}', 'provider=${OPENCODE_PROVIDER:-opendesign}')
 mutant("scripts/controller/README.md", "README-home-override-route.md",

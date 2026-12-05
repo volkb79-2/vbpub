@@ -270,7 +270,7 @@ case $route in
       fi
     fi
     default_model=deepseek-v4.1-flash-eco
-    default_effort=max
+    default_effort=high
     auto_default=2
     ;;
   deepseek-volker|deepseek-github2)
@@ -278,7 +278,7 @@ case $route in
     route_record=$route
     od_start_kind=pinned
     default_model=deepseek-v4.1-flash-eco
-    default_effort=max
+    default_effort=high
     auto_default=2
     ;;
   *) echo "unknown CODEX_ROUTE=$route" >&2; exit 2 ;;

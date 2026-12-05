@@ -43,9 +43,10 @@ review that replaces per-step reviews.
    backlog, not fixed in the package. A series gets one final review
    (`BRIEF-TEMPLATE.md` 9i): its blocking findings are re-checked by the same
    reviewer, not sent through the whole round again.
-4. **Explicit effort.** The caller launches with an explicit
-   `CODEX_EFFORT=max` (pi: an explicit `PI_THINKING=<value>` stated in the
-   brief) until routes.toml lands (CTL-39).
+4. **Explicit effort.** The caller launches with an explicit effort. The route
+   defaults are `xhigh` for Luna and Sol and `high` for the DeepSeek routes
+   (pi: an explicit `PI_THINKING=<value>` stated in the brief) until routes.toml
+   lands (CTL-39); raise it per run when the package is precision-sensitive.
 5. **Unique run names** (`<label>-$(date -u +%Y%m%dT%H%M%S)`), never reused.
    Every Codex exec path derives `.last.txt` from that invocation's stream on
    normal and signal exits; verify the result from git before publication.
