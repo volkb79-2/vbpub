@@ -2658,16 +2658,28 @@ def _resolve_all_targets(
             declarations[name] = _target_declarations_for_project(forge, name)
             local_targets = _local_target_overlays(forge, name)
             versions = _versions_for_project(forge, name)
-            project_results[name] = _resolve_targets(
-                local_targets,
-                age_window_days=_age_window(versions),
-                resolved_at=resolved_at,
-                owner=name,
-                resume=resume,
-                failures=failures,
-            )
-            # The manifest check is project-scoped: a project whose own
-            # declaration cannot even be read must not hide another project's
+        except VersionsPrerequisiteError:
+            # A prerequisite error is a `VersionsError` subclass but must never be
+            # collected as a per-project blocker: the rate-limit answer has to
+            # reach `_resolve_all_for_command` unchanged (KI-121).
+            raise
+        except VersionsError as exc:
+            failures.append((name, None, exc))
+            continue
+        # Called outside the try above on purpose: `_resolve_targets` raises a
+        # prerequisite/operation error itself, and a collected blocker is already
+        # in `failures`, so either way nothing here may intercept it.
+        project_results[name] = _resolve_targets(
+            local_targets,
+            age_window_days=_age_window(versions),
+            resolved_at=resolved_at,
+            owner=name,
+            resume=resume,
+            failures=failures,
+        )
+        try:
+            # The manifest check is project-scoped: a project whose manifest
+            # contradicts its resolved targets must not hide another project's
             # blockers, so it is collected with the project as its owner.
             _validate_manifest_target_compatibility(
                 _project_root(forge, name),
