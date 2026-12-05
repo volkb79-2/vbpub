@@ -1216,24 +1216,36 @@ def _boot_chain_value(paths: Paths) -> str:
                 ) from error
             return True
 
-        signed_sources = exists(paths.shim_efi_source) and exists(
-            paths.grub_signed_source
+        evidence_paths = (
+            ("esp_shim", paths.esp_shim),
+            ("esp_boot_second_stage", paths.esp_boot_second_stage),
+            ("esp_debian_shim", paths.esp_debian_shim),
+            ("esp_debian_second_stage", paths.esp_debian_second_stage),
+            ("shim_efi_source", paths.shim_efi_source),
+            ("grub_signed_source", paths.grub_signed_source),
+            ("esp_delegator_cfg", paths.esp_delegator_cfg),
         )
-        signed_stages = exists(paths.esp_shim) and exists(
-            paths.esp_boot_second_stage
-        )
-        signed_esp_evidence = signed_stages or exists(paths.esp_delegator_cfg)
+        found = {name: exists(path) for name, path in evidence_paths}
+        signed_sources = found["shim_efi_source"] and found["grub_signed_source"]
+        signed_stages = found["esp_shim"] and found["esp_boot_second_stage"]
+        signed_esp_evidence = signed_stages or found["esp_delegator_cfg"]
         if signed_sources and signed_esp_evidence:
             raise Refused(
                 f"boot chain record {record} is missing while the signed source and "
                 "ESP paths are present; restore the record before "
                 "running dr-state install-grub again"
             )
-        if not signed_sources and not signed_esp_evidence:
+        if not any(found.values()):
             return BOOT_CHAIN_UNSIGNED
+        found_paths = ", ".join(
+            f"{name}={path}"
+            for name, path in evidence_paths
+            if found[name]
+        )
         raise Refused(
             f"boot chain record {record} is missing and signed-chain evidence is "
-            "incomplete; refusing to guess which chain to install"
+            f"incomplete; found {found_paths}; refusing to guess which chain to "
+            "install"
         )
     except OSError as error:
         raise Refused(f"cannot inspect boot chain record {record}: {error}") from error
