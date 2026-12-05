@@ -175,8 +175,9 @@ cleanup() {
 trap cleanup EXIT
 
 STATE_TIMESTAMP=$(date -u +%Y%m%d%H%M%S)
-STATE_ID="@os-000001-${STATE_TIMESTAMP}-install"
-DATASET_ID="os-000001-${STATE_TIMESTAMP}-install"
+STATE_ID=$(printf '@os-000001-%s-%sZ-install' \
+  "${STATE_TIMESTAMP:0:8}" "${STATE_TIMESTAMP:8:6}")
+DATASET_ID=${STATE_ID#@}
 BE="$POOL/ROOT/$DATASET_ID"
 MIN_ESP_FREE=$((128 * 1024 * 1024))
 
