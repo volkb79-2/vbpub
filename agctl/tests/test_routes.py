@@ -345,3 +345,27 @@ harnesses = ["pi"]
 """
     with pytest.raises(ag_config.ConfigError, match="nope"):
         ag_routes.load(_routes(tmp_path, text), _providers(tmp_path))
+
+
+# The two committed samples load together: a route file is only meaningful against the
+# provider registry it references, and both are the §5.5 facts. They are never a default
+# (DESIGN §5.1) — this test is what keeps them loadable.
+SAMPLE_PROVIDERS = pathlib.Path(ag_providers.__file__).parent / "providers.sample.toml"
+SAMPLE_ROUTES = pathlib.Path(ag_routes.__file__).parent / "routes.sample.toml"
+
+
+def test_the_committed_route_sample_loads_against_the_committed_provider_sample():
+    registry = ag_routes.load(SAMPLE_ROUTES, ag_providers.load(SAMPLE_PROVIDERS))
+
+    assert sorted(registry.routes) == ["impl-github2-luna", "od-eco", "review-sol"]
+    # §5.4: each route's resolved effort is its own stated value, never the provider's
+    # documented default (`xhigh` here, which the OD route deliberately does not use).
+    assert registry.routes["impl-github2-luna"].effort == "xhigh"
+    assert registry.routes["review-sol"].effort == "medium"
+    assert registry.routes["od-eco"].effort == "high"
+    assert (registry.routes["review-sol"].provider, registry.routes["review-sol"].model) == (
+        "openai-codex",
+        "gpt-6.2-sol",
+    )
+    assert registry.routes["od-eco"].account == "volker"
+    assert all(route.harnesses == ("pi",) for route in registry.routes.values())
