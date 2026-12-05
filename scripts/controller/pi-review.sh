@@ -149,8 +149,9 @@ if [[ -z $implementer && -z $account ]]; then
   echo 'give one of --implementer-run <run> and --account volker|github2' >&2
   exit 2
 fi
-if [[ -n $account && $account != volker && $account != github2 ]]; then
-  echo "unknown account: $account (expected volker or github2)" >&2
+if [[ -n $account && $account != volker && $account != github2 && \
+  $account != openai-volker && $account != openai-github2 ]]; then
+  echo "unknown account: $account (expected volker, github2, openai-volker or openai-github2)" >&2
   exit 2
 fi
 
@@ -212,7 +213,15 @@ if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt ]]; then
 fi
 
 review_account=''
-if [[ -n $account ]]; then
+if [[ -n $account && $account == openai-* ]]; then
+  # A ChatGPT-subscription account, not an Open Design one: there is no
+  # implementer record to cross-check (the subscription route writes no Open
+  # Design thread map), so the caller's pin is the whole assertion. The route
+  # name carries the subscription, and pi-impl derives provider and model from
+  # that subscription's own agent dir.
+  review_route=openai-codex-${account#openai-}
+  echo "--account $account pins a subscription reviewer with no implementer record to cross-check" >&2
+elif [[ -n $account ]]; then
   review_account=$account
   # The caller is asserting a fact the wrapper cannot check: nothing here
   # compares the pin with an implementer record, so say so at the call site.
@@ -267,6 +276,7 @@ else
     *) echo 'account lookup returned an invalid account' >&2; exit 2 ;;
   esac
 fi
+review_route=${review_route:-deepseek-pi-$review_account}
 
 TREE_HEAD=''
 TREE_SYMHEAD=''
@@ -496,7 +506,7 @@ set -m
 # than passed as an assignment: the sticky mode record is what a later resume
 # reads, and this launch must state its mode the same way every other launch
 # does.
-PI_ROUTE="deepseek-pi-$review_account" PI_REPORT='' \
+PI_ROUTE="$review_route" PI_REPORT='' \
   "$SCRIPT_DIR/pi-impl.sh" "$worktree" "$review_prompt" "$name" &
 launch_pid=$!
 set +m

@@ -1237,6 +1237,7 @@ route_record=$route
 od_account=''
 od_start_kind=''
 od_recorded_account=''
+pi_subscription_subaccount=''
 case $route in
   deepseek-pi)
     od_start_kind=auto
@@ -1257,14 +1258,34 @@ case $route in
     od_account=${route#deepseek-pi-}
     od_start_kind=pinned
     ;;
+  # An OpenAI ChatGPT *subscription* (the same logins the codex CLI keeps in
+  # ~/.codex and ~/.codex2) served through pi's built-in `openai-codex`
+  # provider. Each subscription needs its OWN agent directory, because
+  # auth.json is keyed by provider id and two logins for one provider cannot
+  # coexist in one file; the directory is seeded once from the codex CLI's
+  # auth.json and pi refreshes it itself from then on. The provider and model
+  # come from that directory's settings.json, so this route stays independent
+  # of whatever the operator keeps in the shared ~/.pi/agent.
+  openai-codex-volker|openai-codex-github2)
+    od_account=${route#openai-codex-}
+    od_start_kind=pinned
+    pi_subscription_subaccount=$od_account
+    ;;
   *) echo "unknown PI_ROUTE=$route" >&2; exit 2 ;;
 esac
 
 model=${PI_MODEL:-deepseek-v4.1-flash-eco}
 thinking=${PI_THINKING:-high}
 session_dir=${PI_SESSION_DIR:-"$HOME/.pi/agent/sessions"}
+# A subscription route overrides all three from its own agent dir below; it needs
+# no Open Design account, so the selection block is skipped for it.
+if [[ -n $pi_subscription_subaccount ]]; then
+  route_record=openai-codex-$pi_subscription_subaccount
+fi
 
-if [[ -n $od_start_kind ]]; then
+if [[ -n $pi_subscription_subaccount ]]; then
+  : # selected below, from the agent dir's own settings
+elif [[ -n $od_start_kind ]]; then
   case $od_start_kind in
     auto)
       od_account=$(CONTROLLER_RUNS_DIR="$out" python3 "$SCRIPT_DIR/opendesign-accounts.py" \
@@ -1298,14 +1319,19 @@ else
 fi
 
 if [[ ! -r $HOME/.env.ai ]]; then
-  echo "pi route requires the local \$HOME/.env.ai file" >&2
-  exit 2
+  [[ -n $pi_subscription_subaccount ]] || {
+    echo "pi route requires the local \$HOME/.env.ai file" >&2
+    exit 2
+  }
 fi
+if [[ -z $pi_subscription_subaccount ]]; then
 # shellcheck disable=SC1091
 if ! . "$HOME/.env.ai" >/dev/null 2>&1; then
   echo 'could not load the local pi API-key environment' >&2
   exit 2
 fi
+fi
+if [[ -z $pi_subscription_subaccount ]]; then
 case $od_account in
   volker)
     # Length test, never a value test: `bash -x` would trace the value into stderr.
@@ -1329,6 +1355,50 @@ case $od_account in
     provider=opendesign_github2
     ;;
 esac
+fi
+
+if [[ -n $pi_subscription_subaccount ]]; then
+  # The subscription route: one agent dir per subscription, everything else
+  # (provider, model, thinking, session storage) comes from that dir.
+  pi_agent_dir=$HOME/.pi-codex-$pi_subscription_subaccount
+  if [[ ! -r $pi_agent_dir/auth.json ]]; then
+    printf 'pi subscription route needs the seeded credential file %s/auth.json (see %s/README.md)\n' \
+      "$pi_agent_dir" "$pi_agent_dir" >&2
+    exit 2
+  fi
+  # Never a value test: the check is pi's own, run without printing anything.
+  if ! PI_CODING_AGENT_DIR="$pi_agent_dir" pi auth check --provider openai-codex --json \
+      >/dev/null 2>&1; then
+    printf 'pi subscription route: %s is not ready (run: PI_CODING_AGENT_DIR=%s pi auth check --provider openai-codex)\n' \
+      "openai-codex" "$pi_agent_dir" >&2
+    exit 2
+  fi
+  # The agent dir owns this subscription's defaults (defaultProvider,
+  # defaultModel, modelThinkingLevels); read them rather than duplicating a
+  # model name here, so the README and settings.json stay the single source.
+  # Either can still be overridden per launch, which is how a rare escalation to
+  # a bigger model is expressed.
+  pi_setting() { # pi_setting <key>: the agent dir's settings.json value, or empty
+    python3 -I - "$pi_agent_dir/settings.json" "$1" <<'PY' 2>/dev/null || :
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], ""))
+except Exception:
+    pass
+PY
+  }
+  pi_provider=$(pi_setting defaultProvider)
+  pi_model=$(pi_setting defaultModel)
+  # A controller.local.env may carry PI_MODEL for the Open Design route; leaving
+  # it in place would hand DeepSeek's model id to the OpenAI provider. The
+  # subscription's model therefore takes precedence over the ambient value, and
+  # only an explicit PI_COROUTE_MODEL overrides it.
+  provider=${PI_CODEX_PROVIDER:-${pi_provider:-openai-codex}}
+  model=${PI_COROUTE_MODEL:-${pi_model:-gpt-6-luna}}
+  thinking=${PI_COROUTE_THINKING:-xhigh}
+  session_dir=$pi_agent_dir/sessions
+  export PI_CODING_AGENT_DIR=$pi_agent_dir
+fi
 
 prompt_text=''
 IFS= read -r -d '' prompt_text < "$prompt" || :
@@ -1707,13 +1777,19 @@ if [[ -n $thread_id && $stream_session_mismatch == 0 ]]; then
     printf 'pi-impl: session mode for %s could not be recorded; the run-name mode remains available\n' \
       "$thread_id" >&2
   fi
-  if CONTROLLER_RUNS_DIR="$out" python3 "$SCRIPT_DIR/opendesign-accounts.py" \
-    record-thread "$thread_id" "$od_account"; then
-    :
-  else
-    thread_state_rc=$?
-    printf 'Open Design session-account bookkeeping failed for run %s (exit %s); preserving pi exit %s\n' \
-      "$name" "$thread_state_rc" "$rc" >&2
+  # The Open Design thread->account map exists to keep those two API-key
+  # accounts apart; a subscription route has no such account, and writing an
+  # empty one into the map would make the next deepseek-pi resume believe it
+  # belongs to an account that does not exist.
+  if [[ -z $pi_subscription_subaccount ]]; then
+    if CONTROLLER_RUNS_DIR="$out" python3 "$SCRIPT_DIR/opendesign-accounts.py" \
+      record-thread "$thread_id" "$od_account"; then
+      :
+    else
+      thread_state_rc=$?
+      printf 'Open Design session-account bookkeeping failed for run %s (exit %s); preserving pi exit %s\n' \
+        "$name" "$thread_state_rc" "$rc" >&2
+    fi
   fi
 fi
 outcome=$(classify_run "$rc")
@@ -1756,7 +1832,7 @@ if (( attempt > 0 )) && [[ $outcome == EMPTY-COMPLETION ]]; then
   outcome=EMPTY-COMPLETION-RETRIES-EXHAUSTED
 fi
 
-if (( stream_session_mismatch == 0 )); then
+if (( stream_session_mismatch == 0 )) && [[ -z $pi_subscription_subaccount ]]; then
   if CONTROLLER_RUNS_DIR="$out" python3 "$SCRIPT_DIR/opendesign-accounts.py" block-run "$od_account" \
     "$out/$name.err" "$out/$name.jsonl"; then
     :

@@ -18,7 +18,7 @@ unset BASH_ENV ENV
 # pi's agent directory decides a launch refusal (pi prepends its bin dir to the
 # agent's PATH), so the caller's ambient value must not decide these checks:
 # every check that cares names it explicitly.
-unset PI_CODING_AGENT_DIR FAKE_PIDNS_WRAPPER_RC
+unset PI_CODING_AGENT_DIR FAKE_PIDNS_WRAPPER_RC FAKE_PI_AUTH_CHECK_RC
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../pi-impl.sh}
 JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
@@ -117,14 +117,29 @@ seed_resume_session() {
 cat > "$ROOT/bin/pi" <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
+# `pi auth check` is a request, not a run: the subscription route calls it to
+# prove the agent dir holds a usable credential, and its verdict has to be
+# switchable, or a check for the refusal would always pass on a fake that
+# answers nothing.
+if [[ -n ${FAKE_PI_AUTH_CHECK_RC:-} && ${1:-} == auth && ${2:-} == check ]]; then
+  exit "$FAKE_PI_AUTH_CHECK_RC"
+fi
 printf '%s\n' "$*" >> "$PI_ARGV_LOG"
 # One argv element per NUL-terminated record, for the checks that must tell an
 # ELEMENT from a substring anywhere in the line: the prompt is an argv element
 # too, so a space-joined log cannot answer "is this element exactly this?".
 for arg in "$@"; do printf '%s\0' "$arg"; done >> "$PI_ARGV0_LOG"
 printf '%s' "${!#}" > "$PI_PROMPT_LOG"
-printf 'VOLKER_PRESENT=%s GITHUB2_PRESENT=%s\n' \
-  "${OPENDESIGN_API_KEY_VOLKER:+yes}" "${OPENDESIGN_API_KEY_GITHUB2:+yes}" >> "$PI_ENV_LOG"
+printf 'VOLKER_PRESENT=%s GITHUB2_PRESENT=%s AGENT_DIR=%s\n' \
+  "${OPENDESIGN_API_KEY_VOLKER:+yes}" "${OPENDESIGN_API_KEY_GITHUB2:+yes}" \
+  "${PI_CODING_AGENT_DIR:-}" >> "$PI_ENV_LOG"
+# `pi auth check` is a request, not a run: the subscription route calls it to
+# prove the agent dir holds a usable credential, and its verdict has to be
+# switchable, or a check for the refusal would always pass on a fake that
+# answers nothing.
+if [[ -n ${FAKE_PI_AUTH_CHECK_RC:-} && ${1:-} == auth && ${2:-} == check ]]; then
+  exit "$FAKE_PI_AUTH_CHECK_RC"
+fi
 # Signal guard: when FAKE_PI_GUARD_LOG names a file, this is a guarded launch
 # check. ASSERT that the three signal spellings resolve INSIDE the shim
 # directory before anything else, then call them, each on a pattern this check
@@ -204,6 +219,8 @@ if [[ -p /dev/stdin && -n ${FAKE_PI_STDIN_OPEN_MARKER:-} ]]; then
 fi
 while IFS= read -r _line; do :; done
 printf 'STDIN_EOF=1\n' >> "$PI_ENV_LOG"
+# The success-stream and the argv log belong to a real launch only: an
+# `auth check` returned above must leave no run evidence behind.
 # A per-invocation fixture sequence: each line of FAKE_PI_SEQUENCE names the
 # fixture this invocation emits. The last element repeats, so an exhausted
 # sequence keeps producing the same ending.
@@ -3578,6 +3595,61 @@ check_retry_limit_validation() {
     'a zero live interval is refused'
 }
 
+# --- a ChatGPT subscription through pi ---------------------------------------
+# The route is a TUPLE, not a word: harness pi, provider openai-codex,
+# subscription <sub>, model from that subscription's own agent dir. Two knock-offs
+# disambiguate start from two different harnesses: `opendesign_volker` is an Open
+# Design *account* (the DeepSeek key provider with its own `deepseek-pi-volker`
+# route), while `openai-volker` is a ChatGPT subscription served through pi's
+# built-in openai-codex provider. The route must reach the right provider, must
+# NOT require an Open Design API key, and must refuse when the subscription is
+# not authenticated, before the run name is claimed.
+check_subscription_route() {
+  local run=sub-route
+  mkdir -p "$HOME_ROOT/.pi-codex-volker"
+  printf '{"openai-codex":{"type":"oauth","access":"x","refresh":"y","expires":0,"accountId":"acct"}}\n' \
+    > "$HOME_ROOT/.pi-codex-volker/auth.json"
+  rm -f "$PI_ARGV_LOG" "$PI_ENV_LOG"
+  if ! launch "$run" openai-codex-volker pi-success /dev/null; then
+    cat "$ROOT/$run.launch.log" >&2
+    fail 'a subscription route launch failed'
+  fi
+  local argv provider_arg
+  argv=$(grep -- '^-p ' "$PI_ARGV_LOG" | tail -n 1)
+  provider_arg=$(printf '%s\n' "$argv" | grep -oE -- '--model [^ ]+' | head -n 1)
+  [[ $provider_arg == '--model openai-codex/gpt-6-luna' ]] || {
+    printf 'argv=%s\n' "$argv" >&2
+    cat "$ROOT/$run.launch.log" >&2
+    fail "subscription route did not reach openai-codex/gpt-6-luna (got: $provider_arg)"
+  }
+  grep -q 'AGENT_DIR=.*\.pi-codex-volker' "$PI_ENV_LOG" \
+    || fail 'subscription route did not point pi at the subscription agent dir'
+  grep -q 'VOLKER_PRESENT=yes' "$PI_ENV_LOG" && fail 'subscription route exported Open Design key VOLKER'
+  grep -q 'GITHUB2_PRESENT=yes' "$PI_ENV_LOG" && fail 'subscription route exported Open Design key GITHUB2'
+  # Refusal: an unauthenticated subscription must refuse before the claim, so
+  # no run record is left behind.
+  local refuse=sub-route-refused
+  mkdir -p "$HOME_ROOT/.pi-codex-github2"
+  printf '{}\n' > "$HOME_ROOT/.pi-codex-github2/auth.json"
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=openai-codex-github2 \
+    FAKE_PI_AUTH_CHECK_RC=1 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$refuse" > "$ROOT/$refuse.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$refuse.launch.log" >&2
+    fail 'an unauthenticated subscription was accepted'
+  fi
+  [[ -e $CONTROLLER_ROOT/runs/$refuse.done ]] && fail 'a refused subscription launch claimed the run name'
+  # A missing seed file is the other refusal, and it must name the remedy.
+  local refuse2=sub-route-unseeded
+  rm -rf "$HOME_ROOT/.pi-codex-github2"
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=openai-codex-github2 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$refuse2" > "$ROOT/$refuse2.launch.log" 2>&1 < /dev/null; then
+    fail 'a subscription with no seeded credential was accepted'
+  fi
+  grep -q '.pi-codex-github2/auth.json' "$ROOT/$refuse2.launch.log" \
+    || fail 'the unseeded-subscription refusal does not name the credential file to seed'
+  return 0
+}
+
 check_repo_not_a_worktree() {
   mkdir -p "$ROOT/plain-dir"
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -4935,6 +5007,7 @@ check_continue_prompt_file
 check_retry_count_config
 check_input_validation
 check_retry_limit_validation
+check_subscription_route
 check_repo_not_a_worktree
 check_job_status_validation
 check_run_name_ownership
