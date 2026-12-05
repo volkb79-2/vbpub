@@ -1,6 +1,6 @@
 {
   "generated_by": "cmru versions resolve",
-  "resolved_at": "2026-12-05T03:31:45Z",
+  "resolved_at": "2026-12-05T07:25:40Z",
   "schema_version": 1,
   "targets": {
     "oci.mdt-base": {
