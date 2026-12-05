@@ -260,7 +260,46 @@ overcommit capacity.
 the host's CPU and memory pressure, not to a per-lane constant. When a tool needs a limit, it asks the host
 policy. Pressure (PSI) and heavy swapping are the signals that bound work.
 
-## Defaults and fallbacks are hazards (MANDATORY, estate-wide)
+## Configuration is centralised and externalised — no default lives in code (MANDATORY, estate-wide, operator 2026-12-05)
+
+> **A default written inline in a script is not configuration. It is an
+> undocumented decision, invisible to the next script, ungreppable as policy,
+> and impossible to review in one place.**
+
+Configuration for a tool's own scripts lives in **ONE committed, versioned file**,
+and a host overrides it beside that file (never committed). For the controller kit
+those are `scripts/controller/.env.controller` (the shipped default, which IS
+estate policy, so a change to it is a reviewable change) and
+`$CONTROLLER_HOME/controller.local.env` (host-owned). Precedence, and it is
+tested: **caller environment > host file > committed default**, and an
+explicitly *empty* caller value falls back to the file (`VAR=` must be able to
+mean "use the configured value").
+
+Rules that follow, each of which was a real defect:
+
+- **No script invents a default for a config key.** `KEY=${KEY:-literal}` is the
+  anti-pattern; `KEY=${KEY:?message}` (a loud refusal) and `KEY=${KEY:-$derived}`
+  (a DERIVATION) are fine. A check reads the entrypoints and fails on the former.
+- **Do not flatten a value its owner derives.** `CODEX_MODEL`, `CODEX_EFFORT` and
+  `CODEX_AUTO_CONTINUE` are per-ROUTE in `codex-impl.sh`; a flat value in the
+  shared file overrode DeepSeek's intended two auto-resumes with zero. Same for
+  `RUN_GATE_PROFILE` (owned by `gate-run.sh`, and `chain-run.sh` must pass its
+  environment through untouched) and `CONTROLLER_REMOTE_GATE_HOSTS` (owned by the
+  host table, which `ctl-doctor` validates it against). A shared default here is
+  a default standing in for a fact that exists elsewhere.
+- **Do not split one setting across several scripts.** The evidence: thinking
+  effort defaulted to `max` in `pi-ctl-launch.sh` and `high` in `pi-impl.sh`, and
+  nobody noticed until a test disagreed with the code. One key, one source.
+- **A hardened boundary is a config value, not a code decision.** `PI_CTL_PIDNS`
+  (the bwrap sandbox around a controller's tool shells) defaults to **`off`** and
+  is switchable; a typo in its value refuses the launch rather than silently
+  choosing a boundary.
+
+Incident behind this: the operator's directive *"this is a config setting — never
+hard code in code ... ALL config needs to be externalized and centralized"*, after
+the `max`/`high` divergence was found spread over several scripts.
+
+### Defaults and fallbacks are hazards (MANDATORY, estate-wide)
 
 > **A default is legitimate only when it is a policy choice that is correct in
 > the absence of information. It is a hazard the moment it substitutes for a

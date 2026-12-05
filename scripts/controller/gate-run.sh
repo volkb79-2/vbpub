@@ -13,6 +13,10 @@ controller_init
 # Operator decision 2026-11-17: local gates run WITHOUT profiling data, so they behave the same before and after the
 # host's resource-observer cutover (the observer needs the rebuilt container). The caller can still set RUN_GATE_PROFILE=on.
 # A lane that declares resource_observer = "cgprofile" cannot run here at all: it goes to a remote gate worker (remote-gate.sh).
+# This script OWNS this default (it is the only reader, and chain-run.sh must pass its environment
+# through untouched so a lane sees RUN_GATE_PROFILE only when a caller set it). A default in
+# `.env.controller` would export it into every child of every controller command instead.
+# UNSET means: nobody asked for profiling, so run without it.
 export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}
 
 [[ $# -gt 0 ]] || { echo "usage: $0 <run-gate arguments...>" >&2; exit 2; }
