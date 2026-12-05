@@ -695,3 +695,17 @@ def test_the_selector_refusal_reaches_the_caller_as_exit_2_through_the_real_pars
     err = capsys.readouterr().err
     assert "nope" in err
     assert "impl-github2-luna" in err
+
+
+@pytest.mark.parametrize("name", ("providers", "routes"))
+def test_a_quoted_tilde_registry_path_is_expanded_not_taken_literally(tmp_path, monkeypatch, name, capsys):
+    # The documented spelling is `--registry ~/controller/routes.toml`; a QUOTED argument reaches
+    # the CLI with the tilde intact, and a registry under the home directory must still be found
+    # rather than refused as a missing literal path.
+    _home(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path / "home"))
+    file_name = "providers.toml" if name == "providers" else "routes.toml"
+
+    assert agcli.build_cli(_ident()).run(argv=[name, "--registry", f"~/{file_name}"]) == 2
+    assert f"~/{file_name}" not in capsys.readouterr().err
