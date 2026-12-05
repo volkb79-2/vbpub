@@ -121,14 +121,19 @@ constraint = ">=2.21.0"
 name = "pygments"
 registry = "https://pypi.org"
 
+# The agent-cli base. SemVer, not a rolling tag: `26-slim` moves on every Docker
+# Hub push, so the 14-day window refused it repeatedly (the original operator
+# field failure) and a move is invisible in review. `<27.0.0-0` -- not `<27` --
+# is what binds the major: cmru's SemVer subset sorts a prerelease BELOW its
+# release, so `<27` admits `27.0.0-alpha.0.1.0-trixie` (cmru selected exactly that
+# under the naive spelling), while `-0` excludes every 27 prerelease.
 [versions.targets."oci.node-agent"]
 mode = "single"
-constraint = "*"
+constraint = ">=26.0.0,<27.0.0-0"
 
 [versions.targets."oci.node-agent".oci]
 image = "docker.io/library/node"
-tag = "26-slim"
-selection = "rolling"
+tag = "{version}-slim"
 
 [versions.targets."oci.mdt-base"]
 mode = "single"
