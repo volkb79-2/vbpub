@@ -886,6 +886,48 @@ version shared by multiple sources. The constraint is a comma-separated SemVer-c
 (`>=`, `>`, `<=`, `<`, `==`, `!=`, `^`, `~`, `~=`, or `*`). Exact `version` overrides require a
 `reason`; an override newer than the age cutoff also requires a future `expires` date.
 
+### An upper bound admits prereleases unless you write `<X.0.0-0`
+
+CMRU's SemVer subset has **no prerelease exclusion**: a prerelease sorts *below* its own
+release, so `<X` matches `X.0.0-alpha…` and `>=X` matches it too. Writing `<3.8.0` therefore
+does **not** mean "the 3.7 line" — `3.8.0-windowsservercore-ltsc2025` satisfies
+`>=3.7.0,<3.8.0` and, being a 3.8.0 tuple, outranks every real `3.7.x`. Where the OCI `tag`
+template fixes a suffix outside `{version}` (`v{version}-noble`), Docker Hub's multi-arch
+variant tags (`-nanoserver-ltsc2022`, `-windowsservercore-*`, `-alpine`) cannot match at all;
+with a `{version}`-only template such as `v{version}`, `{version}` captures the whole
+hyphenated tag and the variant becomes a candidate.
+
+This was measured, not hypothesised: `tls-edge`'s `oci.traefik` was declared
+`>=3.7.0,<3.8.0` on `v{version}` and resolved to `v3.8.0-windowsservercore-ltsc2025` — a
+WINDOWS image, deployed as if it were a Linux proxy. `>=3.7.0,<3.8.0-0` selects `v3.7.20`.
+
+```
+# upper bound that EXCLUDES prereleases: `<X.0.0-0` (a 4th field of 0 sorts below
+# every prerelease of X.0.0, and above every release below it)
+[versions.targets."oci.traefik"]
+mode = "single"
+constraint = ">=3.7.0,<3.8.0-0"
+
+[versions.targets."oci.traefik".oci]
+image = "docker.io/library/traefik"
+tag = "v{version}"
+```
+
+Use `<X.0.0-0` for every upper bound on an OCI target. Only the upper bound needs it: a `>=`
+lower bound written without a suffix already starts at the release itself and excludes the
+prereleases below it (measured: `>=3.7.0` rejects `3.7.0-alpha`), so adding `-0` to a lower
+bound would widen the range rather than narrow it.
+
+PyPI is unaffected. PEP 440 prereleases (`17.0.0b1`, `2.0.0rc2`) carry no hyphen, so they are
+not SemVer prereleases at all — CMRU cannot parse them as versions, they never match a
+constraint, and legacy PyPI upper bounds such as `<27` and `<4` were verified to select no
+prerelease. Leave them alone.
+
+One deliberate non-application: a constraint whose lower bound is this estate's own `-r<N>`
+release spelling (`>=1.61.0-r6,<2.0.0` for `oci.pwmcp` in `topos` and `nyxloom`) reads
+correctly as documented and is left as written — a project that owns the image and publishes
+its own tags has no Docker Hub variant list to protect against.
+
 For a private source, add either `token_env` or the pair `username_env` and `password_env` to that
 source table. These values name environment variables; the credentials themselves stay outside
 the config. Registry and Go proxy URLs must use HTTPS and must not include credentials, a query, or a
