@@ -1,0 +1,111 @@
+# agctl — design guide (why it works this way)
+
+This file records **why** agctl's choices are the way they are, so the next agent does not
+re-argue a settled question. It carries no code claims; the feature surface is in
+`README.md`, adoption steps are in `CONSUMERS.md`, and the authoritative contract is
+`docs/design/agctl/DESIGN.md` at the repository root.
+
+## Every reader shares one rule
+
+`agctl` reads what already exists and never invents a value. Every reader in this package is
+built on the same rule: a field either has an authoritative source, or it says `unknown`
+with that source and its observation time. A default is legitimate only when it is a policy
+choice correct in the absence of information — never when it stands in for a fact that exists
+somewhere else (root `AGENTS.md`, "Defaults and fallbacks are hazards").
+
+## Provider, account, route — three words, three jobs (DESIGN §5.1)
+
+An account word alone (`volker`) was the old unit of routing, and it was the wrong unit: it
+names a subscription, not a thing to launch. The operator's tuple is
+`(harness, provider/account, model, effort)`, so the registries are split by lifetime and by
+narrowness:
+
+- **A provider** is a *service and its protocol* — `openai-codex`, `opendesign`,
+  `openrouter`. It changes rarely and is the same for every operator.
+- **An account** is a *subscription or credential within that service* — `volker`,
+  `github2`. Two OpenDesign accounts do **not** become two provider ids; they are two
+  accounts of one provider, because the service, its base URL and its protocol are identical.
+  Splitting them into fake providers was rejected: it would make the capability table and
+  every status row wrong about which service is being called.
+- **A route** is an *assignment*: which provider, which account, which model, which effort,
+  and which harnesses may consume it. It changes per machine and per subscription.
+
+The rejected alternative was one flat `[route.*]` table carrying `harness`, `key_var`,
+`family`, `window` and so on (rev 4). It hard-codes the harness into the identity, cannot
+express "the same assignment is valid for pi now and Claude Code later", and duplicates the
+service facts once per route.
+
+## `effort` is required on every route, and `default_effort` is documentation (DESIGN §5.4)
+
+The operator chose **"Every route fully explicit"** (2026-12-05 06:22Z). The earlier rev-5
+wording ("effort defaults on the provider; a route may declare its use-case default")
+permitted exactly the inheritance that answer rejects, so it was superseded on the record
+rather than quietly reinterpreted: `effort` is a required field, and the loader refuses a
+route without it.
+
+`default_effort` survives on a provider for one honest reason — a human writing a new route
+wants to know what the operator would pick — and it is labelled documentation that no launch
+reads. The status view says "documented default (not inherited)" so nobody can mistake it for
+a live value. The rejected alternative was deleting the field; keeping it as labelled
+documentation is cheaper than re-deriving the operator's intent per route.
+
+## The capability table refuses instead of trusting configuration (DESIGN §5.2)
+
+"Which services can this harness even speak to" is a property of the **pair**, not of the
+route and not of the provider. A route listing `harnesses = [...]` is a claim; the table
+decides whether the claim is possible, at load, naming the accepted pairs. Only pairs an
+adapter actually exercised are enabled, because protocol compatibility alone proves nothing:
+an `openai-completions`-shaped endpoint that accepts a request is not evidence that a
+harness's stream parser, resume handling and outcome classifier work against that provider.
+
+Rejected alternative: trusting config and letting a bad pair fail at launch. That converts a
+synchronous, cheap refusal into a run that burns quota to discover the mismatch.
+
+## Credentials: inherited environment first, optional file second (DESIGN §5.1)
+
+The operator's rule is env-first with an explicitly referenced file as an additional source
+(`~/.env.ai` today). The order is fixed: if the variable is already in the inherited
+environment, that value is used and the file is not consulted. The file is a fallback for a
+context that does not export it (a fresh shell, a cron-like launcher), not an override.
+
+Only the selected variable is ever passed on, and no value is printed, recorded or placed in
+a run record — including in error messages, which name the variable and the file but never
+the value. A missing credential is a refusal, never an empty string: an empty API key fails
+later at the provider with a message that does not say which variable was missing.
+
+Rejected alternatives: (a) the file wins — an inherited, deliberately set value would be
+silently ignored; (b) resolving every key up front — it widens the process environment for
+no gain and invites a leak into a child.
+
+## Samples are data, never a default (DESIGN §5.1)
+
+`providers.sample.toml` and `routes.sample.toml` are committed so an adopter has a working
+starting point; the live files are `$CONTROLLER_HOME/providers.toml` and
+`routes.toml`, gitignored, and are never silently substituted with the samples. A missing
+live file is a refusal naming the path. Substituting a sample would launch a run on a
+placeholder account and look like it worked — the "silent-invention default" anti-pattern
+where a consumer invents on absence.
+
+## Two flat verbs, not a `providers show` hierarchy
+
+This package registers `agctl providers` and `agctl routes` as two flat read-only verbs,
+deliberately not `agctl providers show` / `agctl routes show` sub-commands. The approved design
+names `agctl status providers` and `agctl limits` as the *later* availability surface
+(DESIGN §5.3), and a nested `show` verb now would either pre-empt that vocabulary or force a
+rename later. A flat verb that prints the loaded registry is the smallest surface that lets an
+adopter check their two files, and it keeps the JSON schema ids aligned with the ones the
+package already uses (`agctl-estate/1`, `agctl-run/1`, so `agctl-providers/1` and
+`agctl-routes/1`).
+
+Rejected alternative: one `config` verb with `--providers/--routes` switches. It hides two
+documents with different lifetimes behind one name, and makes an unknown-selector refusal
+ambiguous.
+
+## Availability is read-only and never gates a launch (DESIGN §5.3)
+
+The operator needs to choose efficiently several times a day, which makes a status view
+necessary; it does not make it authoritative. A status surface that blocks or selects a
+launch turns an advisory observation into a gate, and the service's generation endpoint
+remains the only authority on whether an actual launch succeeds. Readiness, model facts and
+stated resets are reported with source and observation time; a figure without a reader is
+`unknown`, never inferred from an old local record.
