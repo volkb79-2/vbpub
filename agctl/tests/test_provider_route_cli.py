@@ -173,10 +173,12 @@ def test_each_registry_verb_prints_its_own_help_with_json_and_registry(capsys, n
 
 
 def test_an_empty_registry_option_value_is_a_usage_error(capsys):
-    # `--registry` names a file; `--registry ''` names nothing. The loader refuses the absent
-    # providers file rather than falling back to a default registry.
+    # `--registry` names a file; `--registry ''` names nothing, and an empty value must not
+    # quietly become the current directory or fall back to the default registry.
     assert agcli.build_cli(_ident()).run(argv=["routes", "--registry", ""]) == 2
-    assert "does not exist" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--registry" in err
+    assert "empty" in err
 
 
 # ---------------------------------------------------------------- `agctl providers`
@@ -518,3 +520,44 @@ def test_neither_view_writes_a_file_or_starts_a_subprocess(tmp_path, monkeypatch
     }
     assert after == before
     assert home.joinpath("routes.toml").exists()
+
+
+def test_a_provider_declaring_no_account_reports_that_instead_of_a_blank_row(tmp_path):
+    home = _home(tmp_path)
+    (home / "providers.toml").write_text(
+        """
+schema_version = 1
+
+[provider."solo"]
+kind = "openai-compatible"
+api_dialect = "openai-compatible"
+""",
+        encoding="utf-8",
+    )
+
+    runtime = FakeRuntime()
+    assert agcli.providers_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+    assert "no account is declared" in str(runtime.output.last)
+
+
+def test_an_empty_route_registry_says_so_instead_of_printing_nothing(tmp_path):
+    home = _home(tmp_path)
+    (home / "routes.toml").write_text("schema_version = 1\n", encoding="utf-8")
+
+    runtime = FakeRuntime()
+    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path)) == 0
+    assert "no route is declared" in str(runtime.output.last)
+
+
+def test_the_verbs_resolve_the_controller_home_when_no_config_is_injected(tmp_path, monkeypatch):
+    # The handlers default to `config.load(...)`, the same resolver `estate` uses; the test
+    # points the home at a temp tree through the environment rather than re-implementing it.
+    home = _home(tmp_path)
+    monkeypatch.setenv("CONTROLLER_HOME", str(home))
+
+    runtime = FakeRuntime()
+    # `env=None` means the inherited environment, for both the config and the credentials.
+    assert agcli.providers_view(_args(), runtime) == 0
+    assert "provider openai-codex" in str(runtime.output.last)
+
+    assert agcli.routes_view(_args(), FakeRuntime()) == 0
