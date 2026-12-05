@@ -871,10 +871,12 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
         ) from error
     named_menus: list[PurePosixPath] = []
     for line in delegator_contents.splitlines():
-        fields = line.partition("#")[0].split()
-        if not fields or fields[0] != "configfile":
+        directive = line.partition("#")[0]
+        fields = directive.split()
+        commands = [part for field in fields for part in field.split(";") if part]
+        if "configfile" not in commands:
             continue
-        if len(fields) != 2:
+        if fields[0] != "configfile" or len(fields) != 2 or ";" in directive:
             raise Refused(
                 f"cannot determine the menu the delegator names from {delegator}"
             )
