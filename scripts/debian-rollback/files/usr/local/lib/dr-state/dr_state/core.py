@@ -17,6 +17,7 @@ from . import FORMAT, apt, ids, metadata, retention
 from .boot import Boot, BootTarget, Selector
 from .boot.grub import GrubBoot
 from .boot.sdboot import SdbootBoot
+from .boot.zbm import ZbmBoot
 from .errors import (
     BootConfigError,
     BootError,
@@ -33,6 +34,8 @@ from .mounts import Mounts, boundary_for
 from .paths import Paths
 from .storage import KernelPair, Storage, Stored
 from .storage.btrfs import BtrfsStorage
+from .storage.zfs import POOL as ZFS_POOL
+from .storage.zfs import ZfsStorage
 
 _PACKAGE_RE = re.compile(
     r"^(apt|base-files|dpkg|libc6|systemd|systemd-sysv|systemd-boot|"
@@ -124,7 +127,7 @@ def detect_storage(paths: Paths, runner: Runner) -> Storage:
     if backend == "btrfs":
         return BtrfsStorage(paths, runner)
     if backend == "zfs":
-        raise Unsupported("ZFS storage is not installed in this runtime")
+        return ZfsStorage(paths, runner)
     raise StorageError(f"unsupported storage backend {backend!r}")
 
 
@@ -166,6 +169,8 @@ def make_context(
 
     process_runner = runner or Runner()
     backend = storage or detect_storage(paths, process_runner)
+    if backend.control_dir != paths.control_dir:
+        paths = paths.with_control_dir(backend.control_dir)
     return Context(
         paths=paths,
         storage=backend,
@@ -184,9 +189,10 @@ def _require_boot(context: Context) -> Boot:
         return context.boot
     marker = marker_value(context.paths)
     if marker is None:
+        install_verb = "install-zfsbootmenu" if context.storage.name == "zfs" else "install-grub"
         raise Refused(
             f"bootloader marker {context.paths.esp_marker} is missing; "
-            f"check that the ESP {context.paths.esp} is mounted, and run install-grub only if it is"
+            f"check that the ESP {context.paths.esp} is mounted, and run {install_verb} only if it is"
         )
     if not marker:
         raise Refused(
@@ -201,6 +207,8 @@ def _require_boot(context: Context) -> Boot:
             context.runner,
             warn=lambda text: context.err(f"dr-state: {text}"),
         )
+    if marker == "zfsbootmenu":
+        return ZbmBoot(context.paths, context.storage, context.runner)
     raise Unsupported(f"boot backend {marker!r} is not installed in this runtime")
 
 
@@ -224,6 +232,8 @@ def mount_boundary(context: Context) -> Mounts:
 def _ensure_top(context: Context) -> None:
     """Make the btrfs top level readable before any verb reads a state from it."""
 
+    if context.storage.name == "zfs":
+        return
     mount_boundary(context).ensure_top(context.paths)
 
 
@@ -234,6 +244,25 @@ def _ensure_esp(context: Context) -> None:
 
 
 def _ensure_control(context: Context) -> None:
+    if context.storage.name == "zfs":
+        completed = context.runner.run(
+            [
+                "findmnt",
+                "-n",
+                "-o",
+                "SOURCE",
+                "--target",
+                str(context.storage.control_dir),
+            ]
+        )
+        source = completed.stdout.strip().split("[", 1)[0].rstrip("/")
+        if completed.returncode != 0 or source != f"{ZFS_POOL}/DR-META":
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            raise Refused(
+                f"control directory {context.storage.control_dir} must be mounted "
+                f"from {ZFS_POOL}/DR-META"
+                + (f": {detail}" if detail else "")
+            )
     for directory in (context.paths.control_dir, context.paths.metadata_dir):
         try:
             status = os.lstat(directory)
@@ -428,6 +457,8 @@ def _label_boot(context: Context) -> Boot | None:
             context.runner,
             warn=lambda text: context.err(f"dr-state: {text}"),
         )
+    if marker == "zfsbootmenu":
+        return ZbmBoot(context.paths, context.storage, context.runner)
     return None
 
 
@@ -473,6 +504,22 @@ def _targets(
 
 
 def _publish(
+    context: Context,
+    *,
+    exclude: Iterable[str] = (),
+    requested: ids.StateId | None = None,
+    clear_default_variable: bool = False,
+) -> None:
+    with context.storage.session():
+        _publish_in_session(
+            context,
+            exclude=exclude,
+            requested=requested,
+            clear_default_variable=clear_default_variable,
+        )
+
+
+def _publish_in_session(
     context: Context,
     *,
     exclude: Iterable[str] = (),
@@ -547,7 +594,8 @@ def _list_line(
     default: str | None,
 ) -> str:
     managed = ids.parse(item.name)
-    kernel = context.storage.kernels(item.name)
+    with context.storage.session():
+        kernel = context.storage.kernels(item.name)
     kernel_name = kernel[0].version if kernel else "unknown"
     labels: list[str] = []
     if managed is None:
@@ -637,7 +685,8 @@ def _show(context: Context, name: str) -> None:
     else:
         context.out("sequence: unknown")
         context.out("origin-slug: unknown")
-    kernels = context.storage.kernels(name)
+    with context.storage.session():
+        kernels = context.storage.kernels(name)
     if kernels:
         context.out(f"boot-kernel-available: {kernels[0].version}")
     else:
@@ -715,6 +764,10 @@ def _snapshot(
     if not interval_text.isdecimal():
         raise UsageError("DR_SNAPSHOT_MIN_INTERVAL must be a number of seconds")
     interval = int(interval_text)
+    if source_kind == "apt" and context.storage.name == "zfs":
+        # A deduplicated apt window may update an existing sidecar before the
+        # new-snapshot path reaches its normal write precondition.
+        _ensure_control(context)
     now = context.clock()
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
@@ -939,8 +992,14 @@ def cmd_set_default(context: Context, command: Sequence[str]) -> int:
     if len(command) != 1:
         raise UsageError("usage: dr-state set-default STATE")
     target = _managed_target(command[0], _stored(context))
-    if not context.storage.kernels(target.name):
-        raise StorageError(f"state {target.name} has no bootable kernel")
+    with context.storage.session():
+        if not context.storage.kernels(target.name):
+            raise StorageError(f"state {target.name} has no bootable kernel")
+    _require_boot(context)
+    if isinstance(context.storage, ZfsStorage):
+        running = context.storage.running()
+        if running is not None and ids.parse(running) is None:
+            context.storage.rename_running_clone(target)
     context.storage.activate(target)
     _publish(
         context,
@@ -1032,6 +1091,9 @@ def cmd_delete(context: Context, command: Sequence[str]) -> int:
         context.out(f"would delete {target.name}")
         return 0
 
+    if context.storage.name == "zfs":
+        _ensure_control(context)
+
     wanted_default = (
         ids.parse(default.state)
         if default is not None and default.state is not None
@@ -1115,12 +1177,19 @@ def cmd_prune(context: Context, command: Sequence[str]) -> int:
         else None
     )
     doomed_names = frozenset(state.name for state in doomed)
+    if doomed and context.storage.name == "zfs":
+        _ensure_control(context)
     if doomed:
         _publish(context, exclude=doomed_names, requested=wanted_default)
     failed = False
     for state in doomed:
         try:
             context.storage.delete(state)
+        except Refused as error:
+            prefix = "warning: " if context.storage.name == "zfs" else ""
+            context.err(f"dr-state: {prefix}could not delete {state.name}: {error}")
+            failed = failed or context.storage.name != "zfs"
+            continue
         except DrStateError as error:
             context.err(f"dr-state: could not delete {state.name}: {error}")
             failed = True
@@ -1155,15 +1224,20 @@ def cmd_initialize(context: Context, command: Sequence[str]) -> int:
         raise Refused(
             f"initialize-state requires a fresh filesystem containing only {name}"
         )
-    try:
-        status = os.lstat(context.paths.top / name)
-    except FileNotFoundError as error:
-        raise Refused(f"initial state {name} is not a real top-level directory") from error
-    except OSError as error:
-        raise Refused(f"cannot inspect initial state {name}: {error}") from error
-    if stat.S_ISLNK(status.st_mode) or not stat.S_ISDIR(status.st_mode):
-        raise Refused(f"initial state {name} is not a real top-level directory")
-    kernels = context.storage.kernels(name)
+    if context.storage.name == "zfs":
+        if context.storage.running() != name:
+            raise Refused(f"initial state {name} is not the mounted ZFS root BE")
+    else:
+        try:
+            status = os.lstat(context.paths.top / name)
+        except FileNotFoundError as error:
+            raise Refused(f"initial state {name} is not a real top-level directory") from error
+        except OSError as error:
+            raise Refused(f"cannot inspect initial state {name}: {error}") from error
+        if stat.S_ISLNK(status.st_mode) or not stat.S_ISDIR(status.st_mode):
+            raise Refused(f"initial state {name} is not a real top-level directory")
+    with context.storage.session():
+        kernels = context.storage.kernels(name)
     if not kernels:
         raise Refused("initial state has no complete kernel/initrd pair")
     _ensure_control(context)
@@ -1521,12 +1595,23 @@ def cmd_install_systemd_boot(context: Context, command: Sequence[str]) -> int:
     return 0
 
 
+def cmd_install_zfsbootmenu(context: Context, command: Sequence[str]) -> int:
+    if command:
+        raise UsageError("install-zfsbootmenu takes no arguments")
+    if context.storage.name != "zfs":
+        raise Unsupported("install-zfsbootmenu requires ZFS storage")
+    _ensure_esp(context)
+    ZbmBoot(context.paths, context.storage, context.runner).install()
+    return 0
+
+
 Dispatch = Callable[[Context, Sequence[str]], int]
 
 
 COMMANDS: dict[str, Dispatch] = {
     "install-grub": cmd_install_grub,
     "install-systemd-boot": cmd_install_systemd_boot,
+    "install-zfsbootmenu": cmd_install_zfsbootmenu,
     "initialize-state": cmd_initialize,
     "gen-menu": cmd_gen_menu,
     "snapshot": cmd_snapshot,
@@ -1543,6 +1628,7 @@ WRITERS = frozenset(
     {
         "install-grub",
         "install-systemd-boot",
+        "install-zfsbootmenu",
         "initialize-state",
         "gen-menu",
         "snapshot",
@@ -1567,7 +1653,7 @@ def execute(
     handler = COMMANDS.get(name)
     if handler is None:
         raise UsageError(
-            "usage: dr-state install-grub|install-systemd-boot|"
+            "usage: dr-state install-grub|install-systemd-boot|install-zfsbootmenu|"
             "initialize-state STATE TIMESTAMP|"
             "gen-menu [--default STATE]|snapshot [--reason WORD] [--note TEXT]|"
             "apt-pre-install-pkgs|list [--long]|show STATE|set-default STATE|"

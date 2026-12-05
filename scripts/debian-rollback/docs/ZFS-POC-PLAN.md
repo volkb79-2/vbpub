@@ -22,8 +22,10 @@ selecting the pre-change state in ZFSBootMenu. Guests run under TCG on the test 
 
 ## Layers
 
-- **P-42:** `storage/zfs.py` (BEs are datasets, checkpoints are snapshots) and `boot/zbm.py` (ZBM discovers BEs;
-  the default is `bootfs`). `findmnt -n -o FSTYPE` picks storage (core D6); the ESP marker `zfsbootmenu` picks boot.
+- **P-42 (L3 port):** `storage/zfs.py` (BEs are datasets, checkpoints are snapshots) and `boot/zbm.py` (ZBM
+  discovers BEs; the default is `bootfs`) are in the shared runtime. `findmnt -n -o FSTYPE` picks storage
+  (core D6); the ESP marker `zfsbootmenu` picks boot. The fake-backed tests and offline gate still need the
+  controller's verdict; the guest behavior remains unproven until P-44.
 - **P-43:** a separate ZFS ISO from the verified Debian Live ISO, with `/dr/target-filesystem` = `zfs` and its own
   hook and `dr-zfs-autoinstall` entry point (never `dr-autoinstall` or `install-btrfs.sh`; `dr-plan` only picks the
   disk). It copies `files/` into the target (core D27); the runtime lands in the `/usr/local` dataset (core D2).
@@ -136,11 +138,11 @@ source already settles the clone properties and that ZBM proposes no name.
 
 | Item | Rule now | Decided in |
 |---|---|---|
-| U4: the name the operator types at ZBM's prompt; `zfs rename -u` of the mounted `/` (without `-u` it fails busy) | A non-`os-*` name is unmanaged; `set-default <ID>` inside it renames it to `rpool/ROOT/<origin bare>`, then proceeds (core §3.5). Measure what `findmnt -n -o SOURCE` shows after the rename and before a reboot, so `running()` never reports a stale name. | P-42, P-44 |
-| U5: `.zfs/snapshot/<bare>/boot` on the running BE | Read-only temporary mount as fallback (core §3.5) | P-42 |
-| Control directory | A dataset `rpool/DR-META` outside every BE (branch path `/var/lib/debian-rollback`). Writes refuse (exit 3) unless findmnt shows the control directory mounted from the control dataset (salvaged from `dr-zfs-state`); otherwise D14's counter repair writes into the BE's empty directory and a rollback discards it. | P-42, P-43 |
-| ESP writer | Verb `install-zfsbootmenu` (`Boot.install()`): copies the verified EFI three times, checks the free space, writes the marker and format file | P-42 |
-| `prune` victim refused (S2: held checkpoints, other snapshots, clones) | Skip it and continue; exit 0 with a warning, as D20's "victims run out"; `--dry-run` lists each skip with its reason | P-42 |
+| U4: the name the operator types at ZBM's prompt; `zfs rename -u` of the mounted `/` (without `-u` it fails busy) | Implemented: an unmanaged running clone can be renamed by `set-default <ID>` only when its origin is that checkpoint; `findmnt` is read again after rename and must report the managed name. The fake model covers this path; the guest observation before reboot remains in P-44. | P-42, P-44 |
+| U5: `.zfs/snapshot/<bare>/boot` on the running BE | Implemented: use that path when the checkpoint's holder is the running BE; if its holder is another BE, or the direct path has no complete pair, mount the snapshot read-only inside `session()` and unmount on exit. | P-42 |
+| Control directory | Chosen and implemented as `/var/lib/debian-rollback`, mounted from `rpool/DR-META` outside every BE. Before control or metadata writes, `findmnt` must report that dataset; otherwise dr-state refuses so counter repair cannot land in a BE and disappear after rollback. The ZFS ISO must create and mount this dataset. | P-42, P-43 |
+| ESP writer | Implemented by `install-zfsbootmenu`: verify the staged pinned EFI at `/usr/local/share/debian-rollback/zfsbootmenu-recovery-x86_64-v3.1.0-linux6.12.EFI`, copy it to `EFI/ZBM/zfsbootmenu.EFI`, its `.bak`, and `EFI/BOOT/BOOTX64.EFI`, and retain 128 MiB free before writing the marker and format file. | P-42 |
+| `prune` victim refused (S2: held checkpoints, other snapshots, clones) | Implemented: a refused ZFS victim is skipped with a warning while other victims continue; a hold, other snapshot, child or dependent clone is named. `--dry-run` reports selected victims but does not yet explain storage blockers (DR-190). | P-42 |
 | Checkpoint space growth, pool budget | Measure, then size the fixture | P-44 |
 
 ## Installer and boot flow
@@ -186,7 +188,7 @@ rpool/ROOT/<bare>              one per BE: local mountpoint=/, canmount=noauto, 
 rpool/DATA                     mountpoint=none, canmount=off
 rpool/DATA/{home,root,srv,www,log,docker,containers,postgresql,mysql}   DESIGN-GUIDE D18 paths
 rpool/DATA/usr-local           /usr/local: the shared dr-state runtime (core D2)
-rpool/DR-META                  control directory (path open, P-42)
+rpool/DR-META                  control directory mounted at /var/lib/debian-rollback (chosen in P-42; P-43 must create it)
 ```
 
 `/etc`, `/usr`, `/var/lib/dpkg`, `/opt` and `/boot` stay inside each BE. The branch's `rpool/DR-STAGING` and
