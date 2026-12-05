@@ -426,7 +426,7 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   echo
   echo "## Root password of the installed system"
   echo "The image-level root-password mode, baked SSH keys, target bootloader and Secure Boot marker apply to the btrfs"
-  echo "branch. The ZFS branch uses its config password/hash or the ZFS entry point's generated-password flow; its"
+  echo "branch. The ZFS branch uses its config password/hash, a baked fixed hash, or its own generated-password flow; its"
   echo "bootloader is ZFSBootMenu. ZFS selection is refused when the config requests a root SSH key, the image has baked"
   echo "root SSH keys, or the image carries the signed-shim Secure Boot marker."
   if [ -n "$CONF_PW_KEY" ]; then
