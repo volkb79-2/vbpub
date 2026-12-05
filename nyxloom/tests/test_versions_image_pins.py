@@ -204,21 +204,29 @@ def test_an_upper_bound_on_an_oci_target_excludes_prereleases():
 
 
 def test_a_template_suffix_outside_the_version_group_keeps_the_variant_tags_out():
-    """The one case where a bare `<` is still safe, stated so it is not copied blindly.
+    """The one case where a bare `<` is safe against VARIANT tags -- and not against prereleases.
 
     `pwmcp`'s playwright target is `v{version}-noble`: the literal `-noble` sits
     after the `{version}` group, so a Docker Hub variant tag such as
-    `v1.62.0-windowsservercore` matches NO template. It is spelled `-0` anyway
-    (subtask 6(d)); this test records both halves through the matcher the
-    resolver itself uses, so the argument cannot be reused for a `{version}`-only
-    template like traefik's.
+    `v1.62.0-windowsservercore` matches NO template. That half is safe with any
+    upper bound; the OTHER half is not, and the second pair below states it, so
+    the argument cannot be reused for a `{version}`-only template like traefik's.
     """
     semver = _semver()
     _pat, match = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0")
     assert match("v1.62.0-windowsservercore") is None
     assert match("v1.62.0-noble") == "1.62.0"
-    # The trap a template suffix cannot save: the constraint alone accepts a
+    # The trap a template suffix cannot save: a bare upper bound accepts a
     # prerelease, so a `{version}`-only template would capture its suffix.
     _pat, capture = semver._oci_tag_matcher("v{version}", ">=3.7.0,<3.8.0")
     assert capture("v3.8.0-windowsservercore-ltsc2025") == "3.8.0-windowsservercore-ltsc2025"
-    assert semver.version_satisfies("1.62.0-alpha", ">=1.62.0,<2.0.0") is True
+    # And the suffix does NOT rescue the upper bound: `v2.0.0-alpha-noble` matches
+    # this template and is admitted by `<2.0.0` (a prerelease sorts BELOW its
+    # release, so only an UPPER bound can exclude it -- a lower bound like
+    # `>=1.62.0` already excludes `1.62.0-alpha` for the same reason). These
+    # are the two spellings the `-0` in the file exists to choose between.
+    _pat, suffix = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0")
+    assert suffix("v2.0.0-alpha-noble") == "2.0.0-alpha"
+    _pat, excluding = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0-0")
+    assert excluding("v2.0.0-alpha-noble") is None
+    assert excluding("v1.62.0-noble") == "1.62.0"
