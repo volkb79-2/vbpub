@@ -95,6 +95,7 @@ together.
 | CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked; no guard on main judges the command text) |
 | CTL-98 | pi RPC run control: remaining gaps — the series review's L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle, plus the R1-R5 follow-ups of the re-check at `6843db395`, the undocumented `finish` exit-1 rule and `ps` failing inside the implementer's PID namespace | Low | OPEN 2026-12-01 |
 | CTL-102 | `codex-impl.sh` lacks the pi wrappers' implementer scaffolding: no E-021 yield block with the priming-brief path, no `--report`/`NO-REPORT`, no `.live` progress sidecar, no steering, and no prompt-rules append. Measured 2026-12-05 from the operator's switch to Codex-luna implementers: a luna fix run stopped after its first subtask with **no report and no `.prime.md`**, so the successor-priming discipline did not exist for it | High | OPEN 2026-12-05 |
+| CTL-103 | `pi-review.sh` derives the reviewed diff from `merge-base HEAD origin/main`, which on a long-lived branch is the FORK POINT, not the series base: an L4 Secure Boot review was handed 46 commits and 23 files including L2's cloud-init/CIDATA work and then reported out-of-scope changes as a finding (the true series diff is 18 commits, 13 files, 0 CIDATA). Every review through this wrapper is silently widened or narrowed | High | OPEN 2026-12-05 |
 
 ---
 
@@ -2654,3 +2655,21 @@ comparable to pi's RPC and this may stay a documented limit rather than a featur
 `scripts/controller/implementer-prompt-rules.md`, `scripts/controller/pi-live.py`,
 `scripts/controller/tests/test-wrappers.sh` (the pi yield-block assertions are the template),
 `scripts/controller/CHANGES.md`.
+
+## CTL-103 — a review is fed the branch's fork point, not its series base
+
+**State:** OPEN 2026-12-05 · **Severity:** high · **Found by:** the L4 series-end review
+`l4-series-review-20261205T0550` (route `openai-volker`)
+
+**Problem.** `pi-review.sh:411-412` chooses the base as `git merge-base HEAD origin/main`. On a long-lived
+worktree branch whose `origin/main` is stale, that returns the point where the branch FORKED, not the head the
+series started from. The L4 Secure Boot series branched at `cc4358f19`, but the merge base was `686f28d31`,
+so the reviewer received **46 commits / 23 files** (including the whole merged L2 cloud-init package) instead
+of **18 commits / 13 files**, and correctly-by-its-inputs reported out-of-scope changes as a finding.
+The same mechanism can silently NARROW a review when origin/main is ahead.
+
+**Wanted.** An explicit base: `pi-review.sh ... --base <sha>`, used verbatim and recorded in the review
+material (`meta`/`commits.txt` already show the base). When the caller passes none, the default must be the
+branch's own base — the head the worktree branch was created from, or the largest commit the caller declared —
+never a merge base with a branch that may have moved. A refusal is better than a guess: if no base can be
+established, ask for one rather than reviewing an unknown range.
