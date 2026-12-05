@@ -796,6 +796,12 @@ mutant("scripts/controller/resume-read.sh", "resume-read-project-role-nopidns.sh
 # a newest-first handover is legitimate and its #N claim is what names the newest block.
 mutant("scripts/controller/resume-read.sh", "resume-read-block-last-line.sh",
        'if (n+0 >= best) { best=n+0; line=$1 }', 'if (1) { line=$1 }')
+# CTL-106: an EXPLICITLY EMPTY caller PI_EXTRA_ARGS must survive controller.local.env.
+# The loader preserves a NON-EMPTY caller value itself, so this line is the whole
+# guarantee for the empty case -- and for a review launch a leak is a widening.
+mutant("scripts/controller/pi-impl.sh", "pi-extra-args-not-restored.sh",
+       'if (( caller_pi_extra_args_set == 1 )); then PI_EXTRA_ARGS=$caller_pi_extra_args; fi',
+       ':')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-agent-soft.py",
        '        if fill < soft:\n            return marker', '        if True:\n            return marker')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-role-env.py",

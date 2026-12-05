@@ -98,6 +98,7 @@ together.
 | CTL-103 | `pi-review.sh` derives the reviewed diff from `merge-base HEAD origin/main`, which on a long-lived branch is the FORK POINT, not the series base: an L4 Secure Boot review was handed 46 commits and 23 files including L2's cloud-init/CIDATA work and then reported out-of-scope changes as a finding (the true series diff is 18 commits, 13 files, 0 CIDATA). Every review through this wrapper is silently widened or narrowed | High | OPEN 2026-12-05 |
 | CTL-104 | `start_job` resolves the repository from the controller's LAUNCH cwd, so a controller launched with `PI_CTL_CWD` inside a git worktree treats that worktree as the repository and refuses every job with `ENOENT ... lstat '<worktree>/.worktrees'`; the whole dispatch path is dead for a sub-controller that legitimately sits in its own worktree, and no `cd` in a tool call can fix it | High | OPEN 2026-12-05 |
 | CTL-105 | `resume-read.sh` has a fixed role list, so a project sub-controller role reads nothing after a compaction: the hook's own first command exits 2 with a usage line | Minor | FIXED 2026-12-05 |
+| CTL-107 | `check_retry_streams_into_run` fails on main: the probe reads `readlink /proc/$$/fd/1` of the fake pi, which is a pipe since the RPC driver owns the stream, so it can never match the run path; the suite lane never runs that unfocused file | Major | OPEN 2026-12-05 |
 
 ---
 
@@ -2779,3 +2780,32 @@ state and a mutant survived it until a witness was added (`68713d1ce`).
 names `--verbose`, requiring the launch to refuse or to carry no extra args; plus a mutant on `:275` so the
 check is scored. Same shape for any future `if (( caller_*_set == 1 ))` restore line: each needs a witness
 that pairs the empty caller value with a host file, because the non-empty case passes without it.
+
+## CTL-107 — `check_retry_streams_into_run` is RED on main and the lane cannot see it
+
+**State:** OPEN 2026-12-05 · **Severity:** major (a red test in a shipped suite) · **Found by:** `vbpub-agctl`
+while proving a CTL-106 change was not at fault
+
+**Problem.** `scripts/controller/tests/test-pi-impl.sh:885-892` (`check_retry_streams_into_run`) fails on the
+committed tree. Verified twice: an unfocused run at detached `b014a7de0` in a throwaway worktree (no local
+edits) fails with `FAIL: a continuation did not write into the run stream, or a .done marker existed before
+the last continuation finished`, and the probe lines it prints are `STDOUT= DONE=absent` — an EMPTY stdout
+path, three times.
+
+**Root cause.** The probe at `test-pi-impl.sh:212` records `readlink /proc/$$/fd/1` inside the fake `pi`. Since
+the RPC driver landed, the wrapper does not exec the fake `pi` with the run stream as its stdout: it runs
+`pi-rpc-driver.py`, which starts the child with `stdout=subprocess.PIPE` (`pi-rpc-driver.py:374`) and
+re-emits each line to `$out/$name.jsonl` itself. So the fake `pi`'s fd 1 is a PIPE, and `readlink` on a pipe
+prints nothing (measured 2026-12-05: `readlink /proc/$$/fd/1` in a pipeline gives rc 1 and no output). The
+assertion compares against `STDOUT=$CONTROLLER_ROOT/runs/$run.jsonl`, so it can never match. The guarantee
+the test wants — every continuation writes straight into the run's own stream, and no `.done` exists until
+the last one finishes — is still true of the DRIVER, but the probe measures the wrong process.
+
+**Why it sat on main.** The `suite` lane only runs `test-pi-impl.sh` under `PI_TEST_FOCUS`
+(`test-mutations.sh` names specific focuses), so an unfocused failure of this file is invisible to the lane,
+and the focus for this case is not in that list, so nothing runs it.
+
+**Wanted.** Decide where the fact belongs: either the probe reports the DRIVER's stdout (the process that
+owns the stream), or it asserts the DONE half only and drops the stdout half; then register a focus and a
+mutant so the lane can see a regression. Do not just delete the assertion: the `.done`-before-the-end half
+is a real false-verdict guard and should survive.
