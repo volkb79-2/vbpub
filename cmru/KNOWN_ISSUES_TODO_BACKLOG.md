@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
 | KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
-| KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4, and one `resolve` now reports every blocker it collected instead of stopping at the first; witnesses in `tests/test_versions.py`, docs updated) | — |
+| KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4 (`33213d1b8`), and one `resolve` now reports every blocker it collected instead of stopping at the first (`03a2ffb40`, witness fixed in `c85cbdbde`); witnesses in `tests/test_versions.py`, docs updated; cmru lane `r0-r1` PASS bound to `bb6ae48e7`) | `33213d1b8`, `03a2ffb40` |
 | KI-233 | OPEN (filed 2026-12-04: a committed `resolved` record has no staleness signal, so a consumer that compares `released_at` against the record's own `resolved_at` passes forever) | — |
 | KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
 | KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
@@ -4789,7 +4789,8 @@ clause gains the required-content list.
 
 **Status:** FIXED IN THIS BRANCH (filed 2026-12-04; the exit-code half is `D-180`, the sweep half
 is `D-180`'s multi-blocker line in `nyxloom-trove/decisions.md`). Severity: minor. Two behaviours
-observed in one run; both are shipped.
+observed in one run; both are shipped (`33213d1b8` for the exit code, `03a2ffb40` for the sweep,
+witness fixed in `c85cbdbde`; cmru lane `r0-r1` PASS bound to `bb6ae48e7`).
 
 0. **Exit code — DECIDED AND IMPLEMENTED (D-180).** An age-window refusal now exits `4`
    (`REFUSED`) through one exception type (`versions.VersionsRefusedError`, a
