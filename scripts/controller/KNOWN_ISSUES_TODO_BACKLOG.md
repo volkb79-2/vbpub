@@ -2656,6 +2656,24 @@ comparable to pi's RPC and this may stay a documented limit rather than a featur
 `scripts/controller/tests/test-wrappers.sh` (the pi yield-block assertions are the template),
 `scripts/controller/CHANGES.md`.
 
+**Appended 2026-12-05 (measured again, two consecutive runs).** CTL-102's item (1) has since LANDED
+(`b8f437390`-era: the launch log now prints "implementer prompt carries the E-021 yield block … soft
+120000, hard 250000"), so the block is in the prompt — but it does NOT stop the model from running to
+context exhaustion before writing the report. Two consecutive L4 runs: `l4-fix5-20261205T0805` and
+`l4-fix6-20261205T0835`, both `OUTCOME=NO-REPORT`, both with the CORRECT code committed and the tree
+clean, both dying before the report. fix6 was *instructed in the brief itself* "write the report EARLY,
+then run the lane" and still hit NO-REPORT. So the residual after (1) is: **the yield block warns but is
+not enforced, and `--report` is the caller's path with no fallback emission** — a Codex run that ignores
+the soft threshold and runs out writes no report, and the controller reconstructs it from the diff.
+**Wanted (add to the list, high value given the operator runs every implementer on Codex now):** the
+wrapper should (a) detect when a run is about to exhaust context (its own token/`.jsonl` signal, as
+`pi-live.py` already can) and (b) emit a STUB report at `<report>` naming "run exhausted before writing
+the report; code head <sha>; subtasks <n> committed; see the diff" so `NO-REPORT` never leaves the
+controller with nothing to read, and (c) treat an implementer brief that says "write the report first"
+as insufficient — the guarantee must be the wrapper's, not the prompt's. This is now the dominant
+residual: with the code always correct and the tree always clean, the ONLY loss is the missing report,
+and it recurs.
+
 ## CTL-103 — a review is fed the branch's fork point, not its series base
 
 **State:** OPEN 2026-12-05 · **Severity:** high · **Found by:** the L4 series-end review
