@@ -24,6 +24,34 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+installer_payload_check() { # installer_payload_check FILESYSTEM PAYLOAD_DIR
+  local filesystem=$1 dir=$2 rel
+  local -a executables=() readable=()
+  case "$filesystem" in
+    btrfs) executables=(install-btrfs.sh dr-pick-disk) ;;
+    zfs)
+      executables=(dr-zfs-autoinstall.sh install-zfs.sh dr-pick-disk zfs-root-mountpoint.sh zfs-network-config.sh)
+      readable+=(assets/zfsbootmenu.efi assets/zbm-artifact.manifest)
+      ;;
+    *) echo "dr-autoinstall: unsupported planned FILESYSTEM='$filesystem'" >&2; return 1 ;;
+  esac
+  executables+=(files/usr/local/sbin/dr-state)
+  readable+=(files/usr/local/lib/dr-state/dr_state/core.py)
+  for rel in "${executables[@]}"; do
+    [ -f "$dir/$rel" ] && [ -x "$dir/$rel" ] \
+      || { echo "dr-autoinstall: selected FILESYSTEM=$filesystem but ISO payload lacks executable /dr/$rel" >&2; return 1; }
+  done
+  for rel in "${readable[@]}"; do
+    [ -f "$dir/$rel" ] && [ -r "$dir/$rel" ] \
+      || { echo "dr-autoinstall: selected FILESYSTEM=$filesystem but ISO payload lacks readable /dr/$rel" >&2; return 1; }
+  done
+}
+# Pure staging check used by the offline guard test; runtime calls the same function after dr-plan resolves the config.
+if [ "${1:-}" = _installer-payload ]; then
+  installer_payload_check "${2:?filesystem}" "${3:?payload directory}" || exit 1
+  exit 0
+fi
+
 # does this disk already hold a system installed by this tool (a partition with the btrfs label drroot)?
 # Fails CLOSED: if lsblk itself fails the answer is "yes, holds a system" (rc 0), so the runner refuses rather than wipes.
 holds_our_system() { local out; out=$(lsblk -nr -o LABEL "$1" 2>/dev/null) || return 0; grep -qx drroot <<<"$out"; }
@@ -355,6 +383,31 @@ while IFS= read -r line; do
   v=${line#*=}
   case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|ROOT_SSH_AUTHORIZED_KEY|REINSTALL|FILESYSTEM|ROOT_GIB) S[$k]=$v ;; esac
 done <<<"$PLAN"
+
+# The config source (CIDATA, ISO-embedded, or URL) was resolved above by this entry point; dr-plan's emitted setting is
+# the only filesystem selector. A legacy image has only the btrfs payload and therefore refuses a zfs selection.
+selected_filesystem=${S[FILESYSTEM]-}
+case "$selected_filesystem" in
+  btrfs|zfs) ;;
+  *) refuse "dr-plan returned missing or invalid FILESYSTEM '$selected_filesystem'" ;;
+esac
+marker "FILESYSTEM selected=$selected_filesystem"
+installer_payload_check "$selected_filesystem" "$HERE" \
+  || refuse "the selected FILESYSTEM=$selected_filesystem installer payload is incomplete"
+if [ -e "$HERE/target-filesystem" ] || [ -L "$HERE/target-filesystem" ]; then
+  if [ ! -f "$HERE/target-filesystem" ] || [ ! -r "$HERE/target-filesystem" ] \
+    || ! { printf 'combined\n' | cmp -s - "$HERE/target-filesystem" || printf 'combined\r\n' | cmp -s - "$HERE/target-filesystem"; }; then
+    refuse "ISO target-filesystem marker must be exactly 'combined' when present"
+  fi
+elif [ "$selected_filesystem" = zfs ]; then
+  refuse "FILESYSTEM=zfs requires an ISO that declares the combined installer payload"
+fi
+if [ "$selected_filesystem" = zfs ]; then
+  [ -n "$CONFIG" ] || refuse "FILESYSTEM=zfs has no resolved install config to dispatch"
+  zfs_args=(--combined-dispatch --resolved-config "$CONFIG")
+  [ -z "$CONFIG_DISK" ] || zfs_args+=(--config-disk "$CONFIG_DISK")
+  exec "$HERE/dr-zfs-autoinstall.sh" "${zfs_args[@]}"
+fi
 
 # a medium that is still attached after a finished install must not wipe the installed system again
 # (REINSTALL=yes is the explicit override; with it and an attached medium the host reinstalls on EVERY boot, by design)
