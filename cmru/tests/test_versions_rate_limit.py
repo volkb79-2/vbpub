@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import io
 import types
 import urllib.error
@@ -111,9 +112,10 @@ def _client(registry_url: str = "https://registry.example", source: dict[str, st
 
 
 def _manifest_response() -> _Response:
+    body = b'{"annotations":{"org.opencontainers.image.created":"2026-01-02T03:04:05Z"}}'
     return _Response(
-        b'{"annotations":{"org.opencontainers.image.created":"2026-01-02T03:04:05Z"}}',
-        {"docker-content-digest": "sha256:" + "a" * 64},
+        body,
+        {"docker-content-digest": "sha256:" + hashlib.sha256(body).hexdigest()},
     )
 
 
@@ -144,11 +146,46 @@ def test_docker_hub_manifest_429_falls_back_to_mirror_with_one_warning(monkeypat
     stamp, source, digest = client.tag_evidence("latest")
 
     assert stamp == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-    assert source == "oci-image-created-fallback" and digest == "sha256:" + "a" * 64
+    assert source == "oci-image-created-fallback"
+    assert digest == "sha256:" + hashlib.sha256(_manifest_response().body).hexdigest()
     assert ["mirror.gcr.io" in request.full_url for request in calls] == [False, True]
     warnings = [line for line in capsys.readouterr().err.splitlines() if "warning:" in line]
     assert len(warnings) == 1 and "mirror.gcr.io" in warnings[0]
     assert "registry-1.docker.io" in warnings[0] and "3600" in warnings[0]
+
+
+def test_docker_hub_mirror_manifest_rejects_body_digest_mismatch(monkeypatch):
+    body = b'{"annotations":{"org.opencontainers.image.created":"2026-01-02T03:04:05Z"}}'
+
+    def open_request(request, *, timeout):
+        if "registry-1.docker.io" in request.full_url:
+            raise _http_error(429, url=request.full_url, ratelimit_remaining="0;w=3600")
+        return _Response(body, {"docker-content-digest": "sha256:" + "0" * 64})
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    client = registry._OCIClient("https://registry-1.docker.io", "library/alpine", {})
+    with pytest.raises(
+        registry.RegistryError,
+        match=r"mirror\.gcr\.io returned a manifest whose body does not match its docker-content-digest header",
+    ):
+        client.tag_evidence("latest")
+
+
+def test_docker_hub_mirror_manifest_requires_digest_header(monkeypatch):
+    body = b'{"annotations":{"org.opencontainers.image.created":"2026-01-02T03:04:05Z"}}'
+
+    def open_request(request, *, timeout):
+        if "registry-1.docker.io" in request.full_url:
+            raise _http_error(429, url=request.full_url, ratelimit_remaining="0;w=3600")
+        return _Response(body, {})
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    client = registry._OCIClient("https://registry-1.docker.io", "library/alpine", {})
+    with pytest.raises(
+        registry.RegistryError,
+        match=r"mirror\.gcr\.io returned a manifest without a valid sha256 docker-content-digest header",
+    ):
+        client.tag_evidence("latest")
 
 
 def test_docker_hub_first_authenticated_manifest_429_body_falls_back(monkeypatch, capsys):
@@ -179,7 +216,8 @@ def test_docker_hub_first_authenticated_manifest_429_body_falls_back(monkeypatch
     stamp, source, digest = client.tag_evidence("latest")
 
     assert stamp == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-    assert source == "oci-image-created-fallback" and digest == "sha256:" + "a" * 64
+    assert source == "oci-image-created-fallback"
+    assert digest == "sha256:" + hashlib.sha256(_manifest_response().body).hexdigest()
     assert sum("registry-1.docker.io" in request.full_url for request in calls) == 2
     assert sum("auth.docker.io/token" in request.full_url for request in calls) == 1
     assert sum("mirror.gcr.io" in request.full_url for request in calls) == 1

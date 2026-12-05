@@ -106,6 +106,10 @@ marked `vnd.docker.reference.type = "attestation-manifest"` and checks age evide
 remaining runtime platform. Rolling selection queries the declared tag's manifest directly, so a
 large registry does not need to enumerate its full tag collection.
 
+A 2026-12-05 measurement found the mirror's manifest bytes byte-identical to Docker Hub's.
+CMRU does not treat that measurement as a lasting guarantee: it verifies each mirrored
+manifest's raw bytes against the mirror's `docker-content-digest` header before using it.
+
 Discovery defaults to the shipped dependency surface: Python project dependencies, explicitly
 selected Python extras, runtime npm dependency tables, and declared Go requirements. Test and
 build dependencies can change more frequently and do not necessarily ship with the product, so
