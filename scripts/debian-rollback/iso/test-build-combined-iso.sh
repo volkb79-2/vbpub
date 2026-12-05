@@ -61,7 +61,7 @@ refused existing-checksum 'output checksum already exists' \
   "$HERE/build-combined-iso.sh" --base "$WORK/base.iso" --out "$WORK/existing-checksum.iso" --bootloader grub --zbm-assets "$WORK/assets"
 
 mv "$WORK/base.iso.sha256" "$WORK/base.iso.sha256.save"
-refused unverified-base 'no checksum next to the base ISO' \
+refused unverified-base 'next to the base ISO; verify the download' \
   "$HERE/build-combined-iso.sh" --base "$WORK/base.iso" --out "$WORK/unverified.iso" --bootloader grub --zbm-assets "$WORK/assets"
 mv "$WORK/base.iso.sha256.save" "$WORK/base.iso.sha256"
 
