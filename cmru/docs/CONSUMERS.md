@@ -849,18 +849,17 @@ source that publishes no candidate satisfying the `constraint` at all, and an al
 sources share no version at all. Treat 4 as "retry later", 5 as "retry after the registry's
 rate-limit window", and 2 as "a declaration has to change".
 
-One `versions resolve` does not stop at the first blocker (and `versions check` shares that
-sweep). It resolves every selected target, then prints
-one report listing each blocker it found, in declaration order, as `<owner>/<target>: ` followed
-by that target's own refusal — its cutoff, its `eligible from` stamp and its remedies — so a
-second too-young target no longer costs you a second run. A single blocker prints exactly as it
-did before. A registry that could not be read, or a rate limit, still stops the run immediately
-with exit 3 or 5 instead of being collected, so a partial report never displaces the retry answer.
-When every blocker in the report is an age-window refusal the exit is 4; as soon as one of them
-is something waiting will not fix, the exit is 2 — that is the same rule as a single target,
-taken over the whole report. A rejected sweep still writes no `cmru.toml`, no lock or
-constraint output; the targets it did resolve are kept only in the resume cache under
-`$XDG_CACHE_HOME` and reused by the next run.
+One `versions resolve` does not stop at the first blocker (`versions check` shares that sweep).
+It resolves every selected target, then prints one report listing each blocker it found, in
+declaration order, as `<owner>/<target>: ` followed by that target's own refusal — its cutoff,
+its `eligible from` stamp and its remedies — so a second too-young target no longer costs you a
+second run. A single blocker prints exactly as it did before. A registry that could not be read,
+or a rate limit, still stops the run immediately with exit 3 or 5 instead of being collected, so
+a partial report never displaces the retry answer. When every blocker in the report is an
+age-window refusal the exit is 4; as soon as one of them is something waiting will not fix, the
+exit is 2 — the same rule as a single target, taken over the whole report. A rejected sweep still
+writes no `cmru.toml`, no lock or constraint output; the targets it did resolve are kept only in
+the resume cache under `$XDG_CACHE_HOME` and reused by the next run.
 
 For `cmru versions init`, package names and ranges come from the project's declared discovery
 scope. `scope = "shipped"` is the default: it includes `requirements.in`, Python
