@@ -72,7 +72,10 @@ case $provider in
   *) printf 'ERROR: PI_CTL_PROVIDER must be opendesign_volker or opendesign_github2\n' >&2; exit 2 ;;
 esac
 model=${PI_CTL_MODEL:-deepseek-v4.1-flash-eco}
-thinking=${PI_CTL_THINKING:-max}
+# `high` matches the implementer launchers (`pi-impl.sh:1278`), which the operator set as the
+# estate default; `max` was an accidental divergence in this launcher alone, and it raised the cost
+# of every controller turn without a recorded reason to prefer it. A caller that wants `max` sets it.
+thinking=${PI_CTL_THINKING:-high}
 cwd_input=${PI_CTL_CWD:-$REPO_ROOT}
 [[ -d $cwd_input ]] || { printf 'ERROR: PI_CTL_CWD is not a directory: %s\n' "$cwd_input" >&2; exit 2; }
 cwd=$(cd -- "$cwd_input" && pwd -P)
