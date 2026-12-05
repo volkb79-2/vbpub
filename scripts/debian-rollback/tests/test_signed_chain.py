@@ -212,7 +212,7 @@ class SignedChainTest(_support.TemporaryRootTest):
             "install-grub must not write the menu; gen-menu owns it",
         )
 
-    def test_first_install_order_accepts_the_delegator_before_generating_its_menu(
+    def test_canonical_esp_uuid_is_written_and_gen_menu_accepts_delegator(
         self,
     ) -> None:
         self.add_signed_sources()
@@ -230,6 +230,24 @@ class SignedChainTest(_support.TemporaryRootTest):
             "successful gen-menu must leave the target named by the delegator",
         )
         self.assertEqual(self.delegator.read_text(encoding="utf-8"), DELEGATOR)
+
+    def test_signed_install_refuses_noncanonical_esp_uuid_token(self) -> None:
+        self.add_signed_sources()
+        self.paths.fstab.write_text(
+            f"UUID={ROOT_UUID} / btrfs defaults,noatime 0 0\n"
+            "UUID=66666666-7777-8888-9999-aaaaaaaaaaaa;set root=(hd1,gpt2) "
+            "/boot/efi vfat umask=0077 0 1\n",
+            encoding="ascii",
+        )
+
+        with self.assertRaises(Refused) as refused:
+            self.install()
+
+        message = str(refused.exception)
+        self.assertIn(str(self.paths.fstab), message)
+        self.assertIn("line 2", message)
+        self.assertIn("malformed ESP UUID", message)
+        self.assertFalse(self.delegator.exists())
 
     def test_gen_menu_refuses_delegator_with_inserted_set_root(self) -> None:
         self.add_signed_sources()
