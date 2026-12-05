@@ -86,7 +86,9 @@ def _require_str(table: Mapping[str, Any], key: str, label: str, path: Path) -> 
 
     value = table[key]
     if not isinstance(value, str) or not value.strip():
-        raise ConfigError(f"{path}: {label} key {key!r} must be a non-empty string, found {value!r}")
+        raise ConfigError(
+            f"{path}: {label} key {key!r} must be a non-empty string, found {value!r}"
+        )
     return value
 
 

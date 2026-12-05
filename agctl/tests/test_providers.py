@@ -159,11 +159,13 @@ P = 'schema_version = 2\n\n[[provider]]\nid = "p"\nkind = "x"\napi_dialect = "op
             "missing the required key 'api_dialect'",
         ),
         (
-            'schema_version = 2\n\n[[provider]]\nid = "p"\nkind = 3\napi_dialect = "openai-codex"\n',
+            'schema_version = 2\n\n[[provider]]\nid = "p"\nkind = 3\n'
+            'api_dialect = "openai-codex"\n',
             "non-empty string",
         ),
         (
-            'schema_version = 2\n\n[[provider]]\nid = "p"\nkind = ""\napi_dialect = "openai-codex"\n',
+            'schema_version = 2\n\n[[provider]]\nid = "p"\nkind = ""\n'
+            'api_dialect = "openai-codex"\n',
             "non-empty string",
         ),
         (
