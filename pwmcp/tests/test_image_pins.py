@@ -1,0 +1,62 @@
+"""The Debian builder base must match its CMRU age and digest record."""
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = ROOT.parent
+DOCKERFILE = ROOT / "containers" / "pwmcp" / "Dockerfile"
+RECORD = ROOT / "versions" / "oci-images.json"
+TARGET = "oci.debian.bookworm"
+
+
+def _age_window_days(target: dict) -> int:
+    root = tomllib.loads((REPO / "cmru.orchestration.toml").read_text(encoding="utf-8"))
+    project = tomllib.loads((ROOT / "cmru.toml").read_text(encoding="utf-8"))
+    return int(
+        target.get(
+            "age_window_days",
+            project.get("versions", {}).get("age_window_days", root["versions"]["age_window_days"]),
+        )
+    )
+
+
+def _parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def test_debian_builder_literal_matches_the_cmru_record_and_age_window() -> None:
+    assert RECORD.is_file(), f"{RECORD} is missing: run `cmru versions resolve pwmcp` and commit versions/"
+    record = json.loads(RECORD.read_text(encoding="utf-8"))
+    assert record["generated_by"] == "cmru versions resolve"
+    entry = record["targets"][TARGET]
+
+    project = tomllib.loads((ROOT / "cmru.toml").read_text(encoding="utf-8"))
+    target = project["versions"]["targets"][TARGET]
+    oci = target["oci"]
+    assert target["constraint"] == "*"
+    assert oci["selection"] == "rolling"
+    assert oci["image"] == entry["image"] == "docker.io/library/debian"
+
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    release_args = re.findall(r"^ARG DEBIAN_RELEASE=(\S+)$", dockerfile, re.MULTILINE)
+    digest_args = re.findall(r"^ARG DEBIAN_IMAGE_DIGEST=(sha256:[0-9a-f]{64})$", dockerfile, re.MULTILINE)
+    from_lines = re.findall(r"^FROM\s+(.+)$", dockerfile, re.MULTILINE)
+    assert len(release_args) == 1, "the pinned Debian release must have one Docker ARG"
+    assert len(digest_args) == 1, "the pinned Debian digest must have one Docker ARG"
+    assert from_lines.count(
+        "debian:${DEBIAN_RELEASE}-slim@${DEBIAN_IMAGE_DIGEST} AS ksm-optin-builder"
+    ) == 1, "the builder FROM must use both recorded Debian ARGs"
+    assert f"{release_args[0]}-slim" == entry["tag"] == oci["tag"]
+    assert digest_args[0] == entry["digest"]
+
+    window = _age_window_days(target)
+    assert window == 14
+    cutoff = _parse_time(record["resolved_at"]) - timedelta(days=window)
+    assert _parse_time(entry["released_at"]) <= cutoff, (
+        f"{entry['tag']} is newer than the {window}-day cutoff {cutoff.isoformat()}"
+    )
