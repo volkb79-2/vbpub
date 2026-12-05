@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import subprocess
+import tempfile
 
 import pytest
 from cli_extended import CliFailure
@@ -559,3 +560,89 @@ def test_the_verbs_resolve_the_controller_home_when_no_config_is_injected(tmp_pa
     assert "provider openai-codex" in str(runtime.output.last)
 
     assert agcli.routes_view(_args(), FakeRuntime()) == 0
+
+
+# ---------------------------------------------------------------- the documents stay honest
+#
+# AGENTS.md: a capability is not shipped until a reader can find it, and the documents facing
+# that reader (README, docs/DESIGN-GUIDE.md, docs/CONSUMERS.md) are part of the change. These
+# two tests are what make a stale sentence a red lane instead of a stale sentence: every TOML
+# block CONSUMERS.md prints must load through the SHIPPED loader, and every `agctl <verb>`
+# command it shows must be a verb this CLI really registers.
+
+DOCS = pathlib.Path(agcli.__file__).parent.parent.parent / "docs"
+
+
+def _fenced(text: str, language: str) -> list[str]:
+    """The body of every ```<language> fenced block in one document."""
+
+    blocks: list[str] = []
+    current: list[str] | None = None
+    for line in text.splitlines():
+        if current is None:
+            if line.strip() == f"```{language}":
+                current = []
+            continue
+        if line.strip() == "```":
+            blocks.append("\n".join(current))
+            current = None
+        else:
+            current.append(line)
+    return blocks
+
+
+def _bash_verbs(text: str) -> list[str]:
+    """`agctl <verb>` tokens in the document's bash blocks (prose may name later phases)."""
+
+    verbs: list[str] = []
+    for block in _fenced(text, "bash"):
+        for line in block.splitlines():
+            words = line.split("#", 1)[0].split()
+            for index, word in enumerate(words[:-1]):
+                if word == "agctl" and not words[index + 1].startswith("-"):
+                    verbs.append(words[index + 1])
+    return verbs
+
+
+def test_every_toml_block_in_the_consumer_guide_loads_through_the_shipped_loader():
+    text = (DOCS / "CONSUMERS.md").read_text(encoding="utf-8")
+    blocks = _fenced(text, "toml")
+
+    # One provider document and one route document; an empty scrape must not pass silently.
+    assert len(blocks) == 2, "CONSUMERS.md must show exactly one providers.toml and one routes.toml"
+
+    from agctl import providers as provider_registry
+    from agctl import routes as route_registry
+
+    with tempfile.TemporaryDirectory() as directory:
+        base = pathlib.Path(directory)
+        (base / "providers.toml").write_text(blocks[0], encoding="utf-8")
+        (base / "routes.toml").write_text(blocks[1], encoding="utf-8")
+
+        providers = provider_registry.load(base / "providers.toml")
+        routes = route_registry.load(base / "routes.toml", providers)
+
+    # The named ids and the efforts the guide prints are the ones that really resolve.
+    assert sorted(providers.providers) == ["openai-codex", "opendesign"]
+    assert sorted(providers.providers["opendesign"].accounts) == ["volker"]
+    assert sorted(routes.routes) == ["impl-github2-luna", "od-eco", "review-sol"]
+    assert routes.routes["review-sol"].effort == "medium"
+
+
+def test_every_command_the_consumer_guide_shows_is_a_verb_this_cli_registers():
+    text = (DOCS / "CONSUMERS.md").read_text(encoding="utf-8")
+    verbs = _bash_verbs(text)
+
+    assert verbs, "CONSUMERS.md must show the commands a reader runs"
+    registered = {verb.name for verb in agcli.build_cli(_ident()).registered_verbs}
+    assert set(verbs) <= registered, f"{sorted(set(verbs) - registered)} is not registered"
+
+
+def test_the_readme_documents_the_two_registries_among_its_verbs():
+    text = (DOCS.parent / "README.md").read_text(encoding="utf-8")
+
+    assert "agctl providers" in text
+    assert "agctl routes" in text
+    # The samples are named as a starting point, and the live files as their own location.
+    assert "providers.sample.toml" in text
+    assert "routes.sample.toml" in text
