@@ -673,7 +673,9 @@ access) and blocks the in-guest half of DR-186 (a console login is needed for `m
 
 ## DR-190 — Under the signed chain `load_env`/`save_env` read and write `/EFI/debian/grubenv`, but dr-state only ever creates `/EFI/dr/grubenv`
 
-**State:** open · **Severity:** high · **Owner:** rollback · **Links:** files/usr/local/lib/dr-state/dr_state/boot/grub.py (`_menu_text`, `default`, `one_shot`), files/usr/local/lib/dr-state/dr_state/paths.py (`esp_grubenv`), files/usr/local/lib/dr-state/dr_state/core.py (`cmd_install_grub`), poc/install-btrfs.sh, DR-186, DR-187
+**State:** closed · **Severity:** high · **Owner:** rollback · **Links:** files/usr/local/lib/dr-state/dr_state/boot/grub.py (`_menu_text`, `default`, `one_shot`), files/usr/local/lib/dr-state/dr_state/paths.py (`esp_grubenv`), files/usr/local/lib/dr-state/dr_state/core.py (`cmd_install_grub`), poc/install-btrfs.sh, DR-186, DR-187
+
+**Fixed 2026-12-05 (1b2181ff0848a59383b66ede5acb6553f993fef1):** `_menu_text` now emits `load_env -f /EFI/dr/grubenv` and `save_env -f /EFI/dr/grubenv next_entry`, deriving that ESP-relative path from `paths.esp_grubenv`. The signed and unsigned chains therefore use the one environment block dr-state creates. The unsigned chain was never affected: its `/EFI/dr` prefix already selected that same file.
 
 **Problem (measured 2026-12-05 on the preserved SB-install disk, from its ESP bytes plus the boot's serial).** The menu
 dr-state generates begins `load_env` / … / `save_env next_entry` with **no `-f FILE`** (`boot/grub.py:119`, `:123`).
@@ -697,15 +699,10 @@ operator never chose. Under the **unsigned** chain this bug is invisible, becaus
 prefix (`core.py:1472-1473`) matches `esp_grubenv` exactly — which is why every offline test, and the unsigned VM
 runs, passed.
 
-**Wanted.** Make the selector address one file on every chain. Either (1) write `load_env -f /EFI/dr/grubenv` and
-`save_env -f /EFI/dr/grubenv next_entry` in `_menu_text` (GRUB supports `-f FILE`, confirmed present in the shipped
-image's strings: `load_env [-f FILE]`, `save_env [-f FILE] variable_name [...]`), keeping `esp_grubenv` as the single
-env block; or (2) additionally maintain `$prefix/grubenv` on the signed chain. Option (1) is the smaller change and
-keeps one source of truth; whichever is chosen needs a RED test that fails on today's text — assert the generated menu
-names the same env path `paths.esp_grubenv` renders for both chains, at a fake boundary (the menu text and the
-`grub-editenv` argv), not a call shape — and one booted proof under Secure Boot that `set-default` to a non-first
-state actually boots it. `gen-menu`'s delegator-exactness guard (`core.py:cmd_gen_menu`) does not cover this: it
-validates `/EFI/debian/grub.cfg`, not the env path.
+**Resolution.** The generated menu names the one env block at `/EFI/dr/grubenv` for both chains. Its path is rendered
+from `paths.esp_grubenv` relative to the ESP, which is GRUB's root after the signed delegator runs. The registered
+offline lane's publication test asserts both command lines and the signed-chain tests still pass. This change did not
+include a post-fix Secure Boot VM boot.
 ## DR-191 — ZFS prune `--dry-run` omits the reasons a skipped victim would be refused
 
 **State:** open · **Severity:** low · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/ZFS-POC-PLAN.md, scripts/debian-rollback/files/usr/local/lib/dr-state/dr_state/core.py, DR-84

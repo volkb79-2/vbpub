@@ -216,6 +216,12 @@ build time**, not at install time:
   writes it to `EFI/BOOT/BOOTX64.EFI` itself. Nothing in it is signed, and a
   firmware with Secure Boot ON refuses it.
 
+On both GRUB chains, the selector environment file is `<ESP>/EFI/dr/grubenv`.
+The generated menu reads it with `load_env -f /EFI/dr/grubenv` and clears a
+one-shot selection with `save_env -f /EFI/dr/grubenv next_entry`. These paths
+are rooted at the ESP, so the signed chain does not look for the file beneath
+its `/EFI/debian` prefix.
+
 `--secure-boot` requires `--bootloader grub`. This installer builds no signed
 systemd-boot chain: its `bootctl` / `install-systemd-boot` path lays down the
 unsigned `systemd-bootx64.efi` at the removable-media path with no shim in
