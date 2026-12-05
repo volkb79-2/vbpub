@@ -12,6 +12,23 @@ and the handover verbs are later packages (backlog AGC-4 and AGC-6). `agctl esta
 prints the compact block DESIGN section 8 item 1d describes. Design:
 [`docs/design/agctl/DESIGN.md`](../../docs/design/agctl/DESIGN.md) sections 2, 4a and 8 item 1d.
 
+## Context size and what compaction costs
+
+A controller cannot see what its own context costs or whether compacting now is the cheaper
+move. [`docs/CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md) records the machinery that
+already exists for this (the `[context]` notes appended to an implementer's tool results, the
+`context-policy.json` thresholds, the `.live` gauge, the interactive hooks), the token economics
+measured from a real controller session, and the compaction break-even formula with its verdict.
+It is a mapping and a model, **not a shipped capability**: `agctl context` — fill, model, effort,
+creep rate and calls-of-headroom, queryable instead of read from a footer — does not exist yet.
+
+Read it before building that verb: the measured numbers matter. 99.00 % of all read volume in a
+typical DeepSeek controller session is **cache-read**, output is 0.79 % of tokens, and cache-read
+is 50× cheaper than fresh input, so the handoff-and-reread cost of a compaction is repaid after
+roughly 16 calls at a high fill. A tool that priced compaction without separating cache-read from
+fresh input would be wrong by two orders of magnitude, and one that assumed compaction is
+expensive would advise against the cheaper option.
+
 ## Install
 
 ```bash
