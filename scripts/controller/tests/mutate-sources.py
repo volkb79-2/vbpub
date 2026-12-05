@@ -782,6 +782,16 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-limits-order.py",
        '    urge = positive("CTX_URGE_AT", URGE_AT)')
 mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
        'TOTAL=${RESUME_READ_TOTAL:-26500}', 'TOTAL=0')
+# CTL-105: a project role is DERIVED, so the derivation is what gets mutated -- both
+# halves of it. Dropping the STATE.md requirement would turn a typo into a silent
+# empty read (the fail-open this estate treats as a hazard), and dropping the
+# PI_CTL_NAME suffix would make a managed pane unable to name its own role.
+mutant("scripts/controller/resume-read.sh", "resume-read-project-role-unguarded.sh",
+       '  if [[ $suffix != "$name" && -d $state/$suffix && -r $state/$suffix/STATE.md ]]; then',
+       '  if [[ $suffix != "$name" ]]; then')
+mutant("scripts/controller/resume-read.sh", "resume-read-project-role-nopidns.sh",
+       'if [[ -n $name && $role == "$name" ]]; then',
+       'if false; then')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-agent-soft.py",
        '        if fill < soft:\n            return marker', '        if True:\n            return marker')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-role-env.py",

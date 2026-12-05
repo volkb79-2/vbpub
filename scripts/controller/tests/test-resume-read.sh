@@ -156,6 +156,42 @@ contains "$O" 'SUCCESSOR-EDGE-MARKER' 'edge: a successor with no STATE.md is pri
 contains "$O" "edge/STATE.md [STATE] MISSING ==" 'edge: the missing STATE.md is named'
 rm -f -- "$STATE/handovers/vbpub-edge-successor.md"
 
+# --- 2b. a PROJECT sub-controller role (CTL-105) -----------------------------------------------
+# Derived, not enumerated: the role names a state directory with a STATE.md, and a
+# managed pane's PI_CTL_NAME (vbpub-<project>) supplies the suffix. A project keeps
+# its PRIME beside its own STATE.md instead of copying it into the programme dir.
+mkdir -p "$STATE/agctl"
+printf 'STATE-PROJECT-MARKER\n' > "$STATE/agctl/STATE.md"
+printf 'PRIME-PROJECT-MARKER\n' > "$STATE/agctl/PRIME.md"
+# (a) PI_CTL_NAME derives the role
+rr vbpub-agctl PI_CTL_NAME=vbpub-agctl
+[[ $RC == 0 ]] || fail "project role vbpub-agctl exited $RC, not 0"
+contains "$O" 'STATE-PROJECT-MARKER' 'project role: its STATE.md is printed'
+contains "$O" 'PRIME-PROJECT-MARKER' 'project role: a PRIME beside the STATE.md is printed'
+contains "$O" 'S8-LINE-60' 'project role: the rest of the read still happens'
+# (b) the bare directory name works without PI_CTL_NAME
+rr agctl
+[[ $RC == 0 ]] || fail "project role agctl (no PI_CTL_NAME) exited $RC, not 0"
+contains "$O" 'STATE-PROJECT-MARKER' 'project role: the directory name resolves without PI_CTL_NAME'
+# (c) a role naming a directory with NO STATE.md is still refused: the derivation
+#     requires real state, so it cannot turn a typo into a silent empty read
+mkdir -p "$STATE/nostate"
+rr nostate
+[[ $RC == 2 ]] || fail "a directory without STATE.md exited $RC, not 2"
+contains "$ROOT/err" 'usage:' 'a directory without STATE.md prints the usage'
+# (d) PI_CTL_NAME that does not match the requested role is not consulted
+rr other PI_CTL_NAME=vbpub-agctl
+[[ $RC == 2 ]] || fail "a mismatched PI_CTL_NAME exited $RC, not 2"
+# (e) THE guard: PI_CTL_NAME matching, but the derived directory has no STATE.md.
+#     Without this the suffix alone would satisfy the derivation and a managed pane
+#     naming a project with no state would get a silent EMPTY read (exit 0) instead
+#     of a refusal -- the fail-open shape this estate treats as a hazard.
+rr vbpub-nostate PI_CTL_NAME=vbpub-nostate
+[[ $RC == 2 ]] || fail "PI_CTL_NAME deriving a directory without STATE.md exited $RC, not 2"
+contains "$ROOT/err" 'usage:' 'a derived role without STATE.md prints the usage'
+mkdir -p "$STATE/nostate"
+rm -rf -- "$STATE/agctl" "$STATE/nostate"
+
 # --- 3. missing everything --------------------------------------------------------------------------
 EMPTY=$ROOT/empty-state
 mkdir -p "$EMPTY"
@@ -199,7 +235,10 @@ for role in '' bogus Main platform/../core ../x 'platform core' 'core assay'; do
   rc=$?
   [[ $rc == 2 ]] || fail "role '$role' exited $rc, not 2"
   [[ ! -s $O ]] || fail "role '$role' printed on stdout"
-  contains "$ROOT/err" 'usage: resume-read.sh <main|platform|core|assay|hostobs|edge|rollback>' "role '$role' prints the usage"
+  # NOT the full program name: the script prints ${0##*/}, so a mutant copy is named
+  # differently and would fail this assertion whatever it mutated -- killing it for a
+  # reason unrelated to its guarantee. Assert the role list, which is the behaviour.
+  contains "$ROOT/err" '<main|platform|core|assay|hostobs|edge|rollback>' "role '$role' prints the usage"
 done
 [[ $(tree_sum) == "$before" ]] || fail 'resume-read.sh changed a file of the state or the repository'
 ! grep -qE '\b(curl|wget|ssh|nc|git +(fetch|pull|push))\b' "$SCRIPT" || fail 'resume-read.sh must stay offline'

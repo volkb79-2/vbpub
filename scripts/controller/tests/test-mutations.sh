@@ -564,6 +564,13 @@ for ctx_mutant in subagent-path stale-check stale-age urge-wording agent-soft \
 done
 expect_killed resume-read-no-budget \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-no-budget.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+# CTL-105: both halves of the project-role derivation are scored -- the STATE.md
+# requirement (drop it and a typo becomes a silent empty read) and the PI_CTL_NAME
+# suffix (drop it and a managed pane cannot name its own role).
+expect_killed resume-read-project-role-unguarded \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-project-role-unguarded.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+expect_killed resume-read-project-role-nopidns \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-project-role-nopidns.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 expect_killed push-pipeline-exit-propagation \
   env PUSH_IMAGE_SCRIPT="$ROOT/mutants/scripts/controller/push-image-status.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 for skills_mutant in skills-stamp-ownership skills-modified-clobber skills-stale-detection \
