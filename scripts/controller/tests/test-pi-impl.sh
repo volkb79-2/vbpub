@@ -2373,22 +2373,6 @@ check_mode_value_refused() {
     PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-empty
   contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
     'a set-but-empty run mode is refused rather than read as unset'
-  # ...and it stays refused even when a controller.local.env COULD supply a value.
-  # Without this case the two behaviours are indistinguishable: the refusal above
-  # passes whether or not the caller's empty value survives the config load, because
-  # no file offers a fallback there. The mutant `pi-mode-local-env-flip` survived
-  # exactly here: the loader preserves a NON-EMPTY caller value by itself, so only
-  # the explicit-empty case depends on the wrapper re-applying what the caller set.
-  local env_home=$ROOT/mode-empty-env-home
-  rm -rf "$env_home"; mkdir -p "$env_home"
-  printf 'PI_RUN_MODE="implementer"\n' > "$env_home/controller.local.env"
-  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
-    CONTROLLER_HOME="$env_home" \
-    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
-    FAKE_PI_SESSION_ID=mode-empty-session FAKE_PI_RC=0 \
-    PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-empty-env
-  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
-    'an empty caller mode is refused even when a host file names one instead'
 }
 
 # In review mode the seam may not add ANYTHING: adding a tool is a widening, and
@@ -3360,6 +3344,21 @@ check_mode_local_env_not_weaker() {
     'a host-file mode request against the record is announced, not obeyed'
   contains "$ROOT/mode-env-resume.launch.log" 'run mode review (record)' \
     'the resumed launch takes its mode from the record'
+  # The EMPTY case, with this same host file present. The loader preserves a
+  # NON-EMPTY caller value by itself, so the two cases above pass without the
+  # wrapper re-applying anything; only an explicitly empty caller value depends on
+  # it. Without this case the mutant on that restore line is unobservable -- it
+  # survived `mode-local-env`, which judges this function. An empty caller value
+  # must stay empty and be REFUSED, never silently satisfied by the host file's
+  # "implementer".
+  argv_reset
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_HOME="$home" CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-env-empty-session FAKE_PI_RC=0 \
+    PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-env-empty
+  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+    'an empty caller mode is refused even though the host file names implementer'
 }
 
 # Every check of the run mode in one place for the full run. The focused names
