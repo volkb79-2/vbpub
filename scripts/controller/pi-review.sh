@@ -407,7 +407,7 @@ marker_is_ours() {
 # refusal can run before this function writes anything.)
 review_prompt=''
 prepare_review_material() {
-  local wt=$1 base='' base_is_fallback=0 path=$REVIEW_MATERIAL_DIR
+  local wt=$1 base='' base_source= path=$REVIEW_MATERIAL_DIR
   mkdir -p -- "$path" || return 1
   # THE BASE IS EXPLICIT OR IT IS THE BRANCH'S OWN FORK EDGE (CTL-103).
   #
@@ -435,16 +435,20 @@ prepare_review_material() {
       echo "pi-review: --base $review_base is not a commit in $wt" >&2
       return 1
     fi
+    base_source=explicit
   else
     local upstream=''
     if upstream=$(git -C "$wt" --no-optional-locks rev-parse -q --abbrev-ref '@{upstream}' 2>/dev/null) &&
       [[ -n $upstream ]] &&
       base=$(git -C "$wt" --no-optional-locks merge-base HEAD "$upstream" 2>/dev/null) &&
       [[ -n $base ]]; then
-      : # the branch's own base
+      # The branch's own base. NOT "explicit": the caller did not state it, and
+      # not the fallback either -- a reader of base.txt should be told which of
+      # the three happened, so the label is its own.
+      base_source=upstream
     elif base=$(git -C "$wt" --no-optional-locks merge-base HEAD origin/main 2>/dev/null) && [[ -n $base ]]; then
-      : # an ancestor of HEAD, but possibly only the fork point: recorded below
-      base_is_fallback=1
+      # The merge-base fallback, possibly only the fork point.
+      base_source=origin/main-fallback
     else
       base=''
     fi
@@ -456,7 +460,7 @@ prepare_review_material() {
   # The base is RECORDED with the material, so a reader of the review later can
   # see exactly which range was judged rather than assuming it.
   printf 'base=%s\n' "$base" > "$path/base.txt"
-  printf 'base_source=%s\n' "$([[ $base_is_fallback == 1 ]] && echo origin/main-fallback || echo explicit)" \
+  printf 'base_source=%s\n' "$base_source" \
     >> "$path/base.txt"
   if [[ -n $base ]]; then
     git -C "$wt" --no-optional-locks log --no-decorate --format='%h %s' "$base..HEAD" \

@@ -1330,11 +1330,30 @@ check_review_base() {
   [[ -f $material3/base.txt ]] || fail 'the default review base was not recorded'
   grep -qxF "base=$second" "$material3/base.txt" \
     || fail 'the default base is not the branch upstream merge base (got: '$(cat "$material3/base.txt")')'
-  grep -qxF 'base_source=explicit' "$material3/base.txt" \
-    || fail 'a base taken from the branch upstream is not recorded as explicit'
+  grep -qxF 'base_source=upstream' "$material3/base.txt" \
+    || fail 'a base taken from the branch upstream is not recorded as upstream'
   # The upstream base is the branch's own base: it excludes everything before it.
   ! grep -qF 'first series commit' "$material3/commits.txt" \
     || fail 'the branch-upstream base still includes the commit before it'
+
+  # (b2) With NO upstream the merge base is the FALLBACK, and base.txt must say
+  # so: the three sources are labelled apart (explicit / upstream / fallback), so
+  # a later reader can tell an intended range from a possibly-widened one.
+  git -C "$wt" config --unset branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".remote || true
+  git -C "$wt" config --unset branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".merge || true
+  local run3b=base-fallback
+  if ! PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-fallback-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run3b" \
+      --report "$ROOT/base-fallback.report.md" --account volker \
+      > "$ROOT/$run3b.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run3b.launch.log" >&2
+    fail 'the no-upstream fallback review launch failed'
+  fi
+  grep -qxF 'base_source=origin/main-fallback' "$CONTROLLER_ROOT/runs/$run3b.review/base.txt" \
+    || fail 'a merge-base fallback is not recorded as origin/main-fallback'
 
   # (c) An --base that is not a commit refuses, and never falls back to the
   # default: a caller who named a base gets that base or nothing.
