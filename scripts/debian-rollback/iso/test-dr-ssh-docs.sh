@@ -574,8 +574,8 @@ grep -Fq 'passwordless `sudo` rule' "$README" \
 # "cloud-init's sudo template inserts the value as written", so the rule named `ubuntu` and the gecos stayed `Ubuntu`.
 # Debian's packaged /etc/cloud/cloud.cfg already names `debian` and writes the gecos `Debian`, so both claims were
 # false about this distro. The rule's VALUE is therefore pinned as correct, and the ACCOUNT is pinned as unproven: a
-# document that reverts to asserting which account the rule names fails here, which is what makes DR-183's open state
-# a load-bearing statement rather than a prose decoration.
+# document that reverts to asserting which account the rule names fails here, which is what makes DR-183's parked state
+# (the decision made, the observation still missing) a load-bearing statement rather than a prose decoration.
 # THE CHECKS BELOW ARE SCOPED TO THE ROW OR PARAGRAPH THAT MAKES THE CLAIM, and that scope is the point: a term searched
 # across a whole 40k-line design guide is satisfied by some unrelated row, so "the guide states X" would be the message
 # while the code only proved "the guide contains the word somewhere". D44 is the row, and `paragraph_around` is the
@@ -595,13 +595,13 @@ paragraph_around() { # paragraph_around FILE ANCHOR -> the blank-line-delimited 
     { if (done) next; buf = (buf == "" ? $0 : buf "\n" $0); if (index($0, anchor)) found = 1 }
     END { flush() }' "$1"
 }
-# Anchor on the sentence that carries the open state, so the block is the seeded-default-user passage itself.
+# Anchor on the sentence that carries the item id, so the block is the seeded-default-user passage itself.
 paragraph_around "$README" 'DR-183' >"$WORK/readme-dr183"
 cases=$((cases + 1))
 [ -s "$WORK/readme-dr183" ] || bad "README.md has no passage mentioning DR-183, so the seeded default account's state is not documented where an adopter reads it"
 # Each of these three is a fact an OPERATOR's decision depends on: the rule's VALUE, the file whose ACCOUNT settles it,
-# and the word saying that account is unproven. Dropping any one of them turns DR-183's open state into a silent claim
-# about who gets passwordless sudo.
+# and the word saying that account is unproven. Dropping any one of them turns DR-183's settled decision into a silent
+# claim about who gets passwordless sudo.
 for pair in "$d44:D44 row of docs/DESIGN-GUIDE.md" "$WORK/readme-dr183:README.md's seeded-default passage"; do
   file=${pair%%:*}; label=${pair#*:}
   for term in 'ALL=(ALL) NOPASSWD:ALL' '90-cloud-init-users' 'unproven' 'Debian'; do
