@@ -1261,6 +1261,30 @@ def _install_signed_chain(context: Context) -> None:
 
     shim = _signed_chain_source(context, SHIM_SOURCE)
     grub = _signed_chain_source(context, SIGNED_GRUB_SOURCE)
+    # GRUB can read a config beside the launched image before its embedded prefix;
+    # the removable signed image starts in EFI/BOOT, so a stale config there shadows
+    # EFI/debian/grub.cfg. Remove a plain file, but do not follow or remove other objects.
+    boot_shadow = context.paths.esp_boot_second_stage.parent / "grub.cfg"
+    try:
+        shadow_status = os.lstat(boot_shadow)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise Refused(
+            f"cannot inspect EFI/BOOT GRUB config shadow {boot_shadow}: {error}"
+        ) from error
+    else:
+        if not stat.S_ISREG(shadow_status.st_mode):
+            raise Refused(
+                f"EFI/BOOT GRUB config shadow {boot_shadow} is not a regular file; "
+                "refusing to alter it"
+            )
+        try:
+            boot_shadow.unlink()
+        except OSError as error:
+            raise Refused(
+                f"cannot remove EFI/BOOT GRUB config shadow {boot_shadow}: {error}"
+            ) from error
     context.paths.esp_debian_dir.mkdir(parents=True, exist_ok=True)
     context.paths.esp_delegator_cfg.parent.mkdir(parents=True, exist_ok=True)
     # The same two bytes, in the location a firmware falls back to and in Debian's
@@ -1309,6 +1333,16 @@ def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-grub takes no arguments")
     _ensure_esp(context)
+    try:
+        os.lstat(context.paths.esp_delegator_cfg)
+    except FileNotFoundError:
+        delegator_preexisted = False
+    except OSError as error:
+        raise Refused(
+            f"cannot inspect GRUB delegator {context.paths.esp_delegator_cfg}: {error}"
+        ) from error
+    else:
+        delegator_preexisted = True
     context.paths.esp_dir.mkdir(parents=True, exist_ok=True)
     (context.paths.esp / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
     if _boot_chain_value(context.paths) == BOOT_CHAIN_SIGNED:
@@ -1357,6 +1391,15 @@ def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
                 + (f": {detail}" if detail else "")
             )
     _grub(context).install()
+    # install-btrfs invokes install-grub before gen-menu on a first install. Preserve
+    # that order, but on a later invocation do not report success if an existing
+    # signed delegator now points at no menu.
+    if delegator_preexisted and not context.paths.esp_grub_cfg.exists():
+        raise Refused(
+            f"GRUB delegator {context.paths.esp_delegator_cfg} points to missing "
+            f"menu {context.paths.esp_grub_cfg}; run dr-state gen-menu before "
+            "install-grub"
+        )
     return 0
 
 
