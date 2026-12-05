@@ -154,9 +154,20 @@ them with the agent's tool calls instead — measured twice.
 3. **Start priming**: `file:line` pointers for every place the work touches or
    must imitate (the function to change, the test file and the neighbour test
    to copy, the wiring point, the doc sentence), what the first edit is, and
-   the facts you already verified. Aim for the agent's first edit within about
-   10 tool calls: a successor primed from such a brief was ready in 7 tools at
-   30k tokens, while a brief without one produced first edits at tool 41-142.
+   the facts you already verified.
+
+   **Measured 2026-12-04 (P1 cmru follow-up, this is what the priming list buys
+   and what it does not):** 68 pre-edit calls / ~74k tokens over a SEVEN-subtask
+   brief is 9.7 calls and ~10k tokens per subtask — against 20.0 and ~19k per
+   subtask on an unprimed three-task brief over the same package. So the list
+   roughly halves the cost PER SUBTASK, and the total only looks flat because
+   it is spent on more subtasks at once. The list is NOT a guarantee of a
+   ~10-call first edit on a multi-task brief: a wide brief is read wide before
+   the first edit, by design, because the agent plans across all boundaries.
+   Judge it by calls-per-subtask, never by raw pre-edit calls.
+   A YIELD's successor brief carries its own read list for the NEXT subtask
+   (implementer-yield-block.md section 7) — the implementer knows what the
+   successor needs, so the controller must not have to guess it.
 
 The six house rules of section 6 are pasted as usual, and section 3 stays as it
 is: the priming list makes it shorter, not optional.
