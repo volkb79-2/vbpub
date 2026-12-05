@@ -1,6 +1,6 @@
 {
   "generated_by": "cmru versions resolve",
-  "resolved_at": "2026-12-05T07:25:40Z",
+  "resolved_at": "2026-12-05T08:09:18Z",
   "schema_version": 1,
   "targets": {
     "oci.mdt-base": {
@@ -35,6 +35,15 @@
       "released_at": "2026-11-13T11:54:17Z",
       "tag": "1.64.1",
       "version": "1.64.1"
+    },
+    "oci.python-wheelbuild": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8",
+      "image": "mirror.gcr.io/library/python",
+      "reason": null,
+      "released_at": "2026-10-24T06:04:16Z",
+      "tag": "3.14.9-slim",
+      "version": "3.14.9-slim"
     }
   }
 }

@@ -57,3 +57,25 @@ quiet = true
 commands = [
   { label = "vm-lab: publish wheel", argv = ["cmru", "handler", "wheel-publish", "--prefix", "vm-lab", "--cwd", ".", "--notes-env", "VM_LAB_RELEASE_NOTES"], cwd = "." },
 ]
+
+[versions.targets."oci.debian.trixie"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.debian.trixie".oci]
+image = "docker.io/library/debian"
+tag = "trixie-20261104-slim"
+selection = "rolling"
+
+[versions.targets."oci.debian.trixie".resolved]
+version = "trixie-20261104-slim"
+resolved_at = "2026-12-05T08:17:47Z"
+age_cutoff = "2026-11-21T08:17:47Z"
+age_window_days = 14
+
+[versions.targets."oci.debian.trixie".resolved.sources.oci]
+version = "trixie-20261104-slim"
+released_at = "2026-11-04T21:23:39Z"
+age_source = "oci-image-created-fallback"
+tag = "trixie-20261104-slim"
+digest = "sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2"
