@@ -23,8 +23,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import _support
+from dr_state import ids
 from dr_state.core import Completed, Context, execute
 from dr_state.errors import Refused
+from dr_state.storage import KernelPair, Stored
 
 SHIM = b"shim-bytes\n"
 GRUB_SIGNED = b"grub-signed-bytes\n"
@@ -43,6 +45,39 @@ DELEGATOR = (
 
 class _UnusedStorage:
     """``install-grub`` reads no state; naming that is clearer than a mock."""
+
+
+class _InstallerStorage:
+    """One bootable initial state, so the installer command sequence can publish a menu."""
+
+    def __init__(self, state: ids.StateId) -> None:
+        self.state = state
+
+    def list(self) -> list[Stored]:
+        return [Stored(self.state.name, None, None)]
+
+    def running(self) -> str | None:
+        return self.state.name
+
+    def kernels(self, state: str) -> list[KernelPair]:
+        if state != self.state.name:
+            return []
+        return [
+            KernelPair(
+                "6.12.0",
+                Path("/boot/vmlinuz-6.12.0"),
+                Path("/boot/initrd.img-6.12.0"),
+                "/boot/vmlinuz-6.12.0",
+                "/boot/initrd.img-6.12.0",
+            )
+        ]
+
+    def locator(self, state: ids.StateId) -> str:
+        _ = state
+        return ROOT_UUID
+
+    def root_args(self, state: ids.StateId) -> str:
+        return f"root=UUID={ROOT_UUID} rootflags=subvol={state.name}"
 
 
 class RecordingRunner:
@@ -117,6 +152,21 @@ class SignedChainTest(_support.TemporaryRootTest):
             ("install-grub",),
         )
 
+    def installer_context(self) -> Context:
+        initial = ids.make(1, datetime(2026, 12, 5, tzinfo=UTC), "install")
+        if initial is None:
+            raise AssertionError("invalid initial state")
+        (self.paths.top / initial.name).mkdir(parents=True)
+        return Context(
+            paths=self.paths,
+            storage=_InstallerStorage(initial),
+            runner=self.runner,
+            clock=lambda: datetime(2026, 12, 5, tzinfo=UTC),
+            env={},
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+
     # --- the signed chain -------------------------------------------------------
     def test_the_signed_chain_copies_debian_stages_and_never_compiles_an_image(
         self,
@@ -160,6 +210,24 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.assertFalse(
             self.paths.esp_grub_cfg.exists(),
             "install-grub must not write the menu; gen-menu owns it",
+        )
+
+    def test_first_install_order_accepts_the_delegator_before_generating_its_menu(
+        self,
+    ) -> None:
+        self.add_signed_sources()
+        context = self.installer_context()
+
+        # install-btrfs writes this stub before it invokes the production dr-state
+        # commands below; that is the signed chain's real first-install order.
+        self.delegator.parent.mkdir(parents=True, exist_ok=True)
+        self.delegator.write_text(DELEGATOR, encoding="utf-8")
+
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
+        self.assertTrue(
+            self.paths.esp_grub_cfg.is_file(),
+            "successful gen-menu must leave the target named by the delegator",
         )
 
     def test_the_signed_chain_keeps_the_marker_and_the_format(self) -> None:
