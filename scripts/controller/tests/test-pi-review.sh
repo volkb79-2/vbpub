@@ -1246,4 +1246,76 @@ check_docs
 
 [[ -z $(git -C "$WORKTREE" status --porcelain) ]] \
   || fail 'the reviewed worktree is not clean after the checks'
-echo 'PASS pi-review: other-account selection, thread lookup, refusals, read-only tool set, review budget, stale-report refusal, worktree state classes, report from the final message'
+# --- CTL-103: the review base is explicit, recorded, and never guessed -------------
+# A review that is handed the wrong range does not error; it reviews what it was
+# given and reports on it. The L4 series review (2026-12-05) received 46 commits
+# and 23 files -- an earlier, already-merged package included -- because the base
+# was the merge base with a stale origin/main, i.e. the branch's FORK POINT. These
+# checks pin the two halves of the fix: an explicit --base is used VERBATIM, and a
+# base that cannot be established REFUSES instead of reviewing everything.
+check_review_base() {
+  local wt=$ROOT/base-worktree
+  mkdir -p -- "$wt"
+  git -C "$wt" init -q
+  git -C "$wt" config user.name test
+  git -C "$wt" config user.email test@example.invalid
+  printf 'one\n' > "$wt/a.txt"
+  git -C "$wt" add a.txt
+  git -C "$wt" commit -qm 'first series commit'
+  local first
+  first=$(git -C "$wt" rev-parse HEAD)
+  printf 'two\n' > "$wt/b.txt"
+  git -C "$wt" add b.txt
+  git -C "$wt" commit -qm 'second series commit'
+  printf 'three\n' > "$wt/c.txt"
+  git -C "$wt" add c.txt
+  git -C "$wt" commit -qm 'third series commit'
+  printf 'brief\n' > "$ROOT/base-prompt.md"
+
+  # (a) An explicit base is used verbatim: the range starts at it, so commits.txt
+  # names exactly the two commits after it and never the first.
+  local run=base-explicit
+  if ! PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-explicit-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run" \
+      --report "$ROOT/base-explicit.report.md" --account volker --base "$first" \
+      > "$ROOT/$run.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run.launch.log" >&2
+    fail 'an explicit --base review launch failed'
+  fi
+  local material=$CONTROLLER_ROOT/runs/$run.review
+  [[ -f $material/base.txt ]] || fail 'the review base was not recorded with the material'
+  [[ $(cat "$material/base.txt") == "base=$first" ]] \
+    || fail 'the recorded base is not the --base the caller passed'
+  ! grep -qF 'first series commit' "$material/commits.txt" \
+    || fail 'the review range includes the commit BEFORE the explicit base'
+  grep -qF 'second series commit' "$material/commits.txt" \
+    || fail 'the review range does not include a commit after the explicit base'
+  # The reviewer must be TOLD the range, not left to infer it from the diff.
+  grep -qF 'base.txt` -- the review base this range starts from' "$material/prompt.md" \
+    || fail 'the review prompt does not name the review base'
+
+  # (b) A base that cannot be established refuses: no commits.txt, no launch.
+  local run2=base-refused
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" CONTROLLER_BASE_REF=refs/remotes/does-not-exist \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-refused-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run2" \
+      --report "$ROOT/base-refused.report.md" --account volker \
+      > "$ROOT/$run2.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run2.launch.log" >&2
+    fail 'a review with no establishable base was accepted'
+  fi
+  grep -q 'no review base could be established' "$ROOT/$run2.launch.log" \
+    || fail 'the no-base refusal does not say a base could not be established'
+  return 0
+}
+
+
+
+check_review_base
+
+echo 'PASS pi-review: other-account selection, thread lookup, refusals, read-only tool set, review budget, stale-report refusal, worktree state classes, report from the final message, explicit review base'

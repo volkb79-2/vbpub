@@ -116,18 +116,21 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 controller_init
 
 usage() {
-  echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> --report <absolute-review-path> (--implementer-run <run> | --account volker|github2)" >&2
+  echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> --report <absolute-review-path> [--base <sha>] (--implementer-run <run> | --account volker|github2|openai-volker|openai-github2)" >&2
   exit 2
 }
 
 report_path=''
 implementer=''
 account=''
+review_base=''
 positional=()
 while (( $# > 0 )); do
   case $1 in
     --report) (( $# >= 2 )) || usage; report_path=$2; shift 2 ;;
     --report=*) report_path=${1#--report=}; shift ;;
+    --base) (( $# >= 2 )) || usage; review_base=$2; shift 2 ;;
+    --base=*) review_base=${1#--base=}; shift ;;
     --implementer-run) (( $# >= 2 )) || usage; implementer=$2; shift 2 ;;
     --implementer-run=*) implementer=${1#--implementer-run=}; shift ;;
     --account) (( $# >= 2 )) || usage; account=$2; shift 2 ;;
@@ -406,15 +409,45 @@ review_prompt=''
 prepare_review_material() {
   local wt=$1 base='' path=$REVIEW_MATERIAL_DIR
   mkdir -p -- "$path" || return 1
-  # The base is the merge base with the upstream branch the guard and the gate
-  # already use, resolved through HEAD's own history (never a guessed commit).
-  if base=$(git -C "$wt" --no-optional-locks merge-base HEAD origin/main 2>/dev/null) && [[ -n $base ]]; then
-    :
-  elif base=$(git -C "$wt" --no-optional-locks rev-parse --verify -q 'HEAD^' 2>/dev/null) && [[ -n $base ]]; then
-    :
+  # THE BASE IS EXPLICIT OR IT IS THE BRANCH'S OWN FORK EDGE (CTL-103).
+  #
+  # A review must see exactly the series under review. The old default here was
+  # `merge-base HEAD origin/main`, which on a long-lived branch returns the point
+  # where the branch FORKED -- so an L4 review was handed 46 commits and 23 files,
+  # including a whole merged package from an earlier series, instead of the 18 and
+  # 13 that belonged to it. That is not a filtering detail: a reviewer reads what
+  # it is given, and reports on it (reports/l4-series-review.md item 5 was exactly
+  # that false finding). With origin/main AHEAD it narrows the same way.
+  #
+  # So: a caller-supplied --base is used verbatim. Failing that, the base ref the
+  # estate already uses for the same question (CONTROLLER_BASE_REF, default
+  # origin/main -- job-status.sh and job-check.sh read it the same way), resolved
+  # through HEAD's history so it can never name a commit that is not an ancestor.
+  # The DEFAULT IS STILL ONLY AS GOOD AS THE CALLER: when origin/main is a stale
+  # fork point this is the old wrong answer, so a controlled series MUST pass
+  # --base. The improvement here is that the base is recorded (base.txt) and
+  # quoted to the reviewer, so the range is visible rather than implied; and that
+  # an unresolvable base is a refusal instead of a silent review of everything.
+  if [[ -n $review_base ]]; then
+    if ! base=$(git -C "$wt" --no-optional-locks rev-parse --verify -q "$review_base^{commit}"); then
+      echo "pi-review: --base $review_base is not a commit in $wt" >&2
+      return 1
+    fi
   else
-    base=''
+    base_ref=${CONTROLLER_BASE_REF:-origin/main}
+    if base=$(git -C "$wt" --no-optional-locks merge-base HEAD "$base_ref" 2>/dev/null) && [[ -n $base ]]; then
+      : # an ancestor of HEAD, so a range $base..HEAD is exactly this branch's work
+    else
+      base=''
+    fi
   fi
+  if [[ -z $base ]]; then
+    echo "pi-review: no review base could be established for $wt; pass --base <sha> naming the commit the series started from" >&2
+    return 1
+  fi
+  # The base is RECORDED with the material, so a reader of the review later can
+  # see exactly which range was judged rather than assuming it.
+  printf 'base=%s\n' "$base" > "$path/base.txt"
   if [[ -n $base ]]; then
     git -C "$wt" --no-optional-locks log --no-decorate --format='%h %s' "$base..HEAD" \
       > "$path/commits.txt" 2>/dev/null || return 1
@@ -461,6 +494,7 @@ prepare_review_material() {
 `ls`. You cannot run `git`, a script, or any command. The change under review is rendered for you:\n\n'
     if [[ -n $base ]]; then
       printf '* `%s/commits.txt` -- the commits under review (`%s..HEAD`, one `sha subject` line each)\n' "$path" "${base:0:12}"
+      printf '* `%s/base.txt` -- the review base this range starts from (`%s`), so the scope is not inferred\n' "$path" "$base"
       printf '* `%s/uncommitted.diff` -- the uncommitted change against HEAD (`git diff HEAD`), when the tree is dirty\n' "$path"
     else
       printf '* `%s/commits.txt` -- the repository has no upstream base; recent commits, one `sha subject` line each\n' "$path"
