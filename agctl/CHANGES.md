@@ -32,6 +32,7 @@ All notable changes to `agctl` are recorded here.
   (`last.txt` position, `lane.log` verdict, `HANDOFF.md` merge queue), never by a tail window.
 
 ### Changed
+- `docs/design/agctl/DESIGN.md` is amended from rev 4 to **rev 5** for AGC-6. It records the operator's provider/account/model/effort tuple, split provider and route registries, Pi-first capability matrix, provider/account availability view, effort override, and strict cached-resume / explicit cold-fallback contract. This is a docs-only design gate; no runtime behavior has changed. AGC-6 ownership moves from `platform` to `vbpub-agctl`.
 - **The row key is the whole slug after the stamp** (`core-ciu-r2fix`, `edge-relgate`,
   `plat-22c-resumebusy`), not the topic: one row is one package, never an aggregate of
   several. `STATE.md` prose joins on the topic (the only stage a branch slug and a `P-<topic>-
