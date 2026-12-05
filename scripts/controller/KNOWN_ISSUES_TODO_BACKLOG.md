@@ -94,6 +94,7 @@ together.
 | CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 (RPC transport shipped; steer, abort, abort during compaction and compaction shown live 2026-12-01; a dialog and both commands in one inbox pass still unproven) |
 | CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked; no guard on main judges the command text) |
 | CTL-98 | pi RPC run control: remaining gaps — the series review's L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle, plus the R1-R5 follow-ups of the re-check at `6843db395`, the undocumented `finish` exit-1 rule and `ps` failing inside the implementer's PID namespace | Low | OPEN 2026-12-01 |
+| CTL-102 | `codex-impl.sh` lacks the pi wrappers' implementer scaffolding: no E-021 yield block with the priming-brief path, no `--report`/`NO-REPORT`, no `.live` progress sidecar, no steering, and no prompt-rules append. Measured 2026-12-05 from the operator's switch to Codex-luna implementers: a luna fix run stopped after its first subtask with **no report and no `.prime.md`**, so the successor-priming discipline did not exist for it | High | OPEN 2026-12-05 |
 
 ---
 
@@ -2624,3 +2625,32 @@ by reading the code and tests on this head:
   behave the same). The failure was observed once, in that live proof, and has not been reproduced since.
 
 **Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,README.md,CHANGES.md,pi-impl.sh,job-check.sh,tests/test-pi-rpc.sh,pi-pidns-bash-worker.sh}`.
+
+## CTL-102 — `codex-impl.sh` has none of the implementer scaffolding the pi wrappers have
+
+**Status:** OPEN (filed 2026-12-05); severity: high (the operator moved implementers to Codex luna on
+2026-12-05, so every implementer now runs without the discipline these features enforce).
+
+**Problem.** Measured by grep against both wrappers, not assumed. `pi-impl.sh` appends the E-021 yield block
+(with this run's priming-brief path, so a successor is primed from `<run>.prime.md`), enforces `--report`
+/`PI_REPORT` and reports `NO-REPORT` in the `.done` class, runs a `<run>.live` sidecar (`pi-live.py`) giving
+progress, call and token counters, exposes `.ctl/` steering through `pi-run-ctl.sh` (state, steer, abort,
+compact), appends `implementer-prompt-rules.md` (the self-review and batching rules), and exports the context
+metrics. `codex-impl.sh` has: run-name ownership, `.done`, `.thread`, resume by session id, and one thin
+auto-resume that sends "you stopped after thinking without acting: continue". It has **none** of the above.
+
+**Observed consequence.** L4's fix run 2 (`l4-fix2-20261205T0400`, Codex luna xhigh) completed subtask F1
+with a correct red-then-green lane pair and then stopped: no report file, no `.prime.md`, so the continuation
+had to be written by hand from the run's `.last.txt`. A pi run in the same position would have yielded with
+a report and a priming brief.
+
+**Wanted.** Parity in this order of value: (1) the yield block with `@E021_RUN@`/`@E021_PRIME@` substitution
+and the "already carries the block" guard pi has; (2) `--report <abs>` with `NO-REPORT`; (3) a `.live` sidecar
+(pi-live.py's Codex event shape already exists — `thread.started`, `turn.failed` are already parsed in
+`codex-impl.sh`); (4) the prompt-rules append; (5) steering — last, because Codex exec has no input channel
+comparable to pi's RPC and this may stay a documented limit rather than a feature.
+
+**Where:** `scripts/controller/codex-impl.sh`, `scripts/controller/implementer-yield-block.md`,
+`scripts/controller/implementer-prompt-rules.md`, `scripts/controller/pi-live.py`,
+`scripts/controller/tests/test-wrappers.sh` (the pi yield-block assertions are the template),
+`scripts/controller/CHANGES.md`.
