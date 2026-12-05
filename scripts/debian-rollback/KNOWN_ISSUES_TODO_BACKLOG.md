@@ -70,11 +70,11 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** The runner scripts and evidence are archived only in controller state outside git; the runner is not committed and evidence is not durably archived. `poc/dr-qemu.sh` also copies vm-lab's argv. **Wanted.** The matrix runner (manifest, admission, fresh overlay per scenario, SHA256SUMS) is committed, `dr-qemu.sh` is deleted, and evidence is archived durably.
 
-## DR-96 — ZFS snapshot checkpoints with clone/promote rollback
+## DR-96 — ZFS snapshot and no-swap behavior
 
-**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/ZFS-POC-PLAN.md, P-rollback-42, M7
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/ZFS-POC-PLAN.md, P-rollback-42, P-rollback-44, M7
 
-**Problem.** The ZFS storage and ZBM boot backends described in ZFS-POC-PLAN are unbuilt. **Wanted.** Build them in P-rollback-42 on the core: a checkpoint is `zfs snapshot <live>@<ID>`, a boot environment is created by clone and promote on rollback, and the dataset name equals the state ID.
+**Problem.** L3 has ported `ZfsStorage` and `ZbmBoot` into the shared core, but the runtime has not been exercised on an ISO-built ZFS guest. Snapshot-before-apt, clone/promote rollback, booting without swap, and persistence across reboot remain unproven. **Wanted.** P-44 guest acceptance on the candidate ZFS ISO demonstrates those behaviors, including that no swap device or file is created and that the pre-change checkpoint boots after rollback.
 
 ## DR-97 — Release matrix on an ISO-built disk
 
@@ -218,13 +218,6 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** P-20b temporarily refuses a global or verb-option `--json` with `Unsupported` (exit 4) while preserving `--json` as a value after `--note`, `--reason` or `--apt-actions`.
 **Wanted.** In P-24, replace the refusal with per-verb support, including `show STATE --json` and `check --json`, using the D25 schemas.
-
-## DR-123 — ZFS set-default mutates storage before boot resolution
-
-**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** P-rollback-42, scripts/debian-rollback/files/usr/local/lib/dr-state/dr_state/core.py
-
-**Problem.** `cmd_set_default` calls `storage.activate`, which is a real `zfs clone`/`promote` for the ZFS backend, before `_require_boot` validates the marker and boot backend. A missing or bad marker therefore refuses only after storage has changed.
-**Wanted.** Resolve the boot backend before `storage.activate` so every refusal happens before a storage mutation.
 
 ## DR-124 — Acceptance scenarios need a verify-only fresh-disk path
 
@@ -450,8 +443,8 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **State:** open · **Severity:** low · **Owner:** rollback · **Links:** INDEX.md, docs/BACKLOG-FORMAT.md, agctl
 
-**Problem.** `INDEX.md` is a generated view (`agctl backlog index`, "do not edit") and its newest row is DR-132, while this file carries 87 `##` entries: 44 of ids DR-139 and later (40 `open`, DR-146, DR-154 and DR-182 the three marked `closed`, DR-183 marked `parked`; ids 156, 160, 161, 162 are closed and archived and absent here; the whole file 77 `open`, 7 `parked` and 3 `closed`; the highest id is DR-186). It is therefore stale for every entry this programme filed, and the file cannot be repaired by hand without breaking its "generated" contract.
-**Wanted.** Regenerate it with `agctl backlog index` (`agctl backlog check` reports a stale index as a failure, and it is not yet part of this project's lane), then add the check to the lane so a stale index cannot be committed again. Also remove the DR-146 entry that still sits in the open backlog marked `closed` beside its archive line (DR-146 was closed by an earlier package, not by the CIDATA series; DR-160, DR-161 and DR-162 were closed and archived later, DR-156 by an earlier package too): the format forbids a closed entry in the open backlog, and the regeneration will report it. `iso/test-dr-ssh-docs.sh` asserts that entry's presence and closure, so those assertions go with the entry. The counts above are those of this file at the head that added DR-176 to DR-179; recount them when an entry is added or an entry's state changes.
+**Problem.** `INDEX.md` is a generated view (`agctl backlog index`, "do not edit") and its newest row is DR-132, while this file now extends through DR-190. The index is stale for later entries and cannot be repaired by hand without breaking its generated contract. The open backlog still contains entries marked closed (DR-146, DR-154 and DR-182); DR-146 and DR-154 also have archive lines, and the format error can make regeneration fail.
+**Wanted.** Move every closed-marked entry out of the open backlog, adjust any tests that pin those entries, run `agctl backlog index` and `agctl backlog check`, then add the check to the lane so the index cannot go stale again. This checkout does not provide `agctl`, so the generated index and cleanup remain open.
 
 ## DR-166 — The target fingerprint compares equal when `lsblk` fails
 
@@ -627,3 +620,15 @@ thereby silently overriding Debian's value — fails there instead of shipping.
 **State:** open · **Severity:** medium · **Owner:** rollback · **Links:** poc/install-btrfs.sh
 
 On the SB guest run 2026-12-05, `python3-cryptography` failed to configure (rc=1) because `python3-cffi-backend-api-min` and `python3-cffi-backend-api-max` were unsatisfied, cascading through `python3-oauthlib` and `cloud-init` until debootstrap failed. The cloud-init dependency reaches the real `python3-cffi-backend` only through virtual `Provides:` packages, which debootstrap does not reliably resolve; `install-btrfs.sh` now names `python3-cffi-backend` explicitly. The installer bootstraps from an UNPINNED live mirror, so future mirror drift can expose the same class of gap again; a pinned snapshot mirror is the durable answer if the product wants one, and that is a separate decision not made here.
+
+## DR-189 — ZFS ISO and guest acceptance after the core port
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-84, P-rollback-42, P-rollback-43, P-rollback-44, scripts/debian-rollback/docs/ZFS-POC-PLAN.md
+
+**Problem.** DR-84 closed the core/backend split before ZFS code existed. L3 now ports `storage/zfs.py` and `boot/zbm.py`, but no ISO has been built from this candidate and P-44 guest acceptance has not run. **Wanted.** Build the ZFS ISO from the candidate, then run P-44 on its installed disk and record the boot, rollback, and no-swap observations.
+
+## DR-190 — ZFS prune dry-run omits storage blocker reasons
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/ZFS-POC-PLAN.md, scripts/debian-rollback/files/usr/local/lib/dr-state/dr_state/core.py
+
+**Problem.** ZFS `prune --dry-run` lists retention candidates as `would delete` without reporting that a held checkpoint, other snapshot, child or dependent clone will refuse deletion. The plan's P-42 row requires each skipped victim's reason, while `Storage` intentionally has no blocker-inspection method. **Wanted.** Provide a read-only ZFS blocker view without changing the storage protocol, or revise that plan decision with evidence.
