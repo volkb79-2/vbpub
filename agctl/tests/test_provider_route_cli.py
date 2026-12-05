@@ -1,0 +1,520 @@
+"""The two read-only registry verbs: `agctl providers` and `agctl routes`.
+
+O5 in full. Each verb renders the loaded registry and exits 0; an unknown selector exits 2
+naming it and the declared ids; neither verb writes a file, starts a subprocess or reaches
+the network; an account's credential readiness is its own labelled field, never merged into a
+model-availability claim; and no credential value ever reaches the output.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+
+import pytest
+from cli_extended import CliFailure
+
+from agctl import cli as agcli
+from agctl import config as ag_config
+
+SENTINEL = "sentinel-credential-value-that-must-never-be-printed"
+
+PROVIDERS = """
+schema_version = 1
+
+[provider."openai-codex"]
+kind = "openai-subscription"
+api_dialect = "openai-codex"
+default_effort = "xhigh"
+
+[provider."openai-codex".account."github2"]
+auth_home = "{auth_home}"
+
+[provider."opendesign"]
+kind = "openai-compatible"
+api_dialect = "openai-compatible"
+base_url = "https://amr-link.open-design.ai/v1"
+
+[provider."opendesign".account."volker"]
+key_var = "OPENDESIGN_API_KEY_VOLKER"
+env_file = "secrets.env"
+
+[provider."opendesign".account."github2"]
+key_var = "OPENDESIGN_API_KEY_GITHUB2"
+"""
+
+ROUTES = """
+schema_version = 1
+
+[route."impl-github2-luna"]
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "xhigh"
+harnesses = ["pi"]
+
+[route."review-sol"]
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6.2-sol"
+effort = "medium"
+harnesses = ["pi"]
+"""
+
+
+class FakeOutput:
+    def __init__(self) -> None:
+        self.values: list[object] = []
+
+    def primary(self, value: object) -> None:
+        self.values.append(value)
+
+    @property
+    def last(self) -> object:
+        return self.values[-1]
+
+
+class FakeRuntime:
+    def __init__(self, json_mode: bool = False) -> None:
+        self.json_mode = json_mode
+        self.output = FakeOutput()
+
+
+def _args(**overrides) -> argparse.Namespace:
+    values: dict[str, object] = {"registry": None, "provider": None, "route": None}
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+def _config(tmp_path: pathlib.Path) -> ag_config.Config:
+    return ag_config.Config(
+        home=tmp_path / "home",
+        runs_dirs=(tmp_path / "runs",),
+        state_dirs=(),
+        repo_state_dir=None,
+        peers_dir=tmp_path / "peers",
+        gate_lock_dir=tmp_path / "locks",
+        remote_gate_out=tmp_path / "gates",
+        toml_path=tmp_path / "agctl.toml",
+        toml_state="absent",
+        toml_legacy_dirs=(),
+    )
+
+
+def _home(tmp_path: pathlib.Path, *, auth_json: bool = True) -> pathlib.Path:
+    """A controller home holding both registries, one agent dir and one sourceable file."""
+
+    home = tmp_path / "home"
+    home.mkdir()
+    auth_home = home / "agent"
+    auth_home.mkdir()
+    if auth_json:
+        (auth_home / "auth.json").write_text('{"token": "x"}', encoding="utf-8")
+    (home / "providers.toml").write_text(
+        PROVIDERS.replace("{auth_home}", str(auth_home)), encoding="utf-8"
+    )
+    (home / "routes.toml").write_text(ROUTES, encoding="utf-8")
+    # `volker`'s key is in the file, with a value a relayed output must never contain;
+    # `github2`'s key is in neither this file nor the inherited mapping unless a test says so.
+    (home / "secrets.env").write_text(
+        f"OPENDESIGN_API_KEY_VOLKER={SENTINEL}\n", encoding="utf-8"
+    )
+    return home
+
+
+def _ident():
+    from cli_extended import CliIdentity
+
+    return CliIdentity("AGCTL", "9.9.9", agcli.LONG_NAME, "agctl")
+
+
+def _verbs() -> dict[str, object]:
+    return {verb.name: verb for verb in agcli.build_cli(_ident()).registered_verbs}
+
+
+def _flags(verb) -> list[str]:
+    return [flag for option in verb.options for flag in option.flags]
+
+
+# ---------------------------------------------------------------- registration (read-only)
+
+
+@pytest.mark.parametrize(
+    ("name", "selector"),
+    (("providers", "--provider"), ("routes", "--route")),
+)
+def test_both_registry_verbs_are_flat_read_only_and_declare_their_options(name, selector):
+    verb = _verbs()[name]
+
+    assert verb.mutating is False
+    assert verb.include_progress is False
+    # `include_json` is on by default; a hand-declared `--json` OptionSpec is a conflicting
+    # option string, so no option here may claim it.
+    assert verb.include_json is True
+    assert _flags(verb) == ["--registry", selector]
+
+
+def test_the_help_output_names_both_registry_verbs(capsys):
+    assert agcli.build_cli(_ident()).run(argv=["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "providers" in out
+    assert "routes" in out
+
+
+@pytest.mark.parametrize("name", ("providers", "routes"))
+def test_each_registry_verb_prints_its_own_help_with_json_and_registry(capsys, name):
+    assert agcli.build_cli(_ident()).run(argv=[name, "--help"]) == 0
+    out = capsys.readouterr().out
+    assert "--json" in out
+    assert "--registry" in out
+
+
+def test_an_empty_registry_option_value_is_a_usage_error(capsys):
+    # `--registry` names a file; `--registry ''` names nothing. The loader refuses the absent
+    # providers file rather than falling back to a default registry.
+    assert agcli.build_cli(_ident()).run(argv=["routes", "--registry", ""]) == 2
+    assert "does not exist" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- `agctl providers`
+
+
+def test_a_missing_provider_registry_refuses_naming_the_path(tmp_path):
+    home = _home(tmp_path)
+    (home / "providers.toml").unlink()
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        agcli.providers_view(_args(), FakeRuntime(), config=_config(tmp_path), env={})
+
+    assert str(home / "providers.toml") in str(raised.value)
+    assert "does not exist" in str(raised.value)
+    assert raised.value.exit_code == 2
+
+
+def test_the_providers_view_labels_documented_effort_and_credential_readiness_separately(tmp_path):
+    _home(tmp_path)
+    runtime = FakeRuntime()
+
+    assert agcli.providers_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+
+    text = str(runtime.output.last)
+    assert "provider openai-codex" in text
+    assert "kind=openai-subscription" in text
+    # `default_effort` is documentation, labelled as never inherited.
+    assert "documented default (not inherited)=xhigh" in text
+    # The agent directory holds its auth file, so that account's credential is ready.
+    assert "account github2" in text
+    assert "credential=ready" in text
+    # `volker`'s key resolves out of the configured file ...
+    assert "credential=ready" in text
+    # ... and `github2`'s key is nowhere, so it reports its own reason, naming the variable
+    # and never a value. Readiness is never turned into a model availability claim.
+    assert "credential=not_ready:OPENDESIGN_API_KEY_GITHUB2" in text
+    assert "available" not in text
+    assert SENTINEL not in text
+
+
+def test_an_inherited_value_makes_an_account_ready_without_the_file(tmp_path):
+    _home(tmp_path)
+    runtime = FakeRuntime()
+
+    assert (
+        agcli.providers_view(
+            _args(), runtime, config=_config(tmp_path), env={"OPENDESIGN_API_KEY_GITHUB2": SENTINEL}
+        )
+        == 0
+    )
+
+    text = str(runtime.output.last)
+    assert "credential=not_ready" not in text
+    # A resolved value never enters a row either, however it was resolved.
+    assert SENTINEL not in text
+
+
+def test_an_account_whose_agent_directory_holds_no_auth_file_names_the_missing_file(tmp_path):
+    _home(tmp_path, auth_json=False)
+
+    runtime = FakeRuntime()
+    assert agcli.providers_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+
+    text = str(runtime.output.last)
+    assert "credential=not_ready:auth.json" in text
+
+
+def test_an_explicit_registry_path_wins_over_the_controller_home(tmp_path):
+    home = _home(tmp_path)
+    elsewhere = tmp_path / "elsewhere.toml"
+    elsewhere.write_text(
+        """
+schema_version = 1
+
+[provider."solo"]
+kind = "openai-compatible"
+api_dialect = "openai-compatible"
+""",
+        encoding="utf-8",
+    )
+    (home / "providers.toml").unlink()
+
+    runtime = FakeRuntime()
+    assert (
+        agcli.providers_view(
+            _args(registry=str(elsewhere)), runtime, config=_config(tmp_path), env={}
+        )
+        == 0
+    )
+
+    text = str(runtime.output.last)
+    assert "provider solo" in text
+    assert "openai-codex" not in text
+
+
+def test_the_providers_json_view_carries_its_schema_and_never_a_credential_value(tmp_path):
+    _home(tmp_path)
+
+    runtime = FakeRuntime(json_mode=True)
+    assert agcli.providers_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+
+    payload = runtime.output.last
+    dumped = json.dumps(payload)
+    assert payload["schema"] == "agctl-providers/1"
+    assert [provider["id"] for provider in payload["providers"]] == [
+        "openai-codex",
+        "opendesign",
+    ]
+    codex = payload["providers"][0]
+    assert codex["documented_default_effort"] == {"value": "xhigh", "inherited": False}
+    accounts = {account["id"]: account for account in codex["accounts"]}
+    assert accounts["github2"]["credential"] == {"state": "ready", "reason": None}
+    od = {account["id"]: account for account in payload["providers"][1]["accounts"]}
+    assert od["volker"]["credential"]["state"] == "ready"
+    assert od["github2"]["credential"]["state"] == "not_ready"
+    assert "OPENDESIGN_API_KEY_GITHUB2" in od["github2"]["credential"]["reason"]
+    assert SENTINEL not in dumped
+
+
+def test_an_unknown_provider_selector_exits_2_naming_it_and_the_declared_ids(tmp_path):
+    _home(tmp_path)
+
+    with pytest.raises(CliFailure) as raised:
+        agcli.providers_view(
+            _args(provider="not-a-provider"), FakeRuntime(), config=_config(tmp_path), env={}
+        )
+
+    message = str(raised.value)
+    assert "not-a-provider" in message
+    assert "openai-codex" in message
+    assert "opendesign" in message
+    assert raised.value.exit_code == 2
+
+
+def test_a_known_provider_selector_renders_only_that_provider(tmp_path):
+    _home(tmp_path)
+
+    runtime = FakeRuntime()
+    assert (
+        agcli.providers_view(
+            _args(provider="opendesign"), runtime, config=_config(tmp_path), env={}
+        )
+        == 0
+    )
+    text = str(runtime.output.last)
+    assert "provider opendesign" in text
+    assert "provider openai-codex" not in text
+
+
+def test_the_providers_json_view_of_a_missing_selector_is_refused_the_same_way(tmp_path):
+    _home(tmp_path)
+
+    with pytest.raises(CliFailure, match="not-a-provider"):
+        agcli.providers_view(
+            _args(provider="not-a-provider", registry=None),
+            FakeRuntime(json_mode=True),
+            config=_config(tmp_path),
+            env={},
+        )
+
+
+def test_an_empty_provider_registry_renders_an_empty_view(tmp_path):
+    home = _home(tmp_path)
+    (home / "providers.toml").write_text("schema_version = 1\n", encoding="utf-8")
+
+    runtime = FakeRuntime()
+    assert agcli.providers_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+    assert "no provider is declared" in str(runtime.output.last)
+
+
+# ---------------------------------------------------------------- `agctl routes`
+
+
+def test_the_routes_view_marks_every_effort_as_the_routes_own_stated_choice(tmp_path):
+    _home(tmp_path)
+
+    runtime = FakeRuntime()
+    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+
+    text = str(runtime.output.last)
+    assert "route impl-github2-luna" in text
+    assert "effort=xhigh (route's own stated choice)" in text
+    # The provider documents `xhigh`; `review-sol` states `medium`, and the row reports the
+    # route's own value rather than the documented default.
+    assert "effort=medium (route's own stated choice)" in text
+    assert "gpt-6.2-sol" in text
+
+
+def test_a_missing_route_registry_refuses_naming_the_path(tmp_path):
+    home = _home(tmp_path)
+    (home / "routes.toml").unlink()
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        agcli.routes_view(_args(), FakeRuntime(), config=_config(tmp_path), env={})
+
+    assert str(home / "routes.toml") in str(raised.value)
+    assert "does not exist" in str(raised.value)
+    assert raised.value.exit_code == 2
+
+
+def test_a_named_routes_file_is_resolved_against_the_providers_file_beside_it(tmp_path):
+    # A route is only meaningful against a provider registry, so a named routes file takes its
+    # provider registry from its own directory — the registry pairing is never guessed.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "providers.toml").write_text(
+        """
+schema_version = 1
+
+[provider."od"]
+kind = "openai-compatible"
+api_dialect = "openai-compatible"
+
+[provider."od".account."solo"]
+key_var = "SOLO_KEY"
+""",
+        encoding="utf-8",
+    )
+    (other / "routes.toml").write_text(
+        """
+schema_version = 1
+
+[route."solo-route"]
+provider = "od"
+account = "solo"
+model = "some-model"
+effort = "low"
+harnesses = ["pi"]
+""",
+        encoding="utf-8",
+    )
+
+    runtime = FakeRuntime()
+    assert (
+        agcli.routes_view(
+            _args(registry=str(other / "routes.toml")),
+            runtime,
+            config=_config(tmp_path),
+            env={},
+        )
+        == 0
+    )
+
+    assert "route solo-route" in str(runtime.output.last)
+
+
+def test_a_missing_providers_file_beside_the_named_routes_file_refuses(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "routes.toml").write_text("schema_version = 1\n", encoding="utf-8")
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        agcli.routes_view(
+            _args(registry=str(other / "routes.toml")),
+            FakeRuntime(),
+            config=_config(tmp_path),
+            env={},
+        )
+
+    assert str(other / "providers.toml") in str(raised.value)
+    assert raised.value.exit_code == 2
+
+
+def test_an_unknown_route_selector_exits_2_naming_it_and_the_declared_ids(tmp_path):
+    _home(tmp_path)
+
+    with pytest.raises(CliFailure) as raised:
+        agcli.routes_view(_args(route="nope"), FakeRuntime(), config=_config(tmp_path), env={})
+
+    message = str(raised.value)
+    assert "nope" in message
+    assert "impl-github2-luna" in message
+    assert "review-sol" in message
+    assert raised.value.exit_code == 2
+
+
+def test_an_unknown_route_selector_in_an_empty_registry_names_no_declared_id(tmp_path):
+    home = _home(tmp_path)
+    (home / "routes.toml").write_text("schema_version = 1\n", encoding="utf-8")
+
+    with pytest.raises(CliFailure) as raised:
+        agcli.routes_view(_args(route="nope"), FakeRuntime(), config=_config(tmp_path), env={})
+
+    assert "(none)" in str(raised.value)
+    assert raised.value.exit_code == 2
+
+
+def test_a_known_route_selector_renders_only_that_route(tmp_path):
+    _home(tmp_path)
+
+    runtime = FakeRuntime()
+    assert (
+        agcli.routes_view(_args(route="review-sol"), runtime, config=_config(tmp_path), env={})
+        == 0
+    )
+    text = str(runtime.output.last)
+    assert "route review-sol" in text
+    assert "impl-github2-luna" not in text
+
+
+def test_the_routes_json_view_carries_its_schema_and_the_routes_stated_effort(tmp_path):
+    _home(tmp_path)
+
+    runtime = FakeRuntime(json_mode=True)
+    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+
+    payload = runtime.output.last
+    assert payload["schema"] == "agctl-routes/1"
+    routes = {route["id"]: route for route in payload["routes"]}
+    assert sorted(routes) == ["impl-github2-luna", "review-sol"]
+    assert routes["review-sol"]["effort"] == {"value": "medium", "stated_by": "route"}
+    assert routes["impl-github2-luna"]["harnesses"] == ["pi"]
+
+
+# ---------------------------------------------------------------- read-only by construction
+
+
+def test_neither_view_writes_a_file_or_starts_a_subprocess(tmp_path, monkeypatch):
+    home = _home(tmp_path)
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("a read-only view must not start a subprocess")
+
+    monkeypatch.setattr(subprocess, "run", _explode)
+    monkeypatch.setattr(os, "system", _explode)
+    before = {
+        path.relative_to(tmp_path): path.stat().st_mtime_ns
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+
+    assert agcli.providers_view(_args(), FakeRuntime(), config=_config(tmp_path), env={}) == 0
+    assert agcli.routes_view(_args(), FakeRuntime(), config=_config(tmp_path), env={}) == 0
+
+    after = {
+        path.relative_to(tmp_path): path.stat().st_mtime_ns
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert home.joinpath("routes.toml").exists()
