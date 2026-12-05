@@ -56,7 +56,6 @@ ROUTE_TABLE = "route"
 ROUTE_SHAPE = 'one [[route]] element per assignment (id = "<id>")'
 
 ROUTE_KEYS = frozenset({ID_KEY, "provider", "account", "model", "effort", "harnesses"})
-REQUIRED_ROUTE_KEYS = frozenset({"provider", "account", "model", "effort", "harnesses"})
 # The order a missing required key is reported in: the order a reader would write them, so
 # a document missing several fields always names the first one it would have typed.
 REQUIRED_ROUTE_ORDER = ("provider", "account", "model", "effort", "harnesses")
@@ -168,9 +167,7 @@ def _route_entries(table: Any, path: Path) -> list[Any]:
     if isinstance(table, list):
         return list(table)
     if isinstance(table, dict):
-        raise ConfigError(
-            schema_1_refusal(path, ROUTE_TABLE, ROUTE_SHAPE)
-        )
+        raise ConfigError(schema_1_refusal(path, ROUTE_TABLE, ROUTE_SHAPE))
     raise ConfigError(
         f"{path}: [[{ROUTE_TABLE}]] must be an array of tables, found {type(table).__name__}"
     )

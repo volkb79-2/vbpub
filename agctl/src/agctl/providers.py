@@ -57,7 +57,9 @@ ID_KEY = "id"
 # The dialects a provider may declare in this milestone (DESIGN §5.2's two Pi rows). The
 # capability table owns the same two names as PAIRS; this set is the dialect half.
 DIALECTS = frozenset({"openai-codex", "openai-compatible"})
-PROVIDER_KEYS = frozenset({ID_KEY, "kind", "base_url", "api_dialect", "default_effort", ACCOUNT_TABLE})
+PROVIDER_KEYS = frozenset(
+    {ID_KEY, "kind", "base_url", "api_dialect", "default_effort", ACCOUNT_TABLE}
+)
 ACCOUNT_KEYS = frozenset({ID_KEY, "auth_home", "key_var", "env_file"})
 
 
@@ -374,7 +376,8 @@ def load(path: Path) -> ProviderRegistry:
     _check_keys(document, {SCHEMA_KEY, PROVIDER_TABLE}, "top level", path)
     providers: dict[str, Provider] = {}
     if PROVIDER_TABLE in document:
-        for position, entry in enumerate(_provider_entries(document[PROVIDER_TABLE], path), start=1):
+        entries = _provider_entries(document[PROVIDER_TABLE], path)
+        for position, entry in enumerate(entries, start=1):
             provider = _provider(entry, position, path)
             if provider.id in providers:
                 # Two array elements with one id: `tomllib` accepts both, so this is the only
