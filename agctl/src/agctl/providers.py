@@ -5,12 +5,25 @@ protocol (`openai-codex`, `opendesign`); an **account** is a subscription or cre
 that service (`volker`, `github2`). Two OpenDesign accounts are two accounts of one provider,
 never two providers, because the service, its base URL and its protocol are identical.
 
+The document is an **array of tables** (`schema_version = 2`): every provider is a
+`[[provider]]` element naming itself with `id = "..."`, and every account is a
+`[[provider.account]]` element with its own `id`. An id is therefore a *value*, and TOML's
+dotted-key splitting — the reason an id containing a dot once had to be quoted — has nothing
+left to split. No id of any shape ever needs quoting.
+
 Rules this module keeps:
 
 * **Strict and additive.** An unknown key, a malformed table, an invalid enum value, a
   duplicate identity or a bad `schema_version` refuses the whole document (exit 2), naming the
   file, the table and the field. A registry is either loaded as declared or not built at all —
   there is no partially built registry.
+* **The duplicate identity check is this module's own.** `tomllib` refuses a repeated *key*
+  (`[provider."a"]` written twice), but two `[[provider]]` elements carrying `id = "a"` are two
+  distinct array elements and both parse, so a provider id, an account id within one provider
+  and a route id would each pass unnoticed without the explicit checks below.
+* **Schema 1 is refused, never translated.** A document in the old root-table shape or with
+  `schema_version = 1` is refused with the file, the version found and the arrays to write
+  instead. Auto-migrating would turn a deliberate operator decision into an invisible rewrite.
 * **Absence is a refusal, never "no providers".** A named but missing registry file is a
   configuration error naming the path; a file that cannot be parsed is that error with the
   parser's own reason.
@@ -36,15 +49,18 @@ from .capability import check_effort
 from .config import ConfigError, expand
 
 SCHEMA_KEY = "schema_version"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PROVIDER_TABLE = "provider"
 ACCOUNT_TABLE = "account"
+ID_KEY = "id"
 
 # The dialects a provider may declare in this milestone (DESIGN §5.2's two Pi rows). The
 # capability table owns the same two names as PAIRS; this set is the dialect half.
 DIALECTS = frozenset({"openai-codex", "openai-compatible"})
-PROVIDER_KEYS = frozenset({"kind", "base_url", "api_dialect", "default_effort"})
-ACCOUNT_KEYS = frozenset({"auth_home", "key_var", "env_file"})
+PROVIDER_KEYS = frozenset(
+    {ID_KEY, "kind", "base_url", "api_dialect", "default_effort", ACCOUNT_TABLE}
+)
+ACCOUNT_KEYS = frozenset({ID_KEY, "auth_home", "key_var", "env_file"})
 
 
 @dataclass(frozen=True)
@@ -97,14 +113,51 @@ def _read_document(path: Path) -> dict[str, Any]:
         raise ConfigError(f"{path}: cannot be read as TOML ({error})") from None
 
 
-def _check_schema_version(document: Mapping[str, Any], path: Path) -> None:
-    """`schema_version` is mandatory, an integer (never the boolean `true`), and exactly 1."""
+def schema_1_refusal(path: Path, name: str, shape: str) -> str:
+    """The refusal for a document still written in the retired root-table grammar.
+
+    Shared with `routes.py` so the two registries refuse the same migration with the same
+    instruction: what the old shape was, what to write instead, and that nothing is translated.
+    """
+
+    return (
+        f"{path}: [{name}] is a table of tables, which is the schema 1 shape; schema 2 writes "
+        f"each entry as an array of tables ({shape}). Rewrite the file in the schema 2 shape: "
+        "schema 1 is refused, never translated or upgraded."
+    )
+
+
+def schema_1_version_refusal(path: Path, shape: str) -> str:
+    """The refusal for `schema_version = 1`, naming the version found and the arrays to write."""
+
+    return (
+        f"{path}: {SCHEMA_KEY} must be {SCHEMA_VERSION}, found 1; schema 1 spelled every entry "
+        f"as a root table, while schema 2 writes each one as an array of tables ({shape}). "
+        "Rewrite the file in the schema 2 shape: a schema 1 document is refused, never "
+        "translated or upgraded."
+    )
+
+
+# What this module's schema 2 shape is, in the words its refusals use. Each loader states its
+# own, so a routes file is never told to write a `[[provider]]` element.
+PROVIDER_SHAPE = (
+    'one [[provider]] element per service (id = "<id>"), then its [[provider.account]] '
+    'elements (id = "<account>")'
+)
+
+
+def _check_schema_version(document: Mapping[str, Any], path: Path, shape: str) -> None:
+    """`schema_version` is mandatory, an integer (never the boolean `true`), and exactly 2."""
 
     if SCHEMA_KEY not in document:
         raise ConfigError(
             f"{path}: {SCHEMA_KEY} is required and must be {SCHEMA_VERSION} (it is absent)"
         )
     found = document[SCHEMA_KEY]
+    if isinstance(found, int) and not isinstance(found, bool) and found == 1:
+        # Version 1 is a document an operator really has on disk, so the refusal says what to
+        # write rather than only that the number is wrong. It is never translated for them.
+        raise ConfigError(schema_1_version_refusal(path, shape))
     # `true == 1` in Python, so a boolean must be refused explicitly rather than admitted as
     # the integer: a `schema_version = true` document is a typo, not version one.
     if isinstance(found, bool) or not isinstance(found, int) or found != SCHEMA_VERSION:
@@ -127,6 +180,17 @@ def _nonempty_str(value: Any, label: str, path: Path) -> str:
     return value
 
 
+def _entry_id(body: Mapping[str, Any], kind: str, path: Path) -> str:
+    """The `id` an array element names itself with; a value, so any id is legal unquoted."""
+
+    if ID_KEY not in body:
+        raise ConfigError(
+            f"{path}: one [[{kind}]] entry is missing the key {ID_KEY!r}; schema 2 names every "
+            f"entry with {ID_KEY} = \"<id>\" (an id is a value, so no id ever needs quoting)"
+        )
+    return _nonempty_str(body[ID_KEY], f"one [[{kind}]] entry key {ID_KEY!r}", path)
+
+
 def _required_str(
     table: Mapping[str, Any], key: str, label: str, path: Path
 ) -> str:
@@ -145,14 +209,16 @@ def _optional_str(table: Mapping[str, Any], key: str, label: str, path: Path) ->
     return _nonempty_str(table[key], f"{label} key {key!r}", path)
 
 
-def _account(
-    account_id: str, body: Any, provider_id: str, path: Path
-) -> Account:
-    """One `[provider.<p>.account.<a>]` table, its paths resolved against the registry."""
+def _account(body: Any, position: int, provider_id: str, path: Path) -> Account:
+    """One `[[provider.account]]` element, its paths resolved against the registry."""
 
-    label = f'[provider."{provider_id}".{ACCOUNT_TABLE}."{account_id}"]'
     if not isinstance(body, dict):
-        raise ConfigError(f"{path}: {label} must be a table, found {type(body).__name__}")
+        raise ConfigError(
+            f"{path}: [[provider.account]] entry {position} of provider {provider_id!r} must be "
+            f"a table, found {type(body).__name__}"
+        )
+    account_id = _entry_id(body, ACCOUNT_TABLE, path)
+    label = f"provider {provider_id!r} account {account_id!r}"
     _check_keys(body, ACCOUNT_KEYS, label, path)
     auth_home = _optional_str(body, "auth_home", label, path)
     key_var = _optional_str(body, "key_var", label, path)
@@ -177,18 +243,35 @@ def _account(
 
 
 def _accounts(body: Mapping[str, Any], provider_id: str, path: Path) -> Mapping[str, Account]:
-    """The `account` subtable of one provider; absent means no declared accounts."""
+    """The provider's `[[provider.account]]` array; absent means no declared accounts."""
 
-    table = body.get(ACCOUNT_TABLE, {})
-    if not isinstance(table, dict):
+    if ACCOUNT_TABLE not in body:
+        return {}
+    entries = body[ACCOUNT_TABLE]
+    if isinstance(entries, dict):
         raise ConfigError(
-            f'{path}: [provider."{provider_id}".{ACCOUNT_TABLE}] must be a table, '
-            f"found {type(table).__name__}"
+            f"{path}: provider {provider_id!r} declares its accounts as a table, which is the "
+            "schema 1 shape; schema 2 writes each account as an array of tables "
+            '([[provider.account]] with id = "<account>"). Rewrite the file in the schema 2 '
+            "shape: schema 1 is refused, never translated."
         )
-    return {
-        account_id: _account(account_id, account_body, provider_id, path)
-        for account_id, account_body in table.items()
-    }
+    if not isinstance(entries, list):
+        raise ConfigError(
+            f"{path}: provider {provider_id!r} key {ACCOUNT_TABLE!r} must be an array of tables "
+            f'([[provider.account]] with id = "<account>"), found {type(entries).__name__}'
+        )
+    accounts: dict[str, Account] = {}
+    for position, entry in enumerate(entries, start=1):
+        account = _account(entry, position, provider_id, path)
+        if account.id in accounts:
+            # `tomllib` accepts both elements, so only this check refuses the pair.
+            raise ConfigError(
+                f"{path}: provider {provider_id!r} declares account id {account.id!r} twice; an "
+                "account id is unique within its provider (the same id under a different "
+                "provider is allowed)"
+            )
+        accounts[account.id] = account
+    return accounts
 
 
 def _documented_effort(body: Mapping[str, Any], label: str, path: Path) -> str | None:
@@ -209,13 +292,17 @@ def _documented_effort(body: Mapping[str, Any], label: str, path: Path) -> str |
     return value
 
 
-def _provider(provider_id: str, body: Any, path: Path) -> Provider:
-    """One `[provider.<id>]` table, validated field by field."""
+def _provider(body: Any, position: int, path: Path) -> Provider:
+    """One `[[provider]]` element, validated field by field."""
 
-    label = f'[provider."{provider_id}"]'
     if not isinstance(body, dict):
-        raise ConfigError(f"{path}: {label} must be a table, found {type(body).__name__}")
-    _check_keys(body, PROVIDER_KEYS | {ACCOUNT_TABLE}, label, path)
+        raise ConfigError(
+            f"{path}: [[{PROVIDER_TABLE}]] entry {position} must be a table, found "
+            f"{type(body).__name__}"
+        )
+    provider_id = _entry_id(body, PROVIDER_TABLE, path)
+    label = f"provider {provider_id!r}"
+    _check_keys(body, PROVIDER_KEYS, label, path)
     kind = _required_str(body, "kind", label, path)
     dialect = _required_str(body, "api_dialect", label, path)
     if dialect not in DIALECTS:
@@ -235,22 +322,48 @@ def _provider(provider_id: str, body: Any, path: Path) -> Provider:
     )
 
 
-def _nested_id_refusal(path: Path, provider_id: str, body: Mapping[str, Any]) -> str:
-    """The refusal message for a provider id TOML read as nested tables.
+def _orphan_account_refusal(path: Path, accounts: Any) -> str:
+    """The refusal for `[[provider.account]]` elements that precede any `[[provider]]`.
 
-    A hyphenated id (`openai-codex`) has no dot and parses identically quoted or not; an id
-    that CONTAINS a dot (`gpt-6.2-sol`) splits on that dot when the header is unquoted, so the
-    registry would see a provider whose only content is a sub-table and no service fact.
-    Quoting is the spelling that keeps one id, so the refusal says so and names the id TOML
-    actually produced.
+    TOML gives an account array to the most recently declared provider, so a document that
+    opens with an account leaves it on no provider at all — and, worse, an account written
+    between two providers would silently join the *previous* one. The refusal names the account
+    ids it can read, because an array position tells a reader nothing to fix.
     """
 
-    nested = ", ".join(sorted(body)) or "(no keys)"
+    if not isinstance(accounts, list):
+        raise ConfigError(
+            f"{path}: [[{PROVIDER_TABLE}.{ACCOUNT_TABLE}]] before any [[{PROVIDER_TABLE}]] must "
+            f"be an array of tables, found {type(accounts).__name__}"
+        )
+    names = [
+        repr(entry[ID_KEY])
+        for entry in accounts
+        if isinstance(entry, dict) and ID_KEY in entry
+    ]
+    named = ", ".join(names) or "an unnamed account"
     return (
-        f"{path}: [provider.{provider_id}] declares no provider key, only nested table(s) "
-        f"({nested}); an unquoted id containing a dot is read as nested tables, so quote "
-        f'every dotted id ([provider."{provider_id}"]) and every dotted id below it, and a '
-        "provider table needs the scalar keys kind and api_dialect"
+        f"{path}: [[{PROVIDER_TABLE}.{ACCOUNT_TABLE}]] {named} declares an account before any "
+        f"[[{PROVIDER_TABLE}]], so it belongs to no provider; an account array attaches to the "
+        'most recently declared [[provider]], so write the [[provider]] element (with id = '
+        '"<provider id>") first'
+    )
+
+
+def _provider_entries(table: Any, path: Path) -> list[Any]:
+    """The document's `[[provider]]` elements, or a refusal naming what was found instead."""
+
+    if isinstance(table, list):
+        return list(table)
+    if isinstance(table, dict):
+        if set(table) == {ACCOUNT_TABLE}:
+            raise ConfigError(_orphan_account_refusal(path, table[ACCOUNT_TABLE]))
+        raise ConfigError(
+            schema_1_refusal(path, PROVIDER_TABLE, PROVIDER_SHAPE)
+        )
+    raise ConfigError(
+        f"{path}: [[{PROVIDER_TABLE}]] must be an array of tables, found "
+        f"{type(table).__name__}"
     )
 
 
@@ -259,24 +372,19 @@ def load(path: Path) -> ProviderRegistry:
 
     path = Path(path)
     document = _read_document(path)
-    _check_schema_version(document, path)
+    _check_schema_version(document, path, PROVIDER_SHAPE)
     _check_keys(document, {SCHEMA_KEY, PROVIDER_TABLE}, "top level", path)
-    table = document.get(PROVIDER_TABLE, {})
-    if not isinstance(table, dict):
-        raise ConfigError(
-            f"{path}: [{PROVIDER_TABLE}] must be a table, found {type(table).__name__}"
-        )
     providers: dict[str, Provider] = {}
-    for provider_id, body in table.items():
-        if (
-            isinstance(body, dict)
-            and ACCOUNT_TABLE not in body
-            and all(isinstance(value, dict) for value in body.values())
-        ):
-            # A table holding only sub-tables and no provider key (not even an account list):
-            # an id with a dot was split into nesting, so nothing in this document describes a
-            # service. A provider that DOES declare accounts is a real provider table, and it
-            # goes through the normal field checks (where a missing `kind` is named).
-            raise ConfigError(_nested_id_refusal(path, provider_id, body))
-        providers[provider_id] = _provider(provider_id, body, path)
+    if PROVIDER_TABLE in document:
+        entries = _provider_entries(document[PROVIDER_TABLE], path)
+        for position, entry in enumerate(entries, start=1):
+            provider = _provider(entry, position, path)
+            if provider.id in providers:
+                # Two array elements with one id: `tomllib` accepts both, so this is the only
+                # check that can refuse them.
+                raise ConfigError(
+                    f"{path}: provider id {provider.id!r} is declared twice; one provider may "
+                    "appear only once"
+                )
+            providers[provider.id] = provider
     return ProviderRegistry(path=path, providers=providers)
