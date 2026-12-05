@@ -360,8 +360,14 @@ also check a constrained pseudo-version and use
 the proxy's `@latest` fallback when no listed version matches. A resolve inside a Go workspace can
 update `go.work` and `go.work.sum` along with module files; inconsistent Go timestamps fail closed.
 These commands do not run as part of
-build, release, gate, or a schedule. Read [the design guide](docs/DESIGN-GUIDE.md#supply-chain-age-windowed-version-determination)
-for the scope policy and timestamp choices, and use the [consumer examples](docs/CONSUMERS.md#using-a-supply-chain-age-window)
+build, release, gate, or a schedule. An age-window refusal (a target whose only candidates are
+newer than its cutoff) exits `4` — refused by policy, nothing written — while a declaration that
+no registry answer can satisfy exits `2`. A refused `resolve` reports every target it could not
+resolve in one run rather than stopping at the first, and reports `4` only when all of those are
+age-window refusals (a declaration problem among them keeps `2`). Read
+[the design guide](docs/DESIGN-GUIDE.md#supply-chain-age-windowed-version-determination) for the
+scope policy and timestamp choices, and use the
+[consumer examples](docs/CONSUMERS.md#using-a-supply-chain-age-window)
 to configure targets and consume the generated artifacts. Registry HTTPS redirects are followed
 without forwarding credentials to a different origin; see the guides for the credential behavior.
 

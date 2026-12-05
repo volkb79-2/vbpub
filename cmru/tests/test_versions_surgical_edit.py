@@ -129,6 +129,13 @@ def test_resolve_changes_only_owned_values_and_keeps_every_other_byte(tmp_path):
                              'version = "2.32.0"  # trailing comment on an owned value')
     expected = _replace_once(expected, 'resolved_at = "2026-08-01T00:00:00Z"', 'resolved_at = "2026-09-24T00:00:00Z"')
     expected = _replace_once(expected, 'age_cutoff = "2026-07-18T00:00:00Z"', 'age_cutoff = "2026-09-10T00:00:00Z"')
+    # F1: `age_window_days` is now a value the writer owns, so it lands in the
+    # record beside the cutoff it describes (14 on both fixtures).
+    expected = _replace_once(
+        expected,
+        'resolved_at = "2026-09-24T00:00:00Z"\nage_cutoff = "2026-09-10T00:00:00Z"',
+        'resolved_at = "2026-09-24T00:00:00Z"\nage_cutoff = "2026-09-10T00:00:00Z"\nage_window_days = 14',
+    )
     expected = _replace_once(expected, 'provenance = "old override"\n', "")
     expected = _replace_once(
         expected,
@@ -139,6 +146,7 @@ def test_resolve_changes_only_owned_values_and_keeps_every_other_byte(tmp_path):
     expected = _replace_once(expected, flask_anchor, flask_anchor + (
         '\n[versions.targets."pypi.flask".resolved]\n'
         'version = "3.1.0"\nresolved_at = "2026-09-24T00:00:00Z"\nage_cutoff = "2026-09-10T00:00:00Z"\n'
+        'age_window_days = 14\n'
         '\n[versions.targets."pypi.flask".resolved.sources.pypi]\n'
         'version = "3.1.0"\nreleased_at = "2026-09-01T00:00:00Z"\nage_source = "fixture"\n'
     ))

@@ -30,8 +30,48 @@ reason; when its source timestamp is newer than the cutoff, it also requires a f
 An age-window refusal is one message that names the cutoff, when the rejected candidate becomes
 eligible, and the remedies CMRU will actually honour with the values to write; SemVer selection is
 recommended only after the registry's matching-tag count is measured against the tag ceiling, so
-the advice cannot dead-end on a repository CMRU would refuse. The reviewable config and artifact
+the advice cannot dead-end on a repository CMRU would refuse. A too-new exact override without an
+`expires` date is one of those refusals rather than a separate message: it names the declared
+version's publication time and cutoff, when that version becomes eligible, and the same remedies,
+because SPEC states the rule once for *every* age-window refusal. Weakening the SPEC rule to
+"most refusals" was rejected — a refusal that omits the cutoff and the remedies is exactly the
+shape whose operator has to guess, and the override is the one path a deliberate hold goes
+through, so it is the one where a guess is most expensive. The reviewable config and artifact
 diff remains the control for deliberate holds and urgent fixes.
+
+An age-window refusal exits **4** (a refusal by policy, `REFUSED`), while an unsatisfiable
+declaration exits 2. The two are different facts and a CI consumer has to be able to tell them
+apart: exit 4 says a rerun after the window succeeds, exit 2 says a config has to change. CIU
+S10.3 has no `4`, and CMRU's taxonomy already reserved it for "refused by policy; nothing was
+changed", which an age-window refusal matches exactly — it was reported as a configuration error
+only because the refusal was one exception type that the CLI mapped wholesale to 2. Rejected
+alternative: keep exit 2 and document the semantics in prose. A consumer branching on a
+*message* would be the only way to distinguish "wait two weeks" from "your config is broken",
+which is exactly the shape that a reworded refusal silently breaks. Two shapes deliberately
+stay at exit 2 because waiting does not fix them: a source that publishes no candidate
+satisfying the constraint at all, and an aligned target whose sources share no version (which
+this run cannot distinguish from a shared version that is merely too young, so it must not
+promise that waiting helps).
+
+A refused `resolve` reports every blocker in one run rather than stopping at the first. This is
+the KI-176 shape applied to the age window: a sweep collects the targets it could not resolve,
+keeps resolving the rest, and prints one report naming each of them with its own reason. The
+reason it is worth the extra sweep is that the alternative measures the operator's time in
+round trips — 2026-12-04, with one too-young OCI target blocking, a second too-young target in
+the same declaration stayed invisible until a separate run. A prerequisite or registry failure
+is not collected: a 429 or an unreachable listing is an answer about the run, and folding it
+into a per-target report would displace the retry-after answer the operator needs.
+
+The exit code of a multi-blocker report is the single-target rule taken over the report: `4`
+only when every collected blocker is an age-window refusal, `2` as soon as one of them is a
+declaration problem. Reproducing the per-target code of the *first* blocker was rejected — the
+report is one run and its code has to be a true statement about the whole run, and `4` says
+exactly "a rerun after the window resolves this". Exit `5` (rate limit) still wins over `4`
+because a 429 is not collected at all. The sweep keeps the targets it did resolve in the
+interrupted-run resume cache (outside the repository, `$XDG_CACHE_HOME`) even when the run is
+rejected: that cache is a retry aid, never a configured file, so "refuse before writing" still
+holds for `cmru.toml` and the native outputs, and the next run skips the work it already paid
+for.
 
 Shared targets and their resolved records belong to `cmru.orchestration.toml`. A project may
 redeclare a target under its own `[versions.targets]`; that project's age window and resolved

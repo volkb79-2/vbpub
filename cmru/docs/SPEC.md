@@ -2255,7 +2255,10 @@ registry origin, except Docker Hub's documented `auth.docker.io` token host.
 
 A target's exact `version` override MUST carry a non-empty `reason`. If its version is newer
 than the age cutoff in any configured source, it MUST carry a future ISO-date `expires`; CMRU
-refuses an expired override. Otherwise CMRU selects the highest SemVer-compatible, age-eligible
+refuses an expired override, and an override that is too new without an `expires` date is
+refused as an age-window refusal under the rule below — the same one message shape, naming the
+declared version's publication time, the cutoff, its eligibility and the remedies. Otherwise
+CMRU selects the highest SemVer-compatible, age-eligible
 version. The cutoff is `resolve time - age_window_days`, and releases exactly at the cutoff are
 eligible for every source family, including literal rolling OCI tags. A target's effective window
 is its own `age_window_days` when it declares one, else the window of the project that owns it,
@@ -2273,12 +2276,17 @@ the exact `tag` template and its measured match count (offered only when that co
 below the OCI match ceiling, otherwise the message states the ceiling and the measured count and
 that a SemVer target would be refused), the target's own `age_window_days` including
 `0` for an own artifact, and the fact that an exact `version` + `reason` override is not
-supported for rolling selection while it is for SemVer selection. Whenever the refusal names one
+supported for rolling selection while it is for SemVer selection — where it is supported, the
+remedy names the future `expires` date that override needs. Whenever the refusal names one
 failed candidate, it MUST also state when that candidate becomes eligible
 (`eligible from <ISO timestamp> (<n> days remaining)`); an aligned target that finds no version
 shared by its sources names no single candidate and reports the per-source facts plus the same
 remedy list instead. A refusal MUST NOT print a
-remedy CMRU would then refuse. When an age-window refusal
+remedy CMRU would then refuse. When the OCI match count cannot be measured, the
+refusal MUST NOT print a count and MUST NOT recommend SemVer selection; it states that the
+listing could not be read. A registry rate limit is not that state: the listing exists and the
+run was refused, so it MUST surface as the rate-limit answer (exit 5, rerun after the window)
+instead of being reported as an unreadable listing. When an age-window refusal
 is determined by Go `.info` commit time or publisher-created OCI time, the refusal diagnostic MUST
 include the corresponding weaker-evidence warning as the tail of that same message.
 
@@ -2323,6 +2331,21 @@ refusal: when one or more resolved targets contradict the committed manifest (ty
 version, manifest requirement and the exact `package.json` edit) and exit non-zero without writing
 a partial record. (Once the compatibility check passes, the npm lockfile step does update the
 `overrides` and the dependency fields of `package.json` for the resolved packages.)
+
+`resolve` and `check` do not stop at their first blocker either: a sweep over the selected
+projects keeps resolving after a target could not be resolved, and reports every blocker it
+collected in one run, in declaration order, as `<owner>/<target>` — or `<owner>` alone when the
+blocker covers the whole project, as a manifest contradiction does — followed by that reason. A
+single blocker is printed unwrapped, the same message it would print alone. A prerequisite or
+registry failure
+(the source could not be read, or a registry rate limit) is not collected: it stops the sweep
+and keeps its own exit code, because a partial report must not displace the retry answer. The
+sweep reports `REFUSED` (`4`) only when every collected blocker is an age-window refusal, so
+that a rerun after the window genuinely resolves all of them; one non-age-window blocker in the
+same report makes it "a declaration has to change" and the exit is `2`. Targets the sweep did
+resolve before it was rejected still enter the interrupted-run resume cache (outside the
+repository), which is why the rejected run still writes no configuration file and no native
+output.
 
 Timestamp evidence is recorded per source. PyPI uses upload time; npm uses registry version
 time; Go uses module proxy `.info` `Time`, which is VCS commit time rather than proxy publication
@@ -3060,11 +3083,12 @@ identical to, CIU S10.3 (redesign section E, CLI-16):
 | `1` | The operation failed after it started: build/publish failure or native version-artifact writer failure |
 | `2` | Usage or configuration error (missing required field, unknown key, parse error, bad argument) |
 | `3` | Missing prerequisite, including an unavailable registry metadata source, required environment variable, external tool, a `tester-gate` missing its required configuration, and a cmru that is not installed as a distribution |
-| `4` | Refused by policy or verification; nothing was changed |
+| `4` | Refused by policy or verification; nothing was changed. `cmru versions` uses it for an age-window refusal (the release exists but is newer than the target's cutoff) |
 
 A refusal made before anything changed exits `4` in EVERY verb that can refuse; `1` is reserved
 for failure after the operation started. The refusal is one exception type
-(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`), mapped to
+(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`, and
+`versions.VersionsRefusedError` for an age-window refusal), mapped to
 `4` by the verb dispatch, never recognised by message text.
 
 Verbs that exit `4` (root and delegates):
@@ -3077,7 +3101,17 @@ Verbs that exit `4` (root and delegates):
 - `abandon`: ambiguous or published transactions block it (also on `--dry-run`), origin state
   changed on the post-confirmation re-check, or another release transaction already holds the lock;
 - `standards`: any standards issue is reported (delegate);
-- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate).
+- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate);
+- `versions resolve` / `versions check`: an age-window refusal — a target whose only candidates
+  are newer than its age cutoff, including a too-new exact override with no `expires` date.
+  Nothing is invalid and nothing is written; rerunning after the window succeeds. The two refusal
+  shapes that are not age-window refusals keep exit `2`: a source that publishes no candidate
+  satisfying the `constraint` at all, and an aligned target whose sources share no version (which
+  is also reachable when one source's version is merely too young, so the run cannot honestly
+  promise that waiting fixes it). "Refuse before writing" is the invariant either way: `resolve`
+  still writes no file until every target resolves. A `resolve` sweep that collects several
+  blockers reports `4` only when all of them are age-window refusals; with any other blocker in
+  the same report it exits `2` (SPEC S2.7).
 
 No other verb exits `4`.
 

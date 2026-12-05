@@ -41,6 +41,7 @@ from cmru.cli_support import (
     select_target_names,
     target_argument,
 )
+from cmru.errors import RefusedBeforeChange
 from cli_extended import CliFailure, OptionSpec, VerbGroup, VerbSpec
 from cmru.version_config import deep_merge_versions, parse_versions_section
 from cmru.version_registry import (
@@ -78,6 +79,20 @@ class VersionsRateLimitedError(VersionsPrerequisiteError):
     """A registry rate limit stopped resolution; exits ``RATE_LIMITED`` (5), distinct from 3."""
 
 
+class VersionsRefusedError(VersionsError, RefusedBeforeChange):
+    """An age-window policy refusal: the release exists, it is simply too new.
+
+    This is a deliberate refusal made before anything changed, so it carries
+    ``REFUSED`` (4) instead of ``CONFIG_ERROR`` (2) (KI-232, SPEC S8): nothing in
+    the declaration is invalid and a rerun after the window succeeds, which a CI
+    consumer has to be able to tell apart from a misconfiguration. It is raised
+    only by the age-window refusal sites, never by a genuinely invalid
+    declaration.
+    """
+
+    default_exit_code = exit_codes.REFUSED
+
+
 class VersionsOperationError(VersionsError):
     """A native resolver or writer failed after its prerequisites were found."""
 
@@ -103,6 +118,10 @@ class TargetResult:
             "version": self.version,
             "resolved_at": _timestamp(self.resolved_at),
             "age_cutoff": _timestamp(self.age_cutoff),
+            # KI-229/F1: the window that actually judged this target, so a `0`
+            # (no minimum age) and an inherited window are both reviewable from
+            # the committed record instead of only from the printed report.
+            "age_window_days": self.age_window_days,
             "sources": {
                 source_type: {
                     "version": candidate.version,
@@ -570,10 +589,18 @@ def _oci_match_cap_status(
     KI-230 must never recommend ``selection = "semver"`` for a repository whose
     matches exceed :data:`MAX_OCI_TAG_MATCHES`, because the tool would refuse it
     (KI-123). ``"unknown"`` is only reachable when the listing genuinely could
-    not be read: it is never the fallback for a failed comparison.
+    not be read: it is never the fallback for a failed comparison. A registry
+    RATE LIMIT is not that state either (REV-C3): the tags exist, this run was
+    refused by the registry, and the documented answer for a 429 is exit 5 with
+    a rerun after the window — so it is propagated, not folded into
+    ``"unknown"`` (which would have reported the listing as unreadable and
+    returned exit 2 from the refusal it decorates). The arm order matters:
+    :class:`RegistryRateLimitedError` is a :class:`RegistryError` subclass.
     """
     try:
         count = oci_matching_tag_count({**image_source, "tag": template}, constraint)
+    except RegistryRateLimitedError:
+        raise
     except RegistryError:
         return None, "unknown"
     return count, ("under" if count <= MAX_OCI_TAG_MATCHES else "over")
@@ -591,7 +618,11 @@ def _days_remaining(eligible_from: datetime, resolved_at: datetime) -> int:
 
 
 def _count_label(count: int, noun: str) -> str:
-    """``1 matching tag`` / ``3 matching tags``: the number and the noun agree."""
+    """``1 matching tag`` / ``3 matching tags``: the number and the noun agree.
+
+    Only ever called with a count that was measured; a caller that could not
+    obtain one prints that it could not, never a placeholder.
+    """
     return f"{count} {noun}{'s' if count != 1 else ''}"
 
 
@@ -645,10 +676,17 @@ def _age_window_remedies(
         # template to offer, so no SemVer remedy is printed for it at all.
     elif not rolling:
         # The refused target already IS a SemVer target: its template stays, and
-        # the advice is what it can still change without leaving SemVer.
+        # the advice is what it can still change without leaving SemVer. The
+        # match count is printed only when it was actually measured (F4): a
+        # listing that could not be read must never render as a count, because
+        # `None matching tags` reports a measurement that did not happen.
+        counted = (
+            f"({_count_label(count, 'matching tag')})" if count is not None
+            else "(the matched tag count could not be obtained: the registry did not answer)"
+        )
         remedies.append(
             f"this source already uses SemVer selection with `tag = \"{semver_template}\"` "
-            f"({_count_label(count, 'matching tag')}): widen `constraint` or wait for "
+            f"{counted}: widen `constraint` or wait for "
             "an older release to become eligible"
         )
     elif status == "under":
@@ -678,8 +716,8 @@ def _age_window_remedies(
             "an exact `version` + `reason` override is not supported for rolling selection; "
             "it is for SemVer selection (with a future `expires` date when the version is too new)"
         ) if rolling else (
-            "an exact `version` + `reason` override is supported here (SemVer selection), and it "
-            "needs a future `expires` date when the version is newer than the cutoff"
+            "an exact `version` + `reason` override is supported here (SemVer selection): set a "
+            "future expires date after review when the version is newer than the cutoff"
         )
     )
     return " To proceed: " + "; ".join(
@@ -700,7 +738,7 @@ def _too_young_error(
     semver_template: str | None,
     cap_status: tuple[int | None, str],
     newest_eligible_tag: str | None = None,
-) -> VersionsError:
+) -> VersionsRefusedError:
     """The age-window refusal, in one place, so every refusal shape agrees (KI-230)."""
     warning = _age_evidence_warning(owner, target_id, candidate)
     message = (
@@ -714,7 +752,7 @@ def _too_young_error(
         )
     )
     # The weak-evidence warning stays the tail of the refusal exactly as before.
-    return VersionsError(f"{message}; {warning}" if warning else message)
+    return VersionsRefusedError(f"{message}; {warning}" if warning else message)
 
 
 def _resolve_target(
@@ -788,12 +826,33 @@ def _resolve_target(
                 )
             if too_new and expires is None:
                 freshest = max(too_new, key=lambda item: item.released_at)
-                warning = _age_evidence_warning(owner, target_id, freshest)
-                warning_text = f"; {warning}" if warning else ""
-                raise VersionsError(
-                    f"target {target_id!r} override {version!r} bypasses the {age_window_days}-day age window "
-                    f"(published {_timestamp(freshest.released_at)}){warning_text}; "
-                    "set a future expires date after review"
+                # REV-C2: this is an age-window refusal like every other one, so it
+                # goes through the one builder (SPEC S2.7 "Every age-window refusal
+                # MUST state ..."). It used to hand-roll its own message, which
+                # named neither the cutoff, nor `eligible from`, nor the remedies
+                # the tool honours. The declared override is the subject here:
+                # its version is genuinely newer than the cutoff (the published
+                # timestamp is what makes it ineligible), and the missing piece is
+                # the future `expires` date that the last remedy names.
+                #
+                # The match ceiling is measured for an OCI target exactly as the
+                # SemVer no-eligible-version refusal measures it: same remedies,
+                # same vocabulary (`under`/`over`/`unknown`), same REV-C3 rule that
+                # a 429 propagates instead of being reported as an unreadable
+                # listing. A non-OCI target has no tag template, so no SemVer
+                # remedy is printed for it and nothing is fetched.
+                oci_source = source_tables.get("oci")
+                template = oci_source.get("tag") if oci_source is not None else None
+                if oci_source is not None and template is not None:
+                    semver_template = str(template)
+                    cap_status = _oci_match_cap_status(oci_source, semver_template, constraint)
+                else:
+                    semver_template, cap_status = None, (None, "no-template")
+                raise _too_young_error(
+                    target_id, freshest, cutoff, age_window_days,
+                    owner=owner, subject=f"exact override {version!r}",
+                    resolved_at=resolved_at, rolling=False,
+                    semver_template=semver_template, cap_status=cap_status,
                 )
             return TargetResult(
                 target_id=target_id, version=version, resolved_at=resolved_at,
@@ -832,14 +891,16 @@ def _resolve_target(
                 newest = max(compatible.values(), key=lambda item: item.released_at)
                 detail = f"newest compatible release is {_timestamp(newest.released_at)}, newer than the cutoff"
                 warning = _age_evidence_warning(owner, target_id, newest)
-                if warning:
-                    detail += f"; {warning}"
                 if source_type == "oci":
                     template = str(source["tag"])
                     cap_status = _oci_match_cap_status(source, template, constraint)
                 else:
                     template, cap_status = None, (None, "no-template")
-                raise VersionsError(
+                # KI-232: a candidate EXISTS and is merely younger than the cutoff,
+                # so this is the policy refusal (REFUSED, 4). The `not compatible`
+                # arm above is not one: nothing can satisfy the constraint, which is
+                # a declaration problem and keeps CONFIG_ERROR (2).
+                raise VersionsRefusedError(
                     f"target {target_id!r} source {source_type} has no age-eligible version: {detail} "
                     f"(age_window_days={age_window_days}, cutoff={_timestamp(cutoff)}); "
                     f"{_eligibility_text(newest, age_window_days, resolved_at)}"
@@ -848,6 +909,11 @@ def _resolve_target(
                         semver_template=template, cap_status=cap_status,
                         newest_eligible_tag=None,
                     )
+                    # SPEC S2.7: the weaker-evidence warning is the TAIL of this
+                    # same message, after the remedies. It used to be spliced into
+                    # the middle of the sentence, which is where the hollow
+                    # "warning last" test name came from (REV-C2).
+                    + (f"; {warning}" if warning else "")
                 )
             pools[source_type] = eligible
 
@@ -860,6 +926,13 @@ def _resolve_target(
         else:
             common = set.intersection(*(set(pool) for pool in pools.values()))
             if not common:
+                # KI-232 decision, the half that stays CONFIG_ERROR (2): this
+                # shape reaches here both when a shared version is merely too
+                # young in one source AND when the sources publish disjoint
+                # version sets, which no rerun will ever fix. A code that said
+                # "rerun after the window" for the disjoint case would be a
+                # false promise, so this refusal keeps 2 instead of claiming the
+                # age-window answer it cannot verify.
                 raise VersionsError(
                     f"aligned target {target_id!r} has no age-eligible version shared by "
                     f"{', '.join(sorted(pools))} "
@@ -1025,6 +1098,57 @@ class _ResumeStore:
         self.path.unlink(missing_ok=True)
 
 
+TargetFailure = tuple[str, str | None, Exception]
+"""One blocker a version sweep collected: ``(owner, target_id, error)``.
+
+``target_id`` is ``None`` when the blocker covers the project as a whole (a
+manifest contradiction lists every affected target at once) rather than one
+target.
+"""
+
+
+def _report_sweep_failures(failures: list[TargetFailure]) -> None:
+    """Raise one report naming every blocker a sweep collected (KI-232 item 2).
+
+    A sweep used to stop at the first blocker, so an operator learned about one
+    per run; KI-176 set the aggregate shape for manifest targets (report every
+    target in one run, one non-zero exit). The collected targets keep resolving,
+    and whatever resolved still enters the interrupted-run resume cache -- that
+    cache lives in the user cache directory and is not a configured file, which
+    is why "refuse before writing" (no config edit, no native output) still
+    holds.
+
+    A single blocker re-raises its own error unchanged: a wrapper adds nothing,
+    and the per-target message already states the cutoff, the eligibility and
+    the remedies (SPEC S2.7).
+
+    A mixed sweep reports ``CONFIG_ERROR`` (2), and only an all-refusal sweep
+    reports ``REFUSED`` (4). Exit 4 tells a consumer "rerun after the window
+    succeeds"; that is a claim about every blocker, so one declaration problem
+    in the same report makes it false (D-180 records the rule).
+    """
+    if not failures:
+        return
+    if len(failures) == 1:
+        raise failures[0][2]
+    refused_only = all(isinstance(error, VersionsRefusedError) for _owner, _target_id, error in failures)
+    lines = [
+        f"- {owner}/{target_id}: {error}" if target_id is not None else f"- {owner}: {error}"
+        for owner, target_id, error in failures
+    ]
+    lead = (
+        f"{len(failures)} version target(s) refused by the age window, so nothing was written; "
+        "a rerun after the window resolves every one of them"
+        if refused_only else (
+            f"{len(failures)} version target(s) could not be resolved, so nothing was written; "
+            "at least one of them needs a declaration change, so a rerun alone does not get "
+            "past this run"
+        )
+    )
+    error = f"{lead}:\n" + "\n".join(lines)
+    raise VersionsRefusedError(error) if refused_only else VersionsError(error)
+
+
 def _resolve_targets(
     targets: Mapping[str, object],
     *,
@@ -1032,31 +1156,53 @@ def _resolve_targets(
     resolved_at: datetime,
     owner: str,
     resume: _ResumeStore | None = None,
+    failures: list[TargetFailure] | None = None,
 ) -> dict[str, TargetResult]:
+    """Resolve this owner's targets, collecting per-target blockers.
+
+    ``failures`` lets a whole-estate sweep (``_resolve_all_targets``) keep every
+    project's blockers in one list and report them together; without it the
+    collected blockers of this owner are raised here, as one report.
+    """
     results: dict[str, TargetResult] = {}
     reused = 0
+    collected: list[TargetFailure] = [] if failures is None else failures
     for target_id, target in targets.items():
-        if not isinstance(target, dict):
-            raise VersionsError(f"target {target_id!r} is not a table")
-        # KI-229: the window this target is actually judged by. It is part of the
-        # resume fingerprint, so editing a target's window invalidates its cache
-        # entry instead of silently reusing a result resolved under the old one.
-        effective_window = _target_age_window(target, age_window_days)
-        usable = bool(resume) and resume.reusable(target)
-        fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
-        cached = resume.get(owner, target_id, fingerprint) if usable else None
-        if cached is not None:
-            results[target_id] = cached
-            reused += 1
-            continue
-        results[target_id] = _resolve_target(
-            target_id, target, age_window_days=effective_window,
-            resolved_at=resolved_at, owner=owner,
-        )
-        if usable:
-            resume.put(owner, fingerprint, results[target_id])
+        try:
+            if not isinstance(target, dict):
+                raise VersionsError(f"target {target_id!r} is not a table")
+            # KI-229: the window this target is actually judged by. It is part of the
+            # resume fingerprint, so editing a target's window invalidates its cache
+            # entry instead of silently reusing a result resolved under the old one.
+            effective_window = _target_age_window(target, age_window_days)
+            usable = bool(resume) and resume.reusable(target)
+            fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
+            cached = resume.get(owner, target_id, fingerprint) if usable else None
+            if cached is not None:
+                results[target_id] = cached
+                reused += 1
+                continue
+            results[target_id] = _resolve_target(
+                target_id, target, age_window_days=effective_window,
+                resolved_at=resolved_at, owner=owner,
+            )
+            if usable:
+                resume.put(owner, fingerprint, results[target_id])
+        except (VersionsPrerequisiteError, VersionsOperationError):
+            # 3, 5 and 1 are answers about the run, not about this target: a
+            # registry that could not be read, a 429, or an operation that failed
+            # after it started. Each stops the sweep. A partial report must not
+            # hide the retry-after answer (KI-121), and the collect rule must not
+            # turn exit 5 into a mixed report that exits 2/4.
+            raise
+        except (VersionsError, ValueError) as exc:
+            # KI-232 item 2: a declaration problem or an age-window refusal is a
+            # per-target blocker. Keep sweeping so one run names them all.
+            collected.append((owner, target_id, exc))
     if reused:
         print(f"cmru versions: reused {reused} target(s) from an earlier interrupted run ({owner})", file=sys.stderr)
+    if failures is None:
+        _report_sweep_failures(collected)
     return results
 
 
@@ -2494,12 +2640,17 @@ def _resolve_all_targets(
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
         root_targets = {}
+    # KI-232 item 2: every selected project is swept, and every blocker is
+    # reported in one run with its own per-target reason. `_run_resolve` writes
+    # only after this returns, so a report still means nothing was written.
+    failures: list[TargetFailure] = []
     root_results = _resolve_targets(
         root_targets,
         age_window_days=_age_window(forge.versions),
         resolved_at=resolved_at,
         owner="root",
         resume=resume,
+        failures=failures,
     )
     project_results: dict[str, dict[str, TargetResult]] = {}
     declarations: dict[str, dict[str, dict[str, object]]] = {}
@@ -2507,19 +2658,31 @@ def _resolve_all_targets(
         declarations[name] = _target_declarations_for_project(forge, name)
         local_targets = _local_target_overlays(forge, name)
         versions = _versions_for_project(forge, name)
+        # `_resolve_targets` raises a prerequisite/operation error itself and puts
+        # a collected per-target blocker in `failures`, so nothing here may
+        # intercept either: a broken project declaration is not a per-target
+        # blocker, and it keeps aborting the sweep as before.
         project_results[name] = _resolve_targets(
             local_targets,
             age_window_days=_age_window(versions),
             resolved_at=resolved_at,
             owner=name,
             resume=resume,
+            failures=failures,
         )
-        _validate_manifest_target_compatibility(
-            _project_root(forge, name),
-            {**root_results, **project_results[name]},
-            declarations[name],
-            discovery=versions.get("discovery", {}),
-        )
+        try:
+            # The manifest check is project-scoped: a project whose manifest
+            # contradicts its resolved targets must not hide another project's
+            # blockers, so it is collected with the project as its owner.
+            _validate_manifest_target_compatibility(
+                _project_root(forge, name),
+                {**root_results, **project_results[name]},
+                declarations[name],
+                discovery=versions.get("discovery", {}),
+            )
+        except VersionsError as exc:
+            failures.append((name, None, exc))
+    _report_sweep_failures(failures)
     return root_results, project_results, declarations
 
 
@@ -2770,9 +2933,11 @@ def _run_versions(args, _runtime) -> int | None:
     """Run one verb; domain failures keep their documented exit codes.
 
     5 = a registry rate limit stopped resolution (partial results saved; rerun),
-    3 = a prerequisite or registry is unavailable, 2 = invalid configuration or
-    selection, 1 = the operation failed (rendered by the library from
-    ``expected_exceptions``: :class:`VersionsOperationError`, ``OSError``).
+    3 = a prerequisite or registry is unavailable, 4 = an age-window refusal (the
+    release exists but is too young, so nothing was written and a rerun after the
+    window succeeds), 2 = invalid configuration or selection, 1 = the operation
+    failed (rendered by the library from ``expected_exceptions``:
+    :class:`VersionsOperationError`, ``OSError``).
     """
     try:
         return _dispatch_versions(args)
@@ -2786,6 +2951,13 @@ def _run_versions(args, _runtime) -> int | None:
         ) from exc
     except VersionsOperationError:
         raise
+    except VersionsRefusedError as exc:
+        # After the rate-limit and prerequisite arms on purpose: a 429 must win
+        # (it is a retryable registry answer, exit 5), and the refused class is a
+        # ``VersionsError`` subclass like the plain configuration errors below.
+        raise CliFailure(
+            f"CMRU versions: {exc}", exit_code=exit_codes.REFUSED,
+        ) from exc
     except (VersionsError, ValueError) as exc:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.CONFIG_ERROR,

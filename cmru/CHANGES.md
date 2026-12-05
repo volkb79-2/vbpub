@@ -45,6 +45,59 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   design guide and the consumer guide describe the grammar, the per-target
   resolution order, the own-versus-external rule and the refusal's required content
   (KI-123, KI-229, KI-230).
+- fix(cmru): a registry rate limit hit while measuring the OCI match count no longer
+  degrades the refusal into "the listing could not be read". The measured-count
+  probe now propagates `RegistryRateLimitedError` instead of folding every
+  `RegistryError` into "unknown", so a 429 during a rolling or SemVer age-window
+  refusal exits 5 with the documented rerun-after-the-window message instead of
+  exiting 2 as a policy/config error. `"unknown"` is still reachable, and still
+  only from a genuinely unreadable listing.
+- fix(cmru): a `resolved` record now carries `age_window_days`, so the window that
+  actually judged a target (its own `0` or the project's/root's inherited value) is
+  visible in the committed file, not only in the resolve report. Interoperability
+  caveat: `cmru.toml` written by this release is refused by an OLDER installed cmru
+  (its `[versions]` reader exits 2 on the unknown `resolved` key); an older record
+  without the key still loads, because the field is optional on read.
+- fix(cmru): the refusal for an exact override that is newer than the age cutoff and
+  carries no `expires` date now goes through the same builder as every other
+  age-window refusal, so it states the cutoff, the declared version's publication
+  time, `eligible from <timestamp> (<n> days remaining)` and the remedies the tool
+  honours (including the future `expires` date where the override is supported)
+  before the weak-evidence warning that stays its tail. It used to hand-roll a
+  message that said only "bypasses the N-day age window"; SPEC S2.7 requires
+  *every* age-window refusal to state the cutoff and the remedies, and scoping that
+  rule down to "most refusals" was rejected because the override is the path a
+  deliberate hold goes through, where an operator guessing is most expensive. A
+  non-OCI override gets the window and override remedies only: there is no tag
+  template to measure, so no SemVer advice and no registry page.
+- fix(cmru): an age-window refusal now exits `4` (`REFUSED`) instead of `2`
+  (`CONFIG_ERROR`), because nothing in the declaration is invalid and nothing was
+  written: the release exists, it is merely newer than the cutoff, and a rerun
+  after the window succeeds. A CI consumer could not previously tell "wait two
+  weeks" from a misconfiguration. The refusal keeps one exception type
+  (`versions.VersionsRefusedError`, a `RefusedBeforeChange`) at every refusal
+  site, so the message text is never what decides the code. Two shapes keep exit
+  `2` on purpose: a source that publishes no candidate satisfying the
+  `constraint` at all, and an aligned target whose sources share no version (this
+  run cannot distinguish that from a shared version that is merely too young, so
+  it must not promise that waiting helps). A registry rate limit still wins over
+  the policy refusal: a 429 met while measuring the match ceiling exits `5`
+  (KI-232).
+- fix(cmru): a refused `cmru versions resolve` no longer stops at its first
+  blocking target. The sweep keeps resolving after a target it could not resolve
+  and prints one report naming every blocker, in declaration order, each with
+  that target's own refusal (cutoff, `eligible from` stamp and remedies), so two
+  too-young targets cost one run instead of two (KI-232 item 2, the same shape
+  KI-176 already used for manifest contradictions). A single blocker prints
+  unwrapped, exactly as before. A prerequisite or registry failure is still not
+  collected: an unreadable source or a 429 stops the run with exit `3`/`5`, so a
+  partial report never displaces the retry answer. A multi-blocker report exits
+  `4` only when every collected blocker is an age-window refusal, and `2` as soon
+  as one of them is a declaration problem — `4` must mean "a rerun after the
+  window resolves this", and it cannot say that over a report that contains a
+  target waiting will never fix. A rejected sweep still writes no `cmru.toml` and
+  no native output; the targets it did resolve stay in the resume cache under
+  `$XDG_CACHE_HOME`, so the next run skips them.
 - test(cmru): the shared Git isolation helper disables the receiving side's
   automatic maintenance in its global config file, so a push into a local bare
   repository leaves no maintenance process behind (KI-227). No product change.
