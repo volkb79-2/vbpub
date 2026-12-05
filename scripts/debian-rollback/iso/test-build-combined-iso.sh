@@ -44,6 +44,42 @@ manifest "$WORK/assets"
 make_base "$WORK/base" "$WORK/base.iso"
 refused bad-zbm-hash 'pinned ZBM EFI asset hash check failed' \
   "$HERE/build-combined-iso.sh" --base "$WORK/base.iso" --out "$WORK/bad-zbm-hash.iso" --bootloader grub --zbm-assets "$WORK/assets"
+
+# The repository does not vendor the pinned ZBM EFI. A narrow checksum oracle admits only this synthetic file for tests
+# that need to reach base inspection or a positive remaster; base and output checksums still use real sha256sum.
+mkdir -p "$WORK/valid-assets" "$WORK/bin"
+printf 'synthetic EFI bytes, not a bootable ZBM image\n' >"$WORK/valid-assets/$EFI"
+printf '%s  %s\n' "$EFI_SHA256" "$EFI" >"$WORK/valid-assets/$EFI.sha256"
+manifest "$WORK/valid-assets"
+REAL_SHA256SUM=$(command -v sha256sum)
+cat >"$WORK/bin/sha256sum" <<'STUB'
+#!/usr/bin/env bash
+if [ "${ZBM_TEST_FAKE_PIN:-}" = 1 ]; then
+  if [ "$#" = 1 ] && [ "${1##*/}" = "${ZBM_TEST_EFI_NAME:?}" ]; then
+    printf '%s  %s\n' "$ZBM_TEST_EXPECTED_HASH" "$1"
+    exit 0
+  fi
+  if [ "$#" = 2 ] && [ "$1" = --check ] && [ "${2##*/}" = "$ZBM_TEST_EFI_NAME.sha256" ]; then
+    printf '%s: OK\n' "$ZBM_TEST_EFI_NAME"
+    exit 0
+  fi
+fi
+exec "$REAL_SHA256SUM" "$@"
+STUB
+chmod +x "$WORK/bin/sha256sum"
+refused_pinned() { # refused_pinned LABEL MESSAGE COMMAND...
+  local label=$1 expected=$2 output=$WORK/$1.out
+  shift 2
+  if PATH="$WORK/bin:$PATH" REAL_SHA256SUM="$REAL_SHA256SUM" ZBM_TEST_FAKE_PIN=1 \
+    ZBM_TEST_EFI_NAME="$EFI" ZBM_TEST_EXPECTED_HASH="$EFI_SHA256" BUILD_ISO_NICED=1 \
+    "$@" >"$output" 2>&1; then
+    echo "FAIL $label: builder unexpectedly succeeded" >&2
+    exit 1
+  fi
+  grep -Fq -- "$expected" "$output" \
+    || { echo "FAIL $label: expected '$expected'; got: $(tr '\n' ' ' <"$output")" >&2; exit 1; }
+}
+
 refused missing-base '--base ISO not found' \
   "$HERE/build-combined-iso.sh" --base "$WORK/missing.iso" --out "$WORK/missing.iso.out" --bootloader grub --zbm-assets "$WORK/assets"
 refused missing-out '--out is required' \
@@ -69,8 +105,8 @@ mkdir -p "$WORK/nonstock/elsewhere"
 printf 'not a live image\n' >"$WORK/nonstock/elsewhere/marker"
 xorriso -as mkisofs -R -J -o "$WORK/nonstock.iso" "$WORK/nonstock" >/dev/null 2>&1
 sha256sum "$WORK/nonstock.iso" >"$WORK/nonstock.iso.sha256"
-refused nonstock-base 'root listing does not name /boot' \
-  "$HERE/build-combined-iso.sh" --base "$WORK/nonstock.iso" --out "$WORK/nonstock-out.iso" --bootloader grub --zbm-assets "$WORK/assets"
+refused_pinned nonstock-base 'root listing does not name /boot' \
+  "$HERE/build-combined-iso.sh" --base "$WORK/nonstock.iso" --out "$WORK/nonstock-out.iso" --bootloader grub --zbm-assets "$WORK/valid-assets"
 
 mkdir -p "$WORK/stale-dr/dr" "$WORK/stale-dr/boot/grub" "$WORK/stale-dr/live"
 cp "$WORK/base/boot/grub/grub.cfg" "$WORK/stale-dr/boot/grub/grub.cfg"
@@ -79,8 +115,8 @@ cp "$WORK/base/live/initrd-test" "$WORK/stale-dr/live/initrd-test"
 printf 'stale payload\n' >"$WORK/stale-dr/dr/old-installer"
 xorriso -as mkisofs -R -J -o "$WORK/stale-dr.iso" "$WORK/stale-dr" >/dev/null 2>&1
 sha256sum "$WORK/stale-dr.iso" >"$WORK/stale-dr.iso.sha256"
-refused stale-dr-base 'already carries /dr' \
-  "$HERE/build-combined-iso.sh" --base "$WORK/stale-dr.iso" --out "$WORK/stale-dr-out.iso" --bootloader grub --zbm-assets "$WORK/assets"
+refused_pinned stale-dr-base 'already carries /dr' \
+  "$HERE/build-combined-iso.sh" --base "$WORK/stale-dr.iso" --out "$WORK/stale-dr-out.iso" --bootloader grub --zbm-assets "$WORK/valid-assets"
 
 # The same staging guard used by the real build checks each complete installer payload.
 mkdir -p "$WORK/stage/dr/files/usr/local/sbin" "$WORK/stage/dr/files/usr/local/lib/dr-state/dr_state" "$WORK/stage/dr/assets"
@@ -114,28 +150,6 @@ printf 'zfs\n' >"$WORK/stage/dr/target-filesystem"
 refused wrong-stage-contract 'lacks target-filesystem=combined' \
   "$HERE/build-combined-iso.sh" _check-combined-stage "$WORK/stage"
 
-# The repository does not vendor the pinned ZBM EFI. A narrow checksum oracle admits only this synthetic file in the
-# positive remaster; base and output checksums still use the real sha256sum implementation.
-mkdir -p "$WORK/valid-assets" "$WORK/bin"
-printf 'synthetic EFI bytes, not a bootable ZBM image\n' >"$WORK/valid-assets/$EFI"
-printf '%s  %s\n' "$EFI_SHA256" "$EFI" >"$WORK/valid-assets/$EFI.sha256"
-manifest "$WORK/valid-assets"
-REAL_SHA256SUM=$(command -v sha256sum)
-cat >"$WORK/bin/sha256sum" <<'STUB'
-#!/usr/bin/env bash
-if [ "${ZBM_TEST_FAKE_PIN:-}" = 1 ]; then
-  if [ "$#" = 1 ] && [ "${1##*/}" = "${ZBM_TEST_EFI_NAME:?}" ]; then
-    printf '%s  %s\n' "$ZBM_TEST_EXPECTED_HASH" "$1"
-    exit 0
-  fi
-  if [ "$#" = 2 ] && [ "$1" = --check ] && [ "${2##*/}" = "$ZBM_TEST_EFI_NAME.sha256" ]; then
-    printf '%s: OK\n' "$ZBM_TEST_EFI_NAME"
-    exit 0
-  fi
-fi
-exec "$REAL_SHA256SUM" "$@"
-STUB
-chmod +x "$WORK/bin/sha256sum"
 printf 'FILESYSTEM=zfs\nHOSTNAME=combined-fixture\n' >"$WORK/dr-install.conf"
 if PATH="$WORK/bin:$PATH" REAL_SHA256SUM="$REAL_SHA256SUM" ZBM_TEST_FAKE_PIN=1 \
   ZBM_TEST_EFI_NAME="$EFI" ZBM_TEST_EXPECTED_HASH="$EFI_SHA256" BUILD_ISO_NICED=1 \
