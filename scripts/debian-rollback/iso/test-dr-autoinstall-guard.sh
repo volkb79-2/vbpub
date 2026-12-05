@@ -53,15 +53,21 @@ secure_case() { # secure_case LABEL WANT_RC [CONTENT]  (CONTENT __absent__ = no 
   [ "$rc" = "$want_rc" ] || { echo "FAIL secure-boot-$label: want rc $want_rc, got $rc ($(cat "$WORK/$label.err"))"; fail=1; }
 }
 secure_case yes 0 $'yes\n'
+secure_case yes-crlf 0 $'yes\r\n'
 secure_case absent 0
 secure_case no 1 $'no\n'
 secure_case true 1 $'true\n'
 secure_case blank 1 $'\n'
 secure_case empty 1 ''
 secure_case double 1 $'yes\nyes\n'
+secure_case yes-double-newline 1 $'yes\n\n'
+secure_case yes-space 1 $'yes \n'
+secure_case yesY 1 'yesY'
+secure_case uppercase 1 'YEs'
 [ "$(cat "$WORK/yes.out")" = yes ] || { echo "FAIL secure-boot-yes: it did not print 'yes'"; fail=1; }
+[ "$(cat "$WORK/yes-crlf.out")" = yes ] || { echo "FAIL secure-boot-yes-crlf: it did not print 'yes'"; fail=1; }
 [ ! -s "$WORK/absent.out" ] || { echo "FAIL secure-boot-absent: an absent marker printed '$(cat "$WORK/absent.out")', want nothing"; fail=1; }
-for n in no true blank empty double; do
+for n in no true blank empty double yes-double-newline yes-space yesY uppercase; do
   grep -q 'secure-boot marker' "$WORK/$n.err" \
     || { echo "FAIL secure-boot-$n: the refusal does not name the marker: $(cat "$WORK/$n.err")"; fail=1; }
 done

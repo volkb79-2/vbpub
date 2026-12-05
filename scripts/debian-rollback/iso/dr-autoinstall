@@ -46,14 +46,18 @@ fi
 # before the option existed carries none); a marker saying anything but `yes` is refused by name, never read as the
 # unsigned chain, because that would install an unsigned system on a host whose operator asked for the signed one.
 secure_boot_from_dir() { # DIR -> `yes` on stdout when the signed chain was built, NOTHING for the unsigned one
-  local dir=$1 flag
+  local dir=$1 marker_file
   # An ABSENT marker is the unsigned chain. A path that EXISTS but is not a readable regular file is refused: reading it
   # as "absent" would silently install the unsigned chain on a host whose operator asked for the signed one.
   if [ ! -e "$dir/secure-boot" ] && [ ! -L "$dir/secure-boot" ]; then return 0; fi
   [ -f "$dir/secure-boot" ] && [ -r "$dir/secure-boot" ] || return 1
-  flag=$(cat -- "$dir/secure-boot") || return 1
-  [ "$flag" = yes ] || return 1
-  printf '%s\n' "$flag"
+  marker_file=$dir/secure-boot
+  # Compare whole-file bytes: a Windows-written stick may spell the one line with CRLF, but extra newlines or bytes refuse.
+  if printf 'yes\n' | cmp -s - "$marker_file" || printf 'yes\r\n' | cmp -s - "$marker_file"; then
+    printf 'yes\n'
+  else
+    return 1
+  fi
 }
 # Pure test hook: `dr-autoinstall _secure-boot DIR`.
 if [ "${1:-}" = _secure-boot ]; then
