@@ -116,6 +116,9 @@ are retained, and the file-wide `resolved_at` advances for the refresh. Template
 results with unselected targets' existing `resolved` state or prior OCI record; when a requested
 target exists in neither, resolve refuses with its ID and the narrowed selection instead of a bare
 StrictUndefined error.
+Python constraints stay project-wide: if a narrowed resolve would feed only some of a project's
+applicable PyPI targets to the shared compiler, CMRU refuses before updating project files and
+names the omitted targets. The constraints artifact cannot be regenerated safely from a partial set.
 
 Discovery defaults to the shipped dependency surface: Python project dependencies, explicitly
 selected Python extras, runtime npm dependency tables, and declared Go requirements. Test and

@@ -2868,6 +2868,41 @@ def test_versions_resolve_repeated_target_options_select_the_union(monkeypatch, 
     assert "resolved" not in written["pypi.gamma"]
 
 
+def test_narrow_python_constraints_refuse_unselected_pypi_targets(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    project_config = project_root / "cmru.toml"
+    before = project_config.read_bytes()
+    resolved: list[str] = []
+    compile_calls: list[tuple[object, object]] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        resolved.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    def compile_one(*args, **kwargs):
+        compile_calls.append((args, kwargs))
+        return types.SimpleNamespace(returncode=0, stdout="alpha==1.2.3\n", stderr="")
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    monkeypatch.setattr(versions, "run_process", compile_one)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.alpha",
+    ]) == versions.exit_codes.CONFIG_ERROR == 2
+    error = capsys.readouterr().err
+    assert "cannot regenerate Python constraints for a narrowed --target selection" in error
+    assert "unselected PyPI target(s): pypi.beta" in error
+    assert resolved == ["pypi.alpha"]
+    assert compile_calls == []
+    assert project_config.read_bytes() == before
+    assert not (project_root / "constraints" / "constraints.txt").exists()
+
+
 def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
     root_config, _project_root = _estate(
         tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
