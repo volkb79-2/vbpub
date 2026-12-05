@@ -132,17 +132,17 @@ printf 'synthetic manifest\n' >"$WORK/stage/dr/assets/zbm-artifact.manifest"
 printf 'combined\n' >"$WORK/stage/dr/target-filesystem"
 "$HERE/build-combined-iso.sh" _check-combined-stage "$WORK/stage"
 rm "$WORK/stage/dr/install-btrfs.sh"
-refused missing-btrfs-payload 'missing executable /dr/install-btrfs.sh' \
+refused missing-btrfs-payload 'lacks executable /dr/install-btrfs.sh' \
   "$HERE/build-combined-iso.sh" _check-combined-stage "$WORK/stage"
 printf '#!/bin/sh\n' >"$WORK/stage/dr/install-btrfs.sh"
 chmod 755 "$WORK/stage/dr/install-btrfs.sh"
 rm "$WORK/stage/dr/dr-zfs-autoinstall.sh"
-refused missing-zfs-payload 'missing executable /dr/dr-zfs-autoinstall.sh' \
+refused missing-zfs-payload 'lacks executable /dr/dr-zfs-autoinstall.sh' \
   "$HERE/build-combined-iso.sh" _check-combined-stage "$WORK/stage"
 printf '#!/bin/sh\n' >"$WORK/stage/dr/dr-zfs-autoinstall.sh"
 chmod 755 "$WORK/stage/dr/dr-zfs-autoinstall.sh"
 rm "$WORK/stage/dr/install-zfs.sh"
-refused missing-zfs-installer 'missing executable /dr/install-zfs.sh' \
+refused missing-zfs-installer 'lacks executable /dr/install-zfs.sh' \
   "$HERE/build-combined-iso.sh" _check-combined-stage "$WORK/stage"
 printf '#!/bin/sh\n' >"$WORK/stage/dr/install-zfs.sh"
 chmod 755 "$WORK/stage/dr/install-zfs.sh"
