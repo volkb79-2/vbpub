@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # .sh suffix is deliberate: the registered lane's iso/*.sh glob is the gate.
-# Refusal-path contract for the separate ZFS ISO builder.
+# Refusal and synthetic-build contract for the separate ZFS ISO builder.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK=$(mktemp -d)
@@ -27,12 +27,22 @@ write_manifest() { # write_manifest DIR VERSION NAME HASH SIGNER
     "$version" "$name" "$hash" "$signer" >"$dir/zbm-artifact.manifest"
 }
 
-mkdir -p "$WORK/assets"
+mkdir -p "$WORK/assets" "$WORK/base/boot/grub" "$WORK/base/live"
 printf 'not the pinned EFI\n' >"$WORK/assets/$EFI"
 sha256sum "$WORK/assets/$EFI" | sed "s|$WORK/assets/||" >"$WORK/assets/$EFI.sha256"
 write_manifest "$WORK/assets" v3.1.0 "$EFI" "$EFI_SHA256" "$SIGNER_FINGERPRINT"
 
-touch "$WORK/base.iso"
+cat >"$WORK/base/boot/grub/grub.cfg" <<'GRUB'
+source /boot/grub/config.cfg
+# Live boot
+menuentry "live" {
+  linux /live/vmlinuz-test
+  initrd /live/initrd-test
+}
+GRUB
+printf 'kernel\n' >"$WORK/base/live/vmlinuz-test"
+printf 'initrd\n' >"$WORK/base/live/initrd-test"
+xorriso -as mkisofs -R -J -o "$WORK/base.iso" "$WORK/base" >/dev/null 2>&1
 sha256sum "$WORK/base.iso" >"$WORK/base.iso.sha256"
 
 fail_if_not_refused missing-base '--base ISO not found' \
@@ -78,4 +88,61 @@ touch "$WORK/checksum.iso.sha256"
 fail_if_not_refused existing-checksum 'output checksum already exists' \
   "$HERE/build-zfs-iso.sh" --base "$WORK/base.iso" --out "$WORK/checksum.iso" --zbm-assets "$WORK/assets"
 
-echo "test-build-zfs-iso: refusal cases OK"
+# The real pinned EFI is a fetched build input and is intentionally not vendored in this repo. For the positive remaster
+# exercise, this test gives the builder a narrow sha256sum oracle for only that synthetic EFI filename; all base/output
+# checksums still use the real sha256sum. The refusal above runs without the oracle and proves that wrong EFI bytes fail.
+mkdir -p "$WORK/valid-assets" "$WORK/bin"
+printf 'synthetic EFI bytes, not a bootable ZBM image\n' >"$WORK/valid-assets/$EFI"
+printf '%s  %s\n' "$EFI_SHA256" "$EFI" >"$WORK/valid-assets/$EFI.sha256"
+write_manifest "$WORK/valid-assets" v3.1.0 "$EFI" "$EFI_SHA256" "$SIGNER_FINGERPRINT"
+REAL_SHA256SUM=$(command -v sha256sum)
+cat >"$WORK/bin/sha256sum" <<'STUB'
+#!/usr/bin/env bash
+if [ "${ZBM_TEST_FAKE_PIN:-}" = 1 ]; then
+  if [ "$#" = 1 ] && [ "${1##*/}" = "${ZBM_TEST_EFI_NAME:?}" ]; then
+    printf '%s  %s\n' "$ZBM_TEST_EXPECTED_HASH" "$1"
+    exit 0
+  fi
+  if [ "$#" = 2 ] && [ "$1" = --check ] && [ "${2##*/}" = "$ZBM_TEST_EFI_NAME.sha256" ]; then
+    printf '%s: OK\n' "$ZBM_TEST_EFI_NAME"
+    exit 0
+  fi
+fi
+exec "$REAL_SHA256SUM" "$@"
+STUB
+chmod +x "$WORK/bin/sha256sum"
+if PATH="$WORK/bin:$PATH" REAL_SHA256SUM="$REAL_SHA256SUM" ZBM_TEST_FAKE_PIN=1 \
+  ZBM_TEST_EFI_NAME="$EFI" ZBM_TEST_EXPECTED_HASH="$EFI_SHA256" BUILD_ISO_NICED=1 \
+  "$HERE/build-zfs-iso.sh" --base "$WORK/base.iso" --out "$WORK/positive.iso" \
+  --zbm-assets "$WORK/valid-assets" >"$WORK/positive.out" 2>&1; then
+  :
+else
+  cat "$WORK/positive.out" >&2
+  echo "FAIL synthetic-build: builder rejected the synthetic base and pinned-asset fixture" >&2
+  exit 1
+fi
+
+sha256sum --check "$WORK/positive.iso.sha256" >/dev/null \
+  || { echo "FAIL synthetic-build: output checksum does not match the built ISO" >&2; exit 1; }
+xorriso -osirrox on -indev "$WORK/positive.iso" -extract /dr/target-filesystem "$WORK/target-filesystem" >/dev/null 2>&1
+printf 'zfs\n' >"$WORK/expected-filesystem"
+cmp -s "$WORK/expected-filesystem" "$WORK/target-filesystem" \
+  || { echo "FAIL synthetic-build: ISO does not carry the fixed zfs target marker" >&2; exit 1; }
+xorriso -indev "$WORK/positive.iso" -find /dr -type f >"$WORK/dr-tree" 2>/dev/null \
+  || { echo "FAIL synthetic-build: could not read the staged /dr tree from the ISO" >&2; exit 1; }
+grep -Fqx -- "'/dr/files/usr/local/sbin/dr-state'" "$WORK/dr-tree" \
+  || { echo "FAIL synthetic-build: /dr/files is missing the merged dr-state launcher" >&2; exit 1; }
+grep -Fqx -- "'/dr/dr-zfs-autoinstall.sh'" "$WORK/dr-tree" \
+  || { echo "FAIL synthetic-build: ISO omits the .sh-suffixed ZFS entry point" >&2; exit 1; }
+if grep -Fq 'dr-zfs-state' "$WORK/dr-tree"; then
+  echo "FAIL synthetic-build: staged /dr tree carries the dropped dr-zfs-state" >&2
+  exit 1
+fi
+xorriso -osirrox on -indev "$WORK/positive.iso" -extract /boot/grub/grub.cfg "$WORK/grub.cfg" >/dev/null 2>&1
+grep -Fq 'dr.mode=auto' "$WORK/grub.cfg" \
+  || { echo "FAIL synthetic-build: unattended ZFS menu entry lacks dr.mode=auto" >&2; exit 1; }
+grep -Fq '20-dr-zfs-autoinstall.sh' "$WORK/grub.cfg" \
+  || { echo "FAIL synthetic-build: GRUB hook path does not match the staged .sh hook" >&2; exit 1; }
+echo 'test-build-zfs-iso: staged /dr tree:'
+cat "$WORK/dr-tree"
+echo "test-build-zfs-iso: refusal cases and synthetic ISO staging OK"
