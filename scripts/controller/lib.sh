@@ -138,11 +138,9 @@ controller_load_config() {
 controller_init() {
   : "${HOME:?HOME must be set}"
   CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
-  local requested_runs_dir=${CONTROLLER_RUNS_DIR-}
   local requested_run_token=${CONTROLLER_RUN_TOKEN-} requested_run_token_set=0
   [[ -v CONTROLLER_RUN_TOKEN ]] && requested_run_token_set=1
   controller_load_config
-  [[ -z $requested_runs_dir ]] || CONTROLLER_RUNS_DIR=$requested_runs_dir
   if (( requested_run_token_set == 1 )); then
     CONTROLLER_RUN_TOKEN=$requested_run_token
     export CONTROLLER_RUN_TOKEN
