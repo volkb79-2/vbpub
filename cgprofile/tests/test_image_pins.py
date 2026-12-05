@@ -75,5 +75,5 @@ def test_tag_only_python_bases_are_rejected() -> None:
         "FROM python:3.14.9-slim AS builder\n"
         "FROM python:3.14.9-slim\n"
     )
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="pinned Python digest"):
         _assert_python_pin(reverted, entry, oci)
