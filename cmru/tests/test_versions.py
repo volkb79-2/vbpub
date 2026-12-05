@@ -5082,3 +5082,112 @@ def test_a_rate_limit_still_wins_over_a_policy_refusal(monkeypatch, capsys, tmp_
     ) == 5
     error = capsys.readouterr().err
     assert "HTTP 429" in error and "age cutoff" not in error
+
+
+def test_one_sweep_reports_every_too_young_target_and_writes_nothing(monkeypatch, capsys, tmp_path):
+    """KI-232 item 2: one `resolve` names every blocker, not only the first.
+
+    Two too-young targets in one run: the sweep collects both refusals and prints
+    one report naming each target with its own per-target reason (its cutoff,
+    eligibility and remedies), rejects the run once with exit 4, and still writes
+    no config file. Before the collect rule the second target was invisible until
+    a second run, which is the half of KI-232 this pins. The old first-failure
+    behaviour fails this at `assert "pypi.second" in error`.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+
+    def pypi_targets(*names: str) -> str:
+        tables = "".join(
+            f'\n[versions.targets."{target_id}"]\nmode = "single"\nconstraint = "*"\n'
+            f'\n[versions.targets."{target_id}".pypi]\nname = "{name}"\n'
+            'registry = "https://pypi.org"\n'
+            for target_id, name in ((f"pypi.{name}", name) for name in names)
+        )
+        return f"[versions]\nage_window_days = 14\n" + tables
+
+    releases = {name: {"2.0.0": _candidate("2.0.0", now - timedelta(days=1))} for name in ("first", "second")}
+
+    def _candidates(_family, source, _constraint, *_args):
+        return releases[source["name"]]
+
+    monkeypatch.setattr(versions, "candidates", _candidates)
+    root_config, project_root = _estate(tmp_path, root_versions=pypi_targets("first", "second"))
+    before = (project_root / "cmru.toml").read_bytes()
+
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.REFUSED
+    ) == 4
+    error = capsys.readouterr().err
+    # Both blockers, each with the per-target reason it was refused for.
+    assert "2 version target(s) refused by the age window" in error
+    for target_id in ("pypi.first", "pypi.second"):
+        assert f"- root/{target_id}: " in error
+        assert f"target '{target_id}' source pypi has no age-eligible version" in error
+    assert error.count("has no age-eligible version") == 2
+    assert error.count("newer than the cutoff") == 2
+    assert f"eligible from {versions._timestamp(now - timedelta(days=1) + timedelta(days=14))}" in error
+    # A refused sweep still writes nothing (the `_run_resolve` invariant).
+    assert (project_root / "cmru.toml").read_bytes() == before
+
+
+def test_a_sweep_with_a_declaration_blocker_and_a_refusal_exits_two(monkeypatch, capsys, tmp_path):
+    """KI-232 item 2 (D-180's rule): a mixed sweep reports exit 2, not 4.
+
+    Exit 4 promises "a rerun after the window succeeds". With one target that
+    needs a declaration change in the same report that promise is false, so the
+    report keeps the declaration code and still names both blockers with their
+    own reasons. Reporting 4 here would send the operator to wait two weeks for
+    a config that will never resolve.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+
+    root_versions = (
+        '[versions]\nage_window_days = 14\n'
+        '\n[versions.targets."pypi.young"]\nmode = "single"\nconstraint = "*"\n'
+        '\n[versions.targets."pypi.young".pypi]\nname = "young"\nregistry = "https://pypi.org"\n'
+        '\n[versions.targets."pypi.unsatisfiable"]\nmode = "single"\nconstraint = "<2.0.0"\n'
+        '\n[versions.targets."pypi.unsatisfiable".pypi]\nname = "unsatisfiable"\n'
+        'registry = "https://pypi.org"\n'
+    )
+    # The first target's only release is 1 day old (too young); the second's only
+    # release is 400 days old but violates its constraint (never fixable by waiting).
+    releases = {
+        "young": {"2.0.0": _candidate("2.0.0", now - timedelta(days=1))},
+        "unsatisfiable": {"2.0.0": _candidate("2.0.0", now - timedelta(days=400))},
+    }
+
+    def _candidates(_family, source, _constraint, *_args):
+        return releases[source["name"]]
+
+    monkeypatch.setattr(versions, "candidates", _candidates)
+    root_config, project_root = _estate(tmp_path, root_versions=root_versions)
+    before = (project_root / "cmru.toml").read_bytes()
+
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    # Both blockers are in the one report, each with its own reason.
+    assert "2 version target(s) could not be resolved" in error
+    assert "at least one of them needs a declaration change" in error
+    assert "- root/pypi.young: " in error and "has no age-eligible version" in error
+    assert "- root/pypi.unsatisfiable: " in error and "registry returned no compatible candidates" in error
+    # A single blocker is re-raised unchanged, so the report never wraps one.
+    assert "1 version target(s)" not in error
+    assert (project_root / "cmru.toml").read_bytes() == before

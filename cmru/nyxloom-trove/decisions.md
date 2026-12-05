@@ -115,3 +115,19 @@ here.
   age-window section, DESIGN-GUIDE § "Supply-chain age-windowed version determination", CHANGES,
   and `tests/test_versions.py`'s KI-232 witnesses (the exit-4 policy refusal versus the exit-2
   unsatisfiable constraint, and the rate limit still winning).
+- **Follow-up line (KI-232 item 2, the collect-and-continue half).** One `resolve` sweeps every
+  selected target and reports every blocker it collected in a single report (KI-176's shape),
+  instead of aborting at the first one. A prerequisite or registry failure is never collected —
+  a 429 or an unreadable source stops the sweep with its own code, so the retry answer is never
+  displaced by a partial report. The multi-blocker report takes this decision's rule over the
+  whole report: `4` only when every collected blocker is an age-window refusal, `2` as soon as
+  one of them is a declaration problem, because `4` is the claim "a rerun after the window
+  resolves this" and one never-fixable blocker makes that claim false. Rejected: reproduce the
+  first blocker's own code (the report's code would then describe one line of it rather than the
+  run), and collect `VersionsRateLimitedError`/`VersionsPrerequisiteError` too (it would turn
+  exit 5 into a mixed report exiting 2 or 4, undoing KI-121). A rejected sweep still writes no
+  configuration file or native output; the targets it did resolve stay in the
+  `$XDG_CACHE_HOME` resume cache, which is a retry aid outside the repository and not a write
+  this decision forbids. Witnesses:
+  `test_one_sweep_reports_every_too_young_target_and_writes_nothing`,
+  `test_a_sweep_with_a_declaration_blocker_and_a_refusal_exits_two`.

@@ -2332,6 +2332,20 @@ version, manifest requirement and the exact `package.json` edit) and exit non-ze
 a partial record. (Once the compatibility check passes, the npm lockfile step does update the
 `overrides` and the dependency fields of `package.json` for the resolved packages.)
 
+`resolve` and `check` do not stop at their first blocker either: a sweep over the selected
+projects keeps resolving after a target could not be resolved, and reports every blocker it
+collected in one run, in declaration order, as `<owner>/<target>` (or `<owner>` when the blocker
+is the project's own declaration) followed by that target's own reason. A single blocker is
+printed unwrapped — the same message it would print alone. A prerequisite or registry failure
+(the source could not be read, or a registry rate limit) is not collected: it stops the sweep
+and keeps its own exit code, because a partial report must not displace the retry answer. The
+sweep reports `REFUSED` (`4`) only when every collected blocker is an age-window refusal, so
+that a rerun after the window genuinely resolves all of them; one non-age-window blocker in the
+same report makes it "a declaration has to change" and the exit is `2`. Targets the sweep did
+resolve before it was rejected still enter the interrupted-run resume cache (outside the
+repository), which is why the rejected run still writes no configuration file and no native
+output.
+
 Timestamp evidence is recorded per source. PyPI uses upload time; npm uses registry version
 time; Go uses module proxy `.info` `Time`, which is VCS commit time rather than proxy publication
 time, and MUST emit a warning; OCI uses HTTP `Last-Modified` when present and may fall back to the
@@ -3094,7 +3108,9 @@ Verbs that exit `4` (root and delegates):
   satisfying the `constraint` at all, and an aligned target whose sources share no version (which
   is also reachable when one source's version is merely too young, so the run cannot honestly
   promise that waiting fixes it). "Refuse before writing" is the invariant either way: `resolve`
-  still writes no file until every target resolves.
+  still writes no file until every target resolves. A `resolve` sweep that collects several
+  blockers reports `4` only when all of them are age-window refusals; with any other blocker in
+  the same report it exits `2` (SPEC S2.7).
 
 No other verb exits `4`.
 

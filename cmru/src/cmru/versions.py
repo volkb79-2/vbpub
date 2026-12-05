@@ -1098,6 +1098,56 @@ class _ResumeStore:
         self.path.unlink(missing_ok=True)
 
 
+TargetFailure = tuple[str, str | None, Exception]
+"""One blocker a version sweep collected: ``(owner, target_id, error)``.
+
+``target_id`` is ``None`` when the blocker belongs to the project as a whole
+(a manifest or discovery declaration problem) rather than to one target.
+"""
+
+
+def _report_sweep_failures(failures: list[TargetFailure]) -> None:
+    """Raise one report naming every blocker a sweep collected (KI-232 item 2).
+
+    A sweep used to stop at the first blocker, so an operator learned about one
+    per run; KI-176 set the aggregate shape for manifest targets (report every
+    target in one run, one non-zero exit). The collected targets keep resolving,
+    and whatever resolved still enters the interrupted-run resume cache -- that
+    cache lives in the user cache directory and is not a configured file, which
+    is why "refuse before writing" (no config edit, no native output) still
+    holds.
+
+    A single blocker re-raises its own error unchanged: a wrapper adds nothing,
+    and the per-target message already states the cutoff, the eligibility and
+    the remedies (SPEC S2.7).
+
+    A mixed sweep reports ``CONFIG_ERROR`` (2), and only an all-refusal sweep
+    reports ``REFUSED`` (4). Exit 4 tells a consumer "rerun after the window
+    succeeds"; that is a claim about every blocker, so one declaration problem
+    in the same report makes it false (D-180 records the rule).
+    """
+    if not failures:
+        return
+    if len(failures) == 1:
+        raise failures[0][2]
+    refused_only = all(isinstance(error, VersionsRefusedError) for _owner, _target_id, error in failures)
+    lines = [
+        f"- {owner}/{target_id}: {error}" if target_id is not None else f"- {owner}: {error}"
+        for owner, target_id, error in failures
+    ]
+    lead = (
+        f"{len(failures)} version target(s) refused by the age window, so nothing was written; "
+        "a rerun after the window resolves every one of them"
+        if refused_only else (
+            f"{len(failures)} version target(s) could not be resolved, so nothing was written; "
+            "at least one of them needs a declaration change, so a rerun alone does not get "
+            "past this run"
+        )
+    )
+    error = f"{lead}:\n" + "\n".join(lines)
+    raise VersionsRefusedError(error) if refused_only else VersionsError(error)
+
+
 def _resolve_targets(
     targets: Mapping[str, object],
     *,
@@ -1105,31 +1155,53 @@ def _resolve_targets(
     resolved_at: datetime,
     owner: str,
     resume: _ResumeStore | None = None,
+    failures: list[TargetFailure] | None = None,
 ) -> dict[str, TargetResult]:
+    """Resolve this owner's targets, collecting per-target blockers.
+
+    ``failures`` lets a whole-estate sweep (``_resolve_all_targets``) keep every
+    project's blockers in one list and report them together; without it the
+    collected blockers of this owner are raised here, as one report.
+    """
     results: dict[str, TargetResult] = {}
     reused = 0
+    collected: list[TargetFailure] = [] if failures is None else failures
     for target_id, target in targets.items():
-        if not isinstance(target, dict):
-            raise VersionsError(f"target {target_id!r} is not a table")
-        # KI-229: the window this target is actually judged by. It is part of the
-        # resume fingerprint, so editing a target's window invalidates its cache
-        # entry instead of silently reusing a result resolved under the old one.
-        effective_window = _target_age_window(target, age_window_days)
-        usable = bool(resume) and resume.reusable(target)
-        fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
-        cached = resume.get(owner, target_id, fingerprint) if usable else None
-        if cached is not None:
-            results[target_id] = cached
-            reused += 1
-            continue
-        results[target_id] = _resolve_target(
-            target_id, target, age_window_days=effective_window,
-            resolved_at=resolved_at, owner=owner,
-        )
-        if usable:
-            resume.put(owner, fingerprint, results[target_id])
+        try:
+            if not isinstance(target, dict):
+                raise VersionsError(f"target {target_id!r} is not a table")
+            # KI-229: the window this target is actually judged by. It is part of the
+            # resume fingerprint, so editing a target's window invalidates its cache
+            # entry instead of silently reusing a result resolved under the old one.
+            effective_window = _target_age_window(target, age_window_days)
+            usable = bool(resume) and resume.reusable(target)
+            fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
+            cached = resume.get(owner, target_id, fingerprint) if usable else None
+            if cached is not None:
+                results[target_id] = cached
+                reused += 1
+                continue
+            results[target_id] = _resolve_target(
+                target_id, target, age_window_days=effective_window,
+                resolved_at=resolved_at, owner=owner,
+            )
+            if usable:
+                resume.put(owner, fingerprint, results[target_id])
+        except (VersionsPrerequisiteError, VersionsOperationError):
+            # 3, 5 and 1 are answers about the run, not about this target: a
+            # registry that could not be read, a 429, or an operation that failed
+            # after it started. Each stops the sweep. A partial report must not
+            # hide the retry-after answer (KI-121), and the collect rule must not
+            # turn exit 5 into a mixed report that exits 2/4.
+            raise
+        except (VersionsError, ValueError) as exc:
+            # KI-232 item 2: a declaration problem or an age-window refusal is a
+            # per-target blocker. Keep sweeping so one run names them all.
+            collected.append((owner, target_id, exc))
     if reused:
         print(f"cmru versions: reused {reused} target(s) from an earlier interrupted run ({owner})", file=sys.stderr)
+    if failures is None:
+        _report_sweep_failures(collected)
     return results
 
 
@@ -2567,32 +2639,45 @@ def _resolve_all_targets(
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
         root_targets = {}
+    # KI-232 item 2: every selected project is swept, and every blocker is
+    # reported in one run with its own per-target reason. `_run_resolve` writes
+    # only after this returns, so a report still means nothing was written.
+    failures: list[TargetFailure] = []
     root_results = _resolve_targets(
         root_targets,
         age_window_days=_age_window(forge.versions),
         resolved_at=resolved_at,
         owner="root",
         resume=resume,
+        failures=failures,
     )
     project_results: dict[str, dict[str, TargetResult]] = {}
     declarations: dict[str, dict[str, dict[str, object]]] = {}
     for name in projects:
-        declarations[name] = _target_declarations_for_project(forge, name)
-        local_targets = _local_target_overlays(forge, name)
-        versions = _versions_for_project(forge, name)
-        project_results[name] = _resolve_targets(
-            local_targets,
-            age_window_days=_age_window(versions),
-            resolved_at=resolved_at,
-            owner=name,
-            resume=resume,
-        )
-        _validate_manifest_target_compatibility(
-            _project_root(forge, name),
-            {**root_results, **project_results[name]},
-            declarations[name],
-            discovery=versions.get("discovery", {}),
-        )
+        try:
+            declarations[name] = _target_declarations_for_project(forge, name)
+            local_targets = _local_target_overlays(forge, name)
+            versions = _versions_for_project(forge, name)
+            project_results[name] = _resolve_targets(
+                local_targets,
+                age_window_days=_age_window(versions),
+                resolved_at=resolved_at,
+                owner=name,
+                resume=resume,
+                failures=failures,
+            )
+            # The manifest check is project-scoped: a project whose own
+            # declaration cannot even be read must not hide another project's
+            # blockers, so it is collected with the project as its owner.
+            _validate_manifest_target_compatibility(
+                _project_root(forge, name),
+                {**root_results, **project_results[name]},
+                declarations[name],
+                discovery=versions.get("discovery", {}),
+            )
+        except VersionsError as exc:
+            failures.append((name, None, exc))
+    _report_sweep_failures(failures)
     return root_results, project_results, declarations
 
 

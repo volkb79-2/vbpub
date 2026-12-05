@@ -83,6 +83,21 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   it must not promise that waiting helps). A registry rate limit still wins over
   the policy refusal: a 429 met while measuring the match ceiling exits `5`
   (KI-232).
+- fix(cmru): a refused `cmru versions resolve` no longer stops at its first
+  blocking target. The sweep keeps resolving after a target it could not resolve
+  and prints one report naming every blocker, in declaration order, each with
+  that target's own refusal (cutoff, `eligible from` stamp and remedies), so two
+  too-young targets cost one run instead of two (KI-232 item 2, the same shape
+  KI-176 already used for manifest contradictions). A single blocker prints
+  unwrapped, exactly as before. A prerequisite or registry failure is still not
+  collected: an unreadable source or a 429 stops the run with exit `3`/`5`, so a
+  partial report never displaces the retry answer. A multi-blocker report exits
+  `4` only when every collected blocker is an age-window refusal, and `2` as soon
+  as one of them is a declaration problem — `4` must mean "a rerun after the
+  window resolves this", and it cannot say that over a report that contains a
+  target waiting will never fix. A rejected sweep still writes no `cmru.toml` and
+  no native output; the targets it did resolve stay in the resume cache under
+  `$XDG_CACHE_HOME`, so the next run skips them.
 - test(cmru): the shared Git isolation helper disables the receiving side's
   automatic maintenance in its global config file, so a push into a local bare
   repository leaves no maintenance process behind (KI-227). No product change.

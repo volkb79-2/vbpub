@@ -53,6 +53,26 @@ satisfying the constraint at all, and an aligned target whose sources share no v
 this run cannot distinguish from a shared version that is merely too young, so it must not
 promise that waiting helps).
 
+A refused `resolve` reports every blocker in one run rather than stopping at the first. This is
+the KI-176 shape applied to the age window: a sweep collects the targets it could not resolve,
+keeps resolving the rest, and prints one report naming each of them with its own reason. The
+reason it is worth the extra sweep is that the alternative measures the operator's time in
+round trips — 2026-12-04, with one too-young OCI target blocking, a second too-young target in
+the same declaration stayed invisible until a separate run. A prerequisite or registry failure
+is not collected: a 429 or an unreachable listing is an answer about the run, and folding it
+into a per-target report would displace the retry-after answer the operator needs.
+
+The exit code of a multi-blocker report is the single-target rule taken over the report: `4`
+only when every collected blocker is an age-window refusal, `2` as soon as one of them is a
+declaration problem. Reproducing the per-target code of the *first* blocker was rejected — the
+report is one run and its code has to be a true statement about the whole run, and `4` says
+exactly "a rerun after the window resolves this". Exit `5` (rate limit) still wins over `4`
+because a 429 is not collected at all. The sweep keeps the targets it did resolve in the
+interrupted-run resume cache (outside the repository, `$XDG_CACHE_HOME`) even when the run is
+rejected: that cache is a retry aid, never a configured file, so "refuse before writing" still
+holds for `cmru.toml` and the native outputs, and the next run skips the work it already paid
+for.
+
 Shared targets and their resolved records belong to `cmru.orchestration.toml`. A project may
 redeclare a target under its own `[versions.targets]`; that project's age window and resolved
 record then live in its `cmru.toml`, while the shared root result remains independent. A
