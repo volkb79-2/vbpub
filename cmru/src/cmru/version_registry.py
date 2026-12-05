@@ -221,7 +221,7 @@ def _request(url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes,
             error = _rate_limited(url, exc.headers)
             if excerpt:
                 error = RegistryRateLimitedError(
-                    f"{error}: {excerpt}", retry_after=error.retry_after, window=error.window,
+                    f"{error}: {excerpt}", retry_after=error.retry_after, window=error.window, url=error.url,
                 )
             raise error from exc
         body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""

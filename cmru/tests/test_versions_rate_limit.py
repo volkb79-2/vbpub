@@ -145,6 +145,43 @@ def test_docker_hub_manifest_429_falls_back_to_mirror_with_one_warning(monkeypat
     assert "registry-1.docker.io" in warnings[0] and "3600" in warnings[0]
 
 
+def test_docker_hub_first_authenticated_manifest_429_body_falls_back(monkeypatch, capsys):
+    calls: list[urllib.request.Request] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request)
+        if "registry-1.docker.io" in request.full_url:
+            if not any(name.casefold() == "authorization" for name in request.headers):
+                raise _http_error(
+                    401, url=request.full_url,
+                    www_authenticate='Bearer realm="https://auth.docker.io/token", service="registry.docker.io"',
+                )
+            raise _http_error(
+                429, url=request.full_url,
+                body=b'{"errors":[{"code":"TOOMANYREQUESTS","message":"pull rate limit"}]}',
+                ratelimit_limit="100;w=3600", ratelimit_remaining="0;w=3600",
+            )
+        if "auth.docker.io/token" in request.full_url:
+            return _Response(b'{"token":"fresh-hub-token"}')
+        assert "mirror.gcr.io" in request.full_url
+        assert not any(name.casefold() == "authorization" for name in request.headers)
+        return _manifest_response()
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    client = registry._OCIClient("https://registry-1.docker.io", "library/alpine", {})
+    assert client.token is None
+    stamp, source, digest = client.tag_evidence("latest")
+
+    assert stamp == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert source == "oci-image-created-fallback" and digest == "sha256:" + "a" * 64
+    assert sum("registry-1.docker.io" in request.full_url for request in calls) == 2
+    assert sum("auth.docker.io/token" in request.full_url for request in calls) == 1
+    assert sum("mirror.gcr.io" in request.full_url for request in calls) == 1
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "warning:" in line]
+    assert len(warnings) == 1 and "mirror.gcr.io" in warnings[0]
+    assert "registry-1.docker.io" in warnings[0] and "3600" in warnings[0]
+
+
 def test_docker_hub_manifest_unreachable_falls_back_to_mirror(monkeypatch, capsys):
     calls: list[str] = []
 
