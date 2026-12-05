@@ -27,10 +27,15 @@
 #   * /workspaces/vbpub/.venv is ephemeral (observed deleted mid-session 2026-07-16).
 #   * `--copies` so bin/python is a REAL interpreter binary, not a symlink back
 #     into the shadowed /home/vscode tree.
-ARG NYXLOOM_BASE=ghcr.io/volkb79-2/mdt-cockpit-devcontainer:trixie-py3.14-php8.5-latest
+# This estate-owned GHCR base is adopted at release; its CMRU target uses age_window_days = 0.
+ARG NYXLOOM_BASE=ghcr.io/volkb79-2/mdt-cockpit-devcontainer:trixie-py3.14-php8.5-latest@sha256:be8d913f095f35ab62fdcf6c239e707afdcd2b8137d0aac7102f0660fa35762e
+
+# CMRU's oci.python-wheelbuild target vets this external image's tag and digest.
+ARG PYTHON_RELEASE=3.14.9
+ARG PYTHON_IMAGE_DIGEST=sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8
 
 # ─── stage 1: build the nyxloom wheel from source (hermetic, no git) ──────────
-FROM mirror.gcr.io/library/python:3.14-slim AS wheelbuild
+FROM mirror.gcr.io/library/python:${PYTHON_RELEASE}-slim@${PYTHON_IMAGE_DIGEST} AS wheelbuild
 ARG NYXLOOM_VERSION=0.0.0-dev
 WORKDIR /build
 # Install the builder before copying package sources. The wheel build RUNs below
