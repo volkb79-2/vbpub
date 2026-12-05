@@ -127,7 +127,12 @@ tag = "v{version}"
 
 [versions.targets."oci.traefik"]
 mode = "single"
-constraint = ">=3.7.0,<3.8.0"
+# `<3.8.0-0`, not `<3.8.0`: cmru's SemVer subset sorts a prerelease BELOW its
+# release, so `<3.8.0` admitted `3.8.0-windowsservercore-ltsc2025` (a WINDOWS
+# variant tag, captured whole by this `v{version}` template) and outranked the real
+# 3.7.x releases. Measured: this selects `v3.7.20` from 2806 raw tags (97 matches,
+# against 120 for the bare spelling, whose top match was the WINDOWS tag).
+constraint = ">=3.7.0,<3.8.0-0"
 
 [versions.targets."oci.traefik".oci]
 image = "docker.io/library/traefik"

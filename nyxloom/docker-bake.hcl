@@ -21,6 +21,12 @@ variable "AGENT_GID"        { default = "1003" }
 variable "CODEX_VERSION"    { default = "0.145.0" }
 variable "REASONIX_VERSION" { default = "1.17.12" }
 variable "OPENCODE_VERSION" { default = "1.18.1" }
+# The agent-cli BASE image, from the resolver's record (infra/agent-cli/images.env,
+# rendered by `cmru versions resolve nyxloom`). build-push.py reads it and exports
+# NODE_IMAGE before baking; there is deliberately NO default here -- a literal
+# would be exactly the hand-typed base version the record exists to replace, and
+# `FROM ${NODE_IMAGE}` with an unset arg fails, which is the loud outcome wanted.
+variable "NODE_IMAGE" {}
 
 # The daemon: mdt base + a self-contained /opt venv with the nyxloom wheel. The
 # build context is the vbpub monorepo root so the Dockerfile's stage-1 can copy
@@ -50,6 +56,7 @@ target "nyxloom-agent-cli" {
     CODEX_VERSION    = "${CODEX_VERSION}"
     REASONIX_VERSION = "${REASONIX_VERSION}"
     OPENCODE_VERSION = "${OPENCODE_VERSION}"
+    NODE_IMAGE       = "${NODE_IMAGE}"
   }
   tags = [
     "${REGISTRY}/${NAMESPACE}/nyxloom-agent-cli:${NYXLOOM_VERSION}",
