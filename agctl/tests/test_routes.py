@@ -454,7 +454,10 @@ def test_a_schema_1_route_document_is_refused_naming_the_version_and_the_new_sha
     assert str(path) in message
     assert "must be 2" in message
     assert "found 1" in message
-    assert "[[route]]" in message
+    # This file is told about ROUTES: the shape string is per registry, so a routes document is
+    # never handed a provider's arrays.
+    assert 'one [[route]] element per assignment (id = "<id>")' in message
+    assert "provider" not in message
     assert "unknown" not in message.lower()
     assert raised.value.exit_code == 2
 
@@ -522,5 +525,6 @@ def test_the_old_root_table_route_shape_is_refused_as_the_schema_1_shape(tmp_pat
     message = str(raised.value)
     assert str(tmp_path / "routes.toml") in message
     assert "schema 1 shape" in message
-    assert "[[route]]" in message
+    assert 'one [[route]] element per assignment (id = "<id>")' in message
     assert "must be quoted" not in message
+    assert "provider" not in message

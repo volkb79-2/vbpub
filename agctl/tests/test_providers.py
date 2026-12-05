@@ -455,8 +455,10 @@ def test_a_schema_1_document_is_refused_naming_the_version_and_the_new_shape(tmp
     assert str(path) in message
     assert "must be 2" in message
     assert "found 1" in message
-    assert "[[provider]]" in message
-    assert "[[provider.account]]" in message
+    # The shape to write instead: one array element per service and per account.
+    assert "one [[provider]] element per service" in message
+    assert "[[provider.account]] elements" in message
+    assert "never translated" in message
     assert raised.value.exit_code == 2
 
 
@@ -581,6 +583,7 @@ def test_the_old_root_table_shape_is_refused_as_the_schema_1_shape(tmp_path):
     message = str(raised.value)
     assert str(tmp_path / "providers.toml") in message
     assert "schema 1 shape" in message
-    assert "[[provider]]" in message
+    assert "one [[provider]] element per service" in message
+    # No code path emits the retired quoting rule, in either of its two wordings.
     assert "must be quoted" not in message
     assert "quote every dotted id" not in message
