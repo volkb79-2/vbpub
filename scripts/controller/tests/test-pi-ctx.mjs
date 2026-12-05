@@ -34,7 +34,7 @@ function harness({ env = {}, window = 328000 } = {}) {
 
 test("the first result and each growth step carry one status note", () => {
   const h = harness();
-  assert.match(h.result(24000), /24k of 328k used .*from 120k, forced at 250k/);
+  assert.match(h.result(24000), /24k of 328k used .*from 220k, forced at 252k/);
   assert.equal(h.result(26000), null);
   assert.equal(h.result(39999), null);
   assert.match(h.result(40000), /40k of 328k/);
@@ -42,26 +42,30 @@ test("the first result and each growth step carry one status note", () => {
 
 test("crossing soft gives the full instruction once, then short repeats per step", () => {
   const h = harness();
-  h.result(110000);
-  const first = h.result(120000);
-  assert.match(first, /past the soft threshold of 120k/);
+  // The committed policy's soft threshold is 250k (operator 2026-12-05: an early
+  // yield is a loss for deepseek, see agctl/docs/CONTEXT-ECONOMICS.md). This test
+  // pins the BEHAVIOUR at whatever the shipped policy says, so it must move with
+    // the policy -- a test that kept 120k would pass for a policy nobody ships.
+  h.result(219000);
+  const first = h.result(220000);
+  assert.match(first, /past the soft threshold of 220k/);
   assert.ok(first.includes(PRIME));
-  assert.match(first, /YIELD run=demo gauge=120k/);
+  assert.match(first, /YIELD run=demo gauge=220k/);
   assert.doesNotMatch(first, /\{[a-z]+\}/);
-  assert.equal(h.result(121000), null);
-  assert.match(h.result(140000), /140k of 328k used, past 120k/);
+  assert.equal(h.result(221000), null);
+  assert.match(h.result(240000), /240k of 328k used, past 220k/);
 });
 
 test("nothing is blocked below the hard limit", () => {
   const h = harness();
-  for (let i = 0; i < 30; i += 1) assert.equal(h.call(249999, "bash", { command: "make" }), undefined);
+  for (let i = 0; i < 30; i += 1) assert.equal(h.call(219999, "bash", { command: "make" }), undefined);
 });
 
 test("at the hard limit a grace runs out, then only the yield calls work", () => {
   const h = harness();
-  assert.match(h.result(250000), /forced yield.*8 tool calls left/s);
-  for (let i = 0; i < 8; i += 1) assert.equal(h.call(251000, "bash", { command: "git commit -m x" }), undefined);
-  const refused = h.call(252000, "bash", { command: "git commit -m x" });
+  assert.match(h.result(252000), /forced yield.*8 tool calls left/s);
+  for (let i = 0; i < 8; i += 1) assert.equal(h.call(253000, "bash", { command: "git commit -m x" }), undefined);
+  const refused = h.call(254000, "bash", { command: "git commit -m x" });
   assert.equal(refused.block, true);
   assert.equal(refused.terminate, false);
   assert.ok(refused.reason.includes(PRIME));
@@ -107,7 +111,7 @@ test("a run that keeps calling blocked tools is ended", () => {
 
 test("the forced state stays when the reported size falls", () => {
   const h = harness();
-  for (let i = 0; i < 9; i += 1) h.call(250000, "bash", { command: "make" });
+  for (let i = 0; i < 9; i += 1) h.call(252000, "bash", { command: "make" });
   assert.equal(h.call(1000, "bash", { command: "make" }).block, true);
 });
 
@@ -120,7 +124,7 @@ test("threshold compaction is cancelled only after the yield instruction", () =>
   const h = harness();
   h.result(200000);
   assert.equal(h.handlers.session_before_compact({ reason: "threshold" }), undefined);
-  h.result(250000);
+  h.result(252000);
   assert.deepEqual(h.handlers.session_before_compact({ reason: "threshold" }), { cancel: true });
   assert.equal(h.handlers.session_before_compact({ reason: "overflow" }), undefined);
   h.handlers.session_compact({ reason: "overflow" });

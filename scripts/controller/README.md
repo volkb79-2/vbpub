@@ -40,6 +40,12 @@ chmod 600 "$HOME/controller/controller.local.env" "$HOME/controller/hosts.local.
 ```
 
 Fill in the controller environment, host SSH argv, provider identity command,
+and account homes. `controller.local.env` holds only YOUR overrides: the shipped
+defaults are in `scripts/controller/.env.controller` (committed, versioned) and are
+read first, so a key you do not set there is already configured. Precedence is
+caller environment > `controller.local.env` > `.env.controller`; the full table,
+including the keys that deliberately live elsewhere (per-route Codex values, the
+gate profile, the gate host pool), is in `docs/CONFIGURATION.md`.
 remote guard, and queue lane assignments. These local files are ignored by
 Git. Never put a credential value in a command line, report, or tracked file.
 Set `CONTROLLER_REPO` in the local environment file before installing the
@@ -1115,19 +1121,24 @@ v1001 'ls /var/run/docker.sock'` succeeds from a controller's tool shell, and th
 are the operator's alone" was wrong: local `docker` is masked, the *host's* is
 not, and ssh is the transport.
 
-**Opting out of the sandbox.** The namespace extension is optional and is disabled
-only by an explicit `PI_CTL_PIDNS=off` in the controller's environment (both
-launch paths honour it: `pi-ctl-pane.sh` and the launcher's own `pi_args`; it is
-forwarded across the pane boundary like the other `PI_CTL_*` settings). Any other
-value keeps the sandbox, and an unrecognised value is a launch refusal, so a typo
-cannot silently unsandbox a role. With the sandbox off the model-facing bash runs
-in the container directly — it can then reach the container's tmux server and the
-tmux socket directory is the real one, but it also loses the `bwrap` boundaries
-listed in `AGENTS.md` (no `--unshare-pid` signal protection, the real `/tmp`,
-`OPENDESIGN_API_KEY*` still unset but the Docker socket still absent because it
-does not exist *in this container*). This is a deliberate, documented operator
-choice, not a defect fix: it is the one switch that lets a controller drive a
-pane.
+**The sandbox around a controller's tool shells is OFF by default.** The
+namespace extension is optional, and its committed default is `PI_CTL_PIDNS=off`
+in `.env.controller` (operator decision 2026-12-05: *"bwrap should be off by
+default"*). Both launch paths honour the value (`pi-ctl-pane.sh` and the launcher's
+own `pi_args`), it is forwarded across the pane boundary like the other
+`PI_CTL_*` settings, and an unrecognised value is a launch refusal — so a typo
+can move the boundary in neither direction silently.
+
+Why the default is off: with the sandbox on, `bwrap` puts an ephemeral tmpfs over
+the container's tmux socket directory, so no tmux client can reach the server;
+it masks the Docker socket; and every tool call gets a private `/tmp`, so an
+`setsid nohup` child dies with the call. Those are exactly the boundaries that
+make a controller unable to operate the estate it is supposed to drive. Setting
+`PI_CTL_PIDNS=on` restores them (`--unshare-pid` signal protection, ephemeral
+`/tmp`, masked Docker socket) for a role that only reads and dispatches.
+
+Note what does NOT depend on this switch: registered gates still run from a
+controller either way, because `remote-gate.sh` reaches the gate host over ssh.
 
 Any local shell can queue a peer message without pi's `send_message` tool: the
 script writes the same envelope the extension writes, atomically, and prints the

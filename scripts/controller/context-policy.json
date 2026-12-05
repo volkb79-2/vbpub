@@ -1,6 +1,6 @@
 {
-  "soft_tokens": 120000,
-  "hard_tokens": 250000,
+  "soft_tokens": 220000,
+  "hard_tokens": 252000,
   "step_tokens": 20000,
   "window_reserve_tokens": 40000,
   "hard_grace_calls": 8,

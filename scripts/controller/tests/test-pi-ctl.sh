@@ -228,7 +228,8 @@ run_pane() {
   local provider=$1
   local role=${2:-hostobs}
   local state_root=${3:-$STATE_ROOT}
-  env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_TEST_PI_ARGV="$PI_ARGV" \
+  env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS="${PI_CTL_PIDNS:-on}" \
+    PI_CTL_TEST_PI_ARGV="$PI_ARGV" \
     PI_CTL_TEST_PI_KEYS="$PI_KEYS" PI_CTL_TEST_LOCK_PATH="$state_root/locks/$role.lock" \
     "$CONTROLLER_DIR/pi-ctl-pane.sh" "$role" "$provider" deepseek-v4.1-flash-eco max \
       "$fresh_id" "$state_root" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
@@ -236,7 +237,7 @@ run_pane() {
       "$CONTROLLER_DIR/pi-pidns-bash" "vbpub-$role"
 }
 
-if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" /bin/bash "$CONTROLLER_DIR/pi-ctl-pane.sh" \
+if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" PI_CTL_PIDNS=off /bin/bash "$CONTROLLER_DIR/pi-ctl-pane.sh" \
   hostobs opendesign_volker deepseek-v4.1-flash-eco max "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" \
   "$ROOT/sessions" "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
   "$CONTROLLER_DIR/pi-pidns-bash" vbpub-hostobs > "$ROOT/no-flock-pane.out" 2>&1; then
