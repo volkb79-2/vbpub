@@ -196,6 +196,9 @@ build time**, not at install time:
   but a different UUID from being chosen instead. `/EFI/dr/grub.cfg` — the
   menu `dr-state` owns and regenerates — then loads the signed kernel of the
   state it selects.
+  The ESP is vfat, whose UUID `blkid` prints as two four-hex groups
+  (`XXXX-XXXX`); the delegator's `search --fs-uuid` uses that exact fstab value,
+  and dr-state validates the same shape case-insensitively.
   Known limitation: if another attached ESP has the same UUID, `search --fs-uuid` may resolve the wrong ESP; the offline exact-match check proves what dr-state wrote, not what GRUB resolves at boot.
   What is **not** signed: the `EFI/debian/grub.cfg` delegator, `/EFI/dr/grub.cfg`,
   the kernel command line, and every state. Nothing we build needs a signature
