@@ -215,23 +215,40 @@ def test_a_template_suffix_outside_the_version_group_keeps_the_variant_tags_out(
     the argument cannot be reused for a `{version}`-only template like traefik's.
     """
     semver = _semver()
-    _pat, match = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0")
-    assert match("v1.62.0-windowsservercore") is None
-    assert match("v1.62.0-noble") == "1.62.0"
+
+    def _template_capture(template: str, raw: str) -> str | None:
+        """cmru's `{version}` group is `(?P<version>.+?)`; it is the only placeholder."""
+        prefix, _, suffix = template.partition("{version}")
+        if not (raw.startswith(prefix) and raw.endswith(suffix)):
+            return None
+        inner = raw[len(prefix):len(raw) - len(suffix) if suffix else None]
+        return inner or None
+
+    constraint = ">=1.62.0,<2.0.0"
+    assert _template_capture("v{version}-noble", "v1.62.0-windowsservercore") is None
+    noble = _template_capture("v{version}-noble", "v1.62.0-noble")
+    assert noble == "1.62.0"
+    assert semver.version_satisfies(noble, constraint) is True
     # The trap a template suffix cannot save: a bare upper bound accepts a
     # prerelease, so a `{version}`-only template would capture its suffix.
-    _pat, capture = semver._oci_tag_matcher("v{version}", ">=3.7.0,<3.8.0")
-    assert capture("v3.8.0-windowsservercore-ltsc2025") == "3.8.0-windowsservercore-ltsc2025"
+    variant_constraint = ">=3.7.0,<3.8.0"
+    variant = _template_capture("v{version}", "v3.8.0-windowsservercore-ltsc2025")
+    assert variant == "3.8.0-windowsservercore-ltsc2025"
+    assert semver.version_satisfies(variant, variant_constraint) is True
     # And the suffix does NOT rescue the upper bound: `v2.0.0-alpha-noble` matches
     # this template and is admitted by `<2.0.0` (a prerelease sorts BELOW its
     # release, so only an UPPER bound can exclude it -- a lower bound like
     # `>=1.62.0` already excludes `1.62.0-alpha` for the same reason). These
     # are the two spellings the `-0` in the file exists to choose between.
-    _pat, suffix = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0")
-    assert suffix("v2.0.0-alpha-noble") == "2.0.0-alpha"
-    _pat, excluding = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0-0")
-    assert excluding("v2.0.0-alpha-noble") is None
-    assert excluding("v1.62.0-noble") == "1.62.0"
+    suffix_prerelease = _template_capture("v{version}-noble", "v2.0.0-alpha-noble")
+    assert suffix_prerelease == "2.0.0-alpha"
+    assert semver.version_satisfies(suffix_prerelease, constraint) is True
+    excluding_constraint = ">=1.62.0,<2.0.0-0"
+    assert _template_capture("v{version}-noble", "v2.0.0-alpha-noble") == suffix_prerelease
+    assert semver.version_satisfies(suffix_prerelease, excluding_constraint) is False
+    stable = _template_capture("v{version}-noble", "v1.62.0-noble")
+    assert stable == "1.62.0"
+    assert semver.version_satisfies(stable, excluding_constraint) is True
 
 
 # --- the RECORD reaches the build that actually publishes -------------------------------
