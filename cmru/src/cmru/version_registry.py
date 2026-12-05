@@ -77,14 +77,14 @@ class RegistryRateLimitedError(RegistryError):
 class RegistryRequestBudgetExceeded(RegistryError):
     """A resolve reached its explicit registry-request ceiling."""
 
-    def __init__(self, budget: int, requests: int):
-        super().__init__(f"registry request budget {budget} reached after {requests} request(s)")
+    def __init__(self, budget: int, requests: int, *, message: str | None = None):
+        super().__init__(message or f"registry request budget {budget} reached after {requests} request(s)")
         self.budget = budget
         self.requests = requests
 
 
 class RequestBudget:
-    """One resolve's process-local cap, shared by every registry request path."""
+    """One resolve's process-local cap for every HTTP hop, redirects, retries, and mirror requests."""
 
     def __init__(self, limit: int):
         if limit < 1:
@@ -240,6 +240,15 @@ class _RegistryRedirectHandler(urllib.request.HTTPRedirectHandler):
         source_origin = self._origin(req.full_url)
         destination_origin = self._origin(newurl)
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            try:
+                _count_registry_request()
+            except RegistryRequestBudgetExceeded as exc:
+                raise RegistryRequestBudgetExceeded(
+                    exc.budget,
+                    exc.requests,
+                    message=f"registry request budget {exc.budget} reached while following a redirect to {newurl}",
+                ) from exc
         if redirected is not None and source_origin != destination_origin:
             for request_headers in (redirected.headers, redirected.unredirected_hdrs):
                 for name in tuple(request_headers):
