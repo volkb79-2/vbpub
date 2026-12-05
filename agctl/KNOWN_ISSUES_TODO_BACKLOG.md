@@ -43,13 +43,10 @@ those levels.
 **Wanted.** An `assay.toml` judge lane for the readers (the parsers are the mutation-worthy
 surface) and a canary lane that proves the gate rejects a seeded defect.
 
-## AGC-6 — later verbs of the same design
+## AGC-6 — provider routes, Pi launch and the remaining controller verbs
 
-**State:** parked · **Severity:** low · **Owner:** platform · **Links:** docs/design/agctl/DESIGN.md sections 5-7
+**State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9
 
-**Problem.** The routes, `run`, `status`/`check`/`limits`, `plan.yaml` and the handover verbs
-(`handover check`, `handover ready`, `prime`, `finalize`, `successor`) are separate packages
-(DESIGN section 8). Today a controller gets `agctl estate` only.
+**Problem.** `agctl` currently provides `estate` but not the provider/account route registry, harness launch/resume, or the provider availability view. The existing controller bash kit owns those behaviors and is a shared-main floating directory; it remains rollback-owned until a separate additive cutover is agreed.
 
-**Wanted.** Slice 2 and the routines of DESIGN sections 5-7, each with its own lane. Revived by
-the packages that own them; not a defect of slice 1.
+**Wanted.** Implement rev 5 in phases: (0) docs-only design gate; (1) Pi provider/route configuration, capability validation, read-only provider/account/model availability, and Pi run/resume with strict cached-resume semantics plus an explicit, surfaced cold-fallback opt-in; (2) Claude Code controller/agent adapters; (3) Codex only after Claude Code; then an agreed Pi shim cutover and retirement after coverage. Host/fleetd status and OpenDesign website usage/reset parsing are deferred. The remaining `plan.yaml`, handover, `check`, `finalize`, `prime`, and `successor` routines retain separate packages/lanes. No Phase-1 code starts until the operator reviews the rev-5 design.
