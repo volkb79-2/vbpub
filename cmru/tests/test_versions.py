@@ -4950,3 +4950,131 @@ def test_cap_probe_propagates_a_rate_limit_rather_than_an_unreadable_listing(
     assert "rerun the same command after the rate-limit window" in error
     assert "could not be assessed" not in error
     assert "did not answer" not in error
+
+
+# --- KI-232: an age-window refusal is a policy refusal (exit 4) -----------------------------
+
+
+def test_age_window_refusal_is_one_refused_error_at_every_refusal_site():
+    """KI-232: every age-window refusal raises the same refused type, so every
+    shape reaches the same exit code.
+
+    The three sites are the rolling literal, the SemVer no-eligible-version path
+    and the REV-C2 exact override; all of them end in
+    :func:`versions._too_young_error`, which builds one :class:`VersionsRefusedError`.
+    A shape that fell back to a plain :class:`versions.VersionsError` would exit 2
+    again, which is exactly what this pins.
+    """
+    assert issubclass(versions.VersionsRefusedError, versions.VersionsError)
+    from cmru.errors import RefusedBeforeChange
+
+    assert issubclass(versions.VersionsRefusedError, RefusedBeforeChange)
+    assert versions.VersionsRefusedError.default_exit_code == versions.exit_codes.REFUSED == 4
+
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    cutoff = now - timedelta(days=14)
+    too_young = _candidate("2.33.0", now - timedelta(days=1))
+    built = versions._too_young_error(
+        "oci.app", too_young, cutoff, 14, owner="project", subject="exact override '2.33.0'",
+        resolved_at=now, rolling=False, semver_template=None, cap_status=(None, "no-template"),
+    )
+    assert isinstance(built, versions.VersionsRefusedError)
+    # The message is unchanged by the reclassification: it still states the cutoff
+    # and the remedies (SPEC S2.7), so an exit code never replaces the report.
+    assert "is newer than the 14-day age cutoff" in str(built)
+    assert "To proceed:" in str(built)
+
+
+def test_a_policy_refusal_exits_four_and_an_unsatisfiable_constraint_still_exits_two(
+    monkeypatch, capsys, tmp_path,
+):
+    """KI-232: `versions resolve` separates a too-young target (exit 4) from an
+    invalid declaration (exit 2).
+
+    Both runs below are one root target with one registry answer; the only
+    difference is whether a candidate exists that merely fails the window. The
+    first is a policy refusal (nothing is invalid, a rerun after the window
+    succeeds); the second can never succeed, so it keeps `CONFIG_ERROR`. Ending
+    with one exit code for both would hide a misconfiguration behind "wait two
+    weeks" -- the reverse of the funnel this pins.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+
+    def resolve(root_config: Path) -> int:
+        return versions.main(["resolve", "all", "--config", str(root_config)])
+
+    def pypi_root(constraint: str) -> str:
+        return (
+            '[versions]\nage_window_days = 14\n\n[versions.targets."pypi.demo"]\n'
+            f'mode = "single"\nconstraint = "{constraint}"\n\n'
+            '[versions.targets."pypi.demo".pypi]\nname = "demo"\nregistry = "https://pypi.org"\n'
+        )
+
+    # (a) too young: the release exists, it is 1 day old under a 14-day window.
+    monkeypatch.setattr(
+        versions, "candidates", lambda *_: {"2.0.0": _candidate("2.0.0", now - timedelta(days=1))},
+    )
+    root_config, project_root = _estate(tmp_path, root_versions=pypi_root("*"))
+    before = (project_root / "cmru.toml").read_bytes()
+    assert resolve(root_config) == versions.exit_codes.REFUSED == 4
+    error = capsys.readouterr().err
+    assert "newer than the 14-day age cutoff" in error
+    # A refusal writes nothing: the invariant `_run_resolve` already keeps.
+    assert (project_root / "cmru.toml").read_bytes() == before
+
+    # (b) no candidate satisfies the constraint at all: never fixable by waiting.
+    monkeypatch.setattr(
+        versions, "candidates",
+        lambda *_: {"3.0.0": _candidate("3.0.0", now - timedelta(days=400))},
+    )
+    root_config, _project_root = _estate(tmp_path, root_versions=pypi_root(">=1.0.0,<2.0.0"))
+    assert resolve(root_config) == versions.exit_codes.CONFIG_ERROR == 2
+    assert "no compatible candidates" in capsys.readouterr().err
+
+
+def test_a_rate_limit_still_wins_over_a_policy_refusal(monkeypatch, capsys, tmp_path):
+    """KI-232: the exit-4 arm must not shadow exit 5.
+
+    A too-young rolling target whose refusal has to measure the match ceiling
+    can meet a 429 during that probe. The registry answer is the retryable one
+    (exit 5, rerun after the window) and it must stay the answer, because the
+    refusal never happens: the run is stopped by the registry, not by policy.
+    Ordered the other way (the refused arm first) this path would report 4 and
+    send the operator to wait two weeks instead of to the rate-limit window.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim",
+        "sha256:" + "a" * 64,
+    ))
+
+    def limited(_self):
+        raise registry.RegistryRateLimitedError("registry rate limit (HTTP 429)", window=3600)
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", limited)
+    root_config, _project_root = _estate(tmp_path, root_versions=(
+        '[versions]\nage_window_days = 14\n\n[versions.targets."oci.node"]\n'
+        'mode = "single"\nconstraint = "*"\n\n[versions.targets."oci.node".oci]\n'
+        'image = "docker.io/library/node"\ntag = "26-slim"\nselection = "rolling"\n'
+    ))
+    monkeypatch.chdir(tmp_path)
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.RATE_LIMITED
+    ) == 5
+    error = capsys.readouterr().err
+    assert "HTTP 429" in error and "age cutoff" not in error

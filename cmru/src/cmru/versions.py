@@ -41,6 +41,7 @@ from cmru.cli_support import (
     select_target_names,
     target_argument,
 )
+from cmru.errors import RefusedBeforeChange
 from cli_extended import CliFailure, OptionSpec, VerbGroup, VerbSpec
 from cmru.version_config import deep_merge_versions, parse_versions_section
 from cmru.version_registry import (
@@ -76,6 +77,20 @@ class VersionsPrerequisiteError(VersionsError):
 
 class VersionsRateLimitedError(VersionsPrerequisiteError):
     """A registry rate limit stopped resolution; exits ``RATE_LIMITED`` (5), distinct from 3."""
+
+
+class VersionsRefusedError(VersionsError, RefusedBeforeChange):
+    """An age-window policy refusal: the release exists, it is simply too new.
+
+    This is a deliberate refusal made before anything changed, so it carries
+    ``REFUSED`` (4) instead of ``CONFIG_ERROR`` (2) (KI-232, SPEC S8): nothing in
+    the declaration is invalid and a rerun after the window succeeds, which a CI
+    consumer has to be able to tell apart from a misconfiguration. It is raised
+    only by the age-window refusal sites, never by a genuinely invalid
+    declaration.
+    """
+
+    default_exit_code = exit_codes.REFUSED
 
 
 class VersionsOperationError(VersionsError):
@@ -723,7 +738,7 @@ def _too_young_error(
     semver_template: str | None,
     cap_status: tuple[int | None, str],
     newest_eligible_tag: str | None = None,
-) -> VersionsError:
+) -> VersionsRefusedError:
     """The age-window refusal, in one place, so every refusal shape agrees (KI-230)."""
     warning = _age_evidence_warning(owner, target_id, candidate)
     message = (
@@ -737,7 +752,7 @@ def _too_young_error(
         )
     )
     # The weak-evidence warning stays the tail of the refusal exactly as before.
-    return VersionsError(f"{message}; {warning}" if warning else message)
+    return VersionsRefusedError(f"{message}; {warning}" if warning else message)
 
 
 def _resolve_target(
@@ -881,7 +896,11 @@ def _resolve_target(
                     cap_status = _oci_match_cap_status(source, template, constraint)
                 else:
                     template, cap_status = None, (None, "no-template")
-                raise VersionsError(
+                # KI-232: a candidate EXISTS and is merely younger than the cutoff,
+                # so this is the policy refusal (REFUSED, 4). The `not compatible`
+                # arm above is not one: nothing can satisfy the constraint, which is
+                # a declaration problem and keeps CONFIG_ERROR (2).
+                raise VersionsRefusedError(
                     f"target {target_id!r} source {source_type} has no age-eligible version: {detail} "
                     f"(age_window_days={age_window_days}, cutoff={_timestamp(cutoff)}); "
                     f"{_eligibility_text(newest, age_window_days, resolved_at)}"
@@ -907,6 +926,13 @@ def _resolve_target(
         else:
             common = set.intersection(*(set(pool) for pool in pools.values()))
             if not common:
+                # KI-232 decision, the half that stays CONFIG_ERROR (2): this
+                # shape reaches here both when a shared version is merely too
+                # young in one source AND when the sources publish disjoint
+                # version sets, which no rerun will ever fix. A code that said
+                # "rerun after the window" for the disjoint case would be a
+                # false promise, so this refusal keeps 2 instead of claiming the
+                # age-window answer it cannot verify.
                 raise VersionsError(
                     f"aligned target {target_id!r} has no age-eligible version shared by "
                     f"{', '.join(sorted(pools))} "
@@ -2817,9 +2843,11 @@ def _run_versions(args, _runtime) -> int | None:
     """Run one verb; domain failures keep their documented exit codes.
 
     5 = a registry rate limit stopped resolution (partial results saved; rerun),
-    3 = a prerequisite or registry is unavailable, 2 = invalid configuration or
-    selection, 1 = the operation failed (rendered by the library from
-    ``expected_exceptions``: :class:`VersionsOperationError`, ``OSError``).
+    3 = a prerequisite or registry is unavailable, 4 = an age-window refusal (the
+    release exists but is too young, so nothing was written and a rerun after the
+    window succeeds), 2 = invalid configuration or selection, 1 = the operation
+    failed (rendered by the library from ``expected_exceptions``:
+    :class:`VersionsOperationError`, ``OSError``).
     """
     try:
         return _dispatch_versions(args)
@@ -2833,6 +2861,13 @@ def _run_versions(args, _runtime) -> int | None:
         ) from exc
     except VersionsOperationError:
         raise
+    except VersionsRefusedError as exc:
+        # After the rate-limit and prerequisite arms on purpose: a 429 must win
+        # (it is a retryable registry answer, exit 5), and the refused class is a
+        # ``VersionsError`` subclass like the plain configuration errors below.
+        raise CliFailure(
+            f"CMRU versions: {exc}", exit_code=exit_codes.REFUSED,
+        ) from exc
     except (VersionsError, ValueError) as exc:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.CONFIG_ERROR,

@@ -39,6 +39,20 @@ shape whose operator has to guess, and the override is the one path a deliberate
 through, so it is the one where a guess is most expensive. The reviewable config and artifact
 diff remains the control for deliberate holds and urgent fixes.
 
+An age-window refusal exits **4** (a refusal by policy, `REFUSED`), while an unsatisfiable
+declaration exits 2. The two are different facts and a CI consumer has to be able to tell them
+apart: exit 4 says a rerun after the window succeeds, exit 2 says a config has to change. CIU
+S10.3 has no `4`, and CMRU's taxonomy already reserved it for "refused by policy; nothing was
+changed", which an age-window refusal matches exactly — it was reported as a configuration error
+only because the refusal was one exception type that the CLI mapped wholesale to 2. Rejected
+alternative: keep exit 2 and document the semantics in prose. A consumer branching on a
+*message* would be the only way to distinguish "wait two weeks" from "your config is broken",
+which is exactly the shape that a reworded refusal silently breaks. Two shapes deliberately
+stay at exit 2 because waiting does not fix them: a source that publishes no candidate
+satisfying the constraint at all, and an aligned target whose sources share no version (which
+this run cannot distinguish from a shared version that is merely too young, so it must not
+promise that waiting helps).
+
 Shared targets and their resolved records belong to `cmru.orchestration.toml`. A project may
 redeclare a target under its own `[versions.targets]`; that project's age window and resolved
 record then live in its `cmru.toml`, while the shared root result remains independent. A

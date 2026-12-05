@@ -85,3 +85,33 @@ here.
   still produces the existing step failure.
 - **Rationale:** `docs/DESIGN-RUNNER-PROCIO-ADOPTION.md` §§ "Required behavior comparison"
   and "D-179: replacement decoding for streamed output".
+
+## D-180 — An age-window refusal exits 4 (REFUSED), not 2 (CONFIG_ERROR)
+
+- **Date / decided by:** 2026-12-04, the operator filing KI-232 ("DECISION PENDING"); implemented
+  in the KI-232 follow-up package.
+- **Decision:** `cmru versions` reports an age-window refusal as `REFUSED` (4). The refusal keeps
+  one exception type at every site — `versions.VersionsRefusedError`, which is both a
+  `versions.VersionsError` (so the existing callers and tests still catch it) and a
+  `errors.RefusedBeforeChange` (so its `default_exit_code` is 4) — and `_run_versions` gains a
+  translation arm for it, placed AFTER the rate-limit and prerequisite arms.
+  - Two refusal shapes stay at 2: a source that publishes no candidate satisfying the `constraint`
+    at all, and an aligned target whose sources share no version.
+  - A registry rate limit still wins: a 429 reached while measuring the OCI match ceiling raises
+    `RegistryRateLimitedError`, which the earlier arm already maps to 5.
+- **Why:** SPEC S8 defines `4` as "refused by policy or verification; nothing was changed", which
+  is exactly this case: the release exists, is merely newer than the cutoff, and a rerun after the
+  window succeeds. Reporting it as a configuration error left a CI consumer no way to tell "wait
+  two weeks" from "your declaration is broken" other than by matching message text, which any
+  reworded refusal silently breaks. The exhaustiveness argument is the same one REV-C2 used for
+  the override path: if every age-window refusal is one shape, it also has one exit code.
+- **Alternatives rejected.** (1) Keep 2 and explain the semantics in prose — the branch would
+  still have to be text-based. (2) Report the aligned no-shared-version case as 4 as well —
+  that state is also reachable when the sources publish disjoint version sets, which waiting
+  never fixes, so it would be a false promise; the run cannot distinguish the two, so it keeps
+  the conservative 2. (3) Introduce a seventh exit code — the taxonomy already has the value.
+- **Binds:** `versions._too_young_error` and its three call sites, `_run_versions`'s arm order,
+  SPEC S8's `4` list and the one-refusal-type sentence, CONSUMERS' exit-5 paragraph, the README
+  age-window section, DESIGN-GUIDE § "Supply-chain age-windowed version determination", CHANGES,
+  and `tests/test_versions.py`'s KI-232 witnesses (the exit-4 policy refusal versus the exit-2
+  unsatisfiable constraint, and the rate limit still winning).
