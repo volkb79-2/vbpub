@@ -109,7 +109,11 @@ Prerequisites:
 - the host OVMF code and variable template (Debian package `ovmf`; the guest
   image does not ship them; without root, `apt-get download ovmf` and
   `dpkg-deb -x` into a job directory work) at
-  `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd`.
+  `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd`. For
+  a **Secure Boot** guest use the SB-capable pair instead of these two — see
+  [Secure Boot firmware](#secure-boot-firmware) below. The plain pair boots with
+  Secure Boot DISABLED and proves nothing about it; picking the wrong pair
+  silently produces a non-SB guest.
 
 Choose one exact guest token and reuse it unchanged in the container name, state
 directory basename, network name, and every teardown command. Use plain ASCII
@@ -160,6 +164,48 @@ The network must be a dedicated user-defined network whose Docker driver is
 `macvlan`, `ipvlan`, or `overlay`. For a CIDATA
 configuration image, add `--config-disk "$CONFIG_DISK"`; it is attached read-only
 as a virtio disk.
+
+### Secure Boot firmware
+
+The OVMF pair above (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd`) is the **plain**
+build: it boots with Secure Boot OFF. To boot with Secure Boot ON you pass a
+different pair — vm-lab `start` takes whatever `--ovmf-code` / `--ovmf-vars`
+you give it and stages them into the guest state directory unchanged
+(`OVMF_CODE_4M.fd` / `OVMF_VARS_4M.fd`); it does not choose a build for you.
+
+The same Debian package `ovmf` ships the SB pair beside the plain one:
+
+```sh
+--ovmf-code /usr/share/OVMF/OVMF_CODE_4M.secboot.fd \
+--ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.ms.fd
+```
+
+- `OVMF_CODE_4M.secboot.fd` is the Secure Boot-capable firmware binary. The
+  `OVMF_CODE_4M.ms.fd` name is a symlink to it — either works for `--ovmf-code`.
+- `OVMF_VARS_4M.ms.fd` is the variable store with **Microsoft's certificates
+  already enrolled** (the PK/KEK/db that a stock Secure Boot host trusts). That is
+  what lets this repository's Debian-signed shim (`shimx64.efi`) and GRUB chain
+  verify against firmware defaults without your own key ceremony. The plain
+  `OVMF_VARS_4M.fd` ships an empty/placeholder store and will not verify a signed
+  chain.
+- Verify the pair you are about to use actually carries the Microsoft keys before
+  a run, because a wrong pair fails silently as a non-SB boot:
+
+  ```sh
+  python3 - <<'PY'
+  d = open("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", "rb").read()
+  print("Microsoft cert entries:", d.count(b"Microsoft Corporation"))  # want > 0
+  PY
+  ```
+
+  (10 or more entries is the normal count. Zero means you passed a non-SB VARS
+  file and the guest is not proving Secure Boot.)
+
+To read the firmware's own Secure Boot state from inside the booted system, use
+`mokutil --sb-state` (prints `SecureBoot enabled` / `disabled`). Confirm shim
+loaded and the second stage verified from the serial console and `dmesg`.
+Never infer SB from "the disk booted" — the plain firmware boots a signed disk
+too; only the SB pair changes what the firmware will accept.
 
 ### Boot the installed disk after an install
 
