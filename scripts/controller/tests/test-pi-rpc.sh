@@ -59,7 +59,7 @@ mkdir -p "$TEST_CONTROLLER" "$HOME_ROOT" "$ROOT/bin" "$CONTROLLER_ROOT" "$WORKTR
 
 # The wrapper resolves the shims, the prompt rules, the extensions and the
 # driver BESIDE itself, so a copied source directory is the unit under test.
-for sibling in lib.sh pi-live.py opendesign-accounts.py pi-review-argv pi-rpc-driver.py pi-run-ctl.sh \
+for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv pi-rpc-driver.py pi-run-ctl.sh \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
   review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then

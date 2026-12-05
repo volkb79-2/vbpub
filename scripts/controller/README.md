@@ -40,6 +40,12 @@ chmod 600 "$HOME/controller/controller.local.env" "$HOME/controller/hosts.local.
 ```
 
 Fill in the controller environment, host SSH argv, provider identity command,
+and account homes. `controller.local.env` holds only YOUR overrides: the shipped
+defaults are in `scripts/controller/.env.controller` (committed, versioned) and are
+read first, so a key you do not set there is already configured. Precedence is
+caller environment > `controller.local.env` > `.env.controller`; the full table,
+including the keys that deliberately live elsewhere (per-route Codex values, the
+gate profile, the gate host pool), is in `docs/CONFIGURATION.md`.
 remote guard, and queue lane assignments. These local files are ignored by
 Git. Never put a credential value in a command line, report, or tracked file.
 Set `CONTROLLER_REPO` in the local environment file before installing the
@@ -103,6 +109,13 @@ naming them: the real state lives in the main checkout. What is state and what i
 ## Restart read (`resume-read.sh`)
 
 `resume-read.sh <main|platform|core|assay|hostobs|edge|rollback>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+
+The role list is fixed (`resume-read.sh:35`, `TOPICS`): a **project sub-controller**
+such as `vbpub-agctl` is not one of them, so the hook's
+`resume-read.sh vbpub-agctl` exits 2 with a usage line and prints nothing.
+Until CTL-105 gives a project role a slice set, such a session reads its own
+`PRIME.md`, `HANDOFF.md` and latest `STATE.md` blocks directly — by absolute
+path, since its cwd may be a worktree.
 
 ## Successor restart (`compact-resume.sh`, `clear-resume.sh`)
 
@@ -418,7 +431,7 @@ The `deepseek` route uses the two locally configured Codex homes:
 `CODEX_HOME_DEEPSEEK_VOLKER` or `CODEX_HOME_DEEPSEEK_GITHUB2` to override either
 home. Both homes must have their own catalog with a null `tool_mode`; the
 selected home's catalog is checked before Codex starts. The model defaults to
-`deepseek-v4.1-flash-eco` at `max` effort. Set `CODEX_EFFORT` to override it.
+`deepseek-v4.1-flash-eco` at `high` effort. Set `CODEX_EFFORT` to override it.
 
 The gateway has no quota endpoint, so the wrapper never probes it. It reads
 only its local state and chooses the available account with the oldest
@@ -1038,8 +1051,9 @@ scripts/controller/pi-ctl-launch.sh --print-command hostobs
 ```
 
 Defaults are provider `opendesign_volker`, model
-`deepseek-v4.1-flash-eco`, thinking `max`, and the current repository root as
-the working directory. Set `PI_CTL_PROVIDER=opendesign_github2` to switch to
+`deepseek-v4.1-flash-eco`, thinking `high` (the same default as the
+implementer launchers; say `PI_CTL_THINKING=max` to raise it), and the current
+repository root as the working directory. Set `PI_CTL_PROVIDER=opendesign_github2` to switch to
 the other Open Design account. The tmux pane alone sources `$HOME/.env.ai`;
 it clears both provider keys first, then exports only
 `OPENDESIGN_API_KEY_VOLKER` or `OPENDESIGN_API_KEY_GITHUB2` to pi according to
@@ -1047,6 +1061,17 @@ the selected provider. Override the launch with `PI_CTL_MODEL`,
 `PI_CTL_THINKING`, `PI_CTL_CWD`, `PI_CTL_ROOT`, `PI_CTL_SESSION_DIR`, or
 `PI_CTL_PRIME`. Keep credentials in `$HOME/.env.ai`, never in argv, tmux
 arguments, command output, or logs.
+
+`PI_CTL_CWD` is not only where prompt-relative reads happen: the pi-ctl
+extension resolves the **repository** from the controller's launch cwd and
+requires a job worktree to sit strictly under `<that repository>/.worktrees`.
+A controller launched with `PI_CTL_CWD` inside a git worktree resolves the
+worktree as its repository (a worktree's `.git` is a file, not a directory), so
+`start_job` refuses every job with
+`ENOENT ... lstat '<worktree>/.worktrees'`. A `cd` inside a tool call does not
+change it — the value is fixed at launch. Launch a controller that dispatches
+jobs from the main checkout; the default already does (`pi-ctl-launch.sh:76`
+uses `$REPO_ROOT`). Filed as CTL-104.
 
 The launcher selects `pi-pidns-extension.js` and `pi-ctl/extension.mjs`
 explicitly with `--no-extensions`; it also uses `--no-approve` so an unattended
@@ -1067,6 +1092,53 @@ node scripts/controller/pi-ctl/bridge.mjs watch
 # Later, from a main shell after recording the message id:
 node scripts/controller/pi-ctl/bridge.mjs ack "$message_id"
 ```
+
+A `send_message` to a role with no **live lock** in `locks/<role>.lock` writes
+the envelope and returns success, but nothing drains `inbox/<role>/`: there is
+no receiver, and the tool has no way to know. It is therefore not a delivery
+receipt. Check `ls ~/controller/pi-ctl/locks/` before relying on a reply
+channel, and treat an unread queue as "the peer is not running", not as "the
+peer is ignoring me". `locks/` names only roles some process started and still
+holds; the absence of a lock is the signal.
+
+A controller's **tool shells are a sandbox**, and long-running work started from
+them does not outlive the tool call. Every bash tool call runs inside
+`pi-pidns-bash`, whose `bwrap` carries `--die-with-parent`, an ephemeral `/tmp`
+and a masked Docker socket. `setsid nohup` does not escape it (measured
+2026-12-05: a detached writer logged one line and was gone before the next call).
+A detached-looking start still prints its first line and exits 0, so the command
+*looks* like it worked — check that the process is alive in a later call, and
+read the exit marker the wrapper writes. Run gates and other long jobs from a
+controller's **monitor** tool, from a host shell, or through the wrapper's own
+`start_job`; treat "I started it detached from a tool call" as not started.
+
+**Registered gates DO work from a controller**, and the masking of `docker` does
+not prevent them: `remote-gate.sh` reaches the gate host over **ssh**, and the
+host has its own Docker socket. Measured 2026-12-05: `scripts/controller/hx.sh
+v1001 'ls /var/run/docker.sock'` succeeds from a controller's tool shell, and the
+`agctl` `tests` lane ran 20+ times through `remote-gate.sh` from a
+`pi-impl`-launched implementer. The earlier inference "docker is masked, so gates
+are the operator's alone" was wrong: local `docker` is masked, the *host's* is
+not, and ssh is the transport.
+
+**The sandbox around a controller's tool shells is OFF by default.** The
+namespace extension is optional, and its committed default is `PI_CTL_PIDNS=off`
+in `.env.controller` (operator decision 2026-12-05: *"bwrap should be off by
+default"*). Both launch paths honour the value (`pi-ctl-pane.sh` and the launcher's
+own `pi_args`), it is forwarded across the pane boundary like the other
+`PI_CTL_*` settings, and an unrecognised value is a launch refusal — so a typo
+can move the boundary in neither direction silently.
+
+Why the default is off: with the sandbox on, `bwrap` puts an ephemeral tmpfs over
+the container's tmux socket directory, so no tmux client can reach the server;
+it masks the Docker socket; and every tool call gets a private `/tmp`, so an
+`setsid nohup` child dies with the call. Those are exactly the boundaries that
+make a controller unable to operate the estate it is supposed to drive. Setting
+`PI_CTL_PIDNS=on` restores them (`--unshare-pid` signal protection, ephemeral
+`/tmp`, masked Docker socket) for a role that only reads and dispatches.
+
+Note what does NOT depend on this switch: registered gates still run from a
+controller either way, because `remote-gate.sh` reaches the gate host over ssh.
 
 Any local shell can queue a peer message without pi's `send_message` tool: the
 script writes the same envelope the extension writes, atomically, and prints the

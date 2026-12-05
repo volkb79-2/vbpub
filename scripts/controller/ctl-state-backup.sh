@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Archive the NON-rebuildable controller state into $CONTROLLER_BACKUP_DIR.
 #
 # usage: ctl-state-backup.sh [--list] [--include-large] [--max-file-bytes <n>]

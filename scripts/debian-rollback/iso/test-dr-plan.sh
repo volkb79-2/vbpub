@@ -277,6 +277,40 @@ grep -qx 'ROOT_GIB=10' <<<"$out" || { echo "FAIL root-gib-default-fits-a-15GiB-d
 "$PLAN" --check-config --config "$(conf 'NOPE=1')" >/dev/null 2>&1; rc=$?
 [ "$rc" = 3 ] || { echo "FAIL check-config-unknown-key: rc=$rc"; fail=1; }
 
+# --- filesystem selection: absent is btrfs; only the two installer payloads are valid -----------------------------
+filesystem_check() { # filesystem_check LABEL VALUE WANT_RC EXPECTED_OUTPUT EXPECTED_ERROR
+  local label=$1 value=$2 want_rc=$3 expected=$4 expected_error=$5 cfg out rc
+  cfg=$(conf "HOSTNAME=h1" "FILESYSTEM=$value")
+  out=$("$PLAN" --check-config --config "$cfg" 2>"$WORK/filesystem.err"); rc=$?
+  [ "$rc" = "$want_rc" ] \
+    || { echo "FAIL $label: rc=$rc, want $want_rc ($(head -c 200 "$WORK/filesystem.err" | tr '\n' ' '))"; fail=1; }
+  if [ -n "$expected" ]; then
+    grep -qx -- "$expected" <<<"$out" \
+      || { echo "FAIL $label: expected '$expected' in check-config output: $out"; fail=1; }
+  fi
+  if [ -n "$expected_error" ]; then
+    grep -Fq -- "$expected_error" "$WORK/filesystem.err" \
+      || { echo "FAIL $label: refusal does not name '$expected_error': $(head -c 200 "$WORK/filesystem.err" | tr '\n' ' ')"; fail=1; }
+  fi
+  if [ "$want_rc" = 0 ]; then
+    out=$("$PLAN" --lsblk "$ONE" --config "$cfg" 2>/dev/null); rc=$?
+    if [ "$rc" != 0 ] || ! grep -qx -- "FILESYSTEM=$value" <<<"$out"; then
+      echo "FAIL $label-plan-output: rc=$rc, expected FILESYSTEM=$value: $out"; fail=1
+    fi
+  fi
+}
+filesystem_check filesystem-zfs-accepted zfs 0 FILESYSTEM=zfs ''
+filesystem_check filesystem-btrfs-accepted btrfs 0 FILESYSTEM=btrfs ''
+filesystem_check filesystem-ext4-REFUSES ext4 3 '' 'ext4'
+out=$("$PLAN" --lsblk "$ONE" --config "$(conf 'HOSTNAME=h1')" 2>/dev/null); rc=$?
+if [ "$rc" != 0 ] || ! grep -qx 'FILESYSTEM=btrfs' <<<"$out"; then
+  echo "FAIL filesystem-absent-default: rc=$rc, expected FILESYSTEM=btrfs: $out"; fail=1
+fi
+out=$("$PLAN" --lsblk "$ONE" --no-config 2>/dev/null); rc=$?
+if [ "$rc" != 0 ] || ! grep -qx 'FILESYSTEM=btrfs' <<<"$out"; then
+  echo "FAIL filesystem-no-config-default: rc=$rc, expected FILESYSTEM=btrfs: $out"; fail=1
+fi
+
 # --- an explicit TARGET_DISK in a candidate list LARGER than the pipe buffer (DR-162) ----------------------------
 # dr-plan matched the list with `printf '%s\n' "$candidates" | grep -qx "/dev/$name"` under `set -uo pipefail`: grep -q
 # exits at its FIRST match, the producer is still writing the rest of a large listing, gets SIGPIPE, and pipefail reports

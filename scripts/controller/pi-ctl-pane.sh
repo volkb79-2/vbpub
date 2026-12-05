@@ -123,8 +123,27 @@ export PI_CTL_PRIME=$prime
 export PI_CTL_PIDNS_WRAPPER=$pidns_wrapper
 export PI_CTL_PROVIDER=$provider
 
+# The namespace extension around the model-facing bash tool: ON or OFF.
+#
+# Pane extension settings live with the namespace code, not in the central config, because nothing
+# here VERIFIES a sourceable file: the pane runs as a `env -i`-style child under `flock`, and
+# a SILENTLY SKIPPED load would change the sandbox boundary unnoticed. The launcher resolves the
+# default (`.env.controller`: PI_CTL_PIDNS=off) and passes the decided value here, so the two
+# paths cannot disagree. A value supplied by the cage/tests still wins, because it is set.
+#
+# The sandbox has real costs and they are not obvious: bwrap puts an ephemeral tmpfs over the
+# container's tmux socket directory, so no tmux client can reach the server, masks the Docker
+# socket, and gives every tool call a private /tmp. Anything other than `off` keeps it, and an
+# unrecognised value refuses the launch, so a typo cannot silently move the boundary either way.
+role_extensions=(-e "$controller_extension")
+case ${PI_CTL_PIDNS:?PI_CTL_PIDNS must be set (on|off) by the launcher or the caller} in
+  off) printf 'pi-ctl-pane: PI_CTL_PIDNS=off, model bash runs WITHOUT the bwrap namespace\n' >&2 ;;
+  on) role_extensions=(-e "$pidns_extension" "${role_extensions[@]}") ;;
+  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\n' "${PI_CTL_PIDNS:-}" >&2; exit 2 ;;
+esac
+
 exec "$pi_bin" \
   --no-extensions --no-approve \
-  -e "$pidns_extension" -e "$controller_extension" \
+  "${role_extensions[@]}" \
   --provider "$provider" --model "$model" --thinking "$thinking" \
   --session-dir "$session_dir" --session-id "$session_id" --name "$expected_session_name"

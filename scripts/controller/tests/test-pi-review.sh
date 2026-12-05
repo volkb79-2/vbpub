@@ -1329,7 +1329,7 @@ check_review_base() {
   local material3=$CONTROLLER_ROOT/runs/$run3.review
   [[ -f $material3/base.txt ]] || fail 'the default review base was not recorded'
   grep -qxF "base=$second" "$material3/base.txt" \
-    || fail 'the default base is not the branch upstream merge base (got: '$(cat "$material3/base.txt")')'
+    || fail "the default base is not the branch upstream merge base (got: $(cat "$material3/base.txt"))"
   grep -qxF 'base_source=upstream' "$material3/base.txt" \
     || fail 'a base taken from the branch upstream is not recorded as upstream'
   # The upstream base is the branch's own base: it excludes everything before it.

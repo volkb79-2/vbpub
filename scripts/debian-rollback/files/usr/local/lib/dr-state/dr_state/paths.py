@@ -11,12 +11,18 @@ class Paths:
     """The complete path vocabulary for a dr-state invocation."""
 
     sysroot: Path
+    control_root: Path | None = None
 
     def __post_init__(self) -> None:
         root = Path(self.sysroot)
         if not root.is_absolute():
             raise ValueError("sysroot must be an absolute path")
         object.__setattr__(self, "sysroot", root)
+        if self.control_root is not None:
+            control = Path(self.control_root)
+            if not control.is_absolute():
+                raise ValueError("control directory must be an absolute path")
+            object.__setattr__(self, "control_root", control)
 
     @classmethod
     def from_sysroot(cls, value: str | Path | None = None) -> Paths:
@@ -40,7 +46,12 @@ class Paths:
 
     @property
     def control_dir(self) -> Path:
-        return self.top / ".dr-state"
+        return self.control_root if self.control_root is not None else self.top / ".dr-state"
+
+    def with_control_dir(self, control_dir: Path) -> Paths:
+        """Return the same sysroot with the selected storage control directory."""
+
+        return Paths(self.sysroot, Path(control_dir))
 
     @property
     def metadata_dir(self) -> Path:
@@ -103,6 +114,29 @@ class Paths:
         """Debian's own ESP layout, which the signed GRUB's embedded prefix reads."""
 
         return self.esp / "EFI" / "debian"
+
+    @property
+    def esp_zbm_dir(self) -> Path:
+        """ZFSBootMenu's primary ESP directory."""
+
+        return self.esp / "EFI" / "ZBM"
+
+    @property
+    def esp_zbm_efi(self) -> Path:
+        return self.esp_zbm_dir / "zfsbootmenu.EFI"
+
+    @property
+    def esp_zbm_backup(self) -> Path:
+        return self.esp_zbm_dir / "zfsbootmenu.EFI.bak"
+
+    @property
+    def zbm_efi_source(self) -> Path:
+        """The versioned, installer-verified ZBM artifact staged on the target."""
+
+        return self.absolute(
+            "/usr/local/share/debian-rollback/"
+            "zfsbootmenu-recovery-x86_64-v3.1.0-linux6.12.EFI"
+        )
 
     @property
     def esp_debian_shim(self) -> Path:

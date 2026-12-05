@@ -1,0 +1,16 @@
+{
+  "generated_by": "cmru versions resolve",
+  "resolved_at": "2026-12-05T08:17:47Z",
+  "schema_version": 1,
+  "targets": {
+    "oci.debian.trixie": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2",
+      "image": "docker.io/library/debian",
+      "reason": null,
+      "released_at": "2026-11-04T21:23:39Z",
+      "tag": "trixie-20261104-slim",
+      "version": "trixie-20261104-slim"
+    }
+  }
+}
