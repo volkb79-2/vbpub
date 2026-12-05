@@ -417,7 +417,6 @@ harnesses = ["pi"]
             _args(registry=str(other / "routes.toml")),
             runtime,
             config=_config(tmp_path),
-            env={},
         )
         == 0
     )
@@ -435,7 +434,6 @@ def test_a_missing_providers_file_beside_the_named_routes_file_refuses(tmp_path)
             _args(registry=str(other / "routes.toml")),
             FakeRuntime(),
             config=_config(tmp_path),
-            env={},
         )
 
     assert str(other / "providers.toml") in str(raised.value)
