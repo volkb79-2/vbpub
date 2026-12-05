@@ -23,13 +23,12 @@ controller_apply_config_file() {
   # exported is still never touched.
   local file=$1 may_replace_defaults=${2:-0} line key value
   local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
-  # Keys THIS FILE assigns, and their FINAL value. A file may name a key twice and
-  # the LAST assignment must win, exactly as `. file` behaves: the existing
-  # controller.local.env fixtures do it on purpose (a fixture default followed by
-  # an override on the next line), so keeping the first would silently invert the
-  # file's own meaning. The file is read in two passes: collect, then apply.
-  local -A file_values=() file_order=()
-  local applied=0
+  # Recorded, then applied, so a key named TWICE takes the LAST value, exactly as
+  # `. file` does -- the host files rely on it (a default line followed by an
+  # override line).
+  local -a pending_keys=() pending_values=()
+  local origin_keys=" ${CONTROLLER_CONFIG_DEFAULT_KEYS-} "
+  local idx=0 found=0 seen_keys=' '
   [[ -r $file ]] || return 0
   while IFS= read -r line || [[ -n $line ]]; do
     line=${line%$'\r'}
@@ -37,12 +36,11 @@ controller_apply_config_file() {
     [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
     key=${BASH_REMATCH[2]}
     value=${BASH_REMATCH[3]}
-    # Strip one layer of surrounding quotes, so `PI_THINKING="max"` yields `max`
-    # and not the five characters `"max"`. Both quote styles are used by the
-    # existing controller.local.env files, and matching only one of them is how a
-    # value silently keeps its quotes and never compares equal again.
-    # The two patterns are variables because a literal single quote inside a
-    # `[[ =~ ]]` expression cannot be written without breaking the quoting.
+    # A value that references an EARLIER key in this same file must see it
+    # (`CONTROLLER_LOGS_DIR=$CONTROLLER_PROGRAM_DIR/logs` is the real shape), so
+    # the expansion below happens line by line as the file is read. Replacing a
+    # pending value keeps the position but takes the newest text, which is what
+    # makes "last assignment wins" true without breaking forward references.
     if [[ $value =~ $config_re_single ]]; then
       value=${BASH_REMATCH[1]}
     elif [[ $value =~ $config_re_double ]]; then
@@ -60,38 +58,48 @@ controller_apply_config_file() {
     # like sourcing, which is why this file is host-owned and never committed.
     if [[ -n $value ]]; then
       # On an expansion failure keep the RAW text rather than the empty result,
-      # so a broken value is visible instead of silently becoming "". (The
-      # `|| value=$value` form shellcheck reads as a self-assignment.)
+      # so a broken value is visible instead of silently becoming "".
       expanded=$(eval "printf '%s' \"$value\"") 2>/dev/null || expanded=$value
       value=$expanded
     fi
-    if [[ -v $key && -n ${!key-} ]]; then
-      # Present AND NON-EMPTY: replace it only when it came from the default set AND
-      # this layer is allowed to replace defaults. The caller's own exported
-      # value is never touched, which is the precedence the layering promises.
-      #
-      # An explicitly EMPTY caller value does NOT win (L8 in pi-impl.sh/pi-rpc.sh):
-      # `PI_TRANSPORT=` must still take the value from controller.local.env, because
-      # otherwise a caller could not clear-and-fall-back, and an empty value would
-      # silently mean the wrong transport. `-v` alone is not enough; it treats a
-      # set-but-empty variable as a value.
+    # This file may set a key when it was unset, when it came from the shipped
+    # default set (which this layer is allowed to override), or when THIS file
+    # already set it (a second assignment in the same file -- last wins). It may
+    # never replace a value the CALLER exported, which is the precedence the
+    # layering promises.
+    #
+    # An explicitly EMPTY caller value does NOT win (L8 in pi-impl.sh/pi-rpc.sh):
+    # `PI_TRANSPORT=` must still take the value from controller.local.env, because
+    # otherwise a caller could not clear-and-fall-back, and an empty value would
+    # silently mean the wrong transport. `-v` alone is not enough; it treats a
+    # set-but-empty variable as a value.
+    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then
       (( may_replace_defaults )) || continue
-      [[ " $CONTROLLER_CONFIG_DEFAULT_KEYS " == *" $key "* ]] || continue
+      [[ $origin_keys == *" $key "* ]] || continue
     fi
-    # Record, do not apply: the last assignment for a key wins (see above).
-    file_values[$key]=$value
-    [[ ${file_order[$key]+set} ]] || file_order[$key]=$key
-  done < "$file"
-  for key in "${!file_order[@]}"; do
-    printf -v "$key" '%s' "${file_values[$key]}"
+    seen_keys+="$key "
+    # Assign NOW so a later line in this file can reference it; keep the pending
+    # entry so the final applied value is the last one for this key.
+    printf -v "$key" '%s' "$value"
     # shellcheck disable=SC2163 # a dynamic name, which shellcheck cannot see through
     export "$key"
-    if (( may_replace_defaults == 0 )); then
-      CONTROLLER_CONFIG_DEFAULT_KEYS="${CONTROLLER_CONFIG_DEFAULT_KEYS-} $key"
+    found=0
+    for (( idx = 0; idx < ${#pending_keys[@]}; idx++ )); do
+      if [[ ${pending_keys[idx]} == "$key" ]]; then
+        pending_values[idx]=$value
+        found=1
+        break
+      fi
+    done
+    if (( found == 0 )); then
+      pending_keys+=("$key")
+      pending_values+=("$value")
+      if (( may_replace_defaults == 0 )); then
+        CONTROLLER_CONFIG_DEFAULT_KEYS="${CONTROLLER_CONFIG_DEFAULT_KEYS-} $key"
+        origin_keys+="$key "
+      fi
     fi
-    applied=$((applied + 1))
-  done
-  (( applied > 0 )) || true
+  done < "$file"
 }
 
 controller_load_config() {
