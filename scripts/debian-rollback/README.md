@@ -99,9 +99,9 @@ as `<the account being created> <rule>` into `/etc/sudoers.d/90-cloud-init-users
 created here is Debian's own `debian`, so reading the source says the rule names `debian`; but nobody has
 read that file back on a booted target, so the account it really names is unproven (DR-183, parked). The
 decision itself is made: this install keeps Debian's default, `ALL=(ALL) NOPASSWD:ALL`, so there is no
-`sudo: false` and no rule of ours, and a later divergence is `debian-install-v2`'s to make. No build
-stages the pair. With no seed attached the installed system prints one
-console line saying cloud-init found no seed, so a forgotten stick is not mistaken for a slow boot.
+`sudo: false` and no rule of ours, and a later divergence is `debian-install-v2`'s to make. No build stages
+the pair. With no seed attached the installed system prints one console line saying cloud-init found no
+seed, so a forgotten stick is not mistaken for a slow boot.
 
 **A medium labelled as the config medium is used, or the install is refused.**
 The label counts in any letter case (`CIDATA`, `cidata`, `CiData`), and a label
