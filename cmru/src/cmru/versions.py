@@ -1101,8 +1101,9 @@ class _ResumeStore:
 TargetFailure = tuple[str, str | None, Exception]
 """One blocker a version sweep collected: ``(owner, target_id, error)``.
 
-``target_id`` is ``None`` when the blocker belongs to the project as a whole
-(a manifest or discovery declaration problem) rather than to one target.
+``target_id`` is ``None`` when the blocker covers the project as a whole (a
+manifest contradiction lists every affected target at once) rather than one
+target.
 """
 
 
