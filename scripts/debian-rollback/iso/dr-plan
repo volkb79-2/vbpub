@@ -249,7 +249,7 @@ target_spec=${CFG[TARGET_DISK]:-}
 if [ "$NOCONFIG" = 1 ]; then
   [ "$ncand" -ge 1 ] || refuse "no qualifying disk"
   [ "$ncand" -eq 1 ] && [ "$nall" -eq 1 ] && [ "$nother" -eq 0 ] || refuse "no config and $ncand qualifying of $nall internal disks (+$nother other storage devices): run the installer by hand with --device"
-  echo "DECISION=confirm"; echo "TARGET=$candidates"; exit 0
+  echo "DECISION=confirm"; echo "TARGET=$candidates"; emit_settings; exit 0
 fi
 
 case "$target_spec" in
