@@ -514,7 +514,24 @@ resolved_runs() {
   (cd -- "$CONTROLLER_ROOT/runs" && pwd -P)
 }
 assert_yield_block() {
-  local run=$1 text=$2 runs=${3:-} soft=${4:-120000} hard=${5:-250000}
+  # The soft/hard defaults are NOT literals here: they are read from the same
+  # `context-policy.json` the wrapper renders the block from, so a policy change
+  # moves this check with it instead of leaving a test that passes for a policy
+  # nobody ships. (They were hardcoded once; the 2026-12-05 threshold change from
+  # 120000/250000 to 220000/252000 made the block stop matching and this test
+  # failed for the wrong reason.)
+  local run=$1 text=$2 runs=${3:-} soft=${4:-} hard=${5:-}
+  local policy_for_defaults
+  policy_for_defaults=$(dirname -- "$YIELD_BLOCK")/context-policy.json
+  if [[ -z $soft || -z $hard ]]; then
+    local psoft phard
+    psoft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
+    phard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
+    [[ -n $psoft && -n $phard ]] \
+      || fail "cannot read the shipped soft/hard thresholds from $policy_for_defaults"
+    soft=${soft:-$psoft}
+    hard=${hard:-$phard}
+  fi
   local line rendered=''
   [[ -n $runs ]] || runs=$(resolved_runs)
   [[ -r $YIELD_BLOCK ]] || fail 'the implementer yield block file is missing'
@@ -3000,8 +3017,13 @@ check_yield_block_prompt() {
   PI_LIVE=0 wait_launch_sequence yield-block-first deepseek-pi-volker pi-success
   argv_elements
   assert_yield_block yield-block-first "${ARGV[${#ARGV[@]}-1]}"
+  # The announced thresholds are the SHIPPED ones, so this reads them from the
+  # policy rather than pinning a number that moves with the policy.
+  local policy_soft policy_hard
+  policy_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  policy_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
   contains "$ROOT/yield-block-first.launch.log" \
-    'carries the E-021 yield block for yield-block-first (soft 120000, hard 250000)' \
+    "carries the E-021 yield block for yield-block-first (soft $policy_soft, hard $policy_hard)" \
     'the launch announces the block it appended and its two thresholds'
   # The EMPTY-COMPLETION continuation is a launch too, so it carries the block.
   clean_worktree
@@ -3136,11 +3158,15 @@ check_yield_block_own_run_dedupe() {
   # The hand-rendered block must name the paths the WRAPPER would render, or the
   # dedupe would (correctly) see a different run's block.
   runs=$(resolved_runs)
+  # The shipped thresholds, not literals: the wrapper renders the block from
+  # context-policy.json, so a hand-rendered copy must use the same numbers.
+  hand_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  hand_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
   while IFS= read -r line; do
     line=${line//@E021_RUN@/yield-block-hand}
     line=${line//@E021_PRIME@/"$runs/yield-block-hand.prime.md"}
-    line=${line//@E021_SOFT@/120000}
-    line=${line//@E021_HARD@/250000}
+    line=${line//@E021_SOFT@/$hand_soft}
+    line=${line//@E021_HARD@/$hand_hard}
     rendered+=$line$'\n'
   done < "$YIELD_BLOCK"
   { printf 'hand-rendered brief\n\n'; printf '%s' "$rendered"; } > "$hand"

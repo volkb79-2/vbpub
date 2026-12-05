@@ -852,8 +852,29 @@ mutant("scripts/controller/pi-impl.sh", "pi-run-collision-guard.sh",
 # owner's records get overwritten under it).
 mutant("scripts/controller/pi-impl.sh", "pi-run-name-claim.sh",
        'controller_run_claim "$name" || exit 2', ': # name ownership not claimed')
-mutant("scripts/controller/pi-impl.sh", "pi-default-thinking.sh",
-       'thinking=${PI_THINKING:-high}', 'thinking=${PI_THINKING:-max}')
+# The thinking default moved OUT of the wrapper into the centralised config set
+# (`.env.controller`), so the mutant moves with it. Mutating the old inline literal
+# would no longer find a target at all -- which is the change working, not a
+# mutation gap. The guarantee is unchanged: flip the configured default and the
+# focused `default-thinking` case must fail, so the wrapper is still proven to
+# launch at the level the configuration names.
+def pi_wrapper_with_config_mutant(name: str, before: str, after: str) -> Path:
+    variant = controller / name
+    variant.mkdir(parents=True, exist_ok=True)
+    for sibling in ("pi-impl.sh", "lib.sh", "continue-empty-completion.md",
+                    "opendesign-accounts.py", "pi-live.py",
+                    "implementer-prompt-rules.md", "implementer-yield-block.md",
+                    "review-prompt-rules.md", "pi-review-argv", "context-policy.json"):
+        shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
+    mutant("scripts/controller/.env.controller", ".env.controller", before, after, variant)
+    return variant / "pi-impl.sh"
+
+
+pi_wrapper_with_config_mutant(
+    "pi-default-thinking",
+    "PI_THINKING=high",
+    "PI_THINKING=max",
+)
 # The lock lives in lib.sh, and pi-impl.sh sources lib.sh from its own
 # directory, so a lib mutant judged against test-pi-impl.sh needs its own wrapper
 # copy beside the mutated library (otherwise the wrapper would load the real
