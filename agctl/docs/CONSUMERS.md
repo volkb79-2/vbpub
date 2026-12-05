@@ -29,61 +29,79 @@ files are absent today.
 
 ## 2. `providers.toml` — the services
 
-Quoted keys are mandatory for a dotted id (`[provider."openai-codex"]`, not
-`[provider.openai-codex]`, which TOML reads as nested tables).
+`schema_version = 2` is an **array of tables**: one `[[provider]]` element per service, and one
+`[[provider.account]]` element per subscription or credential. Each entry names itself with
+`id = "..."`, and an id is a value — so no id needs quoting, whatever it contains. A dot in an
+id (`gpt-6.2-sol`) splits nothing.
 
 ```toml
-schema_version = 1
+schema_version = 2
 
-[provider."openai-codex"]
+[[provider]]
+id = "openai-codex"
 kind = "openai-subscription"
 api_dialect = "openai-codex"
 default_effort = "xhigh"          # documentation only; never inherited by a route
 
-[provider."openai-codex".account."volker"]
+[[provider.account]]
+id = "volker"
 auth_home = "~/.pi-codex-volker"
 
-[provider."openai-codex".account."github2"]
+[[provider.account]]
+id = "github2"
 auth_home = "~/.pi-codex-github2"
 
-[provider."opendesign"]
+[[provider]]
+id = "opendesign"
 kind = "openai-compatible"
 api_dialect = "openai-compatible"
 base_url = "https://amr-link.open-design.ai/v1"
 
-[provider."opendesign".account."volker"]
+[[provider.account]]
+id = "volker"
 key_var = "OPENDESIGN_API_KEY_VOLKER"
 env_file = "~/.env.ai"
 ```
+
+`[[provider.account]]` attaches to the most recently declared `[[provider]]`, so write the
+provider element first: an account before any provider is refused by its own id. Within one
+provider an account id must be unique; the same id under a different provider is allowed
+(`volker` is an account of both services).
 
 ## 3. `routes.toml` — the assignments
 
 Every route states `effort`. There is no inherited value to omit.
 
 ```toml
-schema_version = 1
+schema_version = 2
 
-[route."impl-github2-luna"]
+[[route]]
+id = "impl-github2-luna"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6-luna"
 effort = "xhigh"
 harnesses = ["pi"]
 
-[route."review-sol"]
+[[route]]
+id = "review-sol"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6.2-sol"
 effort = "medium"
 harnesses = ["pi"]
 
-[route."od-eco"]
+[[route]]
+id = "od-eco"
 provider = "opendesign"
 account = "volker"
 model = "deepseek-v4.1-flash-eco"
 effort = "high"
 harnesses = ["pi"]
 ```
+
+Each route is its own `[[route]]` element with a unique `id`; `model` is a value, so a
+`gpt-6.2-sol`-shaped name needs no quoting either.
 
 ## 4. Inspect what loaded
 
@@ -154,7 +172,11 @@ Each is exit 2, synchronous, and names the file and field:
 | `harnesses = ["codex"]` | the refused `(harness, dialect)` pair and the enabled pairs |
 | `provider = "nope"` on a route | the route id and the unresolved provider |
 | a key absent from the environment and the file | the variable name and the file (never the value) |
-| `schema_version = 2` | the file, the expected `1`, and what it found |
+| two `[[provider]]` elements with `id = "a"` | the duplicated provider id and the file |
+| two `[[provider.account]]` elements with one id under one provider | the provider, the duplicated account id and the file |
+| two `[[route]]` elements with one `id` | the duplicated route id and the file |
+| `[[provider.account]]` before any `[[provider]]` | the orphaned account id, never an array index |
+| `schema_version = 1` | the file, the version found (`1`), and the arrays to write instead |
 
 ## 7. What is intentionally not here yet
 

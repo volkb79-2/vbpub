@@ -1,5 +1,12 @@
 """The route registry: every route states its own effort, and its references must exist.
 
+The document is an **array of tables** (`schema_version = 2`): every route is a `[[route]]`
+element naming itself with `id = "..."`, so a route id is a *value* and TOML's dotted-key
+splitting has nothing to split — no id ever needs quoting. Two `[[route]]` elements carrying
+the same `id` are two array elements `tomllib` accepts, so the duplicate check below is this
+module's own; a schema 1 document (root tables, or `schema_version = 1`) is refused with the
+arrays to write instead, never translated.
+
 DESIGN §5.1: a **route** is an assignment — which provider, which account, which model, which
 effort, and which harnesses may consume it. DESIGN §5.4 is the binding rule this module
 implements:
@@ -26,20 +33,26 @@ A refusal is a `ConfigError` (`.config`), never a second error type.
 
 from __future__ import annotations
 
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
 from . import capability
 from .config import ConfigError
-from .providers import ProviderRegistry
+from .providers import (
+    ID_KEY,
+    SCHEMA_KEY,
+    ProviderRegistry,
+    _check_keys,
+    _check_schema_version,
+    _entry_id,
+    _read_document,
+    schema_1_refusal,
+)
 
-SCHEMA_KEY = "schema_version"
-SCHEMA_VERSION = 1
 ROUTE_TABLE = "route"
 
-ROUTE_KEYS = frozenset({"provider", "account", "model", "effort", "harnesses"})
+ROUTE_KEYS = frozenset({ID_KEY, "provider", "account", "model", "effort", "harnesses"})
 REQUIRED_ROUTE_KEYS = frozenset({"provider", "account", "model", "effort", "harnesses"})
 # The order a missing required key is reported in: the order a reader would write them, so
 # a document missing several fields always names the first one it would have typed.
@@ -64,43 +77,6 @@ class RouteRegistry:
 
     path: Path
     routes: Mapping[str, Route]
-
-
-def _read_document(path: Path) -> dict[str, Any]:
-    """Read and parse one registry file; every failure names the path and its own reason."""
-
-    if not path.exists():
-        raise ConfigError(f"{path}: file does not exist")
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
-        raise ConfigError(f"{path}: cannot be read ({error})") from None
-    try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise ConfigError(f"{path}: cannot be read as TOML ({error})") from None
-
-
-def _check_schema_version(document: Mapping[str, Any], path: Path) -> None:
-    """`schema_version` is mandatory, an integer (never the boolean `true`), and exactly 1."""
-
-    if SCHEMA_KEY not in document:
-        raise ConfigError(
-            f"{path}: {SCHEMA_KEY} is required and must be {SCHEMA_VERSION} (it is absent)"
-        )
-    found = document[SCHEMA_KEY]
-    # `true == 1` in Python, so a boolean must be refused explicitly: a `schema_version = true`
-    # document is a typo, not version one.
-    if isinstance(found, bool) or not isinstance(found, int) or found != SCHEMA_VERSION:
-        raise ConfigError(f"{path}: {SCHEMA_KEY} must be {SCHEMA_VERSION}, found {found!r}")
-
-
-def _check_keys(table: Mapping[str, Any], allowed: frozenset[str], where: str, path: Path) -> None:
-    """Refuse any key outside `allowed`, naming the table and each offending key."""
-
-    unknown = sorted(set(table) - allowed)
-    if unknown:
-        raise ConfigError(f"{path}: {where} names unknown key(s): {', '.join(unknown)}")
 
 
 def _require_str(table: Mapping[str, Any], key: str, label: str, path: Path) -> str:
@@ -128,12 +104,16 @@ def _harnesses(body: Mapping[str, Any], label: str, path: Path) -> tuple[str, ..
     return tuple(value)
 
 
-def _route(route_id: str, body: Any, path: Path, providers: ProviderRegistry) -> Route:
-    """One `[route.<id>]` table: required keys, resolvable references, a legal effort."""
+def _route(body: Any, position: int, path: Path, providers: ProviderRegistry) -> Route:
+    """One `[[route]]` element: required keys, resolvable references, a legal effort."""
 
-    label = f'[route."{route_id}"]'
     if not isinstance(body, dict):
-        raise ConfigError(f"{path}: {label} must be a table, found {type(body).__name__}")
+        raise ConfigError(
+            f"{path}: [[{ROUTE_TABLE}]] entry {position} must be a table, found "
+            f"{type(body).__name__}"
+        )
+    route_id = _entry_id(body, ROUTE_TABLE, path)
+    label = f"route {route_id!r}"
     _check_keys(body, ROUTE_KEYS, label, path)
     for key in REQUIRED_ROUTE_ORDER:
         # Named before any value check, so a route missing several fields still reports the
@@ -179,6 +159,24 @@ def _route(route_id: str, body: Any, path: Path, providers: ProviderRegistry) ->
     )
 
 
+def _route_entries(table: Any, path: Path) -> list[Any]:
+    """The document's `[[route]]` elements, or a refusal naming what was found instead."""
+
+    if isinstance(table, list):
+        return list(table)
+    if isinstance(table, dict):
+        raise ConfigError(
+            schema_1_refusal(
+                path,
+                ROUTE_TABLE,
+                '[[route]] with id = "<id>"',
+            )
+        )
+    raise ConfigError(
+        f"{path}: [[{ROUTE_TABLE}]] must be an array of tables, found {type(table).__name__}"
+    )
+
+
 def load(path: Path, providers: ProviderRegistry) -> RouteRegistry:
     """Load one route registry, or refuse with the file, table and field named."""
 
@@ -186,15 +184,16 @@ def load(path: Path, providers: ProviderRegistry) -> RouteRegistry:
     document = _read_document(path)
     _check_schema_version(document, path)
     _check_keys(document, {SCHEMA_KEY, ROUTE_TABLE}, "top level", path)
-    table = document.get(ROUTE_TABLE, {})
-    if not isinstance(table, dict):
-        raise ConfigError(
-            f"{path}: [{ROUTE_TABLE}] must be a table, found {type(table).__name__}"
-        )
-    return RouteRegistry(
-        path=path,
-        routes={
-            route_id: _route(route_id, body, path, providers)
-            for route_id, body in table.items()
-        },
-    )
+    routes: dict[str, Route] = {}
+    if ROUTE_TABLE in document:
+        for position, entry in enumerate(_route_entries(document[ROUTE_TABLE], path), start=1):
+            route = _route(entry, position, path, providers)
+            if route.id in routes:
+                # Two array elements with one id: `tomllib` accepts both, so this is the only
+                # check that can refuse them.
+                raise ConfigError(
+                    f"{path}: route id {route.id!r} is declared twice; one route may appear only "
+                    "once"
+                )
+            routes[route.id] = route
+    return RouteRegistry(path=path, routes=routes)

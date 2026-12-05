@@ -59,25 +59,37 @@ by the operator and both gitignored:
 
 | file | declares | verb |
 |---|---|---|
-| `providers.toml` | `[provider.<id>]` service facts (`kind`, `api_dialect`, `base_url` where applicable, the documentation-only `default_effort`) and one `[provider.<id>.account.<a>]` table per subscription/credential | `agctl providers` |
-| `routes.toml` | `[route.<id>]` assignments: `provider`, `account`, `model`, **`effort`**, `harnesses = [...]` | `agctl routes` |
+| `providers.toml` | `[[provider]]` elements: `id` plus the service facts (`kind`, `api_dialect`, `base_url` where applicable, the documentation-only `default_effort`), and one `[[provider.account]]` element per subscription/credential | `agctl providers` |
+| `routes.toml` | `[[route]]` elements: `id`, then the assignment `provider`, `account`, `model`, **`effort`**, `harnesses = [...]` | `agctl routes` |
 
+Both files are `schema_version = 2`, an **array of tables**. Every entry names itself with
+`id = "..."`, a value in its own right: `id = "gpt-6.2-sol"` is one id, exactly like
+`id = "openai-codex"`. No id ever needs quoting.
 - **Every route states its own `effort`.** A route without it is refused at load, naming the
   route and the field; a provider's `default_effort` is documentation the view labels
   "not inherited" and no launch ever reads. A route whose effort differs from the provider's
   documented default is an ordinary use-case choice, not an error (DESIGN §5.4).
 - **The load is strict.** An unknown key, a missing or dangling `provider`/`account`
   reference, a duplicate identity, an `api_dialect` outside the supported set, an effort
-  outside the seven Pi accepts (`off, minimal, low, medium, high, xhigh, max`) or a
-  `schema_version` other than `1` refuses the whole file with exit 2, naming the file, table
-  and field; no partially built registry is ever used. Absence is a refusal naming the path,
-  never "no providers".
+  outside the seven Pi accepts (`off, minimal, low, medium, high, xhigh, max`), a duplicate
+  `id`, an orphaned `[[provider.account]]`, or a `schema_version` other than `2` refuses the
+  whole file with exit 2, naming the file, table and field; no partially built registry is ever
+  used. Absence is a refusal naming the path, never "no providers".
+- **Schema 1 is refused, never translated.** A file still written as root tables
+  (`[provider."openai-codex"]`, `[route.<id>]`) or declaring `schema_version = 1` is a
+  configuration error naming the file, the version found and the arrays to write instead. It
+  is never auto-migrated: a silent rewrite would turn a deliberate operator decision into an
+  invisible edit.
 - **Capability is checked per `(harness, api_dialect)` pair.** Only the pairs an adapter really
   exercises are enabled — `pi` with `openai-codex` and `pi` with `openai-compatible` in this
   milestone. Claude Code and Codex have no enabled pair yet, so a route listing them is
   refused with the accepted pairs named. Protocol compatibility alone proves nothing.
-- **Quoted keys are mandatory for a dotted id**: `[provider."openai-codex"]` is one id,
-  `[provider.openai.codex]` would be nested tables and is refused.
+- **No id needs quoting, ever.** Entries are array elements, and an `id` is a value rather
+  than a dotted table key, so TOML has nothing to split — the retired rule that a dotted id
+  had to be quoted (`[provider."gpt-6.2-sol"]`, because `[provider.gpt-6.2-sol]` splits into
+  `provider.gpt-6` + `.2-sol`) has no counterpart here. A `[[provider.account]]` attaches to
+  the most recently declared `[[provider]]`, so an account written before any provider is
+  refused by its own id rather than silently left on no provider.
 - **`agctl providers` reports credential readiness, not model availability.** Each account
   gets `credential=ready` or `credential=not_ready:<reason>` in its own field: a subscription
   is ready when its agent directory holds the `auth.json` pi reads, a key account when its
@@ -89,6 +101,36 @@ by the operator and both gitignored:
   and the declared ids, and `--json` prints `agctl-providers/1` / `agctl-routes/1`. Both verbs
   are read-only: nothing is written, no lock is taken, no host or network is reached and no
   subprocess runs.
+
+A `providers.toml` in the shipped shape:
+
+```toml
+schema_version = 2
+
+[[provider]]
+id = "openai-codex"
+kind = "openai-subscription"
+api_dialect = "openai-codex"
+default_effort = "xhigh"      # documentation only; never inherited by a route
+
+[[provider.account]]
+id = "github2"
+auth_home = "~/.pi-codex-github2"
+```
+
+A `routes.toml` in the shipped shape, resolved against the provider registry beside it:
+
+```toml
+schema_version = 2
+
+[[route]]
+id = "impl-github2-luna"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "xhigh"
+harnesses = ["pi"]
+```
 
 The two committed `providers.sample.toml` and `routes.sample.toml` beside the modules are a
 **starting point, never a default**: nothing falls back to them, and a missing live file is a
