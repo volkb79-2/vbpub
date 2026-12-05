@@ -1262,11 +1262,12 @@ check_review_base() {
   printf 'one\n' > "$wt/a.txt"
   git -C "$wt" add a.txt
   git -C "$wt" commit -qm 'first series commit'
-  local first
+  local first second
   first=$(git -C "$wt" rev-parse HEAD)
   printf 'two\n' > "$wt/b.txt"
   git -C "$wt" add b.txt
   git -C "$wt" commit -qm 'second series commit'
+  second=$(git -C "$wt" rev-parse HEAD)
   printf 'three\n' > "$wt/c.txt"
   git -C "$wt" add c.txt
   git -C "$wt" commit -qm 'third series commit'
@@ -1287,8 +1288,10 @@ check_review_base() {
   fi
   local material=$CONTROLLER_ROOT/runs/$run.review
   [[ -f $material/base.txt ]] || fail 'the review base was not recorded with the material'
-  [[ $(cat "$material/base.txt") == "base=$first" ]] \
+  grep -qxF "base=$first" "$material/base.txt" \
     || fail 'the recorded base is not the --base the caller passed'
+  grep -qxF 'base_source=explicit' "$material/base.txt" \
+    || fail 'an explicit --base is not recorded as explicit'
   ! grep -qF 'first series commit' "$material/commits.txt" \
     || fail 'the review range includes the commit BEFORE the explicit base'
   grep -qF 'second series commit' "$material/commits.txt" \
@@ -1297,19 +1300,82 @@ check_review_base() {
   grep -qF 'base.txt` -- the review base this range starts from' "$material/prompt.md" \
     || fail 'the review prompt does not name the review base'
 
-  # (b) A base that cannot be established refuses: no commits.txt, no launch.
-  local run2=base-refused
-  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
-      CONTROLLER_OD_STATE="$STATE" CONTROLLER_BASE_REF=refs/remotes/does-not-exist \
-      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-refused-session" \
+  # (b) With no --base the branch's OWN upstream wins (that is "the branch's own
+  # base", CTL-103), and with NO upstream the fallback is `merge-base HEAD
+  # origin/main` -- the mechanism that mis-based the L4 review -- whose result is
+  # RECORDED (base_source=origin/main-fallback) and quoted, so a widened range is
+  # VISIBLE instead of silently implied by the diff.
+  local run3=base-default
+  git -C "$wt" update-ref refs/remotes/origin/main "$first"
+  # Give the branch a real upstream so the first half is exercised: the review
+  # must NOT use origin/main-fallback when the branch tracks something.
+  # A configured upstream needs a remote with a fetch refspec, or git refuses to
+  # treat the remote-tracking ref as a branch: measured in a scratch repo.
+  git -C "$wt" config remote.origin.url .
+  git -C "$wt" config --add remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  git -C "$wt" update-ref refs/remotes/origin/series "$second"
+  git -C "$wt" config branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".remote origin
+  git -C "$wt" config branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".merge refs/heads/series
+  if ! PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-default-session" \
       FAKE_PI_RC=0 \
-      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run2" \
-      --report "$ROOT/base-refused.report.md" --account volker \
-      > "$ROOT/$run2.launch.log" 2>&1 < /dev/null; then
-    cat "$ROOT/$run2.launch.log" >&2
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run3" \
+      --report "$ROOT/base-default.report.md" --account volker \
+      > "$ROOT/$run3.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run3.launch.log" >&2
+    fail 'a review with a derivable default base failed'
+  fi
+  local material3=$CONTROLLER_ROOT/runs/$run3.review
+  [[ -f $material3/base.txt ]] || fail 'the default review base was not recorded'
+  grep -qxF "base=$second" "$material3/base.txt" \
+    || fail 'the default base is not the branch upstream merge base (got: '$(cat "$material3/base.txt")')'
+  grep -qxF 'base_source=explicit' "$material3/base.txt" \
+    || fail 'a base taken from the branch upstream is not recorded as explicit'
+  # The upstream base is the branch's own base: it excludes everything before it.
+  ! grep -qF 'first series commit' "$material3/commits.txt" \
+    || fail 'the branch-upstream base still includes the commit before it'
+
+  # (c) An --base that is not a commit refuses, and never falls back to the
+  # default: a caller who named a base gets that base or nothing.
+  local run4=base-invalid
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-invalid-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run4" \
+      --report "$ROOT/base-invalid.report.md" --account volker --base deadbeefdeadbeef \
+      > "$ROOT/$run4.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run4.launch.log" >&2
+    fail 'an unreadable --base was accepted'
+  fi
+  grep -q 'is not a commit in' "$ROOT/$run4.launch.log" \
+    || fail 'an unreadable --base does not name its refusal'
+  [[ ! -e $CONTROLLER_ROOT/runs/$run4.review/base.txt ]] \
+    || fail 'an unreadable --base still recorded a base'
+
+  # (d) A repository with no origin/main and no HEAD^ refuses instead of
+  # reviewing an unknown range: a single root commit and no upstream is the one
+  # state in which no base can be established at all.
+  local rt=$ROOT/base-root
+  mkdir -p -- "$rt"
+  git -C "$rt" init -q
+  git -C "$rt" config user.name test
+  git -C "$rt" config user.email test@example.invalid
+  printf 'only\n' > "$rt/only.txt"
+  git -C "$rt" add only.txt
+  git -C "$rt" commit -qm 'root commit'
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-root-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$rt" "$ROOT/base-prompt.md" base-root \
+      --report "$ROOT/base-root.report.md" --account volker \
+      > "$ROOT/base-root.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/base-root.launch.log" >&2
     fail 'a review with no establishable base was accepted'
   fi
-  grep -q 'no review base could be established' "$ROOT/$run2.launch.log" \
+  grep -q 'no review base could be established' "$ROOT/base-root.launch.log" \
     || fail 'the no-base refusal does not say a base could not be established'
   return 0
 }
