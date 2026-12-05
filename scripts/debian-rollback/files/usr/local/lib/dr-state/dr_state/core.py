@@ -38,10 +38,10 @@ _PACKAGE_RE = re.compile(
     r"^(apt|base-files|dpkg|libc6|systemd|systemd-sysv|systemd-boot|"
     r"systemd-boot-efi|linux-image)"
 )
-_ESP_UUID_RE = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-)
+# Restrict the token to blkid's exact vfat 4-4 form before interpolating it into
+# GRUB's search line; that shape contains no syntax that could inject a command.
+# The 8-4-4-4-12 shape is for other filesystems, not this /boot/efi vfat entry.
+_ESP_UUID_RE = re.compile(r"^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")
 
 # The boot chain a target carries, recorded by ``install-btrfs.sh`` in
 # ``/etc/dr-boot-chain``. ``signed-shim`` is Debian's signed first stage (shim) plus
@@ -1408,7 +1408,10 @@ def _install_signed_chain(context: Context) -> None:
 
 
 def _esp_uuid(paths: Paths) -> str:
-    """The ESP's UUID as recorded in the `fstab` this reads; refuses when there is no `/boot/efi` vfat line."""
+    """Return the ESP's 4-4 vfat UUID recorded in fstab.
+
+    Refuse malformed or missing ESP entries.
+    """
 
     try:
         lines = paths.fstab.read_text(encoding="utf-8").splitlines()
@@ -1433,7 +1436,7 @@ def _esp_uuid(paths: Paths) -> str:
             if source.startswith("UUID="):
                 raise Refused(
                     f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
-                    "expected UUID=<8-4-4-4-12 hex digits>"
+                    "expected vfat UUID=<4-4 hex digits>"
                 )
             continue
         if source.startswith("UUID="):
@@ -1441,7 +1444,7 @@ def _esp_uuid(paths: Paths) -> str:
             if not _ESP_UUID_RE.fullmatch(uuid):
                 raise Refused(
                     f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
-                    "expected UUID=<8-4-4-4-12 hex digits>"
+                    "expected vfat UUID=<4-4 hex digits>"
                 )
             return uuid
     raise Refused(
