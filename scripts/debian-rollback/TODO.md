@@ -40,9 +40,12 @@ guide; work packages are tracked below.
 ## ZFS
 
 The L3 core port now includes `storage/zfs.py` and `boot/zbm.py`; DR-84 records
-the earlier core split. The ZFS ISO has not been built from this candidate, and
-P-44 guest acceptance has not run. DR-96 tracks the still-unproven snapshot,
-clone/promote rollback and no-swap behavior; DR-189 tracks the ISO and guest
+the earlier core split. The separate ZFS builder and the combined
+btrfs-or-ZFS builder are in the source tree, with offline synthetic-base
+coverage. No real ISO has been built from a checksum-verified Debian Live base;
+the combined image has not booted or installed in a guest, and P-44 guest
+acceptance has not run. DR-96 tracks the still-unproven snapshot,
+clone/promote rollback and no-swap behavior; DR-192 tracks the ISO and guest
 handoff. PoC evidence is archived outside git (it contains a password hash);
 the install and runtime history remains in the
 [ZFS PoC plan](docs/ZFS-POC-PLAN.md) and its dated reports.
@@ -77,7 +80,8 @@ the install and runtime history remains in the
 - Later:
   - Loader-contract tier.
   - Release matrix on ISO-built disks.
-  - Build the ZFS ISO and run P-44 guest acceptance (DR-189, DR-96).
+  - Build the combined installer ISO from a verified Debian Live base and run
+    P-44 guest acceptance against its ZFS selection (DR-192, DR-96).
 
 ## Open items
 
