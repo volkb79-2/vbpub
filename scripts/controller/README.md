@@ -104,6 +104,13 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 `resume-read.sh <main|platform|core|assay|hostobs|edge|rollback>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
+The role list is fixed (`resume-read.sh:35`, `TOPICS`): a **project sub-controller**
+such as `vbpub-agctl` is not one of them, so the hook's
+`resume-read.sh vbpub-agctl` exits 2 with a usage line and prints nothing.
+Until CTL-105 gives a project role a slice set, such a session reads its own
+`PRIME.md`, `HANDOFF.md` and latest `STATE.md` blocks directly — by absolute
+path, since its cwd may be a worktree.
+
 ## Successor restart (`compact-resume.sh`, `clear-resume.sh`)
 
 `compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` (default: `/compact`, background work survives) and `clear-resume.sh <tmux-pane-id> <prompt-file> <log-file>` (clean slate: `/clear`) restart an interactive Claude Code session in a tmux pane and type the prompt file; both share `resume-lib.sh`; launch detached with `setsid nohup`; procedure, exit codes and limits: AGENTS.md "Successor restart of an interactive session".
@@ -1048,6 +1055,17 @@ the selected provider. Override the launch with `PI_CTL_MODEL`,
 `PI_CTL_PRIME`. Keep credentials in `$HOME/.env.ai`, never in argv, tmux
 arguments, command output, or logs.
 
+`PI_CTL_CWD` is not only where prompt-relative reads happen: the pi-ctl
+extension resolves the **repository** from the controller's launch cwd and
+requires a job worktree to sit strictly under `<that repository>/.worktrees`.
+A controller launched with `PI_CTL_CWD` inside a git worktree resolves the
+worktree as its repository (a worktree's `.git` is a file, not a directory), so
+`start_job` refuses every job with
+`ENOENT ... lstat '<worktree>/.worktrees'`. A `cd` inside a tool call does not
+change it — the value is fixed at launch. Launch a controller that dispatches
+jobs from the main checkout; the default already does (`pi-ctl-launch.sh:76`
+uses `$REPO_ROOT`). Filed as CTL-104.
+
 The launcher selects `pi-pidns-extension.js` and `pi-ctl/extension.mjs`
 explicitly with `--no-extensions`; it also uses `--no-approve` so an unattended
 launch ignores trust-gated project-local resources without a trust dialog. It
@@ -1067,6 +1085,14 @@ node scripts/controller/pi-ctl/bridge.mjs watch
 # Later, from a main shell after recording the message id:
 node scripts/controller/pi-ctl/bridge.mjs ack "$message_id"
 ```
+
+A `send_message` to a role with no **live lock** in `locks/<role>.lock` writes
+the envelope and returns success, but nothing drains `inbox/<role>/`: there is
+no receiver, and the tool has no way to know. It is therefore not a delivery
+receipt. Check `ls ~/controller/pi-ctl/locks/` before relying on a reply
+channel, and treat an unread queue as "the peer is not running", not as "the
+peer is ignoring me". `locks/` names only roles some process started and still
+holds; the absence of a lock is the signal.
 
 Any local shell can queue a peer message without pi's `send_message` tool: the
 script writes the same envelope the extension writes, atomically, and prints the
