@@ -651,13 +651,10 @@ class _OCIClient:
             or self.source.get("username_env")
         ):
             raise primary_error
+        # the URL check keeps an auth.docker.io failure from being mirrored
         if isinstance(primary_error, RegistryRateLimitedError):
             if primary_error.url != url:
                 raise primary_error
-        elif url not in str(primary_error):
-            # A 429 or network failure from auth.docker.io is not a failed
-            # manifest read from registry-1.docker.io.
-            raise primary_error
 
         parsed = urllib.parse.urlsplit(url)
         reason = "rate-limited" if isinstance(primary_error, RegistryRateLimitedError) else "unreachable"

@@ -2836,9 +2836,8 @@ def _run_resolve(
     except RegistryRequestBudgetExceeded as exc:
         saved = len(resume.entries)
         wrote_resume = resume.save()
-        if not resume.persist:
-            resume_note = f"dry run did not write resume data to {resume.path}"
-        elif wrote_resume:
+        # _run_versions rejects request budgets with --dry-run before this path.
+        if wrote_resume:
             resume_note = f"resume data for {saved} target(s) is available at {resume.path}"
         else:
             resume_note = f"could not write resume data for {saved} target(s) to {resume.path}"
