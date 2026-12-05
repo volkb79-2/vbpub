@@ -20,7 +20,7 @@ set -u
 # the current directory, else the one of the checkout holding this script], RESUME_READ_REPO [the
 # checkout holding this script; where git runs], RESUME_READ_PROGRAM [PROGRAM-2026-11-24: the
 # programme directory under the state directory], RESUME_READ_CAP_<SLICE> overrides a cap below,
-# RESUME_READ_TOTAL [24000 B] the budget the caps are scaled to fit.
+# RESUME_READ_TOTAL [26500 B] the budget the caps are scaled to fit.
 # OUTPUT BUDGET: the Bash tool turns output above about 30,000 characters into a persisted file with
 # a 2 KB preview, so ONE call must stay under it. RESUME_READ_TOTAL is that budget: each cap below is
 # scaled down, proportionally and in whole bytes, when the number of slices a role prints times their

@@ -205,7 +205,7 @@ done
 ! grep -qE '\b(curl|wget|ssh|nc|git +(fetch|pull|push))\b' "$SCRIPT" || fail 'resume-read.sh must stay offline'
 
 # --- 6. the output budget (M3): the Bash tool persists anything above about 30,000 characters, so the
-# default caps of every role must sum within RESUME_READ_TOTAL (24000 B) and a real read must stay
+# default caps of every role must sum within RESUME_READ_TOTAL (26500 B) and a real read must stay
 # under it. The numbers are read from the script's own defaults, not from a copy here.
 defaults() { # defaults <SLICE>...: the DEFAULT of each cap, parsed from the script's own text
   # (sourcing the script would run a read, and a copy of the numbers here would drift silently)
