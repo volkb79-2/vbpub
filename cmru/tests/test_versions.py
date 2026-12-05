@@ -4552,6 +4552,170 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
         )
 
 
+def test_narrow_resolve_merges_existing_oci_record_and_preserves_unselected_entries(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    previous_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0", "tag": "v1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0", "reason": "keep y"},
+        "oci.z": {"image": "ghcr.io/acme/z", "version": "3.0.0", "tag": "v3.0.0", "digest": "sha256:z"},
+    }
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "schema_version": 1, "generated_by": "cmru versions resolve",
+        "resolved_at": "2026-09-01T00:00:00Z", "targets": previous_targets,
+    }), encoding="utf-8")
+    declarations = {
+        target_id: {"oci": {"image": f"ghcr.io/acme/{target_id[-1]}"}}
+        for target_id in previous_targets
+    }
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, declarations, now=now, outputs={},
+        oci_results={"oci.x": selected}, target_ids={"oci.x"},
+    )
+
+    payloads = {path.name: json.loads(content) for path, content in files}
+    assert set(payloads) == {"oci-images-20260924.json", "oci-images.json"}
+    for payload in payloads.values():
+        assert set(payload["targets"]) == {"oci.x", "oci.y", "oci.z"}
+        assert payload["targets"]["oci.x"]["version"] == "1.2.0"
+        assert payload["targets"]["oci.y"] == previous_targets["oci.y"]
+        assert payload["targets"]["oci.z"] == previous_targets["oci.z"]
+        assert payload["resolved_at"] == "2026-09-24T00:00:00Z"
+
+
+def test_narrow_resolve_keeps_old_entry_for_selected_target_without_result(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    old_y = {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"}
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {"oci.y": old_y},
+    }), encoding="utf-8")
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, {
+            "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+            "oci.y": {"oci": {"image": "ghcr.io/acme/y"}},
+        }, now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x", "oci.y"},
+    )
+
+    payload = json.loads(next(content for path, content in files if path.name == "oci-images.json"))
+    assert payload["targets"]["oci.y"] == old_y
+
+
+def test_narrow_resolve_template_context_includes_unselected_oci_record(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.y"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "resolved_at": "2026-09-01T00:00:00Z",
+        "targets": {"oci.y": {
+            "image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0",
+            "released_at": "2026-08-01T00:00:00Z", "age_source": "registry",
+        }},
+    }), encoding="utf-8")
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected},
+        {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}, "oci.y": {"oci": {"image": "ghcr.io/acme/y"}}},
+        now=now, outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+    )
+
+    assert (tmp_path / "out/stable.txt", "2.0.0") in files
+
+
+def test_narrow_resolve_template_context_includes_unselected_resolved_state(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.y"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    declarations = {
+        "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+        "oci.y": {
+            "oci": {"image": "ghcr.io/acme/y"},
+            "resolved": {
+                "version": "2.1.0", "age_cutoff": "2026-09-10T00:00:00Z",
+                "sources": {"oci": {
+                    "version": "2.1.0", "released_at": "2026-08-01T00:00:00Z",
+                    "age_source": "registry", "tag": "v2.1.0",
+                }},
+            },
+        },
+    }
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, declarations, now=now,
+        outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        target_owners={"oci.x": "demo", "oci.y": "demo"},
+    )
+
+    assert (tmp_path / "out/stable.txt", "2.1.0") in files
+
+
+def test_narrow_resolve_template_missing_target_names_id_and_selection(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.missing'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.missing"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
 def test_template_dependency_and_strict_render_failures(monkeypatch, tmp_path):
     template = tmp_path / "template.j2"
     template.write_text("{{ missing }}", encoding="utf-8")

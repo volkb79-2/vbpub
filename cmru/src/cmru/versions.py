@@ -1470,11 +1470,83 @@ def _safe_relative_path(root: Path, value: str, *, label: str) -> Path:
     return candidate
 
 
+class _MissingTemplateTarget(RuntimeError):
+    def __init__(self, target_id: object):
+        super().__init__(str(target_id))
+        self.target_id = str(target_id)
+
+
+class _TemplateTargets(dict):
+    def __init__(self, values: Mapping[str, object], target_selection: set[str] | None):
+        super().__init__(values)
+        self.target_selection = target_selection
+
+    def __getitem__(self, target_id):
+        if self.target_selection is not None and target_id not in self:
+            raise _MissingTemplateTarget(target_id)
+        return super().__getitem__(target_id)
+
+
+def _template_target_from_state(
+    state: Mapping[str, object], declaration: Mapping[str, object], owner: str | None,
+) -> dict[str, object] | None:
+    if not isinstance(state.get("version"), str):
+        return None
+    raw_sources = state.get("sources", {})
+    sources: dict[str, dict[str, object]] = {}
+    if isinstance(raw_sources, dict):
+        for source_type, raw_source in sorted(raw_sources.items()):
+            if not isinstance(raw_source, dict):
+                continue
+            sources[source_type] = {
+                "version": raw_source.get("version"),
+                "released_at": raw_source.get("released_at"),
+                "age_source": raw_source.get("age_source"),
+                **({"tag": raw_source["tag"]} if "tag" in raw_source else {}),
+                **({"digest": raw_source["digest"]} if "digest" in raw_source else {}),
+            }
+    return {
+        "version": state["version"],
+        "override": declaration.get("version") is not None,
+        "reason": state.get("provenance", declaration.get("reason")),
+        "expires": declaration.get("expires"),
+        "owner": owner,
+        "age_cutoff": state.get("age_cutoff"),
+        "sources": sources,
+    }
+
+
+def _template_target_from_oci_record(
+    record: Mapping[str, object], declaration: Mapping[str, object], owner: str | None,
+) -> dict[str, object] | None:
+    if not isinstance(record.get("version"), str):
+        return None
+    source = {
+        "version": record.get("version"),
+        "released_at": record.get("released_at"),
+        "age_source": record.get("age_source"),
+        **({"tag": record["tag"]} if "tag" in record else {}),
+        **({"digest": record["digest"]} if "digest" in record else {}),
+    }
+    return {
+        "version": record["version"],
+        "override": declaration.get("version") is not None,
+        "reason": record.get("reason", declaration.get("reason")),
+        "expires": declaration.get("expires"),
+        "owner": owner,
+        "age_cutoff": None,
+        "sources": {"oci": source},
+    }
+
+
 def _template_artifacts(
     project_root: Path,
     outputs: Mapping[str, Mapping[str, str]],
     results: Mapping[str, TargetResult],
     date_string: str,
+    *,
+    extra_targets: Mapping[str, Mapping[str, object]] | None = None,
+    target_selection: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
     if not outputs:
         return []
@@ -1485,29 +1557,32 @@ def _template_artifacts(
             "configured [versions.outputs] require Jinja2; install CMRU with its "
             "versions-templates extra"
         ) from exc
+    target_context = {
+        target_id: {
+            "version": result.version,
+            "override": result.override,
+            "reason": result.reason,
+            "expires": result.expires,
+            "owner": result.owner,
+            "age_cutoff": _timestamp(result.age_cutoff),
+            "sources": {
+                source_type: {
+                    "version": item.version,
+                    "released_at": _timestamp(item.released_at),
+                    "age_source": item.age_source,
+                    "tag": item.tag,
+                    "digest": item.digest,
+                }
+                for source_type, item in sorted(result.sources.items())
+            },
+        }
+        for target_id, result in sorted(results.items())
+    }
+    for target_id, target in (extra_targets or {}).items():
+        target_context.setdefault(target_id, dict(target))
     context = {
         "resolved_at": max((_timestamp(item.resolved_at) for item in results.values()), default=None),
-        "targets": {
-            target_id: {
-                "version": result.version,
-                "override": result.override,
-                "reason": result.reason,
-                "expires": result.expires,
-                "owner": result.owner,
-                "age_cutoff": _timestamp(result.age_cutoff),
-                "sources": {
-                    source_type: {
-                        "version": item.version,
-                        "released_at": _timestamp(item.released_at),
-                        "age_source": item.age_source,
-                        "tag": item.tag,
-                        "digest": item.digest,
-                    }
-                    for source_type, item in sorted(result.sources.items())
-                },
-            }
-            for target_id, result in sorted(results.items())
-        },
+        "targets": _TemplateTargets(target_context, target_selection),
     }
     environment = Environment(undefined=StrictUndefined, autoescape=False)
     artifacts: list[tuple[Path, str]] = []
@@ -1523,6 +1598,12 @@ def _template_artifacts(
             raise VersionsError(f"could not read version template {output_id!r}: {exc}") from exc
         try:
             rendered = environment.from_string(source).render(**context)
+        except _MissingTemplateTarget as exc:
+            selection = ", ".join(sorted(target_selection or ()))
+            raise VersionsError(
+                f"could not render version output {output_id!r}: target {exc.target_id!r} "
+                f"has no resolved state or prior OCI record in the narrowed --target selection [{selection}]"
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             # The one justified broad catch (CMRU-C): the render evaluates
             # user-authored template expressions, which may raise anything
@@ -1546,6 +1627,8 @@ def _native_output_files(
     now: datetime,
     outputs: Mapping[str, Mapping[str, str]],
     oci_results: Mapping[str, TargetResult] | None = None,
+    target_ids: set[str] | None = None,
+    target_owners: Mapping[str, str] | None = None,
 ) -> list[tuple[Path, str]]:
     files: list[tuple[Path, str]] = []
     date_string = now.astimezone(timezone.utc).strftime("%Y%m%d")
@@ -1568,29 +1651,68 @@ def _native_output_files(
                     **({"digest": candidate.digest} if candidate.digest else {}),
                 }
 
+    stable_oci_path: Path | None = None
+    previous_oci_targets: dict[str, object] = {}
+    oci_paths: tuple[Path, Path] | None = None
+    if oci_items or outputs and target_ids is not None:
+        stable_oci_path = _safe_relative_path(project_root, "versions/oci-images.json", label="generated OCI path")
     if oci_items:
+        assert stable_oci_path is not None
+        oci_paths = (
+            _safe_relative_path(project_root, f"versions/oci-images-{date_string}.json", label="generated OCI path"),
+            stable_oci_path,
+        )
+    paths_to_check = oci_paths or ((stable_oci_path,) if stable_oci_path is not None else ())
+    for path in paths_to_check:
+        if not path.exists():
+            continue
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}") from exc
+        if not isinstance(previous, dict) or previous.get("generated_by") != "cmru versions resolve":
+            raise VersionsError(f"refusing to overwrite an OCI output not generated by CMRU: {path}")
+        if path == stable_oci_path:
+            previous_targets = previous.get("targets", {})
+            if not isinstance(previous_targets, dict):
+                raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}")
+            previous_oci_targets = previous_targets
+
+    if oci_items:
+        merged_oci_items = {**previous_oci_targets, **oci_items}
         payload = {
             "schema_version": 1,
             "generated_by": "cmru versions resolve",
             "resolved_at": _timestamp(now),
-            "targets": oci_items,
+            "targets": merged_oci_items,
         }
         content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        oci_paths = (
-            _safe_relative_path(project_root, f"versions/oci-images-{date_string}.json", label="generated OCI path"),
-            _safe_relative_path(project_root, "versions/oci-images.json", label="generated OCI path"),
-        )
-        for path in oci_paths:
-            if path.exists():
-                try:
-                    previous = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}") from exc
-                if not isinstance(previous, dict) or previous.get("generated_by") != "cmru versions resolve":
-                    raise VersionsError(f"refusing to overwrite an OCI output not generated by CMRU: {path}")
         files.extend((path, content) for path in oci_paths)
 
-    files.extend(_template_artifacts(project_root, outputs, results, date_string))
+    template_targets: dict[str, dict[str, object]] = {}
+    owners = target_owners or {}
+    for target_id, declaration in declarations.items():
+        if target_id in results or not isinstance(declaration, Mapping):
+            continue
+        state = declaration.get("resolved")
+        if isinstance(state, dict):
+            context_target = _template_target_from_state(state, declaration, owners.get(target_id))
+            if context_target is not None:
+                template_targets[target_id] = context_target
+    for target_id, record in previous_oci_targets.items():
+        if target_id in results or target_id in template_targets or not isinstance(record, dict):
+            continue
+        declaration = declarations.get(target_id, {})
+        if not isinstance(declaration, Mapping):
+            declaration = {}
+        context_target = _template_target_from_oci_record(record, declaration, owners.get(target_id))
+        if context_target is not None:
+            template_targets[target_id] = context_target
+
+    files.extend(_template_artifacts(
+        project_root, outputs, results, date_string,
+        extra_targets=template_targets, target_selection=target_ids,
+    ))
     _assert_unique_output_paths(files)
     return files
 
@@ -2875,6 +2997,11 @@ def _run_resolve(
         native_results_by_project[name], oci_results_by_project[name] = _native_results_for_project(
             forge, name, project_root, results_by_project[name], declarations[name],
         )
+        local_target_ids = set(_local_target_overlays(forge, name))
+        target_owners = {
+            target_id: name if target_id in local_target_ids else "root"
+            for target_id in declarations[name]
+        }
         prepared_native[name] = _native_output_files(
             project_root,
             results_by_project[name],
@@ -2882,6 +3009,8 @@ def _run_resolve(
             now=resolved_at,
             outputs=outputs_by_project[name],
             oci_results=oci_results_by_project[name],
+            target_ids=target_ids,
+            target_owners=target_owners,
         )
         prepared_native[name].extend(
             _compile_python_constraints(
