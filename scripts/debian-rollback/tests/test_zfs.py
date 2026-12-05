@@ -196,6 +196,15 @@ class ZfsStorageTest(_support.TemporaryRootTest):
             self.storage.snapshot(self.install, self.manual)
         self.assertNotIn(f"{dataset(self.install)}@{self.manual.bare}", self.runner.snapshots)
 
+    def test_snapshot_refuses_a_same_leaf_snapshot_under_an_unrelated_holder(self) -> None:
+        existing = self.runner.add_snapshot(dataset(self.manual), self.apt.bare)
+
+        with self.assertRaisesRegex(Refused, "already exists"):
+            self.storage.snapshot(self.install, self.apt)
+
+        self.assertIn(existing, self.runner.snapshots)
+        self.assertNotIn(f"{dataset(self.install)}@{self.apt.bare}", self.runner.snapshots)
+
     def test_activate_clones_promotes_and_is_idempotent(self) -> None:
         self.runner.add_snapshot(
             dataset(self.install),
