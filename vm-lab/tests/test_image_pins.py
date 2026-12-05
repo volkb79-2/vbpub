@@ -74,5 +74,5 @@ def test_tag_only_qemu_base_is_rejected() -> None:
         "ARG DEBIAN_IMAGE_DIGEST=trixie-20261104-slim\n"
         "FROM debian:trixie-20261104-slim\n"
     )
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="pinned Debian digest"):
         _assert_debian_pin(reverted, entry, oci)
