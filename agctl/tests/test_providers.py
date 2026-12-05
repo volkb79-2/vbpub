@@ -81,18 +81,26 @@ def test_a_quoted_dotted_id_is_one_provider_key(tmp_path):
     assert "openai" not in registry.providers
 
 
-def test_an_unquoted_dotted_id_is_refused_rather_than_read_as_nested_tables(tmp_path):
-    text = """
-schema_version = 1
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A bare header with no keys: TOML splits the id, so the loader sees a provider whose
+        # table is empty.
+        "",
+        # A bare header with real keys: the split still yields a dotted id, which is the same
+        # mistake spelled with a full table.
+        'kind = "openai-subscription"\napi_dialect = "openai-codex"\n',
+    ],
+)
+def test_an_unquoted_dotted_id_is_refused_rather_than_read_as_nested_tables(tmp_path, body):
+    text = "schema_version = 1\n\n[provider.openai-codex]\n" + body
 
-[provider.openai-codex]
-kind = "openai-subscription"
-api_dialect = "openai-codex"
-"""
-    with pytest.raises(ag_config.ConfigError, match="codex") as raised:
+    with pytest.raises(ag_config.ConfigError, match="quote every dotted id") as raised:
         ag_providers.load(_write(tmp_path, text))
 
-    assert str(tmp_path / "providers.toml") in str(raised.value)
+    message = str(raised.value)
+    assert str(tmp_path / "providers.toml") in message
+    assert "openai-codex" in message
 
 
 def test_a_document_declaring_no_provider_is_an_empty_registry(tmp_path):
@@ -183,6 +191,11 @@ def test_an_absent_registry_file_refuses_naming_the_path(tmp_path):
         ),
         (
             'schema_version = 1\n[provider."p"]\nkind = "x"\napi_dialect = "openai-codex"\n'
+            "default_effort = \"\"\n",
+            "non-empty string",
+        ),
+        (
+            'schema_version = 1\n[provider."p"]\nkind = "x"\napi_dialect = "openai-codex"\n'
             '[provider."p".account."a"]\nkey_var = "V"\nkey_var = "W"\n',
             "TOML",  # a duplicate key is tomllib's own refusal, named with the file
         ),
@@ -221,7 +234,7 @@ api_dialect = "anthropic-messages"
     assert "openai-compatible" in message
 
 
-@pytest.mark.parametrize("effort", ["maximum", "", "HIGH"])
+@pytest.mark.parametrize("effort", ["maximum", "HIGH", "lo"])
 def test_an_invalid_default_effort_refuses_naming_the_value_and_the_set(tmp_path, effort):
     text = f"""
 schema_version = 1
