@@ -320,7 +320,15 @@ class ZfsStorage:
     def snapshot(self, source: ids.StateId, target: ids.StateId) -> None:
         """Create a checkpoint with its parent property in the atomic command."""
 
-        snapshot = f"{ROOT_DATASET}/{source.bare}@{target.bare}"
+        source_dataset = f"{ROOT_DATASET}/{source.bare}"
+        target_dataset = f"{ROOT_DATASET}/{target.bare}"
+        snapshot = f"{source_dataset}@{target.bare}"
+        datasets, snapshots = self._inventory()
+        if target_dataset in datasets or snapshot in snapshots:
+            raise Refused(
+                f"cannot create checkpoint {target.name}; "
+                f"{target_dataset if target_dataset in datasets else snapshot} already exists"
+            )
         try:
             self._run(
                 [

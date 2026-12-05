@@ -187,6 +187,10 @@ class ZfsStorageTest(_support.TemporaryRootTest):
             (self.install.name, "local"),
         )
 
+        with self.assertRaisesRegex(Refused, "already exists"):
+            self.storage.snapshot(self.install, self.apt)
+        self.assertIn(created, self.runner.snapshots)
+
         self.runner.partial_snapshot_failure = True
         with self.assertRaises(StorageError):
             self.storage.snapshot(self.install, self.manual)
