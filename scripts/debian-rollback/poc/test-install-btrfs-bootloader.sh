@@ -103,7 +103,7 @@ assert_signed_delegator_order() { # assert_signed_delegator_order LABEL MERGED_T
 run_dry grub-default
 contains grub-default-package "$WORK/grub-default.err" \
   '--include=linux-image-amd64,grub-efi-amd64,btrfs-progs'
-contains python3-package "$WORK/grub-default.err" 'systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server'
+contains python3-package "$WORK/grub-default.err" 'systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,python3-cffi-backend,openssh-server'
 assert_include grub "$WORK/grub-default.err" \
   linux-image-amd64,grub-efi-amd64,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,python3-cffi-backend,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
 contains grub-default-install "$WORK/grub-default.err" \
@@ -466,7 +466,7 @@ assert_payload_order grub "$WORK/grub-default.err"
 # unsigned package list above stays exactly as it is: this is a SECOND list for a second chain.
 run_dry grub-secure --secure-boot --bootloader grub
 assert_include secure-boot "$WORK/grub-secure.err" \
-  linux-image-amd64,grub-efi-amd64-signed,shim-signed,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
+  linux-image-amd64,grub-efi-amd64-signed,shim-signed,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,python3-cffi-backend,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
 contains secure-boot-install-grub "$WORK/grub-secure.err" \
   'chroot /mnt/drtarget /usr/local/sbin/dr-state install-grub'
 # The installed target records which chain it boots (signed-shim, or os for the unsigned image). The record is
