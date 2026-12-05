@@ -52,6 +52,9 @@ from .providers import (
 
 ROUTE_TABLE = "route"
 
+# What this module's schema 2 shape is, in the words its refusals use (never a provider's).
+ROUTE_SHAPE = 'one [[route]] element per assignment (id = "<id>")'
+
 ROUTE_KEYS = frozenset({ID_KEY, "provider", "account", "model", "effort", "harnesses"})
 REQUIRED_ROUTE_KEYS = frozenset({"provider", "account", "model", "effort", "harnesses"})
 # The order a missing required key is reported in: the order a reader would write them, so
@@ -166,11 +169,7 @@ def _route_entries(table: Any, path: Path) -> list[Any]:
         return list(table)
     if isinstance(table, dict):
         raise ConfigError(
-            schema_1_refusal(
-                path,
-                ROUTE_TABLE,
-                '[[route]] with id = "<id>"',
-            )
+            schema_1_refusal(path, ROUTE_TABLE, ROUTE_SHAPE)
         )
     raise ConfigError(
         f"{path}: [[{ROUTE_TABLE}]] must be an array of tables, found {type(table).__name__}"
@@ -182,7 +181,7 @@ def load(path: Path, providers: ProviderRegistry) -> RouteRegistry:
 
     path = Path(path)
     document = _read_document(path)
-    _check_schema_version(document, path)
+    _check_schema_version(document, path, ROUTE_SHAPE)
     _check_keys(document, {SCHEMA_KEY, ROUTE_TABLE}, "top level", path)
     routes: dict[str, Route] = {}
     if ROUTE_TABLE in document:

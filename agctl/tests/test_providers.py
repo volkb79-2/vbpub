@@ -480,7 +480,7 @@ def test_a_duplicate_provider_id_is_refused(tmp_path):
 
     assert [entry["id"] for entry in tomllib.loads(text)["provider"]] == ["a", "a"]
 
-    with pytest.raises(ag_config.ConfigError, match="provider id \"a\" is declared twice") as raised:
+    with pytest.raises(ag_config.ConfigError, match="provider id 'a' is declared twice") as raised:
         ag_providers.load(_write(tmp_path, text))
 
     assert str(tmp_path / "providers.toml") in str(raised.value)
@@ -498,12 +498,12 @@ def test_a_duplicate_account_id_within_one_provider_is_refused(tmp_path):
         "a",
     ]
 
-    with pytest.raises(ag_config.ConfigError, match='declares account id "a" twice') as raised:
+    with pytest.raises(ag_config.ConfigError, match="declares account id 'a' twice") as raised:
         ag_providers.load(_write(tmp_path, text))
 
     message = str(raised.value)
     assert str(tmp_path / "providers.toml") in message
-    assert 'provider "p"' in message
+    assert "provider 'p'" in message
 
 
 def test_the_same_account_id_under_two_different_providers_is_allowed(tmp_path):
@@ -518,18 +518,42 @@ def test_the_same_account_id_under_two_different_providers_is_allowed(tmp_path):
     )
 
 
-def test_an_orphaned_account_array_is_refused_by_name(tmp_path):
-    # TOML gives `[[provider.account]]` to the most recently declared `[[provider]]`; a file
-    # that opens with an account produces an account on no provider. The refusal names the
-    # account id, never an array index (an index would tell a reader nothing to fix).
-    text = 'schema_version = 2\n\n[[provider.account]]\nid = "ghost"\nauth_home = "x"\n'
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # An account array before any provider, with the id it names: refused by that name.
+        (
+            'schema_version = 2\n\n[[provider.account]]\nid = "ghost"\nauth_home = "x"\n',
+            "'ghost'",
+        ),
+        # Two of them: both named, because the operator has to find both.
+        (
+            'schema_version = 2\n\n[[provider.account]]\nid = "ghost"\nkey_var = "V"\n\n'
+            '[[provider.account]]\nid = "ghoul"\nkey_var = "V"\n',
+            "'ghost', 'ghoul'",
+        ),
+        # An element with no id names nothing, so the refusal says that rather than naming an
+        # empty string.
+        ("schema_version = 2\nprovider.account = [{ key_var = \"V\" }]\n", "an unnamed account"),
+        # An element that is not even a table, and an account array that is empty: both are
+        # still "before any provider", and both must refuse rather than load.
+        ("schema_version = 2\nprovider.account = [3]\n", "an unnamed account"),
+        ("schema_version = 2\nprovider.account = []\n", "an unnamed account"),
+        # An account array that is not an array at all.
+        ("schema_version = 2\nprovider.account = \"x\"\n", "must be an array of tables"),
+    ],
+)
+def test_an_orphaned_account_array_is_refused_by_name(tmp_path, text, expected):
+    path = _write(tmp_path, text)
 
-    with pytest.raises(ag_config.ConfigError, match="ghost") as raised:
-        ag_providers.load(_write(tmp_path, text))
+    with pytest.raises(ag_config.ConfigError, match=expected) as raised:
+        ag_providers.load(path)
 
     message = str(raised.value)
-    assert str(tmp_path / "providers.toml") in message
-    assert "[[provider]]" in message
+    assert str(path) in message
+    assert "before any" in message
+    # Never an array index: an index says nothing a reader can act on.
+    assert "index" not in message
 
 
 def test_an_account_array_before_its_provider_never_joins_a_provider(tmp_path):

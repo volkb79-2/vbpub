@@ -136,7 +136,15 @@ def schema_1_version_refusal(path: Path, shape: str) -> str:
     )
 
 
-def _check_schema_version(document: Mapping[str, Any], path: Path) -> None:
+# What this module's schema 2 shape is, in the words its refusals use. Each loader states its
+# own, so a routes file is never told to write a `[[provider]]` element.
+PROVIDER_SHAPE = (
+    'one [[provider]] element per service (id = "<id>"), then its [[provider.account]] '
+    'elements (id = "<account>")'
+)
+
+
+def _check_schema_version(document: Mapping[str, Any], path: Path, shape: str) -> None:
     """`schema_version` is mandatory, an integer (never the boolean `true`), and exactly 2."""
 
     if SCHEMA_KEY not in document:
@@ -147,12 +155,7 @@ def _check_schema_version(document: Mapping[str, Any], path: Path) -> None:
     if isinstance(found, int) and not isinstance(found, bool) and found == 1:
         # Version 1 is a document an operator really has on disk, so the refusal says what to
         # write rather than only that the number is wrong. It is never translated for them.
-        raise ConfigError(
-            schema_1_version_refusal(
-                path,
-                '[[provider]] with id = "<id>", then [[provider.account]] with id = "<account>"',
-            )
-        )
+        raise ConfigError(schema_1_version_refusal(path, shape))
     # `true == 1` in Python, so a boolean must be refused explicitly rather than admitted as
     # the integer: a `schema_version = true` document is a typo, not version one.
     if isinstance(found, bool) or not isinstance(found, int) or found != SCHEMA_VERSION:
@@ -326,11 +329,16 @@ def _orphan_account_refusal(path: Path, accounts: Any) -> str:
     ids it can read, because an array position tells a reader nothing to fix.
     """
 
-    names: list[str] = []
-    if isinstance(accounts, list):
-        for account in accounts:
-            if isinstance(account, dict) and isinstance(account.get(ID_KEY), str):
-                names.append(f"{account[ID_KEY]!r}")
+    if not isinstance(accounts, list):
+        raise ConfigError(
+            f"{path}: [[{PROVIDER_TABLE}.{ACCOUNT_TABLE}]] before any [[{PROVIDER_TABLE}]] must "
+            f"be an array of tables, found {type(accounts).__name__}"
+        )
+    names = [
+        repr(entry[ID_KEY])
+        for entry in accounts
+        if isinstance(entry, dict) and ID_KEY in entry
+    ]
     named = ", ".join(names) or "an unnamed account"
     return (
         f"{path}: [[{PROVIDER_TABLE}.{ACCOUNT_TABLE}]] {named} declares an account before any "
@@ -349,12 +357,7 @@ def _provider_entries(table: Any, path: Path) -> list[Any]:
         if set(table) == {ACCOUNT_TABLE}:
             raise ConfigError(_orphan_account_refusal(path, table[ACCOUNT_TABLE]))
         raise ConfigError(
-            schema_1_refusal(
-                path,
-                PROVIDER_TABLE,
-                '[[provider]] with id = "<id>", then its accounts as [[provider.account]] '
-                'with id = "<account>"',
-            )
+            schema_1_refusal(path, PROVIDER_TABLE, PROVIDER_SHAPE)
         )
     raise ConfigError(
         f"{path}: [[{PROVIDER_TABLE}]] must be an array of tables, found "
@@ -367,7 +370,7 @@ def load(path: Path) -> ProviderRegistry:
 
     path = Path(path)
     document = _read_document(path)
-    _check_schema_version(document, path)
+    _check_schema_version(document, path, PROVIDER_SHAPE)
     _check_keys(document, {SCHEMA_KEY, PROVIDER_TABLE}, "top level", path)
     providers: dict[str, Provider] = {}
     if PROVIDER_TABLE in document:
