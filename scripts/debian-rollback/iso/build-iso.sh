@@ -257,8 +257,8 @@ grep -q '^# Live boot' "$SCRATCH/grub.base" || die "base grub.cfg has no '# Live
   awk -v k="$kernel" -v i="$initrd" '
     /^# Live boot/ && !done {
       print "# debian-rollback entries (added by build-iso.sh)"
-      print "# Secure-Boot-ON firmware: after the install, the firmware reaches the system through the Microsoft CA"
-      print "# (shim) when this ISO was built with --secure-boot; an unsigned chain needs Secure Boot OFF in the firmware."
+      print "# Secure-Boot-ON firmware: with --secure-boot, the intended route is through the Microsoft CA (shim);"
+      print "# guest boot has not yet been verified (DR-186). An unsigned chain needs Secure Boot OFF in the firmware."
       print "menuentry \"debian-rollback: UNATTENDED install to the disk named by the config (UEFI)\" {"
       print "\tlinux\t" k " boot=live components noeject live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall dr.mode=auto console=tty0 console=ttyS0,115200n8"
       print "\tinitrd\t" i
