@@ -42,10 +42,10 @@ test("the first result and each growth step carry one status note", () => {
 
 test("crossing soft gives the full instruction once, then short repeats per step", () => {
   const h = harness();
-  // The committed policy's soft threshold is 250k (operator 2026-12-05: an early
+  // The committed policy's soft threshold is 220k (operator 2026-12-05: an early
   // yield is a loss for deepseek, see agctl/docs/CONTEXT-ECONOMICS.md). This test
-  // pins the BEHAVIOUR at whatever the shipped policy says, so it must move with
-    // the policy -- a test that kept 120k would pass for a policy nobody ships.
+  // pins the BEHAVIOUR at whatever the shipped policy says, so it moves with the
+  // policy -- a test that kept the old 120k would pass for a policy nobody ships.
   h.result(219000);
   const first = h.result(220000);
   assert.match(first, /past the soft threshold of 220k/);
