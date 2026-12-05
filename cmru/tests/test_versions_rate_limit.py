@@ -117,10 +117,14 @@ def test_rate_limited_error_prefers_x_spelling_when_both_exist():
 
 
 def test_plain_request_maps_429_to_rate_limited(monkeypatch):
-    monkeypatch.setattr(registry, "_urlopen", lambda *_a, **_k: (_ for _ in ()).throw(_http_error(429, Retry_After="5")))
+    response_url = "https://redirect.example/v2/x"
+    monkeypatch.setattr(
+        registry, "_urlopen",
+        lambda *_a, **_k: (_ for _ in ()).throw(_http_error(429, url=response_url, Retry_After="5")),
+    )
     with pytest.raises(registry.RegistryRateLimitedError) as info:
         registry._request("https://registry.example/x")
-    assert info.value.retry_after == 5
+    assert info.value.retry_after == 5 and info.value.url == response_url
 
 
 def _client(registry_url: str = "https://registry.example", source: dict[str, str] | None = None):
@@ -168,6 +172,22 @@ def test_docker_hub_manifest_429_falls_back_to_mirror_with_one_warning(monkeypat
     warnings = [line for line in capsys.readouterr().err.splitlines() if "warning:" in line]
     assert len(warnings) == 1 and "mirror.gcr.io" in warnings[0]
     assert "registry-1.docker.io" in warnings[0] and "3600" in warnings[0]
+
+
+def test_docker_hub_redirect_target_429_does_not_fall_back_to_mirror(monkeypatch):
+    calls: list[str] = []
+    response_url = "https://redirect.example/v2/library/alpine/manifests/latest"
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        raise _http_error(429, url=response_url, ratelimit_remaining="0;w=3600")
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    with pytest.raises(registry.RegistryRateLimitedError) as info:
+        registry._OCIClient("https://registry-1.docker.io", "library/alpine", {}).tag_evidence("latest")
+
+    assert info.value.url == response_url
+    assert calls == ["https://registry-1.docker.io/v2/library/alpine/manifests/latest"]
 
 
 def test_docker_hub_mirror_manifest_rejects_body_digest_mismatch(monkeypatch):
