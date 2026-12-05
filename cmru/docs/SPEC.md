@@ -2278,7 +2278,11 @@ failed candidate, it MUST also state when that candidate becomes eligible
 (`eligible from <ISO timestamp> (<n> days remaining)`); an aligned target that finds no version
 shared by its sources names no single candidate and reports the per-source facts plus the same
 remedy list instead. A refusal MUST NOT print a
-remedy CMRU would then refuse. When an age-window refusal
+remedy CMRU would then refuse. When the OCI match count cannot be measured, the
+refusal MUST NOT print a count and MUST NOT recommend SemVer selection; it states that the
+listing could not be read. A registry rate limit is not that state: the listing exists and the
+run was refused, so it MUST surface as the rate-limit answer (exit 5, rerun after the window)
+instead of being reported as an unreadable listing. When an age-window refusal
 is determined by Go `.info` commit time or publisher-created OCI time, the refusal diagnostic MUST
 include the corresponding weaker-evidence warning as the tail of that same message.
 

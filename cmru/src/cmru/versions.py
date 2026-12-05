@@ -574,10 +574,18 @@ def _oci_match_cap_status(
     KI-230 must never recommend ``selection = "semver"`` for a repository whose
     matches exceed :data:`MAX_OCI_TAG_MATCHES`, because the tool would refuse it
     (KI-123). ``"unknown"`` is only reachable when the listing genuinely could
-    not be read: it is never the fallback for a failed comparison.
+    not be read: it is never the fallback for a failed comparison. A registry
+    RATE LIMIT is not that state either (REV-C3): the tags exist, this run was
+    refused by the registry, and the documented answer for a 429 is exit 5 with
+    a rerun after the window — so it is propagated, not folded into
+    ``"unknown"`` (which would have reported the listing as unreadable and
+    returned exit 2 from the refusal it decorates). The arm order matters:
+    :class:`RegistryRateLimitedError` is a :class:`RegistryError` subclass.
     """
     try:
         count = oci_matching_tag_count({**image_source, "tag": template}, constraint)
+    except RegistryRateLimitedError:
+        raise
     except RegistryError:
         return None, "unknown"
     return count, ("under" if count <= MAX_OCI_TAG_MATCHES else "over")

@@ -45,6 +45,13 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   design guide and the consumer guide describe the grammar, the per-target
   resolution order, the own-versus-external rule and the refusal's required content
   (KI-123, KI-229, KI-230).
+- fix(cmru): a registry rate limit hit while measuring the OCI match count no longer
+  degrades the refusal into "the listing could not be read". The measured-count
+  probe now propagates `RegistryRateLimitedError` instead of folding every
+  `RegistryError` into "unknown", so a 429 during a rolling or SemVer age-window
+  refusal exits 5 with the documented rerun-after-the-window message instead of
+  exiting 2 as a policy/config error. `"unknown"` is still reachable, and still
+  only from a genuinely unreadable listing.
 - fix(cmru): a `resolved` record now carries `age_window_days`, so the window that
   actually judged a target (its own `0` or the project's/root's inherited value) is
   visible in the committed file, not only in the resolve report. Interoperability
