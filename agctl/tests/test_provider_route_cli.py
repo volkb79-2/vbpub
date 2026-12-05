@@ -356,7 +356,7 @@ def test_the_routes_view_marks_every_effort_as_the_routes_own_stated_choice(tmp_
     _home(tmp_path)
 
     runtime = FakeRuntime()
-    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path)) == 0
 
     text = str(runtime.output.last)
     assert "route impl-github2-luna" in text
@@ -372,7 +372,7 @@ def test_a_missing_route_registry_refuses_naming_the_path(tmp_path):
     (home / "routes.toml").unlink()
 
     with pytest.raises(ag_config.ConfigError) as raised:
-        agcli.routes_view(_args(), FakeRuntime(), config=_config(tmp_path), env={})
+        agcli.routes_view(_args(), FakeRuntime(), config=_config(tmp_path))
 
     assert str(home / "routes.toml") in str(raised.value)
     assert "does not exist" in str(raised.value)
@@ -446,7 +446,7 @@ def test_an_unknown_route_selector_exits_2_naming_it_and_the_declared_ids(tmp_pa
     _home(tmp_path)
 
     with pytest.raises(CliFailure) as raised:
-        agcli.routes_view(_args(route="nope"), FakeRuntime(), config=_config(tmp_path), env={})
+        agcli.routes_view(_args(route="nope"), FakeRuntime(), config=_config(tmp_path))
 
     message = str(raised.value)
     assert "nope" in message
@@ -460,7 +460,7 @@ def test_an_unknown_route_selector_in_an_empty_registry_names_no_declared_id(tmp
     (home / "routes.toml").write_text("schema_version = 1\n", encoding="utf-8")
 
     with pytest.raises(CliFailure) as raised:
-        agcli.routes_view(_args(route="nope"), FakeRuntime(), config=_config(tmp_path), env={})
+        agcli.routes_view(_args(route="nope"), FakeRuntime(), config=_config(tmp_path))
 
     assert "(none)" in str(raised.value)
     assert raised.value.exit_code == 2
@@ -471,7 +471,7 @@ def test_a_known_route_selector_renders_only_that_route(tmp_path):
 
     runtime = FakeRuntime()
     assert (
-        agcli.routes_view(_args(route="review-sol"), runtime, config=_config(tmp_path), env={})
+        agcli.routes_view(_args(route="review-sol"), runtime, config=_config(tmp_path))
         == 0
     )
     text = str(runtime.output.last)
@@ -483,7 +483,7 @@ def test_the_routes_json_view_carries_its_schema_and_the_routes_stated_effort(tm
     _home(tmp_path)
 
     runtime = FakeRuntime(json_mode=True)
-    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
+    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path)) == 0
 
     payload = runtime.output.last
     assert payload["schema"] == "agctl-routes/1"
@@ -511,7 +511,7 @@ def test_neither_view_writes_a_file_or_starts_a_subprocess(tmp_path, monkeypatch
     }
 
     assert agcli.providers_view(_args(), FakeRuntime(), config=_config(tmp_path), env={}) == 0
-    assert agcli.routes_view(_args(), FakeRuntime(), config=_config(tmp_path), env={}) == 0
+    assert agcli.routes_view(_args(), FakeRuntime(), config=_config(tmp_path)) == 0
 
     after = {
         path.relative_to(tmp_path): path.stat().st_mtime_ns
