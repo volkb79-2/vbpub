@@ -425,7 +425,7 @@ The `deepseek` route uses the two locally configured Codex homes:
 `CODEX_HOME_DEEPSEEK_VOLKER` or `CODEX_HOME_DEEPSEEK_GITHUB2` to override either
 home. Both homes must have their own catalog with a null `tool_mode`; the
 selected home's catalog is checked before Codex starts. The model defaults to
-`deepseek-v4.1-flash-eco` at `max` effort. Set `CODEX_EFFORT` to override it.
+`deepseek-v4.1-flash-eco` at `high` effort. Set `CODEX_EFFORT` to override it.
 
 The gateway has no quota endpoint, so the wrapper never probes it. It reads
 only its local state and chooses the available account with the oldest

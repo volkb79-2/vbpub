@@ -467,10 +467,10 @@ done
 contains "$CODEX_LOG" "HOME=$VOLKER_HOME" 'volker route selects the volker Codex home'
 contains "$CODEX_LOG" "HOME=$GITHUB2_HOME" 'github2 route selects the github2 Codex home'
 contains "$CODEX_LOG" 'deepseek-v4.1-flash-eco' 'DeepSeek route uses the configured default model'
-contains "$CODEX_LOG" 'model_reasoning_effort="max"' 'DeepSeek route uses the catalog maximum effort'
+contains "$CODEX_LOG" 'model_reasoning_effort="high"' 'DeepSeek route uses the high route default'
 for run in od-alternation-1 od-alternation-2 od-alternation-3 od-alternation-4; do
-  contains "$ROOT/controller/runs/$run.done" 'EFFORT=max' \
-    'DeepSeek route records the maximum effort in its done marker'
+  contains "$ROOT/controller/runs/$run.done" 'EFFORT=high' \
+    'DeepSeek route records the high route default in its done marker'
 done
 not_contains "$CODEX_LOG" test-key 'API key values are absent from Codex argv logs'
 not_contains "$OD_STATE" test-key 'Open Design account state contains no key material'
@@ -613,10 +613,10 @@ PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONT
   || fail 'pinned DeepSeek route failed instead of staying on volker'
 [[ $(cat "$ROOT/controller/runs/od-pinned.route") == deepseek-volker ]] || fail 'pinned route changed accounts'
 contains "$ROOT/od-pinned-codex.log" "HOME=$VOLKER_HOME" 'pinned DeepSeek route uses the named account home'
-contains "$ROOT/od-pinned-codex.log" 'model_reasoning_effort="max"' \
-  'pinned DeepSeek route uses the catalog maximum effort'
-contains "$ROOT/controller/runs/od-pinned.done" 'EFFORT=max' \
-  'pinned DeepSeek route records the maximum effort in its done marker'
+contains "$ROOT/od-pinned-codex.log" 'model_reasoning_effort="high"' \
+  'pinned DeepSeek route uses the high route default'
+contains "$ROOT/controller/runs/od-pinned.done" 'EFFORT=high' \
+  'pinned DeepSeek route records the high route default in its done marker'
 python3 - "$ROOT/od-pinned.json" <<'PY' || fail 'pinned DeepSeek start selected the other account in state'
 import json, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
