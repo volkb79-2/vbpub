@@ -74,6 +74,29 @@ def _age_window_days(target: dict) -> int:
     )
 
 
+def _assert_mdt_base_pin(dockerfile: str, target: dict, entry: dict) -> None:
+    defaults = re.findall(r"^ARG NYXLOOM_BASE=(\S+)$", dockerfile, re.MULTILINE)
+    assert len(defaults) == 1
+    assert re.search(r"^FROM \$\{NYXLOOM_BASE\}$", dockerfile, re.MULTILINE)
+    assert target["age_window_days"] == target["resolved"]["age_window_days"] == 0
+    assert "age_window_days" not in target["oci"]
+    assert target["oci"]["image"] == entry["image"]
+    assert target["resolved"]["sources"]["oci"]["digest"] == entry["digest"]
+    assert defaults[0] == f"{entry['image']}:{entry['tag']}@{entry['digest']}"
+
+
+def _assert_wheelbuild_python_pin(dockerfile: str, entry: dict, oci: dict) -> None:
+    assert oci["image"] == entry["image"] == "mirror.gcr.io/library/python"
+    release_args = re.findall(r"^ARG PYTHON_RELEASE=(\S+)$", dockerfile, re.MULTILINE)
+    digest_args = re.findall(r"^ARG PYTHON_IMAGE_DIGEST=(sha256:[0-9a-f]{64})$", dockerfile, re.MULTILINE)
+    from_lines = re.findall(r"^FROM\s+(.+)$", dockerfile, re.MULTILINE)
+    expected = "mirror.gcr.io/library/python:${PYTHON_RELEASE}-slim@${PYTHON_IMAGE_DIGEST} AS wheelbuild"
+    assert len(release_args) == len(digest_args) == 1
+    assert from_lines.count(expected) == 1, "wheelbuild FROM must use its recorded image, tag, and digest args"
+    assert f"{release_args[0]}-slim" == entry["tag"] == oci["tag"]
+    assert digest_args[0] == entry["digest"]
+
+
 def _semver():
     return pytest.importorskip(
         "cmru.version_registry",
@@ -121,14 +144,15 @@ def test_nyxloomd_base_uses_the_mdt_base_record_digest():
     record = _record("nyxloom")
     entry = record["targets"]["oci.mdt-base"]
     dockerfile = NYXLOOMD_DOCKERFILE.read_text(encoding="utf-8")
-    defaults = re.findall(r"^ARG NYXLOOM_BASE=(\S+)$", dockerfile, re.MULTILINE)
-    assert len(defaults) == 1
-    assert re.search(r"^FROM \$\{NYXLOOM_BASE\}$", dockerfile, re.MULTILINE)
-    assert target["age_window_days"] == target["resolved"]["age_window_days"] == 0
-    assert "age_window_days" not in target["oci"]
-    assert target["oci"]["image"] == entry["image"]
-    assert target["resolved"]["sources"]["oci"]["digest"] == entry["digest"]
-    assert defaults[0] == f"{entry['image']}:{entry['tag']}@{entry['digest']}"
+    _assert_mdt_base_pin(dockerfile, target, entry)
+
+
+def test_tag_only_mdt_base_is_rejected():
+    target = _target("nyxloom", "oci.mdt-base")
+    entry = _record("nyxloom")["targets"]["oci.mdt-base"]
+    reverted = f"ARG NYXLOOM_BASE={entry['image']}:{entry['tag']}\nFROM ${{NYXLOOM_BASE}}\n"
+    with pytest.raises(AssertionError):
+        _assert_mdt_base_pin(reverted, target, entry)
 
 
 def test_wheelbuild_python_literal_matches_its_cmru_record_and_age_window():
@@ -140,19 +164,11 @@ def test_wheelbuild_python_literal_matches_its_cmru_record_and_age_window():
     oci = target["oci"]
     assert target["constraint"] == "*"
     assert oci["selection"] == "rolling"
-    assert oci["image"] == entry["image"] == "mirror.gcr.io/library/python"
     assert target["resolved"]["sources"]["oci"]["digest"] == entry["digest"]
     assert target["resolved"]["sources"]["oci"]["tag"] == entry["tag"]
 
     dockerfile = NYXLOOMD_DOCKERFILE.read_text(encoding="utf-8")
-    release_args = re.findall(r"^ARG PYTHON_RELEASE=(\S+)$", dockerfile, re.MULTILINE)
-    digest_args = re.findall(r"^ARG PYTHON_IMAGE_DIGEST=(sha256:[0-9a-f]{64})$", dockerfile, re.MULTILINE)
-    from_lines = re.findall(r"^FROM\s+(.+)$", dockerfile, re.MULTILINE)
-    expected = "mirror.gcr.io/library/python:${PYTHON_RELEASE}-slim@${PYTHON_IMAGE_DIGEST} AS wheelbuild"
-    assert len(release_args) == len(digest_args) == 1
-    assert from_lines.count(expected) == 1, "wheelbuild FROM must use its recorded image, tag, and digest args"
-    assert f"{release_args[0]}-slim" == entry["tag"] == oci["tag"]
-    assert digest_args[0] == entry["digest"]
+    _assert_wheelbuild_python_pin(dockerfile, entry, oci)
 
     window = _age_window_days(target)
     assert window == 14
@@ -161,6 +177,18 @@ def test_wheelbuild_python_literal_matches_its_cmru_record_and_age_window():
     assert _parse_time(entry["released_at"]) <= cutoff, (
         f"{entry['tag']} is newer than the {window}-day cutoff {cutoff.isoformat()}"
     )
+
+
+def test_tag_only_wheelbuild_python_base_is_rejected():
+    entry = _record("nyxloom")["targets"]["oci.python-wheelbuild"]
+    oci = _target("nyxloom", "oci.python-wheelbuild")["oci"]
+    reverted = (
+        "ARG PYTHON_RELEASE=3.14.9\n"
+        "ARG PYTHON_IMAGE_DIGEST=3.14.9-slim\n"
+        "FROM mirror.gcr.io/library/python:3.14.9-slim AS wheelbuild\n"
+    )
+    with pytest.raises(AssertionError):
+        _assert_wheelbuild_python_pin(reverted, entry, oci)
 
 
 # --- the base comes from the record, not from a Dockerfile line -----------------------------

@@ -7,6 +7,8 @@ import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 DOCKERFILE = ROOT / "containers" / "pwmcp" / "Dockerfile"
@@ -29,20 +31,8 @@ def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
-def test_debian_builder_literal_matches_the_cmru_record_and_age_window() -> None:
-    assert RECORD.is_file(), f"{RECORD} is missing: run `cmru versions resolve pwmcp` and commit versions/"
-    record = json.loads(RECORD.read_text(encoding="utf-8"))
-    assert record["generated_by"] == "cmru versions resolve"
-    entry = record["targets"][TARGET]
-
-    project = tomllib.loads((ROOT / "cmru.toml").read_text(encoding="utf-8"))
-    target = project["versions"]["targets"][TARGET]
-    oci = target["oci"]
-    assert target["constraint"] == "*"
-    assert oci["selection"] == "rolling"
+def _assert_debian_pin(dockerfile: str, entry: dict, oci: dict) -> None:
     assert oci["image"] == entry["image"] == "docker.io/library/debian"
-
-    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
     release_args = re.findall(r"^ARG DEBIAN_RELEASE=(\S+)$", dockerfile, re.MULTILINE)
     digest_args = re.findall(r"^ARG DEBIAN_IMAGE_DIGEST=(sha256:[0-9a-f]{64})$", dockerfile, re.MULTILINE)
     from_lines = re.findall(r"^FROM\s+(.+)$", dockerfile, re.MULTILINE)
@@ -54,9 +44,35 @@ def test_debian_builder_literal_matches_the_cmru_record_and_age_window() -> None
     assert f"{release_args[0]}-slim" == entry["tag"] == oci["tag"]
     assert digest_args[0] == entry["digest"]
 
+
+def test_debian_builder_literal_matches_the_cmru_record_and_age_window() -> None:
+    assert RECORD.is_file(), f"{RECORD} is missing: run `cmru versions resolve pwmcp` and commit versions/"
+    record = json.loads(RECORD.read_text(encoding="utf-8"))
+    assert record["generated_by"] == "cmru versions resolve"
+    entry = record["targets"][TARGET]
+
+    project = tomllib.loads((ROOT / "cmru.toml").read_text(encoding="utf-8"))
+    target = project["versions"]["targets"][TARGET]
+    oci = target["oci"]
+    assert target["constraint"] == "*"
+    assert oci["selection"] == "rolling"
+    _assert_debian_pin(DOCKERFILE.read_text(encoding="utf-8"), entry, oci)
+
     window = _age_window_days(target)
     assert window == 14
     cutoff = _parse_time(record["resolved_at"]) - timedelta(days=window)
     assert _parse_time(entry["released_at"]) <= cutoff, (
         f"{entry['tag']} is newer than the {window}-day cutoff {cutoff.isoformat()}"
     )
+
+
+def test_tag_only_debian_base_is_rejected() -> None:
+    entry = {"image": "docker.io/library/debian", "tag": "bookworm-20261104-slim", "digest": "sha256:" + "a" * 64}
+    oci = {"image": entry["image"], "tag": entry["tag"]}
+    reverted = (
+        "ARG DEBIAN_RELEASE=bookworm-20261104\n"
+        "ARG DEBIAN_IMAGE_DIGEST=bookworm-20261104-slim\n"
+        "FROM debian:bookworm-20261104-slim AS ksm-optin-builder\n"
+    )
+    with pytest.raises(AssertionError, match="pinned Debian digest"):
+        _assert_debian_pin(reverted, entry, oci)
