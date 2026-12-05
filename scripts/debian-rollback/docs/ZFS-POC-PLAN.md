@@ -24,12 +24,13 @@ selecting the pre-change state in ZFSBootMenu. Guests run under TCG on the test 
 
 - **P-42 (L3 port):** `storage/zfs.py` (BEs are datasets, checkpoints are snapshots) and `boot/zbm.py` (ZBM
   discovers BEs; the default is `bootfs`) are in the shared runtime. `findmnt -n -o FSTYPE` picks storage
-  (core D6); the ESP marker `zfsbootmenu` picks boot. The fake-backed tests and offline gate still need the
-  controller's verdict; the guest behavior remains unproven until P-44.
+  (core D6); the ESP marker `zfsbootmenu` picks boot. The fake-backed tests and registered `offline` gate pass;
+  guest behavior remains unproven until P-44.
 - **P-43:** a separate ZFS ISO from the verified Debian Live ISO, with `/dr/target-filesystem` = `zfs` and its own
-  hook and `dr-zfs-autoinstall` entry point (never `dr-autoinstall` or `install-btrfs.sh`; `dr-plan` only picks the
-  disk). It copies `files/` into the target (core D27); the runtime lands in the `/usr/local` dataset (core D2).
-  `--bootloader` stays closed to `grub|systemd-boot`; the `--bootloader zfs` refusal must still pass.
+  `iso/zfs-config-hook.sh` and `iso/dr-zfs-autoinstall.sh` entry point (never `dr-autoinstall` or
+  `install-btrfs.sh`; `dr-plan` only picks the disk). `iso/build-zfs-iso.sh` stages `files/` and the verified ZBM
+  assets; `poc/install-zfs.sh` installs the merged runtime and initializes the mounted BE. The registered offline
+  gate and synthetic-base remaster pass. No real Debian base ISO or guest install has been run; P-44 remains open.
 - **P-44:** guest acceptance on a disk built by that ISO.
 
 ## ZFSBootMenu owns boot mechanics
@@ -275,20 +276,21 @@ The 30 paths of `330bdb835`: 14 salvage, 13 partial, 3 drop. Salvaged files land
 | `docs/RESULTS-ZFSBOOTMENU-POC-2026-11-23.md` | salvage | P-02 | Evidence, verbatim. |
 | `docs/RESULTS-ZFSBOOTMENU-POC-2026-11-24.md` | salvage | P-02 | Evidence, verbatim, plus the install outcome. |
 | `docs/ZFS-POC-PLAN.md` | partial | P-12 | Replaced by this rewrite. |
-| `iso/build-zfs-iso.sh` | partial | P-43 | Stages `files/`, not `dr-zfs-state`. |
-| `iso/dr-zfs-autoinstall` | salvage | P-43 | Preflight, disk guard, credentials. |
+| `iso/build-zfs-iso.sh` | partial | P-43 | Rewritten staging list carries `files/`, pinned assets and no `dr-zfs-state`; synthetic-base remaster passes. |
+| `iso/dr-zfs-autoinstall.sh` | salvage | P-43 | `.sh` suffix for the gate glob; retains preflight, disk guard and credentials, gates on auto mode and exact ZFS marker. |
 | `iso/fetch-zbm-efi.sh` | salvage | P-43 | Pinned, verified ZBM fetch. |
-| `iso/test-build-zfs-iso.sh` | salvage | P-43 | Builder test. |
+| `iso/test-build-zfs-iso.sh` | salvage | P-43 | Refusal coverage plus synthetic-base ISO build, staged runtime and no dropped state-manager assertions. |
 | `iso/test-zfs-live-dependencies.sh` | partial | P-43 | Minus its `dr-zfs-state` assertion. |
-| `iso/zfs-config-hook` | salvage | P-43 | Live hook. |
+| `iso/zfs-config-hook.sh` | salvage | P-43 | `.sh` suffix for the gate glob; auto-mode gate and infinite service timeout. |
 | `poc/dr-serial.py` | partial | P-44 | ZBM OCR and menu selection (via P-31); `zfs_state_*` mirrors dropped (B12). |
 | `poc/dr-zfs-state` | drop | P-42 | Superseded design. Helpers (lock, atomic write, apt plan, slug) may seed P-20a; BE checks seed C12. |
-| `poc/install-zfs.sh` | partial | P-43 | Layout, kernel order, DKMS, hostid, altroot kept; staging, `active=on`, old hook out; `python3`. |
+| `poc/install-zfs.sh` | partial | P-43 | Keeps layout, kernel/DKMS order, hostid and altroot; copies `files/`, installs pinned EFI, mounts DR-META and calls merged `dr-state`. Drops staging and `active=on`; requires exact 0600 credentials. |
 | `poc/test-dr-serial.py` | partial | P-44 | OCR tests; mirror tests dropped. |
 | `poc/test-dr-zfs-state.py` | drop | P-42 | Dropped design; P-42 uses a fake model. |
 | `poc/test-zfs-kernel-install-order.sh` | salvage | P-43 | Kernel order. |
 | `poc/test-zfs-network-config.sh` | salvage | P-43 | Network test. |
 | `poc/test-zfs-root-mountpoint.sh` | salvage | P-43 | Mountpoint test. |
+| `poc/test-zfs-runtime-contract.sh` | new | P-43 | Offline source witness tying installer paths, datasets and ZBM properties to the merged runtime. |
 | `poc/zfs-network-config.sh` | salvage | P-43 | DHCP interface. |
 | `poc/zfs-root-mountpoint.sh` | salvage | P-43 | Altroot check. |
 | `run-gate.toml` | partial | P-43 | ZBM/ISO lanes kept; shared image (R5); acceptance lane dropped. |
