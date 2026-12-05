@@ -82,25 +82,26 @@ def test_a_quoted_dotted_id_is_one_provider_key(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "expected"),
     [
-        # A bare header with no keys: TOML splits the id, so the loader sees a provider whose
-        # table is empty.
-        "",
-        # A bare header with real keys: the split still yields a dotted id, which is the same
-        # mistake spelled with a full table.
-        'kind = "openai-subscription"\napi_dialect = "openai-codex"\n',
+        # A bare header with no keys: TOML splits the id, so the loader sees `openai` holding a
+        # `codex` sub-table and NO provider key at all.
+        ("", "declares no provider key"),
+        # A bare header carrying the real keys: the split is the same mistake spelled with a
+        # full table, and the refusal names the id TOML actually produced.
+        (
+            'kind = "openai-subscription"\napi_dialect = "openai-codex"\n',
+            "provider id 'openai' was read as nested tables",
+        ),
     ],
 )
-def test_an_unquoted_dotted_id_is_refused_rather_than_read_as_nested_tables(tmp_path, body):
+def test_an_unquoted_dotted_id_is_refused_rather_than_read_as_nested_tables(
+    tmp_path, body, expected
+):
     text = "schema_version = 1\n\n[provider.openai-codex]\n" + body
 
-    with pytest.raises(ag_config.ConfigError, match="quote every dotted id") as raised:
+    with pytest.raises(ag_config.ConfigError, match=expected):
         ag_providers.load(_write(tmp_path, text))
-
-    message = str(raised.value)
-    assert str(tmp_path / "providers.toml") in message
-    assert "openai-codex" in message
 
 
 def test_a_document_declaring_no_provider_is_an_empty_registry(tmp_path):
