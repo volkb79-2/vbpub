@@ -235,7 +235,7 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.add_signed_sources()
         self.paths.fstab.write_text(
             f"UUID={ROOT_UUID} / btrfs defaults,noatime 0 0\n"
-            "UUID=66666666-7777-8888-9999-aaaaaaaaaaaa;set root=(hd1,gpt2) "
+            "UUID=66666666-7777-8888-9999-aaaaaaaaaaaa;set\\040root=(hd1,gpt2) "
             "/boot/efi vfat umask=0077 0 1\n",
             encoding="ascii",
         )
