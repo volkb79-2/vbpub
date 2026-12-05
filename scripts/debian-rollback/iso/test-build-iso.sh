@@ -499,7 +499,8 @@ nonsecret_umask027() { # nonsecret_umask027 LABEL OUT
 }
 nonsecret_umask027 umask027-plain "$WORK/umask027-plain.iso"
 
-# --- the secure-boot build option: the marker is staged CONDITIONALLY, and a chain with no signed second stage is refused
+# --- the secure-boot build option: the marker is staged CONDITIONALLY, and a chain this installer cannot make signed
+# is refused
 # `--secure-boot` fixes the target boot CHAIN at build time exactly as `--bootloader` fixes the loader: the payload
 # carries /dr/secure-boot = yes, and an image built without the option carries NO such member (not one holding "no"),
 # because dr-autoinstall reads the member's PRESENCE as the chain and every image built before this option existed must
@@ -527,8 +528,9 @@ grep -qx 'Target boot chain: os' "$WORK/default.iso.credentials.md" \
   || bad "default-mode: the credentials document does not say 'Target boot chain: os'"
 grep -qF 'installs the UNSIGNED chain' "$WORK/default-mode.out" \
   || bad "default-mode: the build does not tell the operator on its console that the image installs the unsigned chain"
-# SECURE_BOOT needs a signed second stage and Debian publishes only GRUB's: the refusal names both options, produces no
-# image and no document, and mirrors install-btrfs.sh's own wording for the same rule.
+# this installer builds no signed systemd-boot chain; Debian's own `systemd-boot-efi-amd64-signed` is the input of a
+# chain we do not build. The refusal names both options, produces no image and no document, and mirrors install-btrfs.sh's
+# own wording for the same rule.
 build secure-boot-systemd-boot --out "$WORK/secure-boot-systemd-boot.iso" --secure-boot --bootloader systemd-boot
 [ "$BUILD_RC" != 0 ] || bad "secure-boot-systemd-boot: --secure-boot with --bootloader systemd-boot was accepted"
 grep -qF -- '--secure-boot needs --bootloader grub' "$WORK/secure-boot-systemd-boot.err" \
