@@ -709,3 +709,17 @@ def test_a_quoted_tilde_registry_path_is_expanded_not_taken_literally(tmp_path, 
 
     assert agcli.build_cli(_ident()).run(argv=[name, "--registry", f"~/{file_name}"]) == 2
     assert f"~/{file_name}" not in capsys.readouterr().err
+
+
+def test_every_document_example_is_a_file_the_repository_really_holds():
+    # The three documents name real files a reader will open. AGENTS.md's rule covers the two
+    # directions: a command that does not exist (checked above) and a PATH that does not exist.
+    # `docs/DESIGN-GUIDE.md` and `docs/CONSUMERS.md` sit in agctl/docs, the README beside the
+    # modules, so each named sample is resolved from the repository root.
+    repository = DOCS.parent
+    for name in ("providers.sample.toml", "routes.sample.toml"):
+        for relative in (f"src/agctl/{name}", f"agctl/src/agctl/{name}"):
+            if (repository / relative).exists():
+                break
+        else:
+            raise AssertionError(f"{name} is documented but exists at neither seed path")
