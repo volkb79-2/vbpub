@@ -31,7 +31,7 @@ from dr_state.storage import KernelPair, Stored
 SHIM = b"shim-bytes\n"
 GRUB_SIGNED = b"grub-signed-bytes\n"
 ROOT_UUID = "11111111-2222-3333-4444-555555555555"
-ESP_UUID = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+ESP_UUID = "0080-0500"
 
 SHIM_SOURCE = "/usr/lib/shim/shimx64.efi.signed"
 GRUB_SIGNED_SOURCE = "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
@@ -351,7 +351,7 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.assertEqual(execute(context, ("install-grub",)), 0)
         self.assertEqual(execute(context, ("gen-menu",)), 0)
         self.delegator.write_text(
-            DELEGATOR.replace(ESP_UUID, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            DELEGATOR.replace(ESP_UUID, "aaaa-bbbb"),
             encoding="utf-8",
         )
 
