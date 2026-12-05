@@ -249,17 +249,18 @@ def load(path: Path) -> ProviderRegistry:
         )
     providers: dict[str, Provider] = {}
     for provider_id, body in table.items():
-        if isinstance(body, dict) and body and all(
-            isinstance(value, dict) for key, value in body.items() if key != ACCOUNT_TABLE
-        ) and ACCOUNT_TABLE not in body:
-            # A bare `[provider.openai-codex]` header is TOML for a nested table, and one key
-            # level deeper (`[provider.openai-codex.account."volker"]`) lands here too: a dotted
-            # id is read as a path through nested tables and would vanish from the registry.
-            # Quoting the id is the only spelling that loads, so the refusal says so.
+        if isinstance(body, dict) and ACCOUNT_TABLE not in body:
+            # A bare `[provider.openai-codex]` header is TOML for a nested table: the id is
+            # split on the dot, so `provider.openai` becomes the key and `codex` a sub-table.
+            # One level deeper (`[provider.openai-codex.account."volker"]`) lands here too.
+            # Quoting the id is the only spelling that loads as one provider, and quoting is
+            # mandatory, so the refusal says that instead of naming a missing `kind` in a table
+            # the reader never meant to write.
+            nested = ", ".join(sorted(body)) or "(no keys)"
             raise ConfigError(
-                f"{path}: [provider.{provider_id}] holds only nested tables, so its dotted id "
-                f"was read as nesting; quote every dotted id ([provider.\"{provider_id}\"]) "
-                "and every dotted id inside a route/model table"
+                f"{path}: [provider.{provider_id}] holds nested table(s) ({nested}) and no "
+                "provider key; a bare dotted id is read as nested tables, so quote every "
+                f'dotted id ([provider."{provider_id}"]) and every dotted id below it'
             )
         providers[provider_id] = _provider(provider_id, body, path)
     return ProviderRegistry(path=path, providers=providers)
