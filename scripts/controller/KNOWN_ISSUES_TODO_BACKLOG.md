@@ -98,7 +98,9 @@ together.
 | CTL-103 | `pi-review.sh` derives the reviewed diff from `merge-base HEAD origin/main`, which on a long-lived branch is the FORK POINT, not the series base: an L4 Secure Boot review was handed 46 commits and 23 files including L2's cloud-init/CIDATA work and then reported out-of-scope changes as a finding (the true series diff is 18 commits, 13 files, 0 CIDATA). Every review through this wrapper is silently widened or narrowed | High | OPEN 2026-12-05 |
 | CTL-104 | `start_job` resolves the repository from the controller's LAUNCH cwd, so a controller launched with `PI_CTL_CWD` inside a git worktree treats that worktree as the repository and refuses every job with `ENOENT ... lstat '<worktree>/.worktrees'`; the whole dispatch path is dead for a sub-controller that legitimately sits in its own worktree, and no `cd` in a tool call can fix it | High | OPEN 2026-12-05 |
 | CTL-105 | `resume-read.sh` has a fixed role list, so a project sub-controller role reads nothing after a compaction: the hook's own first command exits 2 with a usage line | Minor | FIXED 2026-12-05 |
+| CTL-106 | an explicit-empty `PI_EXTRA_ARGS` was honoured but unscored: no mutant targeted `pi-impl.sh:275` and no test paired an empty caller value with a `controller.local.env` naming a flag | Minor | FIXED 2026-12-05 |
 | CTL-107 | RETRACTED: `check_retry_streams_into_run` is not red. I "reproduced" it in a bwrap pid namespace where `$$`=2 while /proc is the host's, so `readlink /proc/$$/fd/1` cannot resolve for ANY code; the gate host runs the unmutated file and passes | -- | RETRACTED 2026-12-05 |
+| CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
 
 ---
 
@@ -2759,9 +2761,10 @@ assertion whatever it mutated -- it certified a kill for a reason unrelated to t
 a genuine survivor. Now asserts the role list instead. Docs updated in the same change: `README.md`
 "Restart read" (the limitation paragraph stated the gap as current fact), this entry, and the script header.
 
-## CTL-106 — an explicit-empty `PI_EXTRA_ARGS` is honoured but nothing scores it
+## CTL-106 — an explicit-empty `PI_EXTRA_ARGS` is honoured but nothing scored it
 
-**State:** OPEN 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl`, sweeping the class after the
+**State:** FIXED 2026-12-05 (`e21edd081`; `suite` lane printed `KILLED: pi-extra-args-not-restored`) ·
+**Severity:** minor · **Found by:** `vbpub-agctl`, sweeping the class after the
 `pi-mode-local-env-flip` mutant survived in the `suite` lane
 
 **Problem.** `pi-impl.sh:275` re-applies a caller's `PI_EXTRA_ARGS` after `controller_load_config`, exactly
