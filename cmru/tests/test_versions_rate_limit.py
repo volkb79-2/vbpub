@@ -73,6 +73,32 @@ def test_rate_limited_error_reads_hub_and_retry_after_headers():
     assert bare.retry_after is None and str(bare).endswith("https://hub/x")
 
 
+def test_rate_limited_error_reads_x_header_only():
+    error = registry._rate_limited(
+        "https://hub/x", {"x-ratelimit-remaining": "0;w=3600"},
+    )
+
+    assert error.window == 3600
+    assert "x-ratelimit-remaining 0;w=3600" in str(error)
+
+
+def test_rate_limited_error_prefers_x_spelling_when_both_exist():
+    error = registry._rate_limited("https://hub/x", {
+        "ratelimit-limit": "100;w=60",
+        "x-ratelimit-limit": "100;w=3600",
+        "ratelimit-remaining": "0;w=60",
+        "x-ratelimit-remaining": "0;w=3600",
+    })
+
+    message = str(error)
+    assert error.window == 3600
+    assert "x-ratelimit-limit 100;w=3600" in message
+    assert "x-ratelimit-remaining 0;w=3600" in message
+    assert "100;w=60" not in message and "0;w=60" not in message
+    assert message.count("ratelimit-limit") == 1
+    assert message.count("ratelimit-remaining") == 1
+
+
 def test_plain_request_maps_429_to_rate_limited(monkeypatch):
     monkeypatch.setattr(registry, "_urlopen", lambda *_a, **_k: (_ for _ in ()).throw(_http_error(429, Retry_After="5")))
     with pytest.raises(registry.RegistryRateLimitedError) as info:

@@ -32,6 +32,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
+- fix(cmru): registry 429 diagnostics read both `ratelimit-*` and
+  `x-ratelimit-*`, prefer the `x-` spelling when both are present, and retain
+  the detected window in the error detail (KI-234).
 - fix(cmru): Docker Hub OCI manifest reads fall back to `mirror.gcr.io` after an
   anonymous 429 or unreachable response, with one stderr warning per failure
   reason; tag listings never use the incomplete mirror, and authenticated

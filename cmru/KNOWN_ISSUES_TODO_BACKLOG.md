@@ -4856,7 +4856,7 @@ docs name it as their contract.
 
 ## KI-234 - a Docker Hub 429 can be reported with no window detail (`x-ratelimit-*` is not read)
 
-**Status:** OPEN (filed 2026-12-05, found from a live refusal during the estate base-pin work).
+**Status:** FIXED in this wave (2026-12-05). `src/cmru/version_registry.py::_rate_limited()` now reads either spelling, prefers `x-ratelimit-*`, and derives the message and `window` from the selected value. Tests: `tests/test_versions_rate_limit.py::test_rate_limited_error_reads_hub_and_retry_after_headers` (unprefixed positive control), `::test_rate_limited_error_reads_x_header_only`, and `::test_rate_limited_error_prefers_x_spelling_when_both_exist`.
 
 **Problem.** `cmru/src/cmru/version_registry.py` `_rate_limited()` builds its operator-facing
 message and its `window` attribute from the **unprefixed** headers only (`ratelimit-limit`,
@@ -4874,14 +4874,15 @@ Measured on the real path: `cmru versions resolve nyxloom` exited 5 at `oci.ntfy
 config text, not from the exception). The operator therefore cannot tell how long to wait, and
 had to reason about it from the outside — which is the exact question this message exists to answer.
 
-Note `x-ratelimit-*` is not read **anywhere** in cmru (`grep` over `src/`, `tests/`, `docs/`
-finds no occurrence), and `tests/test_versions_rate_limit.py:40` pins only the prefixed spelling,
-so the gap is locked in by the test that should have caught it.
+At filing, `x-ratelimit-*` was not read anywhere in cmru, and the existing
+`tests/test_versions_rate_limit.py::test_rate_limited_error_reads_hub_and_retry_after_headers`
+covered only the unprefixed spelling, so the gap was locked in by the positive control that
+should have caught it.
 
-**Wanted.** `_rate_limited()` reads either spelling, preferring the prefixed one; its `window` and
-its message detail are populated from whichever is present. A test feeds a 429 header set carrying
-**only** `x-ratelimit-remaining: 0;w=3600` and asserts the message names the window. Keep the
-existing prefixed test as a positive control.
+**Done.** Both spellings are read per header; the `x-` spelling wins if both occur. The `window`
+and message parenthetical use the chosen value, and the original unprefixed-header witness remains
+unchanged as the positive control.
 
-**Close when.** A 429 carrying only the `x-` spelling produces a message that names the window and
-sets `exception.window`, and the case is covered by a test in `tests/test_versions_rate_limit.py`.
+**Closed by this change.** A 429 carrying only the `x-` spelling produces a message that names the
+window and sets `exception.window`; the only-`x-` case and precedence case are covered by the tests
+listed in the status line above.
