@@ -110,6 +110,12 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 `resume-read.sh <main|platform|core|assay|hostobs|edge|rollback|vbpub-<project>>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
+Every topic slice now includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
+`MISSING` header — because the file decides, not a list of topic names; the old hard-coded
+`TOPICS_WITH_HANDOFF` silently dropped a project trove's handoff. "Newest" means the
+**highest-numbered** block, so a handover that lists newest-first reads correctly too
+(`platform` appends, a project trove may prepend).
+
 The registered topics are fixed (`resume-read.sh:35`, `TOPICS`). A **project
 sub-controller** such as `vbpub-agctl` is *derived* instead, at run time (CTL-105):
 the role names a state directory that holds a `STATE.md`, and a managed pane's

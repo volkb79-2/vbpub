@@ -40,7 +40,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 PROGRAM=${RESUME_READ_PROGRAM:-PROGRAM-2026-11-24}
 TOPICS="platform core assay hostobs edge rollback"
-TOPICS_WITH_HANDOFF="platform assay"
+# Which topics print a HANDOFF block is decided by the FILE, not by a list: a topic
+# that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it, and one without
+# keeps its MISSING header. A second hard-coded list drifted from the role derivation
+# exactly the way a role table would (a project's HANDOFF.md was silently dropped),
+# so the file itself is the authority.
 TAIL_LINES=40
 # The output budget: the Bash tool inlines output up to about 30,000 characters and persists anything
 # larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 26.5 kB leaves room
@@ -121,7 +125,11 @@ whole_file() {
 resume_block() {
   local file=$1 start end number
   if [[ ! -r $file ]]; then missing "$file" "newest RESUME HERE block"; return; fi
-  start=$(grep -n '^## RESUME HERE #[0-9]' -- "$file" | tail -1 | cut -d: -f1)
+  # The HIGHEST-numbered block, not the last one in the file: a handover that lists
+  # newest-first is as legitimate as one that appends (platform appends, a project
+  # trove may prepend), and "#N is newest" is the block's own claim. Ties (the same
+  # number twice) keep the later line, which is the old behaviour.
+  start=$(grep -nE '^## RESUME HERE #[0-9]+' -- "$file" | awk -F: '{n=$0; sub(/^[^#]*## RESUME HERE #/, "", n); sub(/[^0-9].*$/, "", n); if (n+0 >= best) { best=n+0; line=$1 } } END { print line }')
   if [[ -z $start ]]; then missing "$file" "newest RESUME HERE block (no '## RESUME HERE #N' heading)"; return; fi
   number=$(sed -n "${start}p" -- "$file" | sed -E 's/^## RESUME HERE #([0-9]+).*/\1/')
   end=$(awk -v s="$start" 'NR > s && /^## / { print NR - 1; found = 1; exit } END { if (!found) print NR }' "$file")
@@ -183,20 +191,25 @@ read_main() {
 }
 
 read_topic() {
-  local state=$1 topic=$2 successor program=$1/$PROGRAM/PROGRAM.md with_handoff=0
-  [[ " $TOPICS_WITH_HANDOFF " == *" $topic "* ]] && with_handoff=1
-  if (( with_handoff )); then
-    mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
-    CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
-    CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]}
-  else
-    mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
-    CAP_STATE=${caps[0]} CAP_SUCCESSOR=${caps[1]} CAP_PRIME=${caps[2]}
-    CAP_HEADINGS=${caps[3]} CAP_SECTION8=${caps[4]}
-  fi
+  local state=$1 topic=$2 successor program=$1/$PROGRAM/PROGRAM.md
+  # A topic HANDOFF.md is printed when it HAS a RESUME block; when it is absent or has
+  # none, the MISSING header is printed instead, so a reader always learns which it was.
+  # The file decides; there is no list of which topics "have a handoff".
+  # A HANDOFF slice is printed when the topic HAS a HANDOFF.md (the file decides, not a
+  # list of topic names: a project trove's handoff was silently dropped by the old
+  # hard-coded `TOPICS_WITH_HANDOFF`). A registered topic without the file keeps its
+  # historical silent behaviour; a derived PROJECT role always reports its slice, so a
+  # restarting session is told "no HANDOFF.md here" instead of silently getting nothing.
+  # Every topic slice includes the HANDOFF, printed as the newest RESUME block or as a
+  # MISSING header, so a restarting session always learns which it was. There is no list
+  # of which topics "have a handoff": the old hard-coded one silently dropped a project
+  # trove's handoff, and a list is the thing that drifted.
+  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
+  CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
+  CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]}
   state_oversize "$state/$topic/STATE.md" "$CAP_STATE"
   whole_file "$state/$topic/STATE.md" "STATE" "$CAP_STATE"
-  if (( with_handoff )); then resume_block "$state/$topic/HANDOFF.md"; fi
+  resume_block "$state/$topic/HANDOFF.md"
   successor=$state/handovers/vbpub-$topic-successor.md
   if [[ ! -e $successor ]]; then missing "$successor" "successor handover"
   elif [[ ! -e $state/$topic/STATE.md || $successor -nt $state/$topic/STATE.md ]]; then
@@ -245,7 +258,7 @@ if [[ $# -eq 1 ]]; then
     if [[ $role == "$topic" ]]; then read_topic "$(state_dir)" "$role"; exit 0; fi
   done
   if derived=$(project_role "$role" "$(state_dir)"); then
-    read_topic "$(state_dir)" "$derived"; exit 0
+    PROJECT_ROLE_TOPIC=$derived read_topic "$(state_dir)" "$derived"; exit 0
   fi
 fi
 usage
