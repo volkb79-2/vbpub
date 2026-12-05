@@ -42,6 +42,24 @@ if [ "${1:-}" = _target-bootloader ]; then
   exit 0
 fi
 
+# The boot CHAIN this image installs, as the ISO build fixed it. An ABSENT marker is the unsigned chain (every image built
+# before the option existed carries none); a marker saying anything but `yes` is refused by name, never read as the
+# unsigned chain, because that would install an unsigned system on a host whose operator asked for the signed one.
+secure_boot_from_dir() { # DIR -> `yes` on stdout when the signed chain was built, NOTHING for the unsigned one
+  local dir=$1 flag
+  [ -f "$dir/secure-boot" ] || return 0     # absent: the unsigned chain, and nothing is printed
+  [ -r "$dir/secure-boot" ] || return 1
+  flag=$(cat -- "$dir/secure-boot") || return 1
+  [ "$flag" = yes ] || return 1
+  printf '%s\n' "$flag"
+}
+# Pure test hook: `dr-autoinstall _secure-boot DIR`.
+if [ "${1:-}" = _secure-boot ]; then
+  secure_boot_from_dir "${2:?payload directory}" \
+    || { echo "dr-autoinstall: the ISO secure-boot marker (/dr/secure-boot) must be exactly 'yes' when it is present, or absent for the unsigned chain" >&2; exit 1; }
+  exit 0
+fi
+
 # Where the installed system's root password comes from, as the ISO build fixed it. A `fixed` image without a usable
 # crypt hash would install a system nobody can log in to, so it is refused here like a missing bootloader choice.
 crypt_hash_re='^(\$[A-Za-z0-9./,=-]+){3,}$'   # $id$salt$hash (or $id$param$salt$hash, e.g. yescrypt), the shape iso/dr-plan and iso/build-iso.sh enforce
@@ -116,6 +134,8 @@ installer_args() { # installer_args -> the installer's argv in the global `args`
     first_boot_suite_check "$(password_source "$ROOT_PASSWORD_MODE" "${S[ROOT_PASSWORD_HASH]:-}" "${S[ROOT_PASSWORD]:-}")" "${S[SUITE]:-trixie}"
   }
   args=(--device "$target" --yes --bootloader "$TARGET_BOOTLOADER")
+  # the chain was fixed by the ISO build, so this install must never re-decide it
+  [ "$TARGET_BOOT_CHAIN" = os ] || args+=(--secure-boot)
   [ -z "${S[HOSTNAME]:-}" ] || args+=(--hostname "${S[HOSTNAME]}")
   [ -z "${S[SUITE]:-}" ] || args+=(--suite "${S[SUITE]}")
   [ -z "${S[MIRROR]:-}" ] || args+=(--mirror "${S[MIRROR]}")
@@ -175,6 +195,15 @@ marker START
 TARGET_BOOTLOADER=$(target_bootloader_from_file "$HERE/target-bootloader") \
   || refuse "ISO payload has no valid build-time target-bootloader selection"
 marker "BOOTLOADER target=$TARGET_BOOTLOADER"
+TARGET_BOOT_CHAIN=os
+# The marker selects the chain, and it is read from the payload directory exactly as the bootloader choice is: a
+# malformed marker refuses here, before anything touches a disk.
+if tbc=$(secure_boot_from_dir "$HERE"); then
+  [ -z "$tbc" ] || TARGET_BOOT_CHAIN=signed-shim
+else
+  refuse "ISO payload carries a /dr/secure-boot marker that is not exactly 'yes': it selects the signed chain or nothing, never an unsigned install by accident"
+fi
+marker "BOOT-CHAIN chain=$TARGET_BOOT_CHAIN"
 ROOT_PASSWORD_MODE=$(root_password_mode_from_dir "$HERE") \
   || refuse "ISO payload has no valid build-time root-password selection (/dr/root-password-mode, and a valid /dr/root-password-hash for 'fixed')"
 marker "PASSWORD-MODE mode=$ROOT_PASSWORD_MODE"
