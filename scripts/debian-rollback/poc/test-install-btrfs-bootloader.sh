@@ -105,7 +105,7 @@ contains grub-default-package "$WORK/grub-default.err" \
   '--include=linux-image-amd64,grub-efi-amd64,btrfs-progs'
 contains python3-package "$WORK/grub-default.err" 'systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server'
 assert_include grub "$WORK/grub-default.err" \
-  linux-image-amd64,grub-efi-amd64,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
+  linux-image-amd64,grub-efi-amd64,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,python3-cffi-backend,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
 contains grub-default-install "$WORK/grub-default.err" \
   'chroot /mnt/drtarget /usr/local/sbin/dr-state install-grub'
 absent grub-default-no-state-helper "$WORK/grub-default.err" '_state-name'
@@ -118,7 +118,7 @@ contains grub-explicit-package "$WORK/grub-explicit.err" \
 
 run_dry sdboot --bootloader systemd-boot
 assert_include systemd-boot "$WORK/sdboot.err" \
-  linux-image-amd64,systemd-boot,systemd-boot-efi,systemd-boot-tools,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
+  linux-image-amd64,systemd-boot,systemd-boot-efi,systemd-boot-tools,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,python3-cffi-backend,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
 contains sdboot-packages "$WORK/sdboot.err" \
   '--include=linux-image-amd64,systemd-boot,systemd-boot-efi,systemd-boot-tools,btrfs-progs'
 contains sdboot-bootloader-install "$WORK/sdboot.err" \
