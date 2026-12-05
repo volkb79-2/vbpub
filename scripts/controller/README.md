@@ -373,6 +373,43 @@ for the safety checks.
 | `sol` | `codex-impl.sh`, `codex-review.sh` | Independent Sol review route; `codex-review.sh` selects it. |
 | `deepseek-pi-<other>` | `pi-review.sh` | Pi review on the Open Design account the implementer did NOT use; `pi-review.sh` derives it from the implementer run. |
 
+### OpenAI subscription routes (`openai-codex-*`)
+
+These are a **different provider** from the Open Design `deepseek-*` routes above: pi's built-in
+`openai-codex` provider consumes a **ChatGPT subscription** directly (the same OAuth the `codex` CLI
+uses), with no Open Design gateway and no `~/.env.ai` key. Each subscription needs its **own agent
+dir**, because pi keys its credential file by provider id and two logins for one provider cannot
+share one `auth.json`:
+
+| agent dir | subscription | seeded from (once) |
+|---|---|---|
+| `~/.pi-codex-volker` | smaller ChatGPT subscription | `~/.codex/auth.json` |
+| `~/.pi-codex-github2` | larger subscription (the `codex2` profile) | `~/.codex2/auth.json` |
+
+Each dir has a `README.md` stating its purpose, model defaults, and the do-nots. The wrappers select
+them by route: `PI_ROUTE=openai-codex-volker` or `openai-codex-github2` for `pi-impl.sh`, and
+`--account openai-volker` / `openai-github2` for `pi-review.sh`. The model and effort come from the
+agent dir's own `settings.json` (default `gpt-6-luna` at `xhigh`), overridable per launch with
+`PI_COROUTE_MODEL` / `PI_COROUTE_THINKING`; the ambient `PI_MODEL`/`PI_THINKING` are NOT read on this
+route. A subscription route refuses (exit 2) when the dir's `auth.json` is unreadable or
+`pi auth check --provider openai-codex` is not ready.
+
+**Manual start on a subscription (e.g. `github2` → luna), no wrapper:**
+
+```sh
+PI_CODING_AGENT_DIR=~/.pi-codex-github2 \
+  pi -p --provider openai-codex --model 'gpt-6-luna' --thinking xhigh '<prompt>'
+```
+
+`--model` also accepts a `provider/id` form with a `:<thinking>` suffix
+(`openai-codex/gpt-6-luna:xhigh`). `--thinking` takes `off|minimal|low|medium|high|xhigh|max`. With the
+agent dir's `settings.json` already defaulting to `openai-codex`/`gpt-6-luna`/`xhigh`, a bare `pi -p`
+under that dir also runs luna — pass the flags explicitly when it matters. Check readiness first with
+`PI_CODING_AGENT_DIR=~/.pi-codex-github2 pi auth check --provider openai-codex`. Never point
+`PI_CODING_AGENT_DIR` at `~/.codex2/agent`: sharing one token file with the codex CLI invites silent
+refresh-token clobbering (pi refreshes and rewrites its own file; the codex copy is a safe re-seed
+source, not a shared live file).
+
 The existing `luna` route remains available for side-by-side implementation
 runs while the favored Pi route gathers operating experience.
 
