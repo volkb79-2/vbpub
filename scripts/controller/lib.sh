@@ -117,6 +117,42 @@ controller_run_record_extensions() {
   printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
 }
 
+controller_pid_alive() {
+  # $1 pid. 0 = this pid is alive *on this machine*, answered without trusting
+  # `kill -0` alone.
+  #
+  # Why not `kill -0`: a pid namespace is a different VIEW of the same kernel, and
+  # `kill(2)` resolves a number in the CALLER's namespace. A checker running inside
+  # a namespace (a controller's sandboxed tool shell, any `pi-pidns-bash` call) gets
+  # ESRCH for a host pid that is perfectly alive -- while `/proc/<pid>` still lists
+  # it, because that procfs is the host's. Measured 2026-12-05: `/proc/250996` read
+  # `Name: bash`, `State: S (sleeping)` and its start ticks resolved, yet
+  # `kill -0 250996` answered "No such process" in the same shell. Reading that as
+  # "gone" is the estate's absence-for-emptiness defect: "I could not signal it"
+  # certified as "it does not exist".
+  #
+  # So liveness is answered from procfs (which is not namespace-scoped for a host
+  # procfs) and `kill -0` is only a fallback for a procfs that is absent. A pid
+  # number that is present is not enough on its own either -- a recycled number is
+  # a different process -- so callers that recorded `pid_start_ticks` should
+  # compare it, as controller_run_claim and job-check.sh do.
+  local pid=${1:-} live_state='' proc_root
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  # The procfs root is overridable ONLY so a check can construct the namespace case
+  # deterministically (a pid that the root lists while `kill -0` cannot reach it).
+  # Production never sets it; an unset or empty value is the real `/proc`.
+  proc_root=${CONTROLLER_PROC_ROOT:-/proc}
+  if [[ -r $proc_root/$pid/stat ]]; then
+    # A zombie has ended and merely waits to be collected, so it is not alive.
+    IFS= read -r live_state < "$proc_root/$pid/stat" 2>/dev/null || live_state=''
+    case ${live_state##*) } in
+      Z* | X*) return 1 ;;
+    esac
+    return 0
+  fi
+  kill -0 "$pid" 2>/dev/null
+}
+
 controller_pid_start_ticks() {
   # Field 22 of /proc/<pid>/stat, the kernel's own pid-reuse discriminator.
   local pid=${1:-} stat_line='' rest='' field='' index=0
