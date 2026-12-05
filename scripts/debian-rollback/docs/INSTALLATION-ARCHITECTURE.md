@@ -173,6 +173,68 @@ empty one: the installer then refuses to report a finished install as successful
 (and a failed run says its unmount could not be checked) instead of claiming
 success with nothing looked at.
 
+### The boot chains, and Secure Boot
+
+Two chains can be installed, and which one an image installs is fixed at **ISO
+build time**, not at install time:
+
+- **The signed chain (`build-iso.sh --secure-boot`, record value `signed-shim`).**
+  The firmware reads the ESP's `EFI/BOOT/BOOTX64.EFI`, which is Debian's
+  `shim-signed` shim under that name and verifies it against the Microsoft UEFI
+  CA in the firmware's own `db`. Shim verifies `EFI/BOOT/grubx64.efi` using
+  Debian's signing keys embedded in shim, then hands over to the signed Debian
+  GRUB ([Debian Secure Boot documentation](https://wiki.debian.org/SecureBoot)).
+  The signed GRUB image carries the embedded prefix
+  `/EFI/debian`, so the file it reads is `EFI/debian/grub.cfg` — the delegator,
+  not the menu. That file is two lines: a `search --no-floppy --fs-uuid
+  --set=root` naming the ESP's UUID, then `configfile /EFI/dr/grub.cfg`. It is
+  written BOTH by `install-btrfs.sh`, which knows the ESP's UUID at install
+  time, and by `dr-state install-grub` (`_install_signed_chain`) from the
+  recorded `/etc/dr-boot-chain`, so an installed signed system can restore the
+  whole chain without the installer. Selecting the ESP by UUID and never by
+  label or partition number keeps a second disk with the installer's ESP label
+  but a different UUID from being chosen instead. `/EFI/dr/grub.cfg` — the
+  menu `dr-state` owns and regenerates — then loads the signed kernel of the
+  state it selects.
+  The ESP is vfat, whose UUID `blkid` prints as two four-hex groups
+  (`XXXX-XXXX`); the delegator's `search --fs-uuid` uses that exact fstab value,
+  and dr-state validates the same shape case-insensitively.
+  Known limitation: if another attached ESP has the same UUID, `search --fs-uuid` may resolve the wrong ESP; the offline exact-match check proves what dr-state wrote, not what GRUB resolves at boot.
+  What is **not** signed: the `EFI/debian/grub.cfg` delegator, `/EFI/dr/grub.cfg`,
+  the kernel command line, and every state. Nothing we build needs a signature
+  for that to work: shim's signature covers shim, GRUB's covers GRUB and Linux's
+  covers the kernel, and the configuration those signed binaries read afterwards
+  is deliberately unsigned data — which is what lets a rollback change the boot
+  target without re-signing anything.
+- **The unsigned chain (no `--secure-boot`, record value `os`).** `dr-state
+  install-grub` builds an EFI image with `grub-mkimage` (prefix `/EFI/dr`) and
+  writes it to `EFI/BOOT/BOOTX64.EFI` itself. Nothing in it is signed, and a
+  firmware with Secure Boot ON refuses it.
+
+`--secure-boot` requires `--bootloader grub`. This installer builds no signed
+systemd-boot chain: its `bootctl` / `install-systemd-boot` path lays down the
+unsigned `systemd-bootx64.efi` at the removable-media path with no shim in
+front of it, and a Secure Boot firmware starts nothing there unless
+Microsoft-signed shim is the first stage. Refusing the pair by naming both
+options is what keeps that a refusal instead of a silently dropped chain
+choice; the installer applies the same rule to its own options.
+
+Debian **does** ship a signed systemd-boot EFI —
+`systemd-boot-efi-amd64-signed`, which `Provides: systemd-boot-efi-signed`, and
+`systemd-boot` depends on it first ahead of the unsigned alternative. Existing
+in the archive is not the same thing as a chain we build: that binary would be
+the input of a signed systemd-boot chain that would need shim in front of it,
+which is the flavour the MOK paragraph below describes and which is **not
+implemented** here.
+
+**On a host whose firmware has Secure Boot ON, an operator does nothing.** The
+firmware already trusts the Microsoft CA chain shim verifies against, so the
+signed chain needs no enrolment step. That it boots is **not** yet proven: no
+guest with Secure Boot ON has been booted here, which is DR-186. A MOK
+enrolment would be needed only on a host that has its **own** keys in the
+firmware and ours is not among them; a Secure Boot flavour with an
+owner-owned key and a MOK path is **not implemented** here.
+
 ### SSH on the installed target
 
 `install-btrfs.sh` decides what SSH can do on the installed system, and the

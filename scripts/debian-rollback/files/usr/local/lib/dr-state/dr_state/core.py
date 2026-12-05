@@ -38,6 +38,22 @@ _PACKAGE_RE = re.compile(
     r"^(apt|base-files|dpkg|libc6|systemd|systemd-sysv|systemd-boot|"
     r"systemd-boot-efi|linux-image)"
 )
+# Restrict the token to blkid's exact vfat 4-4 form before interpolating it into
+# GRUB's search line; that shape contains no syntax that could inject a command.
+# The 8-4-4-4-12 shape is for other filesystems, not this /boot/efi vfat entry.
+_ESP_UUID_RE = re.compile(r"^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")
+
+# The boot chain a target carries, recorded by ``install-btrfs.sh`` in
+# ``/etc/dr-boot-chain``. ``signed-shim`` is Debian's signed first stage (shim) plus
+# its signed GRUB; ``os`` is the unsigned ``grub-mkimage`` image this installer has
+# always written. Nothing else is a chain this runtime knows.
+BOOT_CHAIN_SIGNED = "signed-shim"
+BOOT_CHAIN_UNSIGNED = "os"
+BOOT_CHAINS = frozenset((BOOT_CHAIN_SIGNED, BOOT_CHAIN_UNSIGNED))
+
+# The two bytes Debian signs, as the packages install them on the target.
+SHIM_SOURCE = "/usr/lib/shim/shimx64.efi.signed"
+SIGNED_GRUB_SOURCE = "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -834,6 +850,88 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
             )
         requested = _managed_target(command[1], _stored(context))
     _publish(context, requested=requested)
+    # install-btrfs writes this delegator before install-grub, so that command
+    # cannot distinguish a fresh installer stub from one left by a prior run.
+    # gen-menu creates the target, so validate the target only after publication.
+    if _require_boot(context).name != "grub":
+        return 0
+    delegator = context.paths.esp_delegator_cfg
+    try:
+        delegator_status = os.lstat(delegator)
+    except FileNotFoundError:
+        return 0
+    except OSError as error:
+        raise Refused(f"cannot inspect GRUB delegator {delegator}: {error}") from error
+    if stat.S_ISLNK(delegator_status.st_mode) or not stat.S_ISREG(
+        delegator_status.st_mode
+    ):
+        raise Refused(f"GRUB delegator {delegator} is not a regular file")
+    # A negative parser cannot enumerate GRUB's grammar, so accept only
+    # dr-state's own exact template.
+    try:
+        delegator_contents = delegator.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        raise Refused(
+            f"cannot read GRUB delegator {delegator}: {error}"
+        ) from error
+    expected_uuid = _esp_uuid(context.paths)
+    expected_template = (
+        f"search --no-floppy --fs-uuid --set=root {expected_uuid}\n"
+        "configfile /EFI/dr/grub.cfg\n"
+    )
+    if delegator_contents not in (expected_template, expected_template[:-1]):
+        expected_lines = expected_template.splitlines()
+        actual_lines = delegator_contents.splitlines()
+        if len(actual_lines) > len(expected_lines):
+            difference = (
+                f"has extra line(s); expected exactly {expected_lines!r}, "
+                f"got {actual_lines!r}"
+            )
+        elif len(actual_lines) < len(expected_lines):
+            difference = (
+                f"is missing line(s); expected exactly {expected_lines!r}, "
+                f"got {actual_lines!r}"
+            )
+        elif actual_lines[0] != expected_lines[0]:
+            search_prefix = "search --no-floppy --fs-uuid --set=root "
+            if actual_lines[0].startswith(search_prefix):
+                actual_uuid = actual_lines[0][len(search_prefix) :]
+                difference = (
+                    f"has wrong UUID {actual_uuid!r} in its search line; "
+                    f"expected {expected_uuid!r}"
+                )
+            else:
+                difference = (
+                    f"has a different search line; expected {expected_lines[0]!r}, "
+                    f"got {actual_lines[0]!r}"
+                )
+        elif actual_lines[1] != expected_lines[1]:
+            configfile_prefix = "configfile "
+            if actual_lines[1].startswith(configfile_prefix):
+                actual_target = actual_lines[1][len(configfile_prefix) :]
+                difference = (
+                    f"has wrong target {actual_target!r}; expected "
+                    "'/EFI/dr/grub.cfg'"
+                )
+            else:
+                difference = (
+                    f"has a different configfile line; expected {expected_lines[1]!r}, "
+                    f"got {actual_lines[1]!r}"
+                )
+        else:
+            difference = "uses noncanonical line endings or trailing bytes"
+        raise Refused(f"GRUB delegator {delegator} {difference}")
+    menu = context.paths.esp_grub_cfg
+    try:
+        menu_status = os.lstat(menu)
+    except FileNotFoundError as error:
+        raise Refused(
+            f"GRUB delegator {delegator} points to missing menu {menu} after gen-menu"
+        ) from error
+    except OSError as error:
+        raise Refused(f"cannot inspect GRUB menu {menu}: {error}") from error
+    if stat.S_ISLNK(menu_status.st_mode) or not stat.S_ISREG(menu_status.st_mode):
+        raise Refused(f"GRUB menu {menu} is not a regular file after gen-menu")
     return 0
 
 
@@ -1148,44 +1246,254 @@ def cmd_apt_hook(context: Context, command: Sequence[str]) -> int:
     return _snapshot(context, reason="apt", note="", apt_actions=actions)
 
 
+def _boot_chain_value(paths: Paths) -> str:
+    """Which boot chain this target carries, as ``install-btrfs.sh`` recorded it.
+
+    The record is what decides the signed branch, never the presence of a package's
+    files: an operator who upgrades the signed pair onto an unsigned install must
+    still get the unsigned chain it was installed with. An absent record means
+    ``os`` only when none of the signed source files, ESP stages, or Debian
+    delegator exists. Any partial signed evidence is ambiguous, so it refuses by
+    name instead of guessing. A present record must be exactly one known token on
+    one line; malformed values are never cleaned up into a valid chain.
+    """
+
+    record = paths.boot_chain_record
+    try:
+        status = os.lstat(record)
+    except FileNotFoundError:
+        def exists(path: Path) -> bool:
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                return False
+            except OSError as error:
+                raise Refused(
+                    f"cannot inspect boot chain evidence {path}: {error}"
+                ) from error
+            return True
+
+        evidence_paths = (
+            ("esp_shim", paths.esp_shim),
+            ("esp_boot_second_stage", paths.esp_boot_second_stage),
+            ("esp_debian_shim", paths.esp_debian_shim),
+            ("esp_debian_second_stage", paths.esp_debian_second_stage),
+            ("shim_efi_source", paths.shim_efi_source),
+            ("grub_signed_source", paths.grub_signed_source),
+            ("esp_delegator_cfg", paths.esp_delegator_cfg),
+        )
+        found = {name: exists(path) for name, path in evidence_paths}
+        signed_sources = found["shim_efi_source"] and found["grub_signed_source"]
+        signed_stages = found["esp_shim"] and found["esp_boot_second_stage"]
+        signed_esp_evidence = signed_stages or found["esp_delegator_cfg"]
+        if signed_sources and signed_esp_evidence:
+            raise Refused(
+                f"boot chain record {record} is missing while the signed source and "
+                "ESP paths are present; restore the record before "
+                "running dr-state install-grub again"
+            )
+        if not any(found.values()):
+            return BOOT_CHAIN_UNSIGNED
+        found_paths = ", ".join(
+            f"{name}={path}"
+            for name, path in evidence_paths
+            if found[name]
+        )
+        raise Refused(
+            f"boot chain record {record} is missing and signed-chain evidence is "
+            f"incomplete; found {found_paths}; refusing to guess which chain to "
+            "install"
+        )
+    except OSError as error:
+        raise Refused(f"cannot inspect boot chain record {record}: {error}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+        raise Refused(f"boot chain record {record} is not a regular file")
+    try:
+        raw = record.read_bytes()
+    except OSError as error:
+        raise Refused(f"cannot read boot chain record {record}: {error}") from error
+    try:
+        value = raw.decode("ascii")
+    except UnicodeError as error:
+        raise Refused(f"cannot read boot chain record {record}: {error}") from error
+    if value.endswith("\r\n"):
+        value = value[:-2]
+    elif value.endswith("\n"):
+        value = value[:-1]
+    if "\r" in value or "\n" in value or value not in BOOT_CHAINS:
+        raise Refused(
+            f"boot chain record {record} names {value!r}, not one of "
+            f"{BOOT_CHAIN_SIGNED} (Secure Boot) or {BOOT_CHAIN_UNSIGNED} (unsigned); "
+            "the record must contain exactly one token on one line; refusing to guess "
+            "which chain to install"
+        )
+    return value
+
+
+def _signed_chain_source(context: Context, source: str) -> bytes:
+    """Read one of Debian's signed stages, refusing by name when it is missing."""
+
+    path = context.paths.absolute(source)
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        raise Refused(
+            f"the signed Secure Boot chain needs {source}, which this target does not "
+            "install; the package that provides it is missing (install Debian's "
+            "shim-signed and grub-efi-amd64-signed, or install without --secure-boot)"
+        ) from None
+    except OSError as error:
+        raise Refused(f"cannot inspect signed stage {source}: {error}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+        raise Refused(f"signed stage {source} is not a regular file")
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise Refused(f"cannot read signed stage {source}: {error}") from error
+
+
+def _install_signed_chain(context: Context) -> None:
+    """Write Debian's two signed stages to the four ESP paths and the delegator stub."""
+
+    shim = _signed_chain_source(context, SHIM_SOURCE)
+    grub = _signed_chain_source(context, SIGNED_GRUB_SOURCE)
+    # GRUB can read a config beside the launched image before its embedded prefix;
+    # the removable signed image starts in EFI/BOOT, so a stale config there shadows
+    # EFI/debian/grub.cfg. Remove a plain file, but do not follow or remove other objects.
+    boot_shadow = context.paths.esp_boot_second_stage.parent / "grub.cfg"
+    try:
+        shadow_status = os.lstat(boot_shadow)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise Refused(
+            f"cannot inspect EFI/BOOT GRUB config shadow {boot_shadow}: {error}"
+        ) from error
+    else:
+        if not stat.S_ISREG(shadow_status.st_mode):
+            raise Refused(
+                f"EFI/BOOT GRUB config shadow {boot_shadow} is not a regular file; "
+                "refusing to alter it"
+            )
+        try:
+            boot_shadow.unlink()
+        except OSError as error:
+            raise Refused(
+                f"cannot remove EFI/BOOT GRUB config shadow {boot_shadow}: {error}"
+            ) from error
+    context.paths.esp_debian_dir.mkdir(parents=True, exist_ok=True)
+    context.paths.esp_delegator_cfg.parent.mkdir(parents=True, exist_ok=True)
+    # The same two bytes, in the location a firmware falls back to and in Debian's
+    # own layout; the second stage sits beside the first because that is where shim
+    # looks for it.
+    for destination, payload in (
+        (context.paths.esp_shim, shim),
+        (context.paths.esp_boot_second_stage, grub),
+        (context.paths.esp_debian_shim, shim),
+        (context.paths.esp_debian_second_stage, grub),
+    ):
+        atomic_write(destination, payload, mode=0o644)
+    # EFI/debian/grub.cfg is the file the signed GRUB reads (its embedded prefix is
+    # /EFI/debian), and it only hands over to the menu dr-state owns. The ESP is
+    # looked up by the UUID its fstab line records, so a second disk with the
+    # installer's ESP label but a different UUID cannot be chosen instead. The
+    # exact-match guard proves what dr-state wrote, not what GRUB resolves on a
+    # host with a duplicate ESP UUID.
+    esp_uuid = _esp_uuid(context.paths)
+    delegator = (
+        f"search --no-floppy --fs-uuid --set=root {esp_uuid}\n"
+        "configfile /EFI/dr/grub.cfg\n"
+    )
+    atomic_write(context.paths.esp_delegator_cfg, delegator, mode=0o644)
+
+
+def _esp_uuid(paths: Paths) -> str:
+    """Return the ESP's 4-4 vfat UUID recorded in fstab.
+
+    Refuse malformed or missing ESP entries.
+    """
+
+    try:
+        lines = paths.fstab.read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, OSError, UnicodeError) as error:
+        raise Refused(f"cannot read {paths.fstab}: {error}") from error
+    for line_number, raw_line in enumerate(lines, start=1):
+        fields = raw_line.split()
+        # A UUID token containing whitespace shifts the mountpoint later in the
+        # six-field fstab record; catch that malformed line instead of skipping it.
+        esp_pair_at = next(
+            (
+                index
+                for index in range(1, min(len(fields) - 1, 6))
+                if fields[index] == "/boot/efi" and fields[index + 1] == "vfat"
+            ),
+            None,
+        )
+        if esp_pair_at is None:
+            continue
+        source = fields[0]
+        if esp_pair_at != 1:
+            if source.startswith("UUID="):
+                raise Refused(
+                    f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
+                    "expected vfat UUID=<4-4 hex digits>"
+                )
+            continue
+        if source.startswith("UUID="):
+            uuid = source.removeprefix("UUID=")
+            if not _ESP_UUID_RE.fullmatch(uuid):
+                raise Refused(
+                    f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
+                    "expected vfat UUID=<4-4 hex digits>"
+                )
+            return uuid
+    raise Refused(
+        f"{paths.fstab} has no ESP UUID line; the signed chain cannot address the "
+        "ESP it must hand over to, and guessing a device is not an option"
+    )
+
+
 def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-grub takes no arguments")
     _ensure_esp(context)
     context.paths.esp_dir.mkdir(parents=True, exist_ok=True)
     (context.paths.esp / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
-    completed = context.runner.run(
-        [
-            "grub-mkimage",
-            "-O",
-            "x86_64-efi",
-            "-o",
-            str(context.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI"),
-            "-p",
-            "(,gpt1)/EFI/dr",
-            "part_gpt",
-            "fat",
-            "btrfs",
-            "search",
-            "search_fs_uuid",
-            "normal",
-            "linux",
-            "configfile",
-            "echo",
-            "test",
-            "ls",
-            "loadenv",
-            "serial",
-            "terminal",
-            "efi_gop",
-            "gzio",
-        ]
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise BootError(
-            "grub-mkimage failed" + (f": {detail}" if detail else "")
+    if _boot_chain_value(context.paths) == BOOT_CHAIN_SIGNED:
+        _install_signed_chain(context)
+    else:
+        completed = context.runner.run(
+            [
+                "grub-mkimage",
+                "-O",
+                "x86_64-efi",
+                "-o",
+                str(context.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI"),
+                "-p",
+                "/EFI/dr",
+                "part_gpt",
+                "fat",
+                "btrfs",
+                "search",
+                "search_fs_uuid",
+                "normal",
+                "linux",
+                "configfile",
+                "echo",
+                "test",
+                "ls",
+                "loadenv",
+                "serial",
+                "terminal",
+                "efi_gop",
+                "gzio",
+            ]
         )
+        if completed.returncode != 0:
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            raise BootError(
+                "grub-mkimage failed" + (f": {detail}" if detail else "")
+            )
     if not context.paths.esp_grubenv.exists():
         completed = context.runner.run(
             ["grub-editenv", str(context.paths.esp_grubenv), "create"]
