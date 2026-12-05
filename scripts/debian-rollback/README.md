@@ -22,6 +22,15 @@ ISO at build time with `build-iso.sh --root-ssh-keys FILE`.
 **The operator chooses at ISO build time what the image ships**, and the build
 writes a document beside the image saying what it chose:
 
+- `build-iso.sh --secure-boot` installs the **signed** boot chain instead of the
+unsigned one: shim (`BOOTX64.EFI`), verified by the firmware against the
+Microsoft CA, hands over to the signed GRUB, which chainloads the signed
+kernel. On a host whose firmware has Secure Boot ON, nothing has to be
+enrolled for that chain to boot; add a MOK only if the host keeps its own
+keys. `--secure-boot` requires `--bootloader grub` (systemd-boot has no signed
+second stage here) and the build refuses the pair. Without the option the
+image installs the unsigned chain, which a Secure Boot ON firmware refuses
+(DR-186 records that the signed chain itself has not yet been booted here).
 - `build-iso.sh --root-ssh-keys FILE` bakes root SSH keys in (or none);
 - `build-iso.sh --root-password first-boot|fixed` chooses the root password. The
 default `first-boot` locks the password at install time and, until the first
@@ -33,7 +42,8 @@ suite other than trixie, because only trixie's agetty shows `/run/issue.d`. The
 mode is never logged; `fixed` generates the password at build time and writes it
 **only** into the credentials document.
 - `<OUT>.credentials.md` (mode 0600, atomic, path printed by the build) records
-the ISO's name and sha256, the target bootloader, where the root password comes
+the ISO's name and sha256, the target bootloader **and boot chain**
+(`signed-shim` or `os`), where the root password comes
 from, the baked public keys or `none`, that SSH password login is refused, and
 that an install config can still add a key or set the password. It also states
 whether **the ISO itself is a credential**.
