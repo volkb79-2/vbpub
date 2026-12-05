@@ -25,40 +25,47 @@ from agctl import config as ag_config
 SENTINEL = "sentinel-credential-value-that-must-never-be-printed"
 
 PROVIDERS = """
-schema_version = 1
+schema_version = 2
 
-[provider."openai-codex"]
+[[provider]]
+id = "openai-codex"
 kind = "openai-subscription"
 api_dialect = "openai-codex"
 default_effort = "xhigh"
 
-[provider."openai-codex".account."github2"]
+[[provider.account]]
+id = "github2"
 auth_home = "{auth_home}"
 
-[provider."opendesign"]
+[[provider]]
+id = "opendesign"
 kind = "openai-compatible"
 api_dialect = "openai-compatible"
 base_url = "https://amr-link.open-design.ai/v1"
 
-[provider."opendesign".account."volker"]
+[[provider.account]]
+id = "volker"
 key_var = "OPENDESIGN_API_KEY_VOLKER"
 env_file = "secrets.env"
 
-[provider."opendesign".account."github2"]
+[[provider.account]]
+id = "github2"
 key_var = "OPENDESIGN_API_KEY_GITHUB2"
 """
 
 ROUTES = """
-schema_version = 1
+schema_version = 2
 
-[route."impl-github2-luna"]
+[[route]]
+id = "impl-github2-luna"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6-luna"
 effort = "xhigh"
 harnesses = ["pi"]
 
-[route."review-sol"]
+[[route]]
+id = "review-sol"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6.2-sol"
@@ -253,9 +260,10 @@ def test_an_explicit_registry_path_wins_over_the_controller_home(tmp_path):
     elsewhere = tmp_path / "elsewhere.toml"
     elsewhere.write_text(
         """
-schema_version = 1
+schema_version = 2
 
-[provider."solo"]
+[[provider]]
+id = "solo"
 kind = "openai-compatible"
 api_dialect = "openai-compatible"
 """,
@@ -344,7 +352,7 @@ def test_the_providers_json_view_of_a_missing_selector_is_refused_the_same_way(t
 
 def test_an_empty_provider_registry_renders_an_empty_view(tmp_path):
     home = _home(tmp_path)
-    (home / "providers.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    (home / "providers.toml").write_text("schema_version = 2\n", encoding="utf-8")
 
     runtime = FakeRuntime()
     assert agcli.providers_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
@@ -388,22 +396,25 @@ def test_a_named_routes_file_is_resolved_against_the_providers_file_beside_it(tm
     other.mkdir()
     (other / "providers.toml").write_text(
         """
-schema_version = 1
+schema_version = 2
 
-[provider."od"]
+[[provider]]
+id = "od"
 kind = "openai-compatible"
 api_dialect = "openai-compatible"
 
-[provider."od".account."solo"]
+[[provider.account]]
+id = "solo"
 key_var = "SOLO_KEY"
 """,
         encoding="utf-8",
     )
     (other / "routes.toml").write_text(
         """
-schema_version = 1
+schema_version = 2
 
-[route."solo-route"]
+[[route]]
+id = "solo-route"
 provider = "od"
 account = "solo"
 model = "some-model"
@@ -429,7 +440,7 @@ harnesses = ["pi"]
 def test_a_missing_providers_file_beside_the_named_routes_file_refuses(tmp_path):
     other = tmp_path / "other"
     other.mkdir()
-    (other / "routes.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    (other / "routes.toml").write_text("schema_version = 2\n", encoding="utf-8")
 
     with pytest.raises(ag_config.ConfigError) as raised:
         agcli.routes_view(
@@ -457,7 +468,7 @@ def test_an_unknown_route_selector_exits_2_naming_it_and_the_declared_ids(tmp_pa
 
 def test_an_unknown_route_selector_in_an_empty_registry_names_no_declared_id(tmp_path):
     home = _home(tmp_path)
-    (home / "routes.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    (home / "routes.toml").write_text("schema_version = 2\n", encoding="utf-8")
 
     with pytest.raises(CliFailure) as raised:
         agcli.routes_view(_args(route="nope"), FakeRuntime(), config=_config(tmp_path))
@@ -526,9 +537,10 @@ def test_a_provider_declaring_no_account_reports_that_instead_of_a_blank_row(tmp
     home = _home(tmp_path)
     (home / "providers.toml").write_text(
         """
-schema_version = 1
+schema_version = 2
 
-[provider."solo"]
+[[provider]]
+id = "solo"
 kind = "openai-compatible"
 api_dialect = "openai-compatible"
 """,
@@ -542,7 +554,7 @@ api_dialect = "openai-compatible"
 
 def test_an_empty_route_registry_says_so_instead_of_printing_nothing(tmp_path):
     home = _home(tmp_path)
-    (home / "routes.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    (home / "routes.toml").write_text("schema_version = 2\n", encoding="utf-8")
 
     runtime = FakeRuntime()
     assert agcli.routes_view(_args(), runtime, config=_config(tmp_path)) == 0
