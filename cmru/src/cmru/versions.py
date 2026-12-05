@@ -26,6 +26,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from cmru import exit_codes
+from cmru import version_registry as registry
 from cmru.process_run import run_process
 from cmru.config import (
     ForgeConfig,
@@ -48,6 +49,7 @@ from cmru.version_registry import (
     MAX_OCI_TAG_MATCHES,
     Candidate,
     RegistryError,
+    RegistryRequestBudgetExceeded,
     RegistryRateLimitedError,
     candidates,
     candidate_for,
@@ -77,6 +79,16 @@ class VersionsPrerequisiteError(VersionsError):
 
 class VersionsRateLimitedError(VersionsPrerequisiteError):
     """A registry rate limit stopped resolution; exits ``RATE_LIMITED`` (5), distinct from 3."""
+
+
+class VersionsRequestBudgetExceeded(VersionsError):
+    """A caller-selected registry request ceiling stopped resolution cleanly."""
+
+    def __init__(self, budget: int, requests: int, resume_path: Path, message: str):
+        super().__init__(message)
+        self.budget = budget
+        self.requests = requests
+        self.resume_path = resume_path
 
 
 class VersionsRefusedError(VersionsError, RefusedBeforeChange):
@@ -961,6 +973,8 @@ def _resolve_target(
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
             expires=None, owner=owner, age_window_days=age_window_days,
         )
+    except RegistryRequestBudgetExceeded:
+        raise
     except RegistryError as exc:
         message = str(exc)
         if isinstance(exc, RegistryRateLimitedError):
@@ -1087,12 +1101,17 @@ class _ResumeStore:
         self.entries[self._key(owner, result.target_id)] = {
             "fingerprint": fingerprint, "result": _result_record(result),
         }
+        self.save()
+
+    def save(self) -> bool:
+        """Persist current entries, returning whether the resume file was written."""
         if not self.persist:
-            return
+            return False
         try:
             _write_text_atomic(self.path, json.dumps({"schema": 1, "entries": self.entries}, indent=1, sort_keys=True) + "\n")
         except OSError:
-            pass
+            return False
+        return True
 
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -1157,6 +1176,7 @@ def _resolve_targets(
     owner: str,
     resume: _ResumeStore | None = None,
     failures: list[TargetFailure] | None = None,
+    progress: bool = False,
 ) -> dict[str, TargetResult]:
     """Resolve this owner's targets, collecting per-target blockers.
 
@@ -1167,6 +1187,15 @@ def _resolve_targets(
     results: dict[str, TargetResult] = {}
     reused = 0
     collected: list[TargetFailure] = [] if failures is None else failures
+
+    def report_progress(target_id: str, status: str) -> None:
+        if progress:
+            print(
+                f"CMRU versions: target {owner}:{target_id}: {registry.request_count()} "
+                f"registry request(s) so far; {status}",
+                file=sys.stderr,
+            )
+
     for target_id, target in targets.items():
         try:
             if not isinstance(target, dict):
@@ -1181,6 +1210,7 @@ def _resolve_targets(
             if cached is not None:
                 results[target_id] = cached
                 reused += 1
+                report_progress(target_id, "reused")
                 continue
             results[target_id] = _resolve_target(
                 target_id, target, age_window_days=effective_window,
@@ -1188,17 +1218,24 @@ def _resolve_targets(
             )
             if usable:
                 resume.put(owner, fingerprint, results[target_id])
+        except RegistryRequestBudgetExceeded:
+            report_progress(target_id, "fresh resolution stopped by request budget")
+            raise
         except (VersionsPrerequisiteError, VersionsOperationError):
             # 3, 5 and 1 are answers about the run, not about this target: a
             # registry that could not be read, a 429, or an operation that failed
             # after it started. Each stops the sweep. A partial report must not
             # hide the retry-after answer (KI-121), and the collect rule must not
             # turn exit 5 into a mixed report that exits 2/4.
+            report_progress(target_id, "fresh resolution failed")
             raise
         except (VersionsError, ValueError) as exc:
             # KI-232 item 2: a declaration problem or an age-window refusal is a
             # per-target blocker. Keep sweeping so one run names them all.
             collected.append((owner, target_id, exc))
+            report_progress(target_id, "fresh resolution failed")
+        else:
+            report_progress(target_id, "freshly resolved")
     if reused:
         print(f"cmru versions: reused {reused} target(s) from an earlier interrupted run ({owner})", file=sys.stderr)
     if failures is None:
@@ -1223,6 +1260,25 @@ def _selected_projects(forge: ForgeConfig, context: InvocationContext, target: o
         )
     except TargetSelectionError as exc:
         raise VersionsError(str(exc)) from exc
+
+
+def _selected_version_target_ids(
+    forge: ForgeConfig, projects: list[str], requested: list[str] | None,
+) -> set[str] | None:
+    """Validate repeated ``--target`` IDs within the already selected projects."""
+    if not requested:
+        return None
+    valid: set[str] = set()
+    for project_name in projects:
+        valid.update(_target_declarations_for_project(forge, project_name))
+    unknown = sorted(set(requested) - valid)
+    if unknown:
+        valid_text = ", ".join(sorted(valid)) if valid else "(none)"
+        raise VersionsError(
+            f"unknown --target ID(s) {', '.join(unknown)}; valid target IDs for the selected "
+            f"project(s): {valid_text}"
+        )
+    return set(requested)
 
 
 def _project_root(forge: ForgeConfig, name: str) -> Path:
@@ -2611,9 +2667,14 @@ def _resolve_all_for_command(
     *,
     resolved_at: datetime,
     resume: _ResumeStore | None = None,
+    target_ids: set[str] | None = None,
+    progress: bool = False,
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     try:
-        return _resolve_all_targets(forge, projects, resolved_at=resolved_at, resume=resume)
+        return _resolve_all_targets(
+            forge, projects, resolved_at=resolved_at, resume=resume,
+            target_ids=target_ids, progress=progress,
+        )
     except VersionsRateLimitedError as exc:
         if resume is None:
             raise
@@ -2636,10 +2697,14 @@ def _resolve_all_targets(
     *,
     resolved_at: datetime,
     resume: _ResumeStore | None,
+    target_ids: set[str] | None = None,
+    progress: bool = False,
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
         root_targets = {}
+    if target_ids is not None:
+        root_targets = {key: value for key, value in root_targets.items() if key in target_ids}
     # KI-232 item 2: every selected project is swept, and every blocker is
     # reported in one run with its own per-target reason. `_run_resolve` writes
     # only after this returns, so a report still means nothing was written.
@@ -2651,12 +2716,15 @@ def _resolve_all_targets(
         owner="root",
         resume=resume,
         failures=failures,
+        progress=progress,
     )
     project_results: dict[str, dict[str, TargetResult]] = {}
     declarations: dict[str, dict[str, dict[str, object]]] = {}
     for name in projects:
         declarations[name] = _target_declarations_for_project(forge, name)
         local_targets = _local_target_overlays(forge, name)
+        if target_ids is not None:
+            local_targets = {key: value for key, value in local_targets.items() if key in target_ids}
         versions = _versions_for_project(forge, name)
         # `_resolve_targets` raises a prerequisite/operation error itself and puts
         # a collected per-target blocker in `failures`, so nothing here may
@@ -2669,6 +2737,7 @@ def _resolve_all_targets(
             owner=name,
             resume=resume,
             failures=failures,
+            progress=progress,
         )
         try:
             # The manifest check is project-scoped: a project whose manifest
@@ -2755,12 +2824,31 @@ def _run_resolve(
     projects: list[str],
     *,
     dry_run: bool,
+    target_ids: set[str] | None = None,
 ) -> list[str]:
     resolved_at = datetime.now(timezone.utc).replace(microsecond=0)
     resume = _ResumeStore(_resume_path(context.config_path), resolved_at, persist=not dry_run)
-    root_results, project_results, declarations = _resolve_all_for_command(
-        forge, projects, resolved_at=resolved_at, resume=resume,
-    )
+    try:
+        root_results, project_results, declarations = _resolve_all_for_command(
+            forge, projects, resolved_at=resolved_at, resume=resume,
+            target_ids=target_ids, progress=registry.request_budget_enabled(),
+        )
+    except RegistryRequestBudgetExceeded as exc:
+        saved = len(resume.entries)
+        wrote_resume = resume.save()
+        if not resume.persist:
+            resume_note = f"dry run saved no resume entries to {resume.path}"
+        elif wrote_resume:
+            resume_note = f"{saved} target(s) resolved and saved to {resume.path}"
+        else:
+            resume_note = f"could not save the {saved} resolved target(s) to {resume.path}"
+        raise VersionsRequestBudgetExceeded(
+            exc.budget,
+            exc.requests,
+            resume.path,
+            f"registry request budget {exc.budget} reached after {exc.requests} registry request(s); "
+            f"{resume_note}; rerun the same command to continue",
+        ) from exc
     _emit_age_evidence_warnings(root_results, project_results)
     if dry_run:
         records = _recorded_versions(forge, root_results, project_results, declarations)
@@ -2909,6 +2997,20 @@ def versions_cli():
             f"path to {PROJECT_CONFIG_FILENAME} or {ORCHESTRATION_CONFIG_FILENAME}",
             metavar="FILE", parser_kwargs={"default": None},
         )]
+        if action == "resolve":
+            options.extend((
+                OptionSpec(
+                    ("--target",),
+                    "TARGET ID to resolve (not a project; projects are selected positionally); "
+                    "repeat to select the union",
+                    metavar="ID", parser_kwargs={"action": "append", "default": None, "dest": "target_ids"},
+                ),
+                OptionSpec(
+                    ("--request-budget",),
+                    "cap registry requests at N; if the cap interrupts resolution, keep resume data and exit 5",
+                    metavar="N", parser_kwargs={"type": int, "default": None},
+                ),
+            ))
         registry.register(VerbSpec(
             action,
             description={
@@ -2932,15 +3034,29 @@ def versions_cli():
 def _run_versions(args, _runtime) -> int | None:
     """Run one verb; domain failures keep their documented exit codes.
 
-    5 = a registry rate limit stopped resolution (partial results saved; rerun),
+    5 = a registry rate limit or request budget stopped resolution (partial results saved; rerun),
     3 = a prerequisite or registry is unavailable, 4 = an age-window refusal (the
     release exists but is too young, so nothing was written and a rerun after the
     window succeeds), 2 = invalid configuration or selection, 1 = the operation
     failed (rendered by the library from ``expected_exceptions``:
     :class:`VersionsOperationError`, ``OSError``).
     """
+    registry.reset_request_state()
     try:
+        request_budget = getattr(args, "request_budget", None)
+        if request_budget is not None:
+            if request_budget < 1:
+                raise VersionsError("--request-budget must be a positive integer")
+            if getattr(args, "dry_run", False):
+                raise VersionsError(
+                    "--request-budget cannot be combined with --dry-run because dry runs do not save resume data"
+                )
+            registry.install_request_budget(registry.RequestBudget(request_budget))
         return _dispatch_versions(args)
+    except VersionsRequestBudgetExceeded as exc:
+        raise CliFailure(
+            f"CMRU versions: {exc}", exit_code=exit_codes.RATE_LIMITED,
+        ) from exc
     except (VersionsRateLimitedError, RegistryRateLimitedError) as exc:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.RATE_LIMITED,
@@ -2962,6 +3078,8 @@ def _run_versions(args, _runtime) -> int | None:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.CONFIG_ERROR,
         ) from exc
+    finally:
+        registry.reset_request_state()
 
 
 def _dispatch_versions(args) -> int | None:
@@ -2988,6 +3106,9 @@ def _dispatch_versions(args) -> int | None:
         else:
             print(_render_report(records))
         return None
-    for line in _run_resolve(forge, context, projects, dry_run=args.dry_run):
+    target_ids = _selected_version_target_ids(forge, projects, getattr(args, "target_ids", None))
+    for line in _run_resolve(
+        forge, context, projects, dry_run=args.dry_run, target_ids=target_ids,
+    ):
         print(line)
     return None

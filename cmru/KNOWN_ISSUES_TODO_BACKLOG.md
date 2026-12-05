@@ -3090,8 +3090,7 @@ Tests: `tests/test_versions_rate_limit.py` (100% line+branch on the changed code
 
 ## KI-122 - `cmru versions resolve`: resolve a subset of targets (`--target ID`, repeatable) and an optional per-run request budget
 
-**Status:** OPEN; severity: enhancement. The verb takes only a project. Wanted: repeatable `--target ID`, and `--request-budget N` (stop cleanly with exit 5 and the resume file after N
-registry requests, printing progress per target) so a 21-target project can be spread across rate-limit windows deliberately instead of by hitting the 429.
+**Status:** FIXED in this wave (2026-12-05). `versions_cli()` accepts repeatable `--target ID` options that filter TARGET IDs inside the positional project selection and rejects unknown IDs with the selected projects' valid IDs. `--request-budget N` counts both registry request chokepoints; when the ceiling interrupts resolution, the command exits 5, prints per-target request/reuse progress, and preserves resumable entries at the per-config cache path. The module-level budget is explicitly one process and one resolve; `reset_request_state()` and the CLI `finally` block clear it between resolves, while the autouse `_reset_registry_request_state` fixture isolates tests. Code: `src/cmru/versions.py` and `src/cmru/version_registry.py`. Tests: `tests/test_versions.py::test_versions_resolve_target_option_selects_only_named_target`, `::test_versions_resolve_repeated_target_options_select_the_union`, `::test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two`, `::test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries`, `::test_versions_request_budget_reports_progress_for_each_target_started`; `tests/test_versions_rate_limit.py::test_request_budget_counts_plain_and_authorized_request_chokepoints`.
 
 ## KI-123 - OCI tag listing aborts at `MAX_REGISTRY_ITEMS` (5000) tags
 

@@ -2802,6 +2802,185 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
             assert "CMRU versions: " + str(error) in output.err
 
 
+def _root_pypi_targets(*target_ids: str) -> str:
+    tables = ["[versions]\nage_window_days = 14"]
+    for target_id in target_ids:
+        package = target_id.rsplit(".", 1)[-1]
+        tables.append(
+            f'[versions.targets."{target_id}"]\nmode = "single"\nconstraint = "*"\n'
+            f'[versions.targets."{target_id}".pypi]\nname = "{package}"\nregistry = "https://pypi.org"'
+        )
+    return "\n\n".join(tables) + "\n"
+
+
+def _target_result_at(target_id: str, owner: str, resolved_at: datetime) -> versions.TargetResult:
+    candidate = _candidate("1.2.3", resolved_at - timedelta(days=40))
+    return versions.TargetResult(
+        target_id=target_id, version=candidate.version, resolved_at=resolved_at,
+        age_cutoff=resolved_at - timedelta(days=14), sources={"pypi": candidate},
+        override=False, reason=None, expires=None, owner=owner, age_window_days=14,
+    )
+
+
+def test_versions_resolve_target_option_selects_only_named_target(monkeypatch, tmp_path, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    calls: list[str] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        calls.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.alpha",
+    ]) == 0
+
+    written = tomllib.loads(root_config.read_text(encoding="utf-8"))["versions"]["targets"]
+    assert calls == ["pypi.alpha"]
+    assert "resolved" in written["pypi.alpha"]
+    assert "resolved" not in written["pypi.beta"] and "resolved" not in written["pypi.gamma"]
+    assert versions.main(["resolve", "--help"]) == 0
+    help_text = capsys.readouterr()
+    assert "TARGET ID to resolve (not a project" in help_text.out + help_text.err
+
+
+def test_versions_resolve_repeated_target_options_select_the_union(monkeypatch, tmp_path):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    calls: list[str] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        calls.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config),
+        "--target", "pypi.alpha", "--target", "pypi.beta",
+    ]) == 0
+
+    written = tomllib.loads(root_config.read_text(encoding="utf-8"))["versions"]["targets"]
+    assert calls == ["pypi.alpha", "pypi.beta"]
+    assert "resolved" in written["pypi.alpha"] and "resolved" in written["pypi.beta"]
+    assert "resolved" not in written["pypi.gamma"]
+
+
+def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(versions, "_resolve_target", lambda *args, **_kwargs: calls.append(args[0]))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.missing",
+    ]) == versions.exit_codes.CONFIG_ERROR == 2
+    error = capsys.readouterr().err
+    assert "unknown --target ID" in error
+    assert "pypi.alpha" in error and "pypi.beta" in error
+    assert calls == []
+
+
+def test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    class Response:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit=-1):
+            return json.dumps({
+                "releases": {"1.2.3": [{"upload_time_iso_8601": "2026-01-01T00:00:00Z"}]},
+            }).encode("utf-8")
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    network_calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        network_calls.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    args = ["resolve", "all", "--config", str(root_config), "--request-budget", "2"]
+    assert versions.main(args) == versions.exit_codes.RATE_LIMITED == 5
+    error = capsys.readouterr().err
+    resume_path = versions._resume_path(root_config)
+    assert "request budget 2" in error and str(resume_path) in error
+    assert "2 target(s) resolved and saved" in error
+    assert "target root:pypi.alpha: 1 registry request(s) so far; freshly resolved" in error
+    assert "target root:pypi.beta: 2 registry request(s) so far; freshly resolved" in error
+    assert "target root:pypi.gamma: 2 registry request(s) so far; fresh resolution stopped by request budget" in error
+    assert len(network_calls) == 2
+    assert resume_path.is_file()
+    saved = json.loads(resume_path.read_text(encoding="utf-8"))["entries"]
+    assert set(saved) == {"root\0pypi.alpha", "root\0pypi.beta"}
+    assert not registry.request_budget_enabled()
+
+    assert versions.main(args) == 0
+    resumed_progress = capsys.readouterr().err
+    assert len(network_calls) == 3
+    assert "target root:pypi.alpha: 0 registry request(s) so far; reused" in resumed_progress
+    assert "target root:pypi.beta: 0 registry request(s) so far; reused" in resumed_progress
+    assert "target root:pypi.gamma: 1 registry request(s) so far; freshly resolved" in resumed_progress
+    assert not resume_path.exists()
+
+
+def test_versions_request_budget_reports_progress_for_each_target_started(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(
+        versions, "_resolve_target",
+        lambda target_id, _target, *, resolved_at, owner, **_kwargs:
+            _target_result_at(target_id, owner, resolved_at),
+    )
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--request-budget", "3",
+    ]) == 0
+    progress = capsys.readouterr().err
+    assert "target root:pypi.alpha: 0 registry request(s) so far; freshly resolved" in progress
+    assert "target root:pypi.beta: 0 registry request(s) so far; freshly resolved" in progress
+
+
+def test_versions_request_budget_requires_positive_n_and_rejects_dry_run(capsys):
+    assert versions.main(["resolve", "all", "--request-budget", "0"]) == 2
+    assert "--request-budget must be a positive integer" in capsys.readouterr().err
+    assert versions.main([
+        "resolve", "all", "--request-budget", "1", "--dry-run",
+    ]) == 2
+    assert "cannot be combined with --dry-run" in capsys.readouterr().err
+
+
 def test_resolve_native_writer_guards_and_transaction_rollback(tmp_path, monkeypatch):
     root_config, project_root = _estate(tmp_path)
     package = project_root / "package.json"
