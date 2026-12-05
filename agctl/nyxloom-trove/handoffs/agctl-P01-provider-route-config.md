@@ -4,7 +4,7 @@ id: agctl-P01-provider-route-config
 project: agctl
 title: "Strict provider and route registries with load-time capability validation"
 tier: implement-2
-input_revision: "689e043d634b13b533430024463ec21d313a2017"
+input_revision: "54f8a32f8"
 source: {kind: backlog, ref: "KNOWN_ISSUES_TODO_BACKLOG.md#agc-6"}
 stack: none
 depends_on: []
