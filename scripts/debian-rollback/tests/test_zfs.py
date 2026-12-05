@@ -34,6 +34,7 @@ class ZfsStorageTest(_support.TemporaryRootTest):
         self.apt = state(2, 16, "apt")
         self.manual = state(3, 17, "manual-fix")
         self.runner = ZfsModelRunner()
+        self.runner.root_target = str(self.root)
         self.runner.add_dataset(dataset(self.install))
         self.runner.root_source = dataset(self.install)
         self.storage = ZfsStorage(self.paths, self.runner)
@@ -89,6 +90,7 @@ class ZfsStorageTest(_support.TemporaryRootTest):
             ("console=ttyS0,115200", "local"),
         )
         self.assertIn(f"{dataset(self.apt)}@{self.apt.bare}", self.runner.snapshots)
+        self.assertEqual(self.storage.parent(self.apt), self.install)
 
         self.storage.activate(self.apt)
         self.assertEqual(
@@ -107,6 +109,7 @@ class ZfsStorageTest(_support.TemporaryRootTest):
             self.storage.delete(self.apt)
 
         del self.runner.datasets["rpool/ROOT/recovery"]
+        self.runner.root_source = dataset(self.apt)
         self.runner.add_snapshot(dataset(self.install), "unexpected-snapshot")
         with self.assertRaisesRegex(Refused, "unexpected-snapshot"):
             self.storage.delete(self.install)
@@ -116,8 +119,9 @@ class ZfsStorageTest(_support.TemporaryRootTest):
         with self.assertRaisesRegex(Refused, "child"):
             self.storage.delete(self.install)
 
-    def test_delete_removes_a_checkpoint_and_its_unheld_live_snapshot(self) -> None:
-        self.runner.add_snapshot(dataset(self.install), self.apt.bare)
+    def test_delete_removes_a_live_be_and_its_unheld_same_leaf_snapshot(self) -> None:
+        self.runner.add_snapshot(dataset(self.install), self.install.bare)
+        self.runner.root_source = "rpool/ROOT/recovery"
         self.storage.delete(self.install)
         self.assertNotIn(dataset(self.install), self.runner.datasets)
         self.assertNotIn(f"{dataset(self.install)}@{self.install.bare}", self.runner.snapshots)
@@ -142,18 +146,19 @@ class ZfsStorageTest(_support.TemporaryRootTest):
             self.assertEqual(other[0].vmlinuz.read_bytes(), b"other-kernel")
         self.assertFalse(other[0].vmlinuz.exists())
 
-        snapshot = self.runner.add_snapshot(dataset(self.install), self.apt.bare)
-        put_boot(self.root / ".zfs" / "snapshot" / self.apt.bare, {
+        snapshot = self.runner.add_snapshot(dataset(self.install), self.manual.bare)
+        put_boot(self.root / ".zfs" / "snapshot" / self.manual.bare, {
             "6.12.118+deb13-amd64": (b"checkpoint-kernel", b"checkpoint-initrd"),
         })
         with self.storage.session():
-            checkpoint = self.storage.kernels(self.apt.name)
+            checkpoint = self.storage.kernels(self.manual.name)
             self.assertEqual(checkpoint[0].vmlinuz.read_bytes(), b"checkpoint-kernel")
         self.assertIn(snapshot, self.runner.snapshots)
 
-        other_checkpoint = self.runner.add_snapshot(dataset(self.apt), self.manual.bare)
+        other = state(4, 18, "other")
+        other_checkpoint = self.runner.add_snapshot(dataset(self.apt), other.bare)
         with self.storage.session():
-            mounted_checkpoint = self.storage.kernels(self.manual.name)
+            mounted_checkpoint = self.storage.kernels(other.name)
             self.assertEqual(mounted_checkpoint[0].vmlinuz.read_bytes(), b"other-kernel")
         self.assertEqual(self.runner.mounts, {})
         self.assertIn(other_checkpoint, self.runner.snapshots)

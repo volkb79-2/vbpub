@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import shutil
 
 
 @dataclass
@@ -33,6 +34,7 @@ class ZfsModelRunner:
         self.snapshots: dict[str, Snapshot] = {}
         self.bootfs = "-"
         self.root_source = "-"
+        self.root_target = "/"
         self.control_source = "rpool/DR-META"
         self.fstype = "zfs"
         self.pool_size = 1000
@@ -137,7 +139,7 @@ class ZfsModelRunner:
             if option == "FSTYPE":
                 return Completed(stdout=f"{self.fstype}\n")
             target = argv[argv.index("--target") + 1]
-            if target == "/":
+            if target == self.root_target:
                 return Completed(stdout=f"{self.root_source}\n")
             if target.endswith("var/lib/debian-rollback"):
                 return Completed(stdout=f"{self.control_source}\n")
@@ -225,7 +227,13 @@ class ZfsModelRunner:
             self._materialize(source, target)
             return Completed()
         if argv[0] == "umount":
-            self.mounts.pop(Path(argv[-1]), None)
+            mountpoint = Path(argv[-1])
+            self.mounts.pop(mountpoint, None)
+            for child in mountpoint.iterdir():
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
             return Completed()
         return Completed(64, stderr=f"unsupported fake operation: {' '.join(argv)}")
 
