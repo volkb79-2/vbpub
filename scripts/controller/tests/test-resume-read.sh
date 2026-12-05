@@ -220,7 +220,7 @@ caps_plain="$(defaults CAP_STATE CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTIO
 TOTAL=$(defaults TOTAL)
 [[ $TOTAL =~ ^[0-9]+$ ]] || fail "RESUME_READ_TOTAL is not a number: $TOTAL"
 (( TOTAL > 0 )) || fail "RESUME_READ_TOTAL is not positive: $TOTAL"
-(( TOTAL < 26000 )) || fail "the output budget must stay under the 30,000-character inline limit: $TOTAL"
+(( TOTAL <= 27000 )) || fail "the output budget must stay under the 30,000-character inline limit: $TOTAL"
 # (the three role shapes: main, the widest topic, and the plain topic without a HANDOFF slice)
 budget_check() { # budget_check <role> <caps>
   local total
