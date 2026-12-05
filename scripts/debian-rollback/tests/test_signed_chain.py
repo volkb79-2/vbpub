@@ -170,6 +170,39 @@ class SignedChainTest(_support.TemporaryRootTest):
             self.paths.esp_format_file.read_text(encoding="utf-8"), "1\n"
         )
 
+    def test_signed_install_removes_the_efi_boot_grub_cfg_shadow(self) -> None:
+        self.add_signed_sources()
+        shadow = self.paths.esp_boot_second_stage.parent / "grub.cfg"
+        shadow.parent.mkdir(parents=True)
+        shadow.write_text("old standalone GRUB config\n", encoding="utf-8")
+
+        self.assertEqual(self.install(), 0)
+        self.assertFalse(
+            shadow.exists(),
+            "the signed fallback GRUB must not see a stale EFI/BOOT/grub.cfg first",
+        )
+
+    def test_signed_install_refuses_a_nonregular_efi_boot_grub_cfg_shadow(self) -> None:
+        self.add_signed_sources()
+        shadow = self.paths.esp_boot_second_stage.parent / "grub.cfg"
+        shadow.mkdir(parents=True)
+
+        with self.assertRaisesRegex(Refused, r"EFI/BOOT/grub\.cfg.*regular file"):
+            self.install()
+        self.assertTrue(shadow.is_dir(), "the nonregular shadow path was changed")
+        self.assertFalse(self.paths.esp_shim.exists())
+
+    def test_install_grub_refuses_an_existing_delegator_without_its_menu(self) -> None:
+        self.add_signed_sources()
+
+        # install-btrfs calls install-grub before gen-menu on a first install.
+        self.assertEqual(self.install(), 0)
+        self.assertTrue(self.delegator.is_file())
+        self.assertFalse(self.paths.esp_grub_cfg.exists())
+
+        with self.assertRaisesRegex(Refused, r"EFI/dr/grub\.cfg.*gen-menu"):
+            self.install()
+
     # --- the unsigned fallback ---------------------------------------------------
     def test_without_the_signed_sources_grub_mkimage_keeps_an_absolute_prefix(
         self,
