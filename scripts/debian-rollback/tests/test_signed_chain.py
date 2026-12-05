@@ -73,13 +73,16 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.delegator = self.paths.absolute(DELEGATOR_PATH)
 
     # --- fixtures ---------------------------------------------------------------
-    def add_signed_sources(self) -> None:
+    def add_signed_source_files(self) -> None:
         for source, payload in (
             (self.shim_source, SHIM),
             (self.grub_source, GRUB_SIGNED),
         ):
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(payload)
+
+    def add_signed_sources(self) -> None:
+        self.add_signed_source_files()
         self.record_chain("signed-shim")
 
     def record_chain(self, value: str) -> None:
@@ -206,6 +209,40 @@ class SignedChainTest(_support.TemporaryRootTest):
         with self.assertRaisesRegex(Refused, "signed-shim"):
             self.install()
         self.assertEqual(self.grub_mkimage_calls(), [])
+
+    def test_chain_record_must_be_one_exact_token_on_one_line(self) -> None:
+        for malformed in (
+            b"signed-\nshim\n",
+            b"signed-shim\n\n",
+            b" os\n",
+            b"os\t\n",
+        ):
+            with self.subTest(record=malformed):
+                self.paths.boot_chain_record.write_bytes(malformed)
+                with self.assertRaisesRegex(Refused, "boot chain record"):
+                    self.install()
+                self.assertEqual(self.grub_mkimage_calls(), [])
+
+    def test_missing_record_with_signed_stages_on_the_esp_is_refused(self) -> None:
+        self.add_signed_sources()
+        self.assertEqual(self.install(), 0)
+        self.paths.boot_chain_record.unlink()
+
+        with self.assertRaisesRegex(Refused, "record .*missing"):
+            self.install()
+        self.assertEqual(
+            self.grub_mkimage_calls(),
+            [],
+            "a missing record must not replace the signed stages with an unsigned image",
+        )
+
+    def test_an_os_record_stays_unsigned_after_signed_sources_appear(self) -> None:
+        self.record_chain("os")
+        self.add_signed_source_files()
+
+        self.assertEqual(self.install(), 0)
+        self.assertEqual(len(self.grub_mkimage_calls()), 1)
+        self.assertFalse(self.delegator.exists())
 
     def test_a_signed_record_without_its_sources_is_never_downgraded(self) -> None:
         """The record is a fact: losing the files must be loud, not a silent unsigned image."""

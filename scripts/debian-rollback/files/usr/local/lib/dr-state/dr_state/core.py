@@ -1165,29 +1165,71 @@ def _boot_chain_value(paths: Paths) -> str:
 
     The record is what decides the signed branch, never the presence of a package's
     files: an operator who upgrades the signed pair onto an unsigned install must
-    still get the unsigned chain it was installed with. An absent file means
-    ``os`` (the installer's own default); a file that is anything else is refused
-    here, by name, because guessing would pick a chain nobody chose.
+    still get the unsigned chain it was installed with. An absent record means
+    ``os`` only when neither signed sources nor signed ESP stages exist. If both
+    signed sources and evidence on the ESP (the two fallback stages or the Debian
+    delegator) exist, the missing record cannot safely downgrade that chain; partial
+    signed evidence is ambiguous too, so both cases refuse by name. A present record
+    must be exactly one known token on one line; malformed values are never cleaned
+    up into a valid chain.
     """
 
     record = paths.boot_chain_record
     try:
         status = os.lstat(record)
     except FileNotFoundError:
-        return BOOT_CHAIN_UNSIGNED
+        def exists(path: Path) -> bool:
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                return False
+            except OSError as error:
+                raise Refused(
+                    f"cannot inspect boot chain evidence {path}: {error}"
+                ) from error
+            return True
+
+        signed_sources = exists(paths.shim_efi_source) and exists(
+            paths.grub_signed_source
+        )
+        signed_stages = exists(paths.esp_shim) and exists(
+            paths.esp_boot_second_stage
+        )
+        signed_esp_evidence = signed_stages or exists(paths.esp_delegator_cfg)
+        if signed_sources and signed_esp_evidence:
+            raise Refused(
+                f"boot chain record {record} is missing while the signed source and "
+                "ESP paths are present; restore the record before "
+                "running dr-state install-grub again"
+            )
+        if not signed_sources and not signed_esp_evidence:
+            return BOOT_CHAIN_UNSIGNED
+        raise Refused(
+            f"boot chain record {record} is missing and signed-chain evidence is "
+            "incomplete; refusing to guess which chain to install"
+        )
     except OSError as error:
         raise Refused(f"cannot inspect boot chain record {record}: {error}") from error
     if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
         raise Refused(f"boot chain record {record} is not a regular file")
     try:
-        value = record.read_text(encoding="ascii").replace("\r", "").replace("\n", "")
-    except (OSError, UnicodeError) as error:
+        raw = record.read_bytes()
+    except OSError as error:
         raise Refused(f"cannot read boot chain record {record}: {error}") from error
-    if value not in BOOT_CHAINS:
+    try:
+        value = raw.decode("ascii")
+    except UnicodeError as error:
+        raise Refused(f"cannot read boot chain record {record}: {error}") from error
+    if value.endswith("\r\n"):
+        value = value[:-2]
+    elif value.endswith("\n"):
+        value = value[:-1]
+    if "\r" in value or "\n" in value or value not in BOOT_CHAINS:
         raise Refused(
             f"boot chain record {record} names {value!r}, not one of "
             f"{BOOT_CHAIN_SIGNED} (Secure Boot) or {BOOT_CHAIN_UNSIGNED} (unsigned); "
-            "refusing to guess which chain to install"
+            "the record must contain exactly one token on one line; refusing to guess "
+            "which chain to install"
         )
     return value
 
