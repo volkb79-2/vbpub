@@ -136,7 +136,9 @@ of the fresh case (`py/core.py:959-975`).
 - Debian 13 or later, `python3` >= 3.13 with full stdlib (core D1, D2), UEFI, Secure Boot off (`mokutil
   --sb-state`; dr's GRUB image is unsigned, D27).
 - Root on btrfs or ZFS, one device, not on LUKS, LVM or md (Q10).
-- ESP vfat, GPT partition 1 of the boot disk (`files/usr/local/lib/dr-state/dr_state/core.py:1281-1283`, the GRUB prefix it hard-codes); >= 512 MiB free for systemd-boot (ready layouts only).
+- ESP vfat; signed GRUB uses the `/EFI/debian` prefix and its delegator addresses the ESP by the UUID in fstab, while
+  the unsigned image prefix is `/EFI/dr` (neither chain names a GPT partition number); >= 512 MiB free for systemd-boot
+  (ready layouts only).
 - Kernel and initramfs in the root's `/boot`; a separate `/boot` partition is folded into the new state and left
   unused. For an ext `/boot`, which the source's entry still reads, `install-grub` adds `ext2` in the GRUB
   image module list (`files/usr/local/lib/dr-state/dr_state/core.py:1277-1300`), else the case is refused.
