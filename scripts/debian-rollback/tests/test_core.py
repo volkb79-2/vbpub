@@ -9,6 +9,7 @@ import unittest
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import get_protocol_members
 from unittest import mock
 
 import _support
@@ -26,7 +27,7 @@ from dr_state.errors import (
     StorageError,
     Unsupported,
 )
-from dr_state.storage import KernelPair, Space, Stored
+from dr_state.storage import KernelPair, Space, Storage, Stored
 
 
 class FakeRunner:
@@ -804,6 +805,34 @@ class CoreTest(_support.TemporaryRootTest):
             self.paths.esp_format_file.read_text(encoding="utf-8"),
             "1\n",
         )
+
+
+class StorageProtocolTest(_support.TemporaryRootTest):
+    def test_storage_test_doubles_have_every_protocol_member(self) -> None:
+        from test_grub import FakeStorage as GrubFakeStorage
+        from test_sdboot import FakeStorage as SdbootFakeStorage
+        from test_signed_chain import _InstallerStorage, _UnusedStorage
+
+        doubles = (
+            FakeStorage(self.paths, (), None, []),
+            GrubFakeStorage(()),
+            SdbootFakeStorage([], self.paths),
+            _UnusedStorage(),
+            _InstallerStorage(make_state(1, 12, "install")),
+        )
+        for storage in doubles:
+            storage.paths = self.paths
+
+        members = get_protocol_members(Storage)
+        for storage in doubles:
+            with self.subTest(storage=type(storage).__name__):
+                missing = sorted(
+                    member for member in members if not hasattr(storage, member)
+                )
+                self.assertEqual(missing, [])
+                self.assertEqual(storage.control_dir, self.paths.control_dir)
+                with storage.session() as value:
+                    self.assertIsNone(value)
 
 
 if __name__ == "__main__":
