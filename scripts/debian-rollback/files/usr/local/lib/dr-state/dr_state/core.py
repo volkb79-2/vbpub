@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TextIO
 
 from . import FORMAT, apt, ids, metadata, retention
@@ -862,6 +862,54 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
         delegator_status.st_mode
     ):
         raise Refused(f"GRUB delegator {delegator} is not a regular file")
+    # Read its content because a regular leftover or tampered delegator can name another menu.
+    try:
+        delegator_contents = delegator.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise Refused(
+            f"cannot determine the menu the delegator names from {delegator}: {error}"
+        ) from error
+    named_menus: list[PurePosixPath] = []
+    for line in delegator_contents.splitlines():
+        fields = line.partition("#")[0].split()
+        if not fields or fields[0] != "configfile":
+            continue
+        if len(fields) != 2:
+            raise Refused(
+                f"cannot determine the menu the delegator names from {delegator}"
+            )
+        named_menu = PurePosixPath(fields[1])
+        if (
+            not named_menu.is_absolute()
+            or named_menu.parts[0] != "/"
+            or ".." in named_menu.parts
+            or "\0" in fields[1]
+        ):
+            raise Refused(
+                f"cannot determine the menu the delegator names from {delegator}"
+            )
+        named_menus.append(named_menu)
+    if len(named_menus) != 1:
+        raise Refused(
+            f"cannot determine the menu the delegator names from {delegator}"
+        )
+    target_path = context.paths.absolute(
+        PurePosixPath("/boot/efi") / named_menus[0].relative_to("/")
+    )
+    try:
+        target_status = os.lstat(target_path)
+    except FileNotFoundError as error:
+        raise Refused(
+            f"GRUB delegator {delegator} names missing menu {target_path} after gen-menu"
+        ) from error
+    except OSError as error:
+        raise Refused(
+            f"cannot inspect menu {target_path} named by GRUB delegator {delegator}: {error}"
+        ) from error
+    if stat.S_ISLNK(target_status.st_mode) or not stat.S_ISREG(target_status.st_mode):
+        raise Refused(
+            f"GRUB delegator {delegator} names menu {target_path} that is not a regular file after gen-menu"
+        )
     menu = context.paths.esp_grub_cfg
     try:
         menu_status = os.lstat(menu)
