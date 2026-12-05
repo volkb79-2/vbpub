@@ -862,7 +862,8 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
         delegator_status.st_mode
     ):
         raise Refused(f"GRUB delegator {delegator} is not a regular file")
-    # A negative parser cannot enumerate GRUB's grammar; accept only dr-state's own exact template.
+    # A negative parser cannot enumerate GRUB's grammar, so accept only
+    # dr-state's own exact template.
     try:
         delegator_contents = delegator.read_bytes().decode("utf-8")
     except (OSError, UnicodeError) as error:
@@ -877,21 +878,20 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
     if delegator_contents not in (expected_template, expected_template[:-1]):
         expected_lines = expected_template.splitlines()
         actual_lines = delegator_contents.splitlines()
-        actual_nonempty_lines = [line for line in actual_lines if line]
-        if len(actual_nonempty_lines) > len(expected_lines):
+        if len(actual_lines) > len(expected_lines):
             difference = (
-                "has extra non-empty line(s); expected exactly "
-                f"{expected_lines!r}, got {actual_nonempty_lines!r}"
+                f"has extra line(s); expected exactly {expected_lines!r}, "
+                f"got {actual_lines!r}"
             )
-        elif len(actual_nonempty_lines) < len(expected_lines):
+        elif len(actual_lines) < len(expected_lines):
             difference = (
-                "is missing non-empty line(s); expected exactly "
-                f"{expected_lines!r}, got {actual_nonempty_lines!r}"
+                f"is missing line(s); expected exactly {expected_lines!r}, "
+                f"got {actual_lines!r}"
             )
-        elif actual_nonempty_lines[0] != expected_lines[0]:
+        elif actual_lines[0] != expected_lines[0]:
             search_prefix = "search --no-floppy --fs-uuid --set=root "
-            if actual_nonempty_lines[0].startswith(search_prefix):
-                actual_uuid = actual_nonempty_lines[0][len(search_prefix) :]
+            if actual_lines[0].startswith(search_prefix):
+                actual_uuid = actual_lines[0][len(search_prefix) :]
                 difference = (
                     f"has wrong UUID {actual_uuid!r} in its search line; "
                     f"expected {expected_uuid!r}"
@@ -899,12 +899,12 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
             else:
                 difference = (
                     f"has a different search line; expected {expected_lines[0]!r}, "
-                    f"got {actual_nonempty_lines[0]!r}"
+                    f"got {actual_lines[0]!r}"
                 )
-        elif actual_nonempty_lines[1] != expected_lines[1]:
+        elif actual_lines[1] != expected_lines[1]:
             configfile_prefix = "configfile "
-            if actual_nonempty_lines[1].startswith(configfile_prefix):
-                actual_target = actual_nonempty_lines[1][len(configfile_prefix) :]
+            if actual_lines[1].startswith(configfile_prefix):
+                actual_target = actual_lines[1][len(configfile_prefix) :]
                 difference = (
                     f"has wrong target {actual_target!r}; expected "
                     "'/EFI/dr/grub.cfg'"
@@ -912,10 +912,8 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
             else:
                 difference = (
                     f"has a different configfile line; expected {expected_lines[1]!r}, "
-                    f"got {actual_nonempty_lines[1]!r}"
+                    f"got {actual_lines[1]!r}"
                 )
-        elif "" in actual_lines:
-            difference = "contains an extra blank line outside the exact template"
         else:
             difference = "uses noncanonical line endings or trailing bytes"
         raise Refused(f"GRUB delegator {delegator} {difference}")
