@@ -2383,6 +2383,11 @@ and `dated_path` (with `{date}`), all project-relative. It renders with Jinja2 `
 and is an optional feature requiring the `versions-templates` extra. The context contains
 `resolved_at` and `targets`, whose entries contain `version`, `override`, `reason`, `expires`,
 `owner`, `age_cutoff`, and per-source `version`, `released_at`, `age_source`, and optional `tag`.
+With `versions resolve --target`, an existing OCI record MUST retain every unselected entry and
+retain an old selected entry if the new results omit it; the file-wide `resolved_at` is updated.
+Templates receive unselected targets from their existing `resolved` state or the prior OCI record.
+A template lookup absent from both MUST refuse with the missing target ID and narrowed `--target`
+selection in the diagnostic.
 
 ---
 

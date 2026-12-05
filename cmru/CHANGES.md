@@ -45,6 +45,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   sources keep their selected registry route.
 - fix(cmru): a mirrored OCI manifest is accepted only when its `sha256` digest
   header is valid and matches the raw response body.
+- fix(cmru): narrowed `versions resolve --target` refreshes preserve prior OCI
+  entries for unselected targets, keep the full template context, and update the
+  file-wide `resolved_at` timestamp while retaining any old entry without a new result.
 - feat(cmru): resolve each version target under its own supply-chain age window, filter
   OCI tag pages against the target template instead of accumulating every raw tag,
   and make every age-window refusal say how to proceed. A target may now declare
