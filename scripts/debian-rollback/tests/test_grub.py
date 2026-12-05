@@ -160,6 +160,13 @@ class GrubTest(_support.TemporaryRootTest):
         self.assertIsNotNone(selected)
         self.assertEqual(selected.state, self.apt.name)
 
+    def test_published_menu_uses_the_single_grub_environment_path(self) -> None:
+        self.boot.publish((self.target(self.install), self.target(self.apt)), self.apt)
+        menu_lines = self.paths.esp_grub_cfg.read_text(encoding="utf-8").splitlines()
+        env_path = str(self.paths.esp_grubenv)
+        self.assertIn(f"load_env -f {env_path}", menu_lines)
+        self.assertIn(f"  save_env -f {env_path} next_entry", menu_lines)
+
     def test_publish_refuses_a_foreign_menu_without_changing_it(self) -> None:
         self.paths.esp_grub_cfg.write_text("title foreign\n", encoding="utf-8")
         with self.assertRaisesRegex(BootError, "not owned by dr-state"):
