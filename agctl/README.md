@@ -11,7 +11,7 @@ merge-queue line and the handover ages; `agctl providers` and `agctl routes` pri
 launch registries (the provider/route split of DESIGN §5, below). `run`, `status`/`check`/`limits`,
 the live provider availability view, `plan.yaml` and the handover verbs are later packages
 (backlog AGC-4 and AGC-6). `agctl estate --header` prints the compact block DESIGN section 8
-item 1d describes. Design: [`docs/design/agctl/DESIGN.md`](../../docs/design/agctl/DESIGN.md)
+item 1d describes. Design: [`docs/design/agctl/DESIGN.md`](../docs/design/agctl/DESIGN.md)
 sections 2, 4a, 5 and 8 item 1d.
 
 ## Install
