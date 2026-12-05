@@ -235,6 +235,35 @@ def _provider(provider_id: str, body: Any, path: Path) -> Provider:
     )
 
 
+def _nested_id_refusal(path: Path, provider_id: str, body: Mapping[str, Any]) -> str:
+    """The refusal message for a provider id TOML read as nested tables.
+
+    A provider id is usually dotted (`openai-codex`), so a bare header has two possible
+    readings and the refusal names the one the document produced:
+
+    * a table of only sub-tables (`[provider.openai-codex]` + `[provider.openai-codex.account.
+      "volker"]`) is a provider that declares no provider key;
+    * a table of scalars and sub-tables (`[provider."openai"...]` split, or a bare header with
+      real keys) is a provider whose canonical spelling is quoted. Refusing by the id it
+      actually produced means the reader is told to quote, not to add a field they wrote.
+    """
+
+    nested = ", ".join(sorted(body)) or "(no keys)"
+    scalars = sorted(key for key, value in body.items() if not isinstance(value, dict))
+    if scalars:
+        return (
+            f"{path}: provider id {provider_id!r} was read as nested tables (keys: "
+            f"{', '.join([*scalars, nested])}); every dotted id must be quoted, so a provider "
+            'table is spelled [provider."<id>"] and its id stays ONE registry key'
+        )
+    return (
+        f"{path}: [provider.{provider_id}] declares no provider key, only nested table(s) "
+        f"({nested}); a bare dotted id is read as nested tables, so quote every dotted id "
+        f'([provider."{provider_id}"]) and every dotted id below it, and a provider table '
+        "needs the scalar keys kind and api_dialect"
+    )
+
+
 def load(path: Path) -> ProviderRegistry:
     """Load one provider registry, or refuse with the file, table and field named."""
 
@@ -255,12 +284,6 @@ def load(path: Path) -> ProviderRegistry:
             # for `provider.openai.codex`) or a provider table that declares nothing usable.
             # Both are refused here rather than reported as a missing `kind` in a table the
             # reader never meant to write.
-            nested = ", ".join(sorted(body)) or "(no keys)"
-            raise ConfigError(
-                f"{path}: [provider.{provider_id}] declares no provider key, only nested "
-                f"table(s) ({nested}); a bare dotted id is read as nested tables, so quote "
-                f'every dotted id ([provider."{provider_id}"]) and every dotted id below it',
-                "and a provider table needs the scalar keys kind and api_dialect",
-            )
+            raise ConfigError(_nested_id_refusal(path, provider_id, body))
         providers[provider_id] = _provider(provider_id, body, path)
     return ProviderRegistry(path=path, providers=providers)
