@@ -36,19 +36,20 @@ TOPICS="platform core assay hostobs edge rollback"
 TOPICS_WITH_HANDOFF="platform assay"
 TAIL_LINES=40
 # The output budget: the Bash tool inlines output up to about 30,000 characters and persists anything
-# larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 24 kB leaves room
-# for the headers and the truncation markers (measured 2026-11-24: the real main read was 22.5 kB).
-TOTAL=${RESUME_READ_TOTAL:-24000}
+# larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 26.5 kB leaves room
+# for the headers and the truncation markers under that limit (measured 2026-12-05: the worst-case role,
+# platform, now sums to 26,500 B with the 15,000 B STATE cap the operator asked for).
+TOTAL=${RESUME_READ_TOTAL:-26500}
 # Caps in bytes per slice (about 4 bytes per token: the whole main read stays near 15k tokens).
 # STATE.md is the living state of a topic, so it keeps the largest share; the worst-case role
-# (platform, which also prints a HANDOFF block and update lines) sums to 23500 B, under the budget.
+# (platform, which also prints a HANDOFF block and update lines) sums to 26500 B, under the budget.
 CAP_PRIME=${RESUME_READ_CAP_PRIME:-3000}
 CAP_BLOCK=${RESUME_READ_CAP_BLOCK:-3000}
 CAP_UPDATES=${RESUME_READ_CAP_UPDATES:-1200}
 CAP_SECTION8=${RESUME_READ_CAP_SECTION8:-2500}
 CAP_DECISIONS=${RESUME_READ_CAP_DECISIONS:-4000}
 CAP_GIT=${RESUME_READ_CAP_GIT:-1500}
-CAP_STATE=${RESUME_READ_CAP_STATE:-12000}
+CAP_STATE=${RESUME_READ_CAP_STATE:-15000}
 CAP_SUCCESSOR=${RESUME_READ_CAP_SUCCESSOR:-1500}
 CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:-300}
 

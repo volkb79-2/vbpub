@@ -6,6 +6,11 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The STATE.md cap is 15 kB, the read budget follows it (operator 2026-12-05)
+- The operator asked for a bigger living-state cap after four consecutive trims of a sub-controller STATE.md kept crossing 12,000 B: `RESUME_READ_CAP_STATE` default 12000 -> **15000**.
+- `RESUME_READ_TOTAL` default 24000 -> **26500**, or the widest role's caps no longer fit it and `fit_caps` would scale every slice down — including the STATE slice the raise exists for. Measured worst case (platform: STATE 15000 + HANDOFF block 3000 + updates 1200 + successor 1500 + PRIME 3000 + headings 300 + section 8 2500 = 26,500 B) and it stays under the ~30,000-character inline limit that the budget is derived from.
+- `tests/test-resume-read.sh`: the budget ceiling moves from `< 26000` to `<= 27000` (it now has to admit the default it checks), and the caps-vs-budget checks still derive every number from the script's own text, so a future divergence fails loudly. `bash scripts/controller/tests/test-resume-read.sh` PASS.
+
 ### Evidence gathering is a phase, not a question (CTL-50)
 - A tool call costs a round-trip, so the briefs and rules now say to spend it on a phase instead of a question: `BRIEF-TEMPLATE.md` 5a (orientation collects more than the immediate question needs; N variants are one loop with a labelled one-line verdict per case; capture and parse in the same call; only a step whose next command text is unknown is sequential, and that is stated in one line), section 6's repo-reading and Bash-description rules point at it, `rules.md` carries it as a Standing rule, and `implementer-prompt-rules.md` — the paragraph `pi-impl.sh` appends to every implementer prompt — states it first, before the signal rules. No test pins the wording: `test-pi-rpc.sh` matches only the rule file's first line, which is unchanged, so this lands as prose that changes behaviour rather than as a check that cannot fail.
 
