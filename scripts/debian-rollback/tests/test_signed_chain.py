@@ -26,6 +26,7 @@ import _support
 from dr_state import ids
 from dr_state.core import Completed, Context, _esp_uuid, execute
 from dr_state.errors import Refused
+from dr_state.paths import Paths
 from dr_state.storage import KernelPair, Stored
 
 SHIM = b"shim-bytes\n"
@@ -43,15 +44,19 @@ DELEGATOR = (
 )
 
 
-class _UnusedStorage:
+class _UnusedStorage(_support.StorageTestDouble):
     """``install-grub`` reads no state; naming that is clearer than a mock."""
 
+    def __init__(self, paths: Paths) -> None:
+        self.paths = paths
 
-class _InstallerStorage:
+
+class _InstallerStorage(_support.StorageTestDouble):
     """One bootable initial state, so the installer command sequence can publish a menu."""
 
-    def __init__(self, state: ids.StateId) -> None:
+    def __init__(self, state: ids.StateId, paths: Paths) -> None:
         self.state = state
+        self.paths = paths
 
     def list(self) -> list[Stored]:
         return [Stored(self.state.name, None, None)]
@@ -142,7 +147,7 @@ class SignedChainTest(_support.TemporaryRootTest):
         return execute(
             Context(
                 paths=self.paths,
-                storage=_UnusedStorage(),
+                storage=_UnusedStorage(self.paths),
                 runner=self.runner,
                 clock=lambda: datetime(2026, 12, 5, tzinfo=UTC),
                 env={},
@@ -159,7 +164,7 @@ class SignedChainTest(_support.TemporaryRootTest):
         (self.paths.top / initial.name).mkdir(parents=True)
         return Context(
             paths=self.paths,
-            storage=_InstallerStorage(initial),
+            storage=_InstallerStorage(initial, self.paths),
             runner=self.runner,
             clock=lambda: datetime(2026, 12, 5, tzinfo=UTC),
             env={},
