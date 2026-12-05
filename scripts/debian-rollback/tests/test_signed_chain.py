@@ -230,6 +230,28 @@ class SignedChainTest(_support.TemporaryRootTest):
             "successful gen-menu must leave the target named by the delegator",
         )
 
+    def test_gen_menu_refuses_missing_noncanonical_delegator_target(self) -> None:
+        self.add_signed_sources()
+        context = self.installer_context()
+        self.delegator.parent.mkdir(parents=True, exist_ok=True)
+        self.delegator.write_text(DELEGATOR, encoding="utf-8")
+
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
+        self.assertTrue(self.paths.esp_grub_cfg.is_file())
+
+        missing_target = self.paths.esp / "EFI" / "dr-alt" / "grub.cfg"
+        self.delegator.write_text(
+            f"search --no-floppy --fs-uuid --set=root {ESP_UUID}\n"
+            "configfile /EFI/dr-alt/grub.cfg\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(Refused) as refused:
+            execute(context, ("gen-menu",))
+
+        self.assertIn(str(self.delegator), str(refused.exception))
+        self.assertIn(str(missing_target), str(refused.exception))
+
     def test_the_signed_chain_keeps_the_marker_and_the_format(self) -> None:
         self.add_signed_sources()
         self.assertEqual(self.install(), 0)
