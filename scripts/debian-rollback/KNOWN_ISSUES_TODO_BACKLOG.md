@@ -677,27 +677,27 @@ access) and blocks the in-guest half of DR-186 (a console login is needed for `m
 
 **Fixed 2026-12-05 (1b2181ff0848a59383b66ede5acb6553f993fef1):** `_menu_text` now emits `load_env -f /EFI/dr/grubenv` and `save_env -f /EFI/dr/grubenv next_entry`, deriving that ESP-relative path from `paths.esp_grubenv`. The signed and unsigned chains therefore use the one environment block dr-state creates. The unsigned chain was never affected: its `/EFI/dr` prefix already selected that same file.
 
-**Problem (measured 2026-12-05 on the preserved SB-install disk, from its ESP bytes plus the boot's serial).** The menu
-dr-state generates begins `load_env` / … / `save_env next_entry` with **no `-f FILE`** (`boot/grub.py:119`, `:123`).
+**Problem (measured 2026-12-05 on the preserved SB-install disk, from its ESP bytes plus the boot's serial).** At the
+time of measurement, dr-state's menu began `load_env` / … / `save_env next_entry` with **no `-f FILE`** (then in
+`boot/grub.py`'s `_menu_text`).
 GRUB's default env file is `$prefix/grubenv`, and the *signed* GRUB's embedded prefix is `/EFI/debian` (the code
 comment at `core.py:1396` states this, and the shipped image confirms it: the only prefix string in the binary is
 `/EFI/debian`). dr-state, however, creates and writes exactly one env block, `context.paths.esp_grubenv` =
 `esp_dir / "grubenv"` = `/EFI/dr/grubenv` (`paths.py:87`, written by `grub-editenv` at `grub.py:204`/`:214`,
 `grub.py:344`/`:348`, `core.py:1499`). On the installed disk the two are different files and only `/EFI/dr/grubenv`
-exists — so the boot prints `error: file '/EFI/debian/grubenv' not found` (serial line 2293/2294 of run 3), `load_env`
+exists — so the observed boot printed `error: file '/EFI/debian/grubenv' not found` (serial line 2293/2294 of run 3), `load_env`
 leaves `saved_entry` and `next_entry` unset, `set default="${saved_entry}"` yields an empty default, and GRUB falls
 through to its first menu entry.
 
-**Why this is high, not cosmetic.** The rollback selector is the product's whole point and it is inert on this chain:
-(a) `dr-state set-default` writes `saved_entry` into `/EFI/dr/grubenv`, which the boot never reads, so "make state N
-the default" does not change what boots; (b) the one-shot path (`next_entry`, `grub.py:123`/`:350`) is likewise never
-seen, so a one-shot rollback silently persists instead of clearing; (c) the accidental saving grace is that `_targets`
-orders targets by `state.name` ascending (`core.py`, `_targets`), so the install state `@os-000001-…` happens to sort
-first and is what boots — i.e. the default only "works" while the oldest state sorts first. Add a lower-sorting state
-(sequence `000000`, or any state whose slug sorts before `install` at equal prefix) and the system boots a state the
-operator never chose. Under the **unsigned** chain this bug is invisible, because there the `grub-mkimage -p /EFI/dr`
-prefix (`core.py:1472-1473`) matches `esp_grubenv` exactly — which is why every offline test, and the unsigned VM
-runs, passed.
+**Why this was high, not cosmetic.** At the measured code revision, the rollback selector was inert on the signed
+chain: (a) `dr-state set-default` wrote `saved_entry` into `/EFI/dr/grubenv`, which that boot never read, so "make
+state N the default" did not change what booted; (b) the one-shot path (`next_entry`) was likewise never seen, so a
+one-shot rollback silently persisted instead of clearing; (c) `_targets` sorted targets by `state.name` ascending
+(`core.py`, `_targets`), so the install state `@os-000001-…` happened to sort first and boot — the default only
+"worked" while the oldest state sorted first. A lower-sorting state (sequence `000000`, or a slug sorting before
+`install` at equal prefix) could make the system boot a state the operator had not chosen. The **unsigned** chain was
+never affected: its `grub-mkimage -p /EFI/dr` prefix (`core.py:1472-1473`) matched `esp_grubenv` exactly, which is why
+the offline tests and unsigned VM runs passed.
 
 **Resolution.** The generated menu names the one env block at `/EFI/dr/grubenv` for both chains. Its path is rendered
 from `paths.esp_grubenv` relative to the ESP, which is GRUB's root after the signed delegator runs. The registered
