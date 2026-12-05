@@ -149,10 +149,7 @@ class ZbmTest(_support.TemporaryRootTest):
             self.assertIn(expected, details)
 
     def test_install_writes_marker_format_and_three_verified_copies(self) -> None:
-        source = self.paths.absolute(
-            "/usr/local/share/debian-rollback/"
-            "zfsbootmenu-recovery-x86_64-v3.1.0-linux6.12.EFI"
-        )
+        source = self.paths.zbm_efi_source
         source.parent.mkdir(parents=True)
         payload = b"verified ZFSBootMenu EFI fixture"
         source.write_bytes(payload)
@@ -169,8 +166,8 @@ class ZbmTest(_support.TemporaryRootTest):
             self.boot.install()
 
         copies = (
-            self.paths.esp / "EFI" / "ZBM" / "zfsbootmenu.EFI",
-            self.paths.esp / "EFI" / "ZBM" / "zfsbootmenu.EFI.bak",
+            self.paths.esp_zbm_efi,
+            self.paths.esp_zbm_backup,
             self.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI",
         )
         self.assertEqual([path.read_bytes() for path in copies], [payload] * 3)
