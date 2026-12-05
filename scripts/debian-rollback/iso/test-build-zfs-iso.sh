@@ -45,6 +45,14 @@ printf 'initrd\n' >"$WORK/base/live/initrd-test"
 xorriso -as mkisofs -R -J -o "$WORK/base.iso" "$WORK/base" >/dev/null 2>&1
 sha256sum "$WORK/base.iso" >"$WORK/base.iso.sha256"
 
+mkdir -p "$WORK/base-with-dr/dr"
+cp -a "$WORK/base/." "$WORK/base-with-dr/"
+printf 'obsolete installer\n' >"$WORK/base-with-dr/dr/dr-zfs-state"
+xorriso -as mkisofs -R -J -o "$WORK/base-with-dr.iso" "$WORK/base-with-dr" >/dev/null 2>&1
+sha256sum "$WORK/base-with-dr.iso" >"$WORK/base-with-dr.iso.sha256"
+fail_if_not_refused stale-dr-base 'base ISO already carries /dr' \
+  "$HERE/build-zfs-iso.sh" --base "$WORK/base-with-dr.iso" --out "$WORK/stale-dr.iso" --zbm-assets "$WORK/assets"
+
 fail_if_not_refused missing-base '--base ISO not found' \
   "$HERE/build-zfs-iso.sh" --base "$WORK/missing.iso" --out "$WORK/missing-out.iso" --zbm-assets "$WORK/assets"
 fail_if_not_refused missing-out '--out is required' \

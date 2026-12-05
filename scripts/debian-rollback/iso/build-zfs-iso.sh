@@ -38,6 +38,16 @@ else
   die "no checksum next to the base ISO; verify the download and add $BASE.sha256, or pass --allow-unverified"
 fi
 
+# xorriso merges mapped paths into the base tree. Refuse an earlier DR image so files not overwritten by this
+# staging tree (including a dropped state manager or stale installer config) cannot survive into the new artifact.
+if ! BASE_ROOT_LISTING=$(xorriso -sh_style_result on -indev "$BASE" -find / -maxdepth 1 -- 2>/dev/null); then
+  die "base ISO could not be listed, so whether it already carries /dr is unknown; refusing to build"
+fi
+grep -qxF -- /boot <<<"$BASE_ROOT_LISTING" \
+  || die "base ISO root does not list /boot; refusing a base that is not a Debian Live ISO"
+grep -qxF -- /dr <<<"$BASE_ROOT_LISTING" \
+  && die "base ISO already carries /dr; stale files would survive the remaster, so use a stock Debian Live ISO"
+
 EFI=zfsbootmenu-recovery-x86_64-v3.1.0-linux6.12.EFI
 EFI_SHA256=9910458dfe7fc2895214922e22b6ae2513cd0f5a43d4d3c5526eee26e69a2198
 SIGNER_FINGERPRINT=971D2693A47CA0E203E1C5DA312485BE75E3D7AC
