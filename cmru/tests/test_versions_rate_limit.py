@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import io
 import types
 import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
@@ -27,11 +29,35 @@ def _pages_hook(_monkeypatch):
     return _oci_client
 
 
-def _http_error(code: int, **headers: str) -> urllib.error.HTTPError:
+def _http_error(
+    code: int, *, url: str = "https://registry.example/x", body: bytes = b"", **headers: str,
+) -> urllib.error.HTTPError:
     message = Message()
     for key, value in headers.items():
         message[key.replace("_", "-")] = value
-    return urllib.error.HTTPError("https://registry.example/x", code, "err", message, None)
+    return urllib.error.HTTPError(url, code, "err", message, io.BytesIO(body) if body else None)
+
+
+class _Response:
+    def __init__(self, body: bytes, headers: dict[str, str] | None = None):
+        self.body = body
+        self.headers = headers or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return None
+
+    def read(self, _limit: int = -1):
+        return self.body
+
+
+@pytest.fixture(autouse=True)
+def _reset_registry_request_state():
+    registry.reset_request_state()
+    yield
+    registry.reset_request_state()
 
 
 # --- 429 classification and bounded retry ---------------------------------------------------
@@ -54,8 +80,157 @@ def test_plain_request_maps_429_to_rate_limited(monkeypatch):
     assert info.value.retry_after == 5
 
 
-def _client() -> registry._OCIClient:
-    return registry._OCIClient("https://registry.example", "acme/app", {})
+def _client(registry_url: str = "https://registry.example", source: dict[str, str] | None = None):
+    return registry._OCIClient(registry_url, "acme/app", source or {})
+
+
+def _manifest_response() -> _Response:
+    return _Response(
+        b'{"annotations":{"org.opencontainers.image.created":"2026-01-02T03:04:05Z"}}',
+        {"docker-content-digest": "sha256:" + "a" * 64},
+    )
+
+
+def test_docker_hub_manifest_429_falls_back_to_mirror_with_one_warning(monkeypatch, capsys):
+    calls: list[urllib.request.Request] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request)
+        if "registry-1.docker.io" in request.full_url:
+            raise _http_error(
+                429, url=request.full_url,
+                ratelimit_limit="100;w=3600", ratelimit_remaining="0;w=3600",
+            )
+        assert "mirror.gcr.io" in request.full_url
+        # A Hub bearer token is never forwarded to the anonymous public mirror.
+        assert not any(name.casefold() == "authorization" for name in request.headers)
+        return _manifest_response()
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    client = registry._OCIClient("https://registry-1.docker.io", "library/alpine", {})
+    client.token = "hub-only-test-token"
+    stamp, source, digest = client.tag_evidence("latest")
+
+    assert stamp == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert source == "oci-image-created-fallback" and digest == "sha256:" + "a" * 64
+    assert ["mirror.gcr.io" in request.full_url for request in calls] == [False, True]
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "warning:" in line]
+    assert len(warnings) == 1 and "mirror.gcr.io" in warnings[0]
+    assert "registry-1.docker.io" in warnings[0] and "3600" in warnings[0]
+
+
+def test_docker_hub_manifest_unreachable_falls_back_to_mirror(monkeypatch, capsys):
+    calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        if "registry-1.docker.io" in request.full_url:
+            raise urllib.error.URLError("fixture unreachable")
+        return _manifest_response()
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    stamp, _source, _digest = registry._OCIClient(
+        "https://registry-1.docker.io", "library/alpine", {},
+    ).tag_evidence("latest")
+
+    assert stamp == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert len(calls) == 2 and "mirror.gcr.io" in calls[1]
+    warning = capsys.readouterr().err
+    assert "unreachable" in warning and "mirror.gcr.io" in warning
+
+
+def test_ghcr_manifest_429_does_not_fall_back(monkeypatch, capsys):
+    calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        raise _http_error(429, url=request.full_url)
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    with pytest.raises(registry.RegistryRateLimitedError) as info:
+        registry._OCIClient("https://ghcr.io", "acme/app", {}).tag_evidence("latest")
+
+    assert "ghcr.io" in str(info.value) and len(calls) == 1
+    assert "mirror.gcr.io" not in capsys.readouterr().err
+
+
+def test_hub_tag_listing_never_falls_back_to_incomplete_mirror_listing(monkeypatch):
+    calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        raise _http_error(429, url=request.full_url)
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    client = registry._OCIClient("https://registry-1.docker.io", "library/node", {})
+    # Design pin from 2026-12-05 measurements: the {version}-slim, >=26,<27
+    # template has 128 Docker Hub matches but only 55 mirror matches. Using the
+    # mirror listing would silently hide eligible versions, so iter_pages must
+    # keep today's primary-registry failure behavior.
+    with pytest.raises(registry.RegistryRateLimitedError):
+        list(client.iter_pages())
+    assert len(calls) == 1 and "mirror.gcr.io" not in calls[0]
+
+
+def test_mirror_429_names_mirror_and_chains_the_original_hub_error(monkeypatch):
+    primary_error: registry.RegistryRateLimitedError | None = None
+    original_rate_limited = registry._rate_limited
+
+    def rate_limited(url, headers):
+        nonlocal primary_error
+        error = original_rate_limited(url, headers)
+        if "registry-1.docker.io" in url:
+            primary_error = error
+        return error
+
+    monkeypatch.setattr(registry, "_rate_limited", rate_limited)
+
+    def open_request(request, *, timeout):
+        if "registry-1.docker.io" in request.full_url:
+            raise _http_error(429, url=request.full_url, ratelimit_remaining="0;w=3600")
+        raise _http_error(
+            429, url=request.full_url,
+            body=b"TOOMANYREQUESTS: Google upstream quota exceeded",
+        )
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    with pytest.raises(registry.RegistryError) as info:
+        registry._OCIClient("https://registry-1.docker.io", "library/alpine", {}).tag_evidence("latest")
+
+    assert "mirror.gcr.io" in str(info.value) and "TOOMANYREQUESTS" in str(info.value)
+    assert "3600" not in str(info.value) and info.value.__cause__ is primary_error
+
+
+def test_manifest_fallback_warning_is_deduplicated_per_registry_and_reason(monkeypatch, capsys):
+    def open_request(request, *, timeout):
+        if "registry-1.docker.io" in request.full_url:
+            raise _http_error(429, url=request.full_url, ratelimit_remaining="0;w=3600")
+        return _manifest_response()
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    client = registry._OCIClient("https://registry-1.docker.io", "library/alpine", {})
+    client.tag_evidence("3.20")
+    client.tag_evidence("3.21")
+
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "warning:" in line]
+    assert len(warnings) == 1
+
+
+def test_token_env_preserves_hub_429_without_mirror_fallback(monkeypatch):
+    monkeypatch.setenv("CMRU_HUB_TEST_TOKEN", "test-token")
+    calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        raise _http_error(429, url=request.full_url, ratelimit_remaining="0;w=3600")
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    with pytest.raises(registry.RegistryRateLimitedError) as info:
+        registry._OCIClient(
+            "https://registry-1.docker.io", "library/alpine", {"token_env": "CMRU_HUB_TEST_TOKEN"},
+        ).tag_evidence("latest")
+
+    assert len(calls) == 1 and "registry-1.docker.io" in str(info.value)
 
 
 def test_authorized_request_retries_short_retry_after_then_succeeds(monkeypatch):

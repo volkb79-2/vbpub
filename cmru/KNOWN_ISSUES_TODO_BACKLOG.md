@@ -3119,8 +3119,7 @@ declaration refuses with `OCI registry listed more than 5000 tags for library/no
 
 ## KI-124 - OCI scan follow-ups: HEAD evidence, aligned targets, per-tag evidence cache
 
-**Status:** OPEN; severity: enhancement. (a) Re-verify when the IP budget is available whether HEAD manifests are uncounted (headers `ratelimit-remaining` before/after a burst of HEADs and of GETs
-against one tag) and, if so, use HEAD for digest/existence of rolling and override targets. (b) Aligned (multi-source) targets still examine every matching tag; stop early when
+**Status:** OPEN; severity: enhancement. (a) DISPROVED by 2026-12-05 measurements: HEAD and GET manifest requests both decrement Docker Hub's same 100/hour bucket, so HEAD does not save pull-metered requests and is not a replacement for the existing GET evidence path. (b) Aligned (multi-source) targets still examine every matching tag; stop early when
 the other sources' pools bound the candidates. (c) Cache per-tag age evidence (immutable once published) across runs, keyed by image + digest, so a rerun never refetches a settled tag.
 (d) Skip platform children when the index annotations already carry `org.opencontainers.image.created`.
 
