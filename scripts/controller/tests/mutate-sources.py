@@ -802,6 +802,13 @@ mutant("scripts/controller/resume-read.sh", "resume-read-block-last-line.sh",
 mutant("scripts/controller/pi-impl.sh", "pi-extra-args-not-restored.sh",
        'if (( caller_pi_extra_args_set == 1 )); then PI_EXTRA_ARGS=$caller_pi_extra_args; fi',
        ':')
+# The PI_CTL_PIDNS typo refusal is fail-closed on purpose: `on` keeps the bwrap
+# namespace, `off` drops it, and ANY other value refuses the launch. Accepting a
+# typo would silently move the sandbox boundary in whichever direction the typo
+# happened to resemble, which is the fail-open shape this estate treats as a hazard.
+mutant("scripts/controller/pi-ctl-pane.sh", "pi-ctl-pidns-typo-accepted.sh",
+       "  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\\n' \"${PI_CTL_PIDNS:-}\" >&2; exit 2 ;;",
+       "  *) : ;;")
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-agent-soft.py",
        '        if fill < soft:\n            return marker', '        if True:\n            return marker')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-role-env.py",

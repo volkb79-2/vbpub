@@ -8,6 +8,15 @@ unset PI_CTL_TEST_ROOT
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
+# The pane launcher is DERIVED above, so a mutation of it could not be injected:
+# every call site would keep running the real script and a "killed" mutant would
+# only be proving the real one passes. An explicit override is the seam
+# test-pi-pidns.sh already uses (PI_PIDNS_WORKER_SCRIPT) for the same reason.
+PANE_SCRIPT=${PI_CTL_PANE_SCRIPT:-$CONTROLLER_DIR/pi-ctl-pane.sh}
+# An override that names nothing must say so: otherwise a mistyped path fails as
+# some unrelated assertion further down ("pane did not explain the flock
+# requirement") and the reader looks in the wrong place entirely.
+[[ -f $PANE_SCRIPT ]] || { echo "FAIL: PI_CTL_PANE_SCRIPT names no file: $PANE_SCRIPT" >&2; exit 1; }
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-ctl.XXXXXX")
 cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
@@ -231,13 +240,13 @@ run_pane() {
   env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS="${PI_CTL_PIDNS:-on}" \
     PI_CTL_TEST_PI_ARGV="$PI_ARGV" \
     PI_CTL_TEST_PI_KEYS="$PI_KEYS" PI_CTL_TEST_LOCK_PATH="$state_root/locks/$role.lock" \
-    "$CONTROLLER_DIR/pi-ctl-pane.sh" "$role" "$provider" deepseek-v4.1-flash-eco max \
+    "$PANE_SCRIPT" "$role" "$provider" deepseek-v4.1-flash-eco max \
       "$fresh_id" "$state_root" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
       "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
       "$CONTROLLER_DIR/pi-pidns-bash" "vbpub-$role"
 }
 
-if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" PI_CTL_PIDNS=off /bin/bash "$CONTROLLER_DIR/pi-ctl-pane.sh" \
+if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" PI_CTL_PIDNS=off /bin/bash "$PANE_SCRIPT" \
   hostobs opendesign_volker deepseek-v4.1-flash-eco max "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" \
   "$ROOT/sessions" "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
   "$CONTROLLER_DIR/pi-pidns-bash" vbpub-hostobs > "$ROOT/no-flock-pane.out" 2>&1; then
@@ -264,7 +273,7 @@ run_pane_off() {
   env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS=off \
     PI_CTL_TEST_PI_ARGV="$PI_ARGV" PI_CTL_TEST_PI_KEYS="$PI_KEYS" \
     PI_CTL_TEST_LOCK_PATH="$STATE_ROOT/locks/$role_off.lock" \
-    "$CONTROLLER_DIR/pi-ctl-pane.sh" "$role_off" opendesign_volker deepseek-v4.1-flash-eco high \
+    "$PANE_SCRIPT" "$role_off" opendesign_volker deepseek-v4.1-flash-eco high \
       "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
       "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
       "$CONTROLLER_DIR/pi-pidns-bash" "vbpub-$role_off"
@@ -283,7 +292,7 @@ grep -Fq 'PI_CTL_PIDNS=off' "$ROOT/pane-off.out" \
 if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS=of \
     PI_CTL_TEST_PI_ARGV="$PI_ARGV" PI_CTL_TEST_PI_KEYS="$PI_KEYS" \
     PI_CTL_TEST_LOCK_PATH="$STATE_ROOT/locks/bad.lock" \
-    "$CONTROLLER_DIR/pi-ctl-pane.sh" bad opendesign_volker deepseek-v4.1-flash-eco high \
+    "$PANE_SCRIPT" bad opendesign_volker deepseek-v4.1-flash-eco high \
       "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
       "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
       "$CONTROLLER_DIR/pi-pidns-bash" vbpub-bad > "$ROOT/pane-bad.out" 2>&1; then
