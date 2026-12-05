@@ -191,6 +191,8 @@ grep -Fq 'Filesystem contract: combined; FILESYSTEM=btrfs|zfs, absent means btrf
   || { echo 'FAIL synthetic-build: credentials document omits the combined filesystem contract' >&2; exit 1; }
 grep -Fq 'The ZFS branch uses its config password/hash, a baked fixed hash, or its own generated-password flow' "$WORK/combined.iso.credentials.md" \
   || { echo 'FAIL synthetic-build: credentials document omits ZFS password sources' >&2; exit 1; }
+grep -Fq 'The ZFS branch, when no config password or fixed hash applies, generates and displays a password during installation.' "$WORK/combined.iso.credentials.md" \
+  || { echo 'FAIL synthetic-build: credentials document describes the ZFS first-boot password incorrectly' >&2; exit 1; }
 echo 'test-build-combined-iso: staged /dr tree:'
 cat "$WORK/dr-tree"
 cp "$WORK/base.iso.sha256" "$WORK/base.iso.sha256.save"

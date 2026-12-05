@@ -435,7 +435,8 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   else
     case "$ROOT_PASSWORD_MODE" in
       first-boot)
-        echo "Source: first boot of the installed system. The installer locks root's password; until the first"
+        echo "For the btrfs branch, source: first boot of the installed system. The installer locks root's password; until the first"
+        echo "The ZFS branch, when no config password or fixed hash applies, generates and displays a password during installation."
         echo "INTERACTIVE ROOT login, EVERY boot generates a new 12-character password (A-Z0-9) and shows it"
         echo "above the console login prompt. The password of a boot belongs to that boot: a further boot"
         echo "replaces it, and so does a rollback to a state from before that login."
