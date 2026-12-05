@@ -63,7 +63,7 @@ if [ "$NOCONFIG" = 0 ] && [ -z "$CONFIG" ]; then echo "dr-plan: give --config FI
 
 refuse() { echo "DECISION=refuse"; echo "dr-plan: refusing: $*" >&2; exit 3; }
 
-KNOWN=" TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL ROOT_GIB "
+KNOWN=" TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL FILESYSTEM ROOT_GIB "
 declare -A CFG=()
 if [ "$NOCONFIG" = 0 ]; then
   [ -r "$CONFIG" ] || refuse "config file $CONFIG is not readable"
@@ -103,6 +103,18 @@ if [ "$NOCONFIG" = 0 ]; then
     || refuse "the config sets nothing: $CONFIG has no known key with a value. Set at least one setting (for example TARGET_DISK, HOSTNAME, ROOT_PASSWORD or ROOT_SSH_AUTHORIZED_KEY), or remove the config (the medium, or --config) and install again without it"
 fi
 
+# FILESYSTEM selects one of the staged installer paths. Its default is a compatibility policy (btrfs), not a geometry
+# value: ROOT_GIB below remains the btrfs root-partition boundary and is emitted separately.
+if [ -z "${CFG[FILESYSTEM]+set}" ]; then
+  FILESYSTEM=btrfs
+else
+  FILESYSTEM=${CFG[FILESYSTEM]}
+  case "$FILESYSTEM" in
+    btrfs|zfs) ;;
+    *) refuse "FILESYSTEM must be btrfs or zfs; got '$FILESYSTEM'" ;;
+  esac
+fi
+
 # ROOT_GIB: where the btrfs root partition ENDS, in whole GiB from the disk start. Absent = the default below, which is
 # a policy choice (the operator's 2026-12-04 geometry), never a stand-in for a value that exists somewhere else: the
 # config is the only place it can be set, and a value that is present is used or refused, never quietly replaced.
@@ -129,6 +141,7 @@ fi
 if [ "$CHECK" = 1 ]; then
   echo "CONFIG=ok"
   for k in TARGET_DISK HOSTNAME SUITE MIRROR SECURITY_MIRROR; do [ -z "${CFG[$k]:-}" ] || echo "$k=${CFG[$k]}"; done
+  echo "FILESYSTEM=$FILESYSTEM"
   echo "ROOT_GIB=$ROOTGIB"   # the effective value, default included: the disk-dependent maximum needs a target
   [ -z "${CFG[ROOT_PASSWORD]:-}" ] || echo "ROOT_PASSWORD=(set)"   # never echoed back
   [ -z "${CFG[ROOT_PASSWORD_HASH]:-}" ] || echo "ROOT_PASSWORD_HASH=(set)"
@@ -203,6 +216,7 @@ emit_settings() {
   for k in HOSTNAME SUITE MIRROR SECURITY_MIRROR ROOT_PASSWORD ROOT_PASSWORD_HASH ROOT_SSH_AUTHORIZED_KEY REINSTALL; do
     [ -z "${CFG[$k]:-}" ] || echo "$k=${CFG[$k]}"
   done
+  echo "FILESYSTEM=$FILESYSTEM"   # the effective value, default included; this is not a btrfs geometry setting
   # always, default included: the installer must never have to invent the geometry itself, and a caller cannot tell
   # an absent key from an explicit 10.
   echo "ROOT_GIB=$ROOTGIB"
@@ -235,7 +249,7 @@ target_spec=${CFG[TARGET_DISK]:-}
 if [ "$NOCONFIG" = 1 ]; then
   [ "$ncand" -ge 1 ] || refuse "no qualifying disk"
   [ "$ncand" -eq 1 ] && [ "$nall" -eq 1 ] && [ "$nother" -eq 0 ] || refuse "no config and $ncand qualifying of $nall internal disks (+$nother other storage devices): run the installer by hand with --device"
-  echo "DECISION=confirm"; echo "TARGET=$candidates"; exit 0
+  echo "DECISION=confirm"; echo "TARGET=$candidates"; emit_settings; exit 0
 fi
 
 case "$target_spec" in
