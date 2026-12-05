@@ -30,7 +30,13 @@ reason; when its source timestamp is newer than the cutoff, it also requires a f
 An age-window refusal is one message that names the cutoff, when the rejected candidate becomes
 eligible, and the remedies CMRU will actually honour with the values to write; SemVer selection is
 recommended only after the registry's matching-tag count is measured against the tag ceiling, so
-the advice cannot dead-end on a repository CMRU would refuse. The reviewable config and artifact
+the advice cannot dead-end on a repository CMRU would refuse. A too-new exact override without an
+`expires` date is one of those refusals rather than a separate message: it names the declared
+version's publication time and cutoff, when that version becomes eligible, and the same remedies,
+because SPEC states the rule once for *every* age-window refusal. Weakening the SPEC rule to
+"most refusals" was rejected — a refusal that omits the cutoff and the remedies is exactly the
+shape whose operator has to guess, and the override is the one path a deliberate hold goes
+through, so it is the one where a guess is most expensive. The reviewable config and artifact
 diff remains the control for deliberate holds and urgent fixes.
 
 Shared targets and their resolved records belong to `cmru.orchestration.toml`. A project may

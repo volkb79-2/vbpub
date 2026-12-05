@@ -58,6 +58,18 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   caveat: `cmru.toml` written by this release is refused by an OLDER installed cmru
   (its `[versions]` reader exits 2 on the unknown `resolved` key); an older record
   without the key still loads, because the field is optional on read.
+- fix(cmru): the refusal for an exact override that is newer than the age cutoff and
+  carries no `expires` date now goes through the same builder as every other
+  age-window refusal, so it states the cutoff, the declared version's publication
+  time, `eligible from <timestamp> (<n> days remaining)` and the remedies the tool
+  honours (including the future `expires` date where the override is supported)
+  before the weak-evidence warning that stays its tail. It used to hand-roll a
+  message that said only "bypasses the N-day age window"; SPEC S2.7 requires
+  *every* age-window refusal to state the cutoff and the remedies, and scoping that
+  rule down to "most refusals" was rejected because the override is the path a
+  deliberate hold goes through, where an operator guessing is most expensive. A
+  non-OCI override gets the window and override remedies only: there is no tag
+  template to measure, so no SemVer advice and no registry page.
 - test(cmru): the shared Git isolation helper disables the receiving side's
   automatic maintenance in its global config file, so a push into a local bare
   repository leaves no maintenance process behind (KI-227). No product change.
