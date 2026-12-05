@@ -1116,6 +1116,27 @@ class _ResumeStore:
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
 
+    def finish_successful_resolve(
+        self,
+        root_results: Mapping[str, TargetResult],
+        project_results: Mapping[str, Mapping[str, TargetResult]],
+        *,
+        target_ids: set[str] | None,
+    ) -> None:
+        if target_ids is None:
+            # An unfiltered resolve covers the whole configured target set, so it can clear the cache.
+            self.clear()
+            return
+        for target_id in root_results:
+            self.entries.pop(self._key("root", target_id), None)
+        for owner, results in project_results.items():
+            for target_id in results:
+                self.entries.pop(self._key(owner, target_id), None)
+        if self.entries:
+            self.save()
+        else:
+            self.clear()
+
 
 TargetFailure = tuple[str, str | None, Exception]
 """One blocker a version sweep collected: ``(owner, target_id, error)``.
@@ -3099,7 +3120,7 @@ def _run_resolve(
         transaction.rollback()
         raise
 
-    resume.clear()
+    resume.finish_successful_resolve(root_results, project_results, target_ids=target_ids)
     records = _recorded_versions(forge, root_results, project_results, declarations)
     for record in records:
         record["recorded_version"] = record["eligible_version"]
