@@ -27,6 +27,7 @@ from dr_state.errors import (
     StorageError,
     Unsupported,
 )
+from dr_state.paths import Paths
 from dr_state.storage import KernelPair, Space, Storage, Stored
 
 
@@ -75,8 +76,8 @@ def make_state(sequence: int, hour: int, slug: str = "apt") -> ids.StateId:
 
 
 @dataclass
-class FakeStorage:
-    paths: object
+class FakeStorage(_support.StorageTestDouble):
+    paths: Paths
     states: tuple[ids.StateId, ...]
     running_name: str | None
     events: list[str]
@@ -815,13 +816,11 @@ class StorageProtocolTest(_support.TemporaryRootTest):
 
         doubles = (
             FakeStorage(self.paths, (), None, []),
-            GrubFakeStorage(()),
+            GrubFakeStorage((), self.paths),
             SdbootFakeStorage([], self.paths),
-            _UnusedStorage(),
-            _InstallerStorage(make_state(1, 12, "install")),
+            _UnusedStorage(self.paths),
+            _InstallerStorage(make_state(1, 12, "install"), self.paths),
         )
-        for storage in doubles:
-            storage.paths = self.paths
 
         members = get_protocol_members(Storage)
         for storage in doubles:

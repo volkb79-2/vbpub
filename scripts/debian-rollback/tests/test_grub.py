@@ -19,6 +19,7 @@ from dr_state.errors import (
     Refused,
     Unsupported,
 )
+from dr_state.paths import Paths
 from dr_state.storage import KernelPair, Stored
 
 
@@ -64,11 +65,12 @@ class FakeRunner:
         return Completed(64, stderr="unsupported fake operation")
 
 
-class FakeStorage:
+class FakeStorage(_support.StorageTestDouble):
     name = "btrfs"
 
-    def __init__(self, states: tuple[ids.StateId, ...]) -> None:
+    def __init__(self, states: tuple[ids.StateId, ...], paths: Paths) -> None:
         self._states = states
+        self.paths = paths
 
     def list(self) -> list[Stored]:
         return [Stored(state.name, None, None) for state in self._states]
@@ -107,7 +109,7 @@ class GrubTest(_support.TemporaryRootTest):
         self.later = state(3, 14, "manual-later")
         self.paths.esp_dir.mkdir(parents=True)
         self.paths.esp_marker.write_text("grub\n", encoding="utf-8")
-        self.storage = FakeStorage((self.install, self.apt, self.later))
+        self.storage = FakeStorage((self.install, self.apt, self.later), self.paths)
         self.runner = FakeRunner()
         self.boot = GrubBoot(self.paths, self.storage, self.runner)
 
@@ -286,7 +288,7 @@ class MarkerTest(_support.TemporaryRootTest):
         super().setUp()
         self.paths.esp.mkdir(parents=True, exist_ok=True)
         self.paths.esp_dir.mkdir(parents=True)
-        self.storage = FakeStorage(())
+        self.storage = FakeStorage((), self.paths)
 
     def context(self, *, boot: object | None = None) -> object:
         from dr_state.core import Context
@@ -334,7 +336,7 @@ class MarkerTest(_support.TemporaryRootTest):
 
         self.paths.top.mkdir()
         installed = state(1, 12, "install")
-        self.storage = FakeStorage((installed,))
+        self.storage = FakeStorage((installed,), self.paths)
         (self.paths.top / installed.name).mkdir()
         marker_target = self.root / "marker-target"
         marker_target.write_text("grub\n", encoding="utf-8")
