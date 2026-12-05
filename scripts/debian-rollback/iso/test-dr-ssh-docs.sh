@@ -773,20 +773,28 @@ for pair in \
 done
 
 # The documents' statement of DR-183's state is DERIVED from the backlog's own `**State:**` line, not restated beside it: the
-# backlog is what makes the item open, and a passage that named DR-183 but called it settled (or closed) would tell an
-# operator a booted target had confirmed the account. Reading the state from the authority is the only way this can fail on
-# a real disagreement; a grep for "open" alone would pass on any neighbouring sentence that happened to use the word.
+# backlog is the authority for the state, and a passage that named DR-183 but called the account settled (or closed) would tell
+# an operator a booted target had confirmed what no boot has read back. Reading the state from the authority is the only way
+# this can fail on a real disagreement; a grep for "open" alone would pass on any neighbouring sentence that happened to use
+# the word. What is asserted is the invariant the operator's decision leaves: the item must NOT be `open` (the decision is
+# made, so an `open` entry would put an operator question back on the table that this operator already answered), and the
+# passages must carry the backlog's OWN state word rather than a stale spelling of their own.
 dr183_state=$(awk '
   /^## DR-183 / { on = 1; next }
   on && /^## / { exit }
   # The state is the WORD after the marker: the line continues with a `·`-separated list (severity, owner, links), and a
-  # match on the separator bytes would depend on which awk is installed. The first word is enough: the values are `open`
-  # and `closed`, one word each. (No apostrophe may appear in this comment: it sits inside a single-quoted awk program.)
+  # match on the separator bytes would depend on which awk is installed. The first word is enough: the values are `open`,
+  # `closed` and `parked`, one word each. (No apostrophe may appear in this comment: it sits inside a single-quoted awk program.)
   on && /^\*\*State:\*\*/ { sub(/^\*\*State:\*\*[[:space:]]*/, ""); print $1; exit }
 ' "$BACKLOG")
 cases=$((cases + 1))
-[ "$dr183_state" = open ] \
-  || bad "DR-183's backlog state is '$dr183_state', want 'open': a closed DR-183 asserts an account no boot has read back, and every document passage pinned below says the opposite of that state"
+[ -n "$dr183_state" ] \
+  || bad "DR-183 has no '**State:**' line, so the documents' own statement of its state has no authority to derive from"
+cases=$((cases + 1))
+# NOT `parked` spelled out here: the state is derived, and any of the settled words passes. What must not pass is `open`, the
+# one word that would say an operator question is still owed an answer.
+[ "$dr183_state" != open ] \
+  || bad "DR-183's backlog state is 'open', want a settled state (the operator decided on 2026-12-04 that this install keeps Debian's own passwordless sudo default; an 'open' entry offers that settled decision back as a question for the operator, which the passages below no longer do)"
 for pair in \
   "$d44:D44 row of docs/DESIGN-GUIDE.md" \
   "$WORK/readme-dr183:README.md's seeded-default passage"; do
@@ -794,9 +802,9 @@ for pair in \
   flatten "$file" "$file.flat"
   cases=$((cases + 1))
   # The state word must be attached to the ITEM ID, not merely present in the passage: each document states the pair in its
-  # own phrasing ("recorded as open in DR-183", "unproven (DR-183, open)"), so the rule is adjacency in EITHER order within a
-  # short window. That is what a reader takes away, and it is derived from the backlog's state rather than from a spelling of
-  # the sentence - prose wording is free, the id-and-state pair is not.
+  # own phrasing ("unproven (DR-183, parked)", "parked in DR-183"), so the rule is adjacency in EITHER order within a short
+  # window. That is what a reader takes away, and it is derived from the backlog's state rather than from a spelling of the
+  # sentence - prose wording is free, the id-and-state pair is not.
   state_ok=$(awk -v id='DR-183' -v st="$dr183_state" '{
     line = $0
     n = split(line, parts, id)
@@ -812,7 +820,16 @@ for pair in \
     print (found ? "yes" : "no")
   }' "$file.flat")
   [ "$state_ok" = yes ] \
-    || bad "$label does not attach DR-183's backlog state ('$dr183_state') to the item (want the word within 60 characters of 'DR-183', in either order): a passage that says unproven while the item is closed, or an item that closes while the prose still calls it unproven, is a reader told two different things about whether a booted target confirmed the account"
+    || bad "$label does not attach DR-183's backlog state ('$dr183_state') to the item (want the word within 60 characters of 'DR-183', in either order): the passage and the backlog would then say two different things about a fact no boot has settled"
+  # Adjacency alone passes on a passage carrying BOTH words ("unproven (DR-183, open), now parked"), which is exactly the
+  # stale framing this fix removed; so each spelling of the old state pair is refused by name. These are the spellings the
+  # rewrite found in the live prose, not a grammar of English: a new phrasing of "the question is open" is prose to reword
+  # rather than a behaviour to pin, and the adjacency rule is what catches a passage that drops the state entirely.
+  for stale in 'DR-183, open' 'open in DR-183' "DR-183's open state" 'DR-183 leaves open' "DR-183's open question" 'the open part'; do
+    cases=$((cases + 1))
+    ! grep -Fq -- "$stale" "$file.flat" \
+      || bad "$label still carries the stale framing '$stale': the operator's decision is made (this install keeps Debian's own passwordless sudo default), so DR-183 is parked for one observation on a booted target and the prose must not offer that question again"
+  done
 done
 
 # DR-183 and DR-184 are filed, so the two facts this package could not settle or had to decide are in the backlog too
