@@ -341,9 +341,10 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   echo
   echo "## Boot chain the installed system uses"
   if [ "$SECURE_BOOT" = 1 ]; then
-    echo "SIGNED: shim (BOOTX64.EFI) verifies EFI/BOOT/grubx64.efi against the Microsoft CA, and GRUB chainloads the"
-    echo "signed kernel. On a host whose firmware has Secure Boot ON there is nothing to enrol or accept: the firmware"
-    echo "already trusts that CA chain. Add a MOK only if this host has its OWN keys enrolled and ours is not among them."
+    echo "SIGNED: implemented, not yet booted with Secure Boot ON — DR-186."
+    echo "The intended chain is shim (BOOTX64.EFI), signed GRUB, then the signed kernel. Upstream shim is documented to"
+    echo "load grubx64.efi beside BOOTX64.EFI; that has not been verified in a guest. Add a MOK only if this host has"
+    echo "its OWN keys enrolled and ours is not among them."
   else
     echo "UNSIGNED: a grub-mkimage EFI image built here. A host with Secure Boot ON refuses to boot it: turn Secure Boot off in"
     echo "the firmware, or build the image with --secure-boot for the signed chain."
@@ -420,7 +421,8 @@ rm -rf -- "$ISO_STAGE"; ISO_STAGE=""
 CRED_TMP=""
 echo "$OUT $(stat -c %s "$OUT") bytes (target bootloader: $BOOTLOADER; target boot chain: $TARGET_BOOT_CHAIN)"
 if [ "$SECURE_BOOT" = 1 ]; then
-  echo "Secure Boot: this ISO installs the SIGNED chain (shim + signed GRUB + signed kernel); on a host with Secure Boot ON nothing has to be enrolled"
+  echo "Secure Boot: this ISO installs the SIGNED chain (shim + signed GRUB + signed kernel)."
+  echo "Implemented, not yet booted with Secure Boot ON — DR-186."
 else
   echo "Secure Boot: this ISO installs the UNSIGNED chain; a host with Secure Boot ON refuses it, and --secure-boot builds the signed chain"
 fi
