@@ -103,6 +103,7 @@ fi
 bash "$SCRIPT_DIR/test-pi-rpc.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
+bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-impl.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-ctl.sh" || exit $?
