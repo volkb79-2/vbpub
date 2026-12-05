@@ -55,6 +55,15 @@ build at `FROM` — loudly, which is the point. Refresh it with the resolve
 command in the project `cmru.toml` and commit the file alongside
 `versions/oci-images.json`: they are two views of one resolution.
 
+The command above is the one-off local build. **The build that publishes** is
+`nyxloom/build-push.py` (→ `docker buildx bake`, driven by `ciu` locally and by
+`cmru`'s `oci-image-release` step for a release). It reads `images.env` itself
+and exports `NODE_IMAGE` into the bake environment, and `docker-bake.hcl`
+forwards it as the build arg — so neither driver can name a node version of its
+own. The bake file declares `variable "NODE_IMAGE" {}` with no default for
+that reason: an unset value fails the build instead of silently reverting to a
+hand-typed tag.
+
 ## Auth — a one-time INSTALL step, never part of dispatch
 
 `claude` and `codex` are subscription-backed and need an interactive login
