@@ -391,7 +391,8 @@ BOOT_PACKAGES=grub-efi-amd64
 # copies the two signed bytes dr-state finds on the target instead. This is a second list, never a replacement for
 # the unsigned one above.
 if [ "$SECURE_BOOT" = 1 ]; then BOOT_PACKAGES=grub-efi-amd64-signed,shim-signed; fi
-run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+# python3-cffi-backend is named explicitly because cloud-init -> python3-oauthlib -> python3-cryptography needs the python3-cffi-backend-api-min and python3-cffi-backend-api-max virtual packages, which only the real package provides; debootstrap does not reliably choose a real package reached only through a virtual Provides: (same reason dbus is spelled out).
+run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,python3-cffi-backend,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
 # cloud-init is in the list for one reason: the provider/host-owner runs debian-install-v2 afterwards, from its own
 # repository, the way a netcup image is installed and then v2 is started (PLAN-2026-12-04-layout §0 answer 7). v2 needs
 # /usr/bin/cloud-init (`cloud-init clean` at the end of stage2, `_cloud_init_cleanup`) and delivers its own work as this

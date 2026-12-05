@@ -621,3 +621,9 @@ thereby silently overriding Debian's value — fails there instead of shipping.
 **State:** parked · **Severity:** medium · **Owner:** rollback · **Links:** files/usr/local/lib/dr-state/dr_state/core.py, docs/INSTALLATION-ARCHITECTURE.md
 
 **Known limitation.** The delegator's `search --fs-uuid` cannot disambiguate a duplicate ESP UUID at boot; offline checks prove only what dr-state wrote, not which ESP GRUB resolves. This is a physical-environment limitation, not a defect; no mechanism is requested. Reopen only if the product takes responsibility for resolving duplicate UUIDs.
+
+## DR-188 — debootstrap does not pull python3-cffi-backend through cloud-init's virtual dependency
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** poc/install-btrfs.sh
+
+On the SB guest run 2026-12-05, `python3-cryptography` failed to configure (rc=1) because `python3-cffi-backend-api-min` and `python3-cffi-backend-api-max` were unsatisfied, cascading through `python3-oauthlib` and `cloud-init` until debootstrap failed. The cloud-init dependency reaches the real `python3-cffi-backend` only through virtual `Provides:` packages, which debootstrap does not reliably resolve; `install-btrfs.sh` now names `python3-cffi-backend` explicitly. The installer bootstraps from an UNPINNED live mirror, so future mirror drift can expose the same class of gap again; a pinned snapshot mirror is the durable answer if the product wants one, and that is a separate decision not made here.
