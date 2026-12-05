@@ -123,8 +123,20 @@ export PI_CTL_PRIME=$prime
 export PI_CTL_PIDNS_WRAPPER=$pidns_wrapper
 export PI_CTL_PROVIDER=$provider
 
+# The namespace extension around the model-facing bash tool is OPTIONAL, and its
+# absence must be requested explicitly (`PI_CTL_PIDNS=off`), never inferred: the
+# sandbox has real costs (no tmux, a masked Docker socket, ephemeral /tmp) and a
+# controller that wants direct reach into a pane must be able to say so. Anything
+# other than `off` keeps the sandbox, so a typo cannot silently unsandbox a role.
+role_extensions=(-e "$controller_extension")
+case ${PI_CTL_PIDNS:-on} in
+  off) printf 'pi-ctl-pane: PI_CTL_PIDNS=off, model bash runs WITHOUT the bwrap namespace\n' >&2 ;;
+  on) role_extensions=(-e "$pidns_extension" "${role_extensions[@]}") ;;
+  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on (default) or off\n' "${PI_CTL_PIDNS:-}" >&2; exit 2 ;;
+esac
+
 exec "$pi_bin" \
   --no-extensions --no-approve \
-  -e "$pidns_extension" -e "$controller_extension" \
+  "${role_extensions[@]}" \
   --provider "$provider" --model "$model" --thinking "$thinking" \
   --session-dir "$session_dir" --session-id "$session_id" --name "$expected_session_name"

@@ -139,14 +139,24 @@ else
   session_id=vbpub-$role
 fi
 
+# The role's own launch (the non-pane path, `--print-command` and the direct
+# invocation) honours the same `PI_CTL_PIDNS=off` switch as the pane script, so the
+# two paths cannot disagree about whether the model-facing bash runs sandboxed.
+role_extensions=(-e "$controller_extension")
+case ${PI_CTL_PIDNS:-on} in
+  off) printf 'pi-ctl-launch: PI_CTL_PIDNS=off, model bash runs WITHOUT the bwrap namespace\n' >&2 ;;
+  on) role_extensions=(-e "$pidns_extension" "${role_extensions[@]}") ;;
+  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on (default) or off\n' "${PI_CTL_PIDNS:-}" >&2; exit 2 ;;
+esac
+
 pi_args=(--no-extensions --no-approve
-  -e "$pidns_extension" -e "$controller_extension"
+  "${role_extensions[@]}"
   --provider "$provider" --model "$model" --thinking "$thinking"
   --session-dir "$session_dir" --session-id "$session_id" --name "$session_name")
 controller_env=()
 for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
   PI_CTL_SEND_LIMIT PI_CTL_INBOUND_LIMIT PI_CTL_LOOP_WINDOW_SECONDS \
-  PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS; do
+  PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS PI_CTL_PIDNS; do
   if [[ -v $env_name ]]; then controller_env+=("$env_name=${!env_name}"); fi
 done
 ready_token=$session_id-$$
