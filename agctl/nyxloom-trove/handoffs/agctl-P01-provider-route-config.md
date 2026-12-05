@@ -77,6 +77,13 @@ Worktree `/workspaces/vbpub/.worktrees/agctl-agc6-p1a`, branch `agctl-agc6-p1a`,
 `689e043d6` (the operator-approved rev 5 design). All paths in this brief are relative to
 that worktree unless they start with `/`.
 
+**Start state:** your branch already carries three commits on top of the design base
+`689e043d6` — the carve (`54f8a32f8`), its `input_revision` freeze, and this brief's
+route/effort line. They are already in your tree; start from `HEAD` and add your own
+commits. When the self-review step says `git diff <base>..HEAD`, your base is
+`689e043d6`: it deliberately includes these three docs-only commits, so you see the
+contract and the docs you are asked to complete in one diff.
+
 **Launch route and effort (house rule 4, stated here so the caller's selection is on the
 record):** route `deepseek-pi-volker` (OpenDesign, `deepseek-v4.1-flash-eco`), effort
 `PI_THINKING=high`. This package is contract class `2d`: every public name, field, refusal
