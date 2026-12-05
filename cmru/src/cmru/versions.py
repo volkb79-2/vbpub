@@ -2837,11 +2837,11 @@ def _run_resolve(
         saved = len(resume.entries)
         wrote_resume = resume.save()
         if not resume.persist:
-            resume_note = f"dry run saved no resume entries to {resume.path}"
+            resume_note = f"dry run did not write resume data to {resume.path}"
         elif wrote_resume:
-            resume_note = f"{saved} target(s) resolved and saved to {resume.path}"
+            resume_note = f"resume data for {saved} target(s) is available at {resume.path}"
         else:
-            resume_note = f"could not save the {saved} resolved target(s) to {resume.path}"
+            resume_note = f"could not write resume data for {saved} target(s) to {resume.path}"
         raise VersionsRequestBudgetExceeded(
             exc.budget,
             exc.requests,

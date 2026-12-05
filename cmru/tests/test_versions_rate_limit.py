@@ -343,6 +343,8 @@ def test_authorized_request_once_maps_429_before_auth_challenge(monkeypatch):
 
 def test_request_budget_counts_plain_and_authorized_request_chokepoints(monkeypatch):
     calls: list[str] = []
+    with pytest.raises(ValueError, match="positive integer"):
+        registry.RequestBudget(0)
 
     def open_request(request, *, timeout):
         calls.append(request.full_url)

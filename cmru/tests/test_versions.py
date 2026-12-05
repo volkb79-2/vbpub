@@ -2925,7 +2925,7 @@ def test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries(
     error = capsys.readouterr().err
     resume_path = versions._resume_path(root_config)
     assert "request budget 2" in error and str(resume_path) in error
-    assert "2 target(s) resolved and saved" in error
+    assert "resume data for 2 target(s) is available" in error
     assert "target root:pypi.alpha: 1 registry request(s) so far; freshly resolved" in error
     assert "target root:pypi.beta: 2 registry request(s) so far; freshly resolved" in error
     assert "target root:pypi.gamma: 2 registry request(s) so far; fresh resolution stopped by request budget" in error
