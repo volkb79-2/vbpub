@@ -117,6 +117,12 @@ def _manifest_response() -> _Response:
     )
 
 
+def test_docker_hub_manifest_mirror_url_returns_none_for_malformed_ipv6_url():
+    assert registry._docker_hub_manifest_mirror_url(
+        "https://[::1/v2/x/manifests/y",
+    ) is None
+
+
 def test_docker_hub_manifest_429_falls_back_to_mirror_with_one_warning(monkeypatch, capsys):
     calls: list[urllib.request.Request] = []
 

@@ -2925,7 +2925,7 @@ def test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries(
     error = capsys.readouterr().err
     resume_path = versions._resume_path(root_config)
     assert "request budget 2" in error and str(resume_path) in error
-    assert "resume data for 2 target(s) is available" in error
+    assert f"resume data for 2 target(s) is available at {resume_path}" in error
     assert "target root:pypi.alpha: 1 registry request(s) so far; freshly resolved" in error
     assert "target root:pypi.beta: 2 registry request(s) so far; freshly resolved" in error
     assert "target root:pypi.gamma: 2 registry request(s) so far; fresh resolution stopped by request budget" in error
@@ -2942,6 +2942,42 @@ def test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries(
     assert "target root:pypi.beta: 0 registry request(s) so far; reused" in resumed_progress
     assert "target root:pypi.gamma: 1 registry request(s) so far; freshly resolved" in resumed_progress
     assert not resume_path.exists()
+
+
+def test_versions_request_budget_reports_resume_write_failure(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    cache_home = tmp_path / "cache"
+    cache_home.mkdir()
+    (cache_home / "cmru").write_text("not a directory", encoding="utf-8")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        if target_id == "pypi.beta":
+            raise registry.RegistryRequestBudgetExceeded(1, 1)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--request-budget", "1",
+    ]) == versions.exit_codes.RATE_LIMITED == 5
+    error = capsys.readouterr().err
+    resume_path = versions._resume_path(root_config)
+    assert "registry request budget 1 reached after 1 registry request(s)" in error
+    assert f"could not write resume data for 1 target(s) to {resume_path}" in error
+    assert "rerun the same command to continue" in error
 
 
 def test_versions_request_budget_reports_progress_for_each_target_started(
