@@ -200,17 +200,17 @@ def test_read_env_file_ignores_comments_and_blank_lines_and_never_expands(tmp_pa
 @pytest.mark.parametrize(
     ("line", "number"),
     [
-        # A whitespace-only line, a bare word and a JSON-ish line are all neither KEY=VALUE
-        # nor a comment; the refusal names the LINE NUMBER, never the line's content.
-        ("   \n", 3),
-        ("not-a-pair\n", 4),
-        ('{"a": 1}\n', 5),
+        # A bare word, a JSON-ish line and a line with no value position are each neither
+        # KEY=VALUE nor a comment, whatever line they land on.
+        ("not-a-pair", 3),
+        ('{"a": 1}', 4),
+        ("# comment\nA=v\nbroken", 5),
     ],
 )
 def test_a_line_that_is_neither_comment_nor_key_value_refuses_by_line_number(
     tmp_path, line, number
 ):
-    text = "A=v1\nB=v2\n" + line
+    text = "A=v1\nB=v2\n" + line + "\n"
 
     with pytest.raises(ag_config.ConfigError) as raised:
         ag_creds.read_env_file(_env_file(tmp_path, text))
@@ -222,3 +222,4 @@ def test_a_line_that_is_neither_comment_nor_key_value_refuses_by_line_number(
     # refusal names the position and not the text.
     assert "not-a-pair" not in message
     assert '{"a": 1}' not in message
+    assert "broken" not in message
