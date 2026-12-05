@@ -23,6 +23,14 @@ run_dry() { # run_dry LABEL ARGS...
   [ "$rc" = 0 ] || bad "$label: expected exit 0, got $rc"
 }
 
+run_dry_trace() { # run_dry_trace LABEL ARGS...; retain stdout/stderr ordering in one trace
+  local label=$1; shift
+  cases=$((cases + 1))
+  "$INSTALL" --dry-run --yes --device /dev/dr-not-used "$@" >"$WORK/$label.trace" 2>&1
+  local rc=$?
+  [ "$rc" = 0 ] || bad "$label: expected exit 0, got $rc"
+}
+
 contains() { # contains LABEL FILE NEEDLE
   cases=$((cases + 1))
   grep -Fq -- "$3" "$2" || bad "$1: '$2' lacks '$3'"
@@ -70,6 +78,25 @@ assert_payload_order() { # assert_payload_order LABEL DRY_TRACE
     :
   else
     bad "$label usr payload or post-gen-menu hook activation order is wrong"
+  fi
+}
+
+assert_signed_delegator_order() { # assert_signed_delegator_order LABEL MERGED_TRACE
+  local label=$1 file=$2 delegator install initialize menu
+  delegator=$(grep -nFx 'configfile /EFI/dr/grub.cfg' "$file" | cut -d: -f1 || true)
+  install=$(grep -nF 'chroot /mnt/drtarget /usr/local/sbin/dr-state install-grub' "$file" | cut -d: -f1 || true)
+  initialize=$(grep -nF 'chroot /mnt/drtarget /usr/local/sbin/dr-state initialize-state' "$file" | cut -d: -f1 || true)
+  menu=$(grep -nF 'chroot /mnt/drtarget /usr/local/sbin/dr-state gen-menu --default @os-000001-' "$file" | cut -d: -f1 || true)
+  cases=$((cases + 1))
+  if [ -z "$delegator" ] || [ -z "$install" ] || [ -z "$initialize" ] || [ -z "$menu" ]; then
+    bad "$label delegator or dr-state install sequence is missing from the trace"
+    return
+  fi
+  cases=$((cases + 1))
+  if [ "$delegator" -lt "$install" ] && [ "$install" -lt "$initialize" ] && [ "$initialize" -lt "$menu" ]; then
+    :
+  else
+    bad "$label delegator write and dr-state install sequence are out of order"
   fi
 }
 
@@ -459,6 +486,9 @@ contains secure-boot-delegator-target "$WORK/grub-secure.out" 'configfile /EFI/d
 contains secure-boot-delegator-dir "$WORK/grub-secure.err" '+ mkdir -p /mnt/drtarget/boot/efi/EFI/debian'
 absent unsigned-no-delegator "$WORK/grub-default.out" 'configfile /EFI/dr/grub.cfg'
 absent unsigned-no-signed-packages "$WORK/grub-default.err" 'shim-signed'
+# Capture both streams together so the printed delegator payload can be ordered against the later chroot commands.
+run_dry_trace grub-secure-order --secure-boot --bootloader grub
+assert_signed_delegator_order grub-secure-order "$WORK/grub-secure-order.trace"
 # Secure Boot has no systemd-boot second stage in this installer. Refuse by name, naming both choices, before
 # anything (the zap included) has been written: the refusal is a policy decision about this install, not a failure
 # discovered later on a disk that is already being rewritten.
