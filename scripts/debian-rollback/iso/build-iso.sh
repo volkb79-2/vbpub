@@ -84,12 +84,14 @@ done
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$BOOTLOADER" ] || die "--bootloader is required; build a separate ISO for each target bootloader"
 case "$BOOTLOADER" in grub|systemd-boot) ;; *) die "--bootloader must be grub or systemd-boot" ;; esac
-# Secure Boot needs a signed second stage, and the only one Debian publishes for this chain is GRUB's. Refused HERE,
-# before anything is written, so the choice stays a decision the caller makes and never a fallback this script picks
-# (the same rule install-btrfs.sh applies to its own --secure-boot, in the same words).
+# Secure Boot can only be honoured with GRUB: this installer builds no signed systemd-boot chain, and a Secure Boot
+# firmware starts nothing at the removable-media path unless Microsoft-signed shim is the first stage. Debian does ship
+# a signed systemd-boot EFI (`systemd-boot-efi-amd64-signed`) -- it would be the input of a different chain this
+# package does not build. Refused HERE, before anything is written, so the choice stays a decision the caller makes and
+# never a fallback this script picks (the same rule install-btrfs.sh applies to its own --secure-boot, in the same words).
 [ "$SECURE_BOOT" = 0 ] \
   || [ "$BOOTLOADER" = grub ] \
-  || die "--secure-boot needs --bootloader grub; systemd-boot has no signed chain here, so --secure-boot and --bootloader systemd-boot cannot both be honoured"
+  || die "--secure-boot needs --bootloader grub; this installer has no signed systemd-boot chain, so --secure-boot and --bootloader systemd-boot cannot both be honoured"
 case "$OUT" in /dev/*) die "refusing to write to a device path: $OUT" ;; esac
 [ ! -e "$OUT" ] || [ -f "$OUT" ] || die "$OUT exists and is not a regular file"
 [ -z "$CONF" ] || [ -f "$CONF" ] || die "--config file not found"
