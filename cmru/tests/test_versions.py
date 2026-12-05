@@ -5026,7 +5026,11 @@ def test_a_policy_refusal_exits_four_and_an_unsatisfiable_constraint_still_exits
     before = (project_root / "cmru.toml").read_bytes()
     assert resolve(root_config) == versions.exit_codes.REFUSED == 4
     error = capsys.readouterr().err
-    assert "newer than the 14-day age cutoff" in error
+    # The refusal still reads as an age-window refusal (SPEC S2.7): the cutoff
+    # arithmetic and the eligibility stamp, not just the code.
+    assert "has no age-eligible version" in error
+    assert "newer than the cutoff" in error
+    assert f"eligible from {versions._timestamp(now - timedelta(days=1) + timedelta(days=14))}" in error
     # A refusal writes nothing: the invariant `_run_resolve` already keeps.
     assert (project_root / "cmru.toml").read_bytes() == before
 
