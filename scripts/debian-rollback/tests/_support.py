@@ -5,8 +5,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
-from collections.abc import AbstractContextManager
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import NoReturn
 
