@@ -291,7 +291,6 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.assertEqual(execute(context, ("gen-menu",)), 0)
         self.assertTrue(self.paths.esp_grub_cfg.is_file())
 
-        missing_target = self.paths.esp / "EFI" / "dr-alt" / "grub.cfg"
         self.delegator.write_text(
             f"search --no-floppy --fs-uuid --set=root {ESP_UUID}\n"
             "configfile /EFI/dr-alt/grub.cfg\n",
@@ -303,7 +302,26 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.assertIn(str(self.delegator), str(refused.exception))
         self.assertIn("wrong target", str(refused.exception))
         self.assertIn("/EFI/dr-alt/grub.cfg", str(refused.exception))
-        self.assertEqual(str(missing_target), str(self.paths.esp / "EFI" / "dr-alt" / "grub.cfg"))
+
+    def test_gen_menu_refuses_existing_noncanonical_delegator_target(self) -> None:
+        self.add_signed_sources()
+        context = self.installer_context()
+        self.delegator.parent.mkdir(parents=True, exist_ok=True)
+        self.delegator.write_text(DELEGATOR, encoding="utf-8")
+
+        self.assertEqual(execute(context, ("install-grub",)), 0)
+        self.assertEqual(execute(context, ("gen-menu",)), 0)
+        alternate_menu = self.paths.esp / "EFI" / "dr-alt" / "grub.cfg"
+        alternate_menu.parent.mkdir(parents=True, exist_ok=True)
+        alternate_menu.write_text("set timeout=1\n", encoding="utf-8")
+        self.delegator.write_text(
+            f"search --no-floppy --fs-uuid --set=root {ESP_UUID}\n"
+            "configfile /EFI/dr-alt/grub.cfg\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(Refused, "wrong target"):
+            execute(context, ("gen-menu",))
 
     def test_the_signed_chain_keeps_the_marker_and_the_format(self) -> None:
         self.add_signed_sources()
