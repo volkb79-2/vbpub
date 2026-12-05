@@ -6,7 +6,7 @@ environment = "tester-unified"
 network = "none"
 argv = [
     "bash", "-c",
-    "set -euo pipefail; cd {worktree}; export PYTHONDONTWRITEBYTECODE=1; python3 -m pytest scripts/debian-rollback/tests/test_core.py scripts/debian-rollback/tests/test_grub.py scripts/debian-rollback/tests/test_sdboot.py scripts/debian-rollback/tests/test_signed_chain.py scripts/debian-rollback/tests/test_zfs.py scripts/debian-rollback/tests/test_zbm.py -q; cd {worktree}/scripts/debian-rollback; shellcheck poc/dr-pick-disk poc/*.sh iso/dr-autoinstall iso/dr-plan iso/config-hook iso/dr-parse-hostkeys iso/*.sh; bash -n poc/dr-pick-disk; bash -n iso/dr-autoinstall; bash -n iso/dr-plan; bash -n iso/dr-parse-hostkeys; sh -n iso/config-hook; for shell_file in poc/*.sh iso/*.sh; do bash -n \"$shell_file\"; done; git diff --check; for test_file in poc/test-*.sh iso/test-*.sh; do bash \"$test_file\"; done; /opt/tester-venv/bin/python -B -I -m unittest discover -s tests -v; exec /opt/tester-venv/bin/python -B -I poc/test-dr-serial.py",
+    "set -euo pipefail; cd {worktree}/scripts/debian-rollback; export PYTHONDONTWRITEBYTECODE=1; shellcheck poc/dr-pick-disk poc/*.sh iso/dr-autoinstall iso/dr-plan iso/config-hook iso/dr-parse-hostkeys iso/*.sh; bash -n poc/dr-pick-disk; bash -n iso/dr-autoinstall; bash -n iso/dr-plan; bash -n iso/dr-parse-hostkeys; sh -n iso/config-hook; for shell_file in poc/*.sh iso/*.sh; do bash -n \"$shell_file\"; done; git diff --check; for test_file in poc/test-*.sh iso/test-*.sh; do bash \"$test_file\"; done; /opt/tester-venv/bin/python -B -I -m unittest discover -s tests -v; exec /opt/tester-venv/bin/python -B -I poc/test-dr-serial.py",
 ]
 clean_tree = false
 budget = "10m"
