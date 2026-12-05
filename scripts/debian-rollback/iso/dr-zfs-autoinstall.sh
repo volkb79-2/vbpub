@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # .sh suffix is deliberate: the registered lane's iso/*.sh glob is the gate.
-# Separate Live ISO entry point for the ZFSBootMenu installation path.
+# ZFSBootMenu entry point for the fixed ZFS ISO and the combined dispatcher with a pre-resolved install config.
 set -euo pipefail
-grep -qw 'dr.mode=auto' /proc/cmdline || exit 0
+COMBINED_DISPATCH=0
+if [ "${1:-}" = --combined-dispatch ]; then
+  COMBINED_DISPATCH=1
+  shift
+else
+  grep -qw 'dr.mode=auto' /proc/cmdline || exit 0
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN=/run/dr-zfs
 install -d -m 0700 "$RUN"
@@ -37,14 +43,43 @@ finish() {
   exit "$rc"
 }
 refuse() { marker "REFUSED $*"; say "REFUSED: $*; target was not installed"; finish 3; }
+DISPATCH_CONFIG='' DISPATCH_CONFIG_DISK=''
+if [ "$COMBINED_DISPATCH" = 1 ]; then
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --resolved-config) DISPATCH_CONFIG=${2:?}; shift 2 ;;
+      --config-disk) DISPATCH_CONFIG_DISK=${2:?}; shift 2 ;;
+      *) die "unknown combined-dispatch argument: $1" ;;
+    esac
+  done
+  [ -f "$DISPATCH_CONFIG" ] && [ -r "$DISPATCH_CONFIG" ] \
+    || die "combined dispatch needs a readable resolved install config"
+  if [ -n "$DISPATCH_CONFIG_DISK" ]; then
+    [[ "$DISPATCH_CONFIG_DISK" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+      || die "combined dispatch has an invalid config-disk name"
+  fi
+fi
 filesystem_marker() {
   [ -f "$1" ] && [ "$(wc -l <"$1")" -eq 1 ] && [ "$(tr -d '\r\n' <"$1")" = zfs ] || return 1
   echo zfs
 }
+combined_filesystem_marker() {
+  [ -f "$1" ] && { printf 'combined\n' | cmp -s - "$1" || printf 'combined\r\n' | cmp -s - "$1"; } || return 1
+  echo combined
+}
 if [ "${1:-}" = _target-filesystem ]; then filesystem_marker "${2:?file}" || die "invalid filesystem marker"; exit 0; fi
-filesystem=$(filesystem_marker "$HERE/target-filesystem") || refuse "ISO payload lacks exact target-filesystem=zfs marker"
-marker "START filesystem=$filesystem"
-say "The ZFS filesystem choice is fixed in the ISO payload."
+if [ "$COMBINED_DISPATCH" = 1 ]; then
+  filesystem=$(combined_filesystem_marker "$HERE/target-filesystem") \
+    || refuse "combined dispatch requires exact target-filesystem=combined marker"
+else
+  filesystem=$(filesystem_marker "$HERE/target-filesystem") || refuse "ISO payload lacks exact target-filesystem=zfs marker"
+fi
+if [ "$COMBINED_DISPATCH" = 1 ]; then
+  marker "START contract=combined selected=zfs"
+else
+  marker "START filesystem=$filesystem"
+  say "The ZFS filesystem choice is fixed in the ISO payload."
+fi
 
 for ifc in /sys/class/net/*; do n=${ifc##*/}; [ "$n" = lo ] || ip link set "$n" up 2>/dev/null || true; done
 dhcpcd -4 -w -t 60 >/dev/null 2>&1 || say "dhcpcd failed; APT will report network errors"
@@ -53,21 +88,25 @@ network_interface=$(ip -4 route show default 2>/dev/null | awk 'NR == 1 { for (i
   || refuse "cannot identify a valid IPv4 default-route interface for the installed system"
 
 CONFIG='' CONFIG_DISK='' CONFIG_SRC=none
-device_labels=$(lsblk -nrp -o NAME,LABEL) || refuse "cannot inspect block devices for CIDATA"
-cidata=$(awk '$2 == "CIDATA" {print $1}' <<<"$device_labels" | sort | sed -n '1p')
-if [ -n "$cidata" ]; then
-  mkdir -p "$RUN/cidata"
-  mount -o ro "$cidata" "$RUN/cidata" || refuse "CIDATA medium $cidata cannot be mounted"
-  if [ -f "$RUN/cidata/dr-install.conf" ]; then
-    kind=$(lsblk -dno TYPE "$cidata" 2>/dev/null) || kind=
-    case "$kind" in part) CONFIG_DISK=$(lsblk -no PKNAME "$cidata" | head -n1) ;; disk|rom) CONFIG_DISK=${cidata#/dev/} ;; esac
-    [ -n "$CONFIG_DISK" ] || refuse "cannot identify the disk that contains CIDATA"
-    cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy CIDATA config"
-    CONFIG=$RUN/config; CONFIG_SRC="cidata:$cidata"
+if [ "$COMBINED_DISPATCH" = 1 ]; then
+  CONFIG=$DISPATCH_CONFIG; CONFIG_DISK=$DISPATCH_CONFIG_DISK; CONFIG_SRC=combined-resolved
+else
+  device_labels=$(lsblk -nrp -o NAME,LABEL) || refuse "cannot inspect block devices for CIDATA"
+  cidata=$(awk '$2 == "CIDATA" {print $1}' <<<"$device_labels" | sort | sed -n '1p')
+  if [ -n "$cidata" ]; then
+    mkdir -p "$RUN/cidata"
+    mount -o ro "$cidata" "$RUN/cidata" || refuse "CIDATA medium $cidata cannot be mounted"
+    if [ -f "$RUN/cidata/dr-install.conf" ]; then
+      kind=$(lsblk -dno TYPE "$cidata" 2>/dev/null) || kind=
+      case "$kind" in part) CONFIG_DISK=$(lsblk -no PKNAME "$cidata" | head -n1) ;; disk|rom) CONFIG_DISK=${cidata#/dev/} ;; esac
+      [ -n "$CONFIG_DISK" ] || refuse "cannot identify the disk that contains CIDATA"
+      cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy CIDATA config"
+      CONFIG=$RUN/config; CONFIG_SRC="cidata:$cidata"
+    fi
+    umount "$RUN/cidata" || refuse "cannot unmount CIDATA"
   fi
-  umount "$RUN/cidata" || refuse "cannot unmount CIDATA"
+  if [ -z "$CONFIG" ] && [ -f "$HERE/dr-install.conf" ]; then CONFIG=$HERE/dr-install.conf; CONFIG_SRC=iso-embedded; fi
 fi
-if [ -z "$CONFIG" ] && [ -f "$HERE/dr-install.conf" ]; then CONFIG=$HERE/dr-install.conf; CONFIG_SRC=iso-embedded; fi
 marker "CONFIG source=$CONFIG_SRC"
 CONFIG_ORIG=$CONFIG
 
