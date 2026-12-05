@@ -407,7 +407,7 @@ marker_is_ours() {
 # refusal can run before this function writes anything.)
 review_prompt=''
 prepare_review_material() {
-  local wt=$1 base='' path=$REVIEW_MATERIAL_DIR
+  local wt=$1 base='' base_is_fallback=0 path=$REVIEW_MATERIAL_DIR
   mkdir -p -- "$path" || return 1
   # THE BASE IS EXPLICIT OR IT IS THE BRANCH'S OWN FORK EDGE (CTL-103).
   #
@@ -419,24 +419,32 @@ prepare_review_material() {
   # it is given, and reports on it (reports/l4-series-review.md item 5 was exactly
   # that false finding). With origin/main AHEAD it narrows the same way.
   #
-  # So: a caller-supplied --base is used verbatim. Failing that, the base ref the
-  # estate already uses for the same question (CONTROLLER_BASE_REF, default
-  # origin/main -- job-status.sh and job-check.sh read it the same way), resolved
-  # through HEAD's history so it can never name a commit that is not an ancestor.
-  # The DEFAULT IS STILL ONLY AS GOOD AS THE CALLER: when origin/main is a stale
-  # fork point this is the old wrong answer, so a controlled series MUST pass
-  # --base. The improvement here is that the base is recorded (base.txt) and
-  # quoted to the reviewer, so the range is visible rather than implied; and that
-  # an unresolvable base is a refusal instead of a silent review of everything.
+  # So: a caller-supplied --base is used verbatim. Failing that, the branch's OWN
+  # upstream (`@{upstream}`) if it has one, which is the branch's own base and
+  # cannot be a branch that moved underneath it. Only with no upstream does it
+  # fall back to `merge-base HEAD origin/main` -- the very mechanism that mis-based
+  # an L4 review -- and then the base is RECORDED (base.txt) and quoted to the
+  # reviewer, so a widened range is VISIBLE instead of implied. A base that cannot
+  # be established at all is a refusal rather than a silent review of everything.
+  # A controlled series still passes --base: the fallback cannot know where its
+  # series began. CONTROLLER_BASE_REF is deliberately NOT honoured here (CTL-103:
+  # an environment hook that can steer the default turns a review's scope into an
+  # assertion nobody can see).
   if [[ -n $review_base ]]; then
     if ! base=$(git -C "$wt" --no-optional-locks rev-parse --verify -q "$review_base^{commit}"); then
       echo "pi-review: --base $review_base is not a commit in $wt" >&2
       return 1
     fi
   else
-    base_ref=${CONTROLLER_BASE_REF:-origin/main}
-    if base=$(git -C "$wt" --no-optional-locks merge-base HEAD "$base_ref" 2>/dev/null) && [[ -n $base ]]; then
-      : # an ancestor of HEAD, so a range $base..HEAD is exactly this branch's work
+    local upstream=''
+    if upstream=$(git -C "$wt" --no-optional-locks rev-parse -q --abbrev-ref '@{upstream}' 2>/dev/null) &&
+      [[ -n $upstream ]] &&
+      base=$(git -C "$wt" --no-optional-locks merge-base HEAD "$upstream" 2>/dev/null) &&
+      [[ -n $base ]]; then
+      : # the branch's own base
+    elif base=$(git -C "$wt" --no-optional-locks merge-base HEAD origin/main 2>/dev/null) && [[ -n $base ]]; then
+      : # an ancestor of HEAD, but possibly only the fork point: recorded below
+      base_is_fallback=1
     else
       base=''
     fi
@@ -448,6 +456,8 @@ prepare_review_material() {
   # The base is RECORDED with the material, so a reader of the review later can
   # see exactly which range was judged rather than assuming it.
   printf 'base=%s\n' "$base" > "$path/base.txt"
+  printf 'base_source=%s\n' "$([[ $base_is_fallback == 1 ]] && echo origin/main-fallback || echo explicit)" \
+    >> "$path/base.txt"
   if [[ -n $base ]]; then
     git -C "$wt" --no-optional-locks log --no-decorate --format='%h %s' "$base..HEAD" \
       > "$path/commits.txt" 2>/dev/null || return 1
