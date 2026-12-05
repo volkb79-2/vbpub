@@ -229,6 +229,7 @@ class SignedChainTest(_support.TemporaryRootTest):
             self.paths.esp_grub_cfg.is_file(),
             "successful gen-menu must leave the target named by the delegator",
         )
+        self.assertEqual(self.delegator.read_text(encoding="utf-8"), DELEGATOR)
 
     def test_gen_menu_refuses_missing_noncanonical_delegator_target(self) -> None:
         self.add_signed_sources()
