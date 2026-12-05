@@ -26,7 +26,9 @@ by its content:
 ## 4 Tool results    - the results you still rely on, inline, 15 lines or fewer each, each + the command that re-derives it
 ## 5 Decisions       - each with why, and the alternatives you rejected
 ## 6 Failing tests   - name, your current reading of the cause, the evidence
-## 7 Next 3 actions  - concrete: file, function, command
+## 7 Next 3 actions  - concrete: file, function, command; PLUS a read list for the next
+                       subtask: every `file:line` the successor must read before it can edit,
+                       with one clause saying what each site shows
 ## 8 Open questions  - and risks
 Budget: at most 24000 bytes (about 6k tokens); aim for half of that.
 Leave out:
