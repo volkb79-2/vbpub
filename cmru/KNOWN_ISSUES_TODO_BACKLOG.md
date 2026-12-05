@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
 | KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
-| KI-232 | OPEN, DECISION PENDING (filed 2026-12-04: first refusal aborts the sweep; a policy refusal exits 2 `CONFIG_ERROR` although `REFUSED=4` exists) | — |
+| KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4 (`33213d1b8`), and one `resolve` now reports every blocker it collected instead of stopping at the first (`03a2ffb40`, witness fixed in `c85cbdbde`); witnesses in `tests/test_versions.py`, docs updated; cmru lane `r0-r1` PASS bound to `bb6ae48e7`) | `33213d1b8`, `03a2ffb40` |
 | KI-233 | OPEN (filed 2026-12-04: a committed `resolved` record has no staleness signal, so a consumer that compares `released_at` against the record's own `resolved_at` passes forever) | — |
 | KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
 | KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
@@ -4787,24 +4787,48 @@ clause gains the required-content list.
 
 ## KI-232 - a policy refusal exits 2 (CONFIG_ERROR) and aborts the whole sweep at the first target
 
-**Status:** OPEN, DECISION PENDING (filed 2026-12-04). Severity: minor. Two behaviours observed in
-one run; the operator deferred both to a later decision.
+**Status:** FIXED IN THIS BRANCH (filed 2026-12-04; the exit-code half is `D-180`, the sweep half
+is `D-180`'s multi-blocker line in `nyxloom-trove/decisions.md`). Severity: minor. Two behaviours
+observed in one run; both are shipped (`33213d1b8` for the exit code, `03a2ffb40` for the sweep,
+witness fixed in `c85cbdbde`; cmru lane `r0-r1` PASS bound to `bb6ae48e7`).
 
-1. **Exit code.** `cmru versions resolve` for `nyxloom` exited **2** (`CONFIG_ERROR`,
-   `exit_codes.py`) although nothing in the declaration is invalid — the tag is too young, a
-   policy condition. `REFUSED = 4` is documented as "refused or blocked by policy/verification;
-   nothing changed", which is this. Either the taxonomy is wrong here or the doc needs to say why
-   an age-window refusal is a configuration error; a CI consumer cannot currently tell a
-   misconfiguration from "wait two weeks".
-2. **First-failure abort.** The sweep stops at the first failing target and prints no report, so
-   the operator learns about one blocker per run. Reproduced 2026-12-04: with `oci.node-agent`
-   blocking, `oci.mdt-base` (also too young) was invisible until a second run. KI-176 set the
-   precedent for npm targets (report every target the manifest does not allow, one run, exit
-   non-zero). Wanted: the same shape for age-window refusals across the selected projects.
+0. **Exit code — DECIDED AND IMPLEMENTED (D-180).** An age-window refusal now exits `4`
+   (`REFUSED`) through one exception type (`versions.VersionsRefusedError`, a
+   `RefusedBeforeChange`) raised at every age-window refusal site and translated after the
+   rate-limit and prerequisite arms in `_run_versions`. Two shapes keep `2` on purpose: no
+   candidate satisfies the `constraint` at all, and an aligned target whose sources share no
+   version (also reachable when one source's version is merely too young, so the run cannot
+   promise that waiting helps). A 429 still exits `5`. SPEC S8, CONSUMERS, the README, the design
+   guide and the changelog carry the rule; `tests/test_versions.py` pins exit 4 against exit 2 and
+   the rate limit winning. Witnesses:
+   `test_age_window_refusal_is_one_refused_error_at_every_refusal_site`,
+   `test_a_policy_refusal_exits_four_and_an_unsatisfiable_constraint_still_exits_two`,
+   `test_a_rate_limit_still_wins_over_a_policy_refusal`.
+   **Remaining for this KI:** nothing; item 2 is the sweep half, shipped with this branch.
+
+1. **Exit code (the observed symptom, now historical).** `cmru versions resolve` for `nyxloom`
+   exited **2** (`CONFIG_ERROR`, `exit_codes.py`) although nothing in the declaration is invalid —
+   the tag is too young, a policy condition, and `REFUSED = 4` is documented as "refused or
+   blocked by policy/verification; nothing changed". See item 0 for the decision and the shipped
+   change.
+2. **First-failure abort — FIXED (item 2 of D-180).** The sweep used to stop at the first failing
+   target and print no report, so the operator learned about one blocker per run. Reproduced
+   2026-12-04: with `oci.node-agent` blocking, `oci.mdt-base` (also too young) was invisible until
+   a second run. `_resolve_targets` now collects a per-target blocker instead of raising it,
+   `_resolve_all_targets` sweeps every selected project (a manifest contradiction is collected too,
+   with the project as its owner), and `_report_sweep_failures` raises one report naming every
+   blocker in declaration order with that target's own reason. A single blocker is
+   re-raised unchanged. A prerequisite or registry failure is never collected: a 429 or an
+   unreadable source still stops the sweep with its own code (3/5). A multi-blocker report exits
+   `4` only when every blocker is an age-window refusal and `2` as soon as one is a declaration
+   problem — the single-target rule taken over the whole report, so `4` keeps meaning "a rerun
+   after the window resolves this". Witnesses in `tests/test_versions.py`:
+   `test_one_sweep_reports_every_too_young_target_and_writes_nothing`,
+   `test_a_sweep_with_a_declaration_blocker_and_a_refusal_exits_two`.
 
 **Close when.** The exit-code classification is decided and implemented (SPEC S8), and one
 `resolve` of a project with two too-young targets reports both in a single run with per-target
-reasons, writing nothing.
+reasons, writing nothing. **Both hold**; see item 0 and item 2.
 
 ## KI-233 - a committed `resolved` record has no staleness signal for consumers
 

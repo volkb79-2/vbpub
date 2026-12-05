@@ -832,8 +832,34 @@ exact `tag` template and its measured match count (offered only when that count 
 the OCI match ceiling; above it the message says a SemVer target would be refused and prints the
 measured count), the target's own `age_window_days` including `0`, and the fact that an exact
 `version` + `reason` override is not supported for rolling selection while it is for SemVer
-selection. The published remedies are the ones the shipped tool accepts, so following the message
-does not run into a second refusal.
+selection; where it is supported the remedy names the future `expires` date it needs. This holds
+for an exact override that is too new and has no `expires` date too: it is refused as an
+age-window refusal, so it names the declared version's publication time, the cutoff, its
+eligibility and the same remedy list instead of a bare "bypasses the window". The published remedies are the ones the shipped tool accepts, so following the message
+does not run into a second refusal. When the match count cannot be measured the message prints no
+count and says the listing could not be read, rather than recommending SemVer selection on a
+number it never obtained; a registry rate limit is a different answer — the listing exists and
+the run was refused by the registry, so it reports exit 5 and tells you to rerun after the window
+instead of claiming the listing was unreadable.
+
+An age-window refusal exits **4** (`REFUSED`), not 2: nothing in your declaration is invalid and
+nothing was written, so a rerun after the window succeeds — which is what tells a CI consumer to
+wait rather than to fix a config. Two refusals keep exit 2 because waiting does not fix them: a
+source that publishes no candidate satisfying the `constraint` at all, and an aligned target whose
+sources share no version at all. Treat 4 as "retry later", 5 as "retry after the registry's
+rate-limit window", and 2 as "a declaration has to change".
+
+One `versions resolve` does not stop at the first blocker (`versions check` shares that sweep).
+It resolves every selected target, then prints one report listing each blocker it found, in
+declaration order, as `<owner>/<target>: ` followed by that target's own refusal — its cutoff,
+its `eligible from` stamp and its remedies — so a second too-young target no longer costs you a
+second run. A single blocker prints exactly as it did before. A registry that could not be read,
+or a rate limit, still stops the run immediately with exit 3 or 5 instead of being collected, so
+a partial report never displaces the retry answer. When every blocker in the report is an
+age-window refusal the exit is 4; as soon as one of them is something waiting will not fix, the
+exit is 2 — the same rule as a single target, taken over the whole report. A rejected sweep still
+writes no `cmru.toml`, no lock or constraint output; the targets it did resolve are kept only in
+the resume cache under `$XDG_CACHE_HOME` and reused by the next run.
 
 For `cmru versions init`, package names and ranges come from the project's declared discovery
 scope. `scope = "shipped"` is the default: it includes `requirements.in`, Python
@@ -884,7 +910,9 @@ use `name` and `registry`; Go tables use `module` and `proxy`; OCI tables use a 
 `image` and `tag` template. Use `mode = "single"` for one source or `mode = "aligned"` for a
 version shared by multiple sources. The constraint is a comma-separated SemVer-compatible range
 (`>=`, `>`, `<=`, `<`, `==`, `!=`, `^`, `~`, `~=`, or `*`). Exact `version` overrides require a
-`reason`; an override newer than the age cutoff also requires a future `expires` date.
+`reason`; an override newer than the age cutoff also requires a future `expires` date. An override
+that is too new and carries no `expires` date is refused with the same cutoff-eligibility-remedy
+message as any other age-window refusal.
 
 For a private source, add either `token_env` or the pair `username_env` and `password_env` to that
 source table. These values name environment variables; the credentials themselves stay outside
