@@ -73,10 +73,18 @@ secure_case_symlink() { # a marker symlink is present but is not a regular marke
   [ "$rc" = 1 ] || { echo "FAIL secure-boot-symlink: want rc 1, got $rc ($(cat "$WORK/symlink.err"))"; fail=1; }
 }
 secure_case_symlink
+secure_case_dangling_symlink() { # a dangling marker symlink is present, not an absent unsigned marker
+  local dir=$WORK/secure-dangling-symlink rc
+  mkdir -p "$dir"
+  ln -s missing-target "$dir/secure-boot"
+  "$HERE/dr-autoinstall" _secure-boot "$dir" >"$WORK/dangling-symlink.out" 2>"$WORK/dangling-symlink.err"; rc=$?
+  [ "$rc" = 1 ] || { echo "FAIL secure-boot-dangling-symlink: want rc 1, got $rc ($(cat "$WORK/dangling-symlink.err"))"; fail=1; }
+}
+secure_case_dangling_symlink
 [ "$(cat "$WORK/yes.out")" = yes ] || { echo "FAIL secure-boot-yes: it did not print 'yes'"; fail=1; }
 [ "$(cat "$WORK/yes-crlf.out")" = yes ] || { echo "FAIL secure-boot-yes-crlf: it did not print 'yes'"; fail=1; }
 [ ! -s "$WORK/absent.out" ] || { echo "FAIL secure-boot-absent: an absent marker printed '$(cat "$WORK/absent.out")', want nothing"; fail=1; }
-for n in no true blank empty double yes-double-newline yes-space yesY uppercase symlink; do
+for n in no true blank empty double yes-double-newline yes-space yesY uppercase symlink dangling-symlink; do
   grep -q 'secure-boot marker' "$WORK/$n.err" \
     || { echo "FAIL secure-boot-$n: the refusal does not name the marker: $(cat "$WORK/$n.err")"; fail=1; }
 done
