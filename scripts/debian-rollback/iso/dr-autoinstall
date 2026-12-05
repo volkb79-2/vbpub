@@ -404,6 +404,12 @@ elif [ "$selected_filesystem" = zfs ]; then
 fi
 if [ "$selected_filesystem" = zfs ]; then
   [ -n "$CONFIG" ] || refuse "FILESYSTEM=zfs has no resolved install config to dispatch"
+  [ -z "${S[ROOT_SSH_AUTHORIZED_KEY]:-}" ] \
+    || refuse "ROOT_SSH_AUTHORIZED_KEY is not supported by the ZFS installer path; remove it from the resolved config"
+  [ ! -s "$HERE/root-authorized-keys" ] \
+    || refuse "the ZFS installer path does not consume image-baked root SSH keys"
+  [ "$TARGET_BOOT_CHAIN" = os ] \
+    || refuse "the combined ZFS installer path does not support the btrfs signed-shim Secure Boot chain"
   zfs_args=(--combined-dispatch --resolved-config "$CONFIG")
   [ -z "$CONFIG_DISK" ] || zfs_args+=(--config-disk "$CONFIG_DISK")
   exec "$HERE/dr-zfs-autoinstall.sh" "${zfs_args[@]}"

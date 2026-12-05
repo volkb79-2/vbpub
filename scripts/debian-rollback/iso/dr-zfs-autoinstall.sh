@@ -257,6 +257,10 @@ if [ -n "${S[ROOT_PASSWORD_HASH]:-}" ]; then
 elif [ -n "${S[ROOT_PASSWORD]:-}" ]; then
   write_root_password_file "${S[ROOT_PASSWORD]}"
   args+=(--root-password-file "$ROOT_PASSWORD_FILE")
+elif [ "$COMBINED_DISPATCH" = 1 ] && [ "$(cat "$HERE/root-password-mode" 2>/dev/null || true)" = fixed ]; then
+  baked_hash=$(cat "$HERE/root-password-hash") || refuse "cannot read the combined ISO's fixed root-password hash"
+  write_root_password_file "$baked_hash"
+  args+=(--root-password-hash-file "$ROOT_PASSWORD_FILE")
 else
   generated_password=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)
   [ -n "$generated_password" ] || refuse "could not generate a root password"
