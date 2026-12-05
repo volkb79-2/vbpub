@@ -249,6 +249,11 @@ def test_a_template_suffix_outside_the_version_group_keeps_the_variant_tags_out(
     stable = _template_capture("v{version}-noble", "v1.62.0-noble")
     assert stable == "1.62.0"
     assert semver.version_satisfies(stable, excluding_constraint) is True
+    # The lower bound already rejects the prerelease of its own release.
+    assert semver.version_satisfies("1.62.0-alpha", constraint) is False
+    # `-0` closes the ceiling's prereleases only; an intermediate minor is inside
+    # the range and its prerelease still satisfies the constraint.
+    assert semver.version_satisfies("1.63.0-rc1", excluding_constraint) is True
 
 
 # --- the RECORD reaches the build that actually publishes -------------------------------
