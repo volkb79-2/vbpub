@@ -87,6 +87,61 @@ class Paths:
         return self.esp_dir / "grubenv"
 
     @property
+    def esp_shim(self) -> Path:
+        """The user-visible first stage: the path a firmware falls back to."""
+
+        return self.esp / "EFI" / "BOOT" / "BOOTX64.EFI"
+
+    @property
+    def esp_boot_second_stage(self) -> Path:
+        """The second stage shim loads from its own directory (``grubx64.efi``)."""
+
+        return self.esp / "EFI" / "BOOT" / "grubx64.efi"
+
+    @property
+    def esp_debian_dir(self) -> Path:
+        """Debian's own ESP layout, which the signed GRUB's embedded prefix reads."""
+
+        return self.esp / "EFI" / "debian"
+
+    @property
+    def esp_debian_shim(self) -> Path:
+        return self.esp_debian_dir / "shimx64.efi"
+
+    @property
+    def esp_debian_second_stage(self) -> Path:
+        return self.esp_debian_dir / "grubx64.efi"
+
+    @property
+    def esp_delegator_cfg(self) -> Path:
+        """The stub the signed GRUB reads (its embedded prefix is ``/EFI/debian``).
+
+        It is deliberately NOT ``esp_grub_cfg``: the menu dr-state owns and
+        regenerates lives at ``EFI/dr/grub.cfg``, and ``_publish`` refuses to
+        overwrite a file at that path whose first line is not its own marker.
+        """
+
+        return self.esp_debian_dir / "grub.cfg"
+
+    @property
+    def boot_chain_record(self) -> Path:
+        return self.absolute("/etc/dr-boot-chain")
+
+    @property
+    def shim_efi_source(self) -> Path:
+        """Debian's signed shim, as installed by ``shim-signed``."""
+
+        return self.absolute("/usr/lib/shim/shimx64.efi.signed")
+
+    @property
+    def grub_signed_source(self) -> Path:
+        """Debian's signed GRUB second stage, as installed by ``grub-efi-amd64-signed``."""
+
+        return self.absolute(
+            "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
+        )
+
+    @property
     def loader_dir(self) -> Path:
         return self.esp / "loader"
 

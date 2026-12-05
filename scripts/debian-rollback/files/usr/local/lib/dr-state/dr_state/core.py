@@ -39,6 +39,18 @@ _PACKAGE_RE = re.compile(
     r"systemd-boot-efi|linux-image)"
 )
 
+# The boot chain a target carries, recorded by ``install-btrfs.sh`` in
+# ``/etc/dr-boot-chain``. ``signed-shim`` is Debian's signed first stage (shim) plus
+# its signed GRUB; ``os`` is the unsigned ``grub-mkimage`` image this installer has
+# always written. Nothing else is a chain this runtime knows.
+BOOT_CHAIN_SIGNED = "signed-shim"
+BOOT_CHAIN_UNSIGNED = "os"
+BOOT_CHAINS = frozenset((BOOT_CHAIN_SIGNED, BOOT_CHAIN_UNSIGNED))
+
+# The two bytes Debian signs, as the packages install them on the target.
+SHIM_SOURCE = "/usr/lib/shim/shimx64.efi.signed"
+SIGNED_GRUB_SOURCE = "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
+
 
 @dataclass(frozen=True, slots=True)
 class Completed:
@@ -1148,44 +1160,150 @@ def cmd_apt_hook(context: Context, command: Sequence[str]) -> int:
     return _snapshot(context, reason="apt", note="", apt_actions=actions)
 
 
+def _boot_chain_value(paths: Paths) -> str:
+    """Which boot chain this target carries, as ``install-btrfs.sh`` recorded it.
+
+    The record is what decides the signed branch, never the presence of a package's
+    files: an operator who upgrades the signed pair onto an unsigned install must
+    still get the unsigned chain it was installed with. An absent file means
+    ``os`` (the installer's own default); a file that is anything else is refused
+    here, by name, because guessing would pick a chain nobody chose.
+    """
+
+    record = paths.boot_chain_record
+    try:
+        status = os.lstat(record)
+    except FileNotFoundError:
+        return BOOT_CHAIN_UNSIGNED
+    except OSError as error:
+        raise Refused(f"cannot inspect boot chain record {record}: {error}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+        raise Refused(f"boot chain record {record} is not a regular file")
+    try:
+        value = record.read_text(encoding="ascii").replace("\r", "").replace("\n", "")
+    except (OSError, UnicodeError) as error:
+        raise Refused(f"cannot read boot chain record {record}: {error}") from error
+    if value not in BOOT_CHAINS:
+        raise Refused(
+            f"boot chain record {record} names {value!r}, not one of "
+            f"{BOOT_CHAIN_SIGNED} (Secure Boot) or {BOOT_CHAIN_UNSIGNED} (unsigned); "
+            "refusing to guess which chain to install"
+        )
+    return value
+
+
+def _signed_chain_source(context: Context, source: str) -> bytes:
+    """Read one of Debian's signed stages, refusing by name when it is missing."""
+
+    path = context.paths.absolute(source)
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        raise Refused(
+            f"the signed Secure Boot chain needs {source}, which this target does not "
+            "install; the package that provides it is missing (install Debian's "
+            "shim-signed and grub-efi-amd64-signed, or install without --secure-boot)"
+        ) from None
+    except OSError as error:
+        raise Refused(f"cannot inspect signed stage {source}: {error}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+        raise Refused(f"signed stage {source} is not a regular file")
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise Refused(f"cannot read signed stage {source}: {error}") from error
+
+
+def _install_signed_chain(context: Context) -> None:
+    """Write Debian's two signed stages to the four ESP paths and the delegator stub."""
+
+    shim = _signed_chain_source(context, SHIM_SOURCE)
+    grub = _signed_chain_source(context, SIGNED_GRUB_SOURCE)
+    context.paths.esp_debian_dir.mkdir(parents=True, exist_ok=True)
+    context.paths.esp_delegator_cfg.parent.mkdir(parents=True, exist_ok=True)
+    # The same two bytes, in the location a firmware falls back to and in Debian's
+    # own layout; the second stage sits beside the first because that is where shim
+    # looks for it.
+    for destination, payload in (
+        (context.paths.esp_shim, shim),
+        (context.paths.esp_boot_second_stage, grub),
+        (context.paths.esp_debian_shim, shim),
+        (context.paths.esp_debian_second_stage, grub),
+    ):
+        atomic_write(destination, payload, mode=0o644)
+    # EFI/debian/grub.cfg is the file the signed GRUB reads (its embedded prefix is
+    # /EFI/debian), and it only hands over to the menu dr-state owns. The ESP is
+    # looked up by the UUID its fstab line records, so a second disk carrying the
+    # installer's ESP label can never be chosen instead.
+    esp_uuid = _esp_uuid(context.paths)
+    delegator = (
+        f"search --no-floppy --fs-uuid --set=root {esp_uuid}\n"
+        "configfile /EFI/dr/grub.cfg\n"
+    )
+    atomic_write(context.paths.esp_delegator_cfg, delegator, mode=0o644)
+
+
+def _esp_uuid(paths: Paths) -> str:
+    """The UUID install-btrfs.sh wrote for the ESP's own fstab line."""
+
+    try:
+        lines = paths.fstab.read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, OSError, UnicodeError) as error:
+        raise Refused(f"cannot read {paths.fstab}: {error}") from error
+    for raw_line in lines:
+        fields = raw_line.split()
+        if len(fields) < 3 or fields[1] != "/boot/efi" or fields[2] != "vfat":
+            continue
+        source = fields[0]
+        if source.startswith("UUID=") and len(source) > 5:
+            return source.removeprefix("UUID=")
+    raise Refused(
+        f"{paths.fstab} has no ESP UUID line; the signed chain cannot address the "
+        "ESP it must hand over to, and guessing a device is not an option"
+    )
+
+
 def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-grub takes no arguments")
     _ensure_esp(context)
     context.paths.esp_dir.mkdir(parents=True, exist_ok=True)
     (context.paths.esp / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
-    completed = context.runner.run(
-        [
-            "grub-mkimage",
-            "-O",
-            "x86_64-efi",
-            "-o",
-            str(context.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI"),
-            "-p",
-            "(,gpt1)/EFI/dr",
-            "part_gpt",
-            "fat",
-            "btrfs",
-            "search",
-            "search_fs_uuid",
-            "normal",
-            "linux",
-            "configfile",
-            "echo",
-            "test",
-            "ls",
-            "loadenv",
-            "serial",
-            "terminal",
-            "efi_gop",
-            "gzio",
-        ]
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise BootError(
-            "grub-mkimage failed" + (f": {detail}" if detail else "")
+    if _boot_chain_value(context.paths) == BOOT_CHAIN_SIGNED:
+        _install_signed_chain(context)
+    else:
+        completed = context.runner.run(
+            [
+                "grub-mkimage",
+                "-O",
+                "x86_64-efi",
+                "-o",
+                str(context.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI"),
+                "-p",
+                "/EFI/dr",
+                "part_gpt",
+                "fat",
+                "btrfs",
+                "search",
+                "search_fs_uuid",
+                "normal",
+                "linux",
+                "configfile",
+                "echo",
+                "test",
+                "ls",
+                "loadenv",
+                "serial",
+                "terminal",
+                "efi_gop",
+                "gzio",
+            ]
         )
+        if completed.returncode != 0:
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            raise BootError(
+                "grub-mkimage failed" + (f": {detail}" if detail else "")
+            )
     if not context.paths.esp_grubenv.exists():
         completed = context.runner.run(
             ["grub-editenv", str(context.paths.esp_grubenv), "create"]
