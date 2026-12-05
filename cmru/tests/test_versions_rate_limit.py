@@ -145,6 +145,20 @@ def test_docker_hub_manifest_mirror_url_returns_none_for_malformed_ipv6_url():
     ) is None
 
 
+def test_docker_hub_manifest_mirror_url_refuses_explicit_port():
+    canonical = "https://registry-1.docker.io/v2/library/alpine/manifests/latest"
+    assert registry._docker_hub_manifest_mirror_url(canonical) == (
+        "https://mirror.gcr.io/v2/library/alpine/manifests/latest"
+    )
+    assert registry._docker_hub_manifest_mirror_url(
+        "https://registry-1.docker.io:443/v2/library/alpine/manifests/latest",
+    ) is None
+    # urlsplit().port is None for an explicit empty port; reject its trailing colon too.
+    assert registry._docker_hub_manifest_mirror_url(
+        "https://registry-1.docker.io:/v2/library/alpine/manifests/latest",
+    ) is None
+
+
 def test_docker_hub_manifest_429_falls_back_to_mirror_with_one_warning(monkeypatch, capsys):
     calls: list[urllib.request.Request] = []
 
