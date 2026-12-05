@@ -278,7 +278,7 @@ def _request(url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes,
         if exc.code == 429:
             body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""
             excerpt = body[:500].decode("utf-8", errors="replace").replace("\n", " ")
-            error = _rate_limited(url, exc.headers)
+            error = _rate_limited(exc.url or url, exc.headers)
             if excerpt:
                 error = RegistryRateLimitedError(
                     f"{error}: {excerpt}", retry_after=error.retry_after, window=error.window, url=error.url,
@@ -719,7 +719,7 @@ class _OCIClient:
                 return body, {key.lower(): value for key, value in response.headers.items()}
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                raise _rate_limited(url, exc.headers) from exc
+                raise _rate_limited(exc.url or url, exc.headers) from exc
             challenge = _parse_bearer_challenge(exc.headers.get("WWW-Authenticate", ""))
             if exc.code != 401 or challenge is None or self.source.get("token_env"):
                 body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""

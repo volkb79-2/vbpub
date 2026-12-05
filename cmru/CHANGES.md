@@ -50,6 +50,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   file-wide `resolved_at` timestamp while retaining any old entry without a new result.
 - fix(cmru): registry request budgets count every redirect hop and name the
   redirect destination when the budget refuses a follow-up request.
+- fix(cmru): 429 diagnostics record the URL that answered after redirects, so
+  a non-Hub response cannot qualify for Docker Hub mirror fallback.
 - feat(cmru): resolve each version target under its own supply-chain age window, filter
   OCI tag pages against the target template instead of accumulating every raw tag,
   and make every age-window refusal say how to proceed. A target may now declare
