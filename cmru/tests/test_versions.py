@@ -4607,7 +4607,11 @@ def test_rolling_refusal_names_the_cutoff_eligibility_and_every_supported_remedy
 
 
 def test_semver_refusal_lists_remedies_and_keeps_the_weak_evidence_warning_last(monkeypatch):
-    """KI-230: the SemVer no-eligible-version refusal carries the same content."""
+    """KI-230: the SemVer no-eligible-version refusal carries the same content.
+
+    REV-C2: the tail position is asserted, not just the warning's presence — the
+    old name claimed "warning last" while the body only checked `in message`.
+    """
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     fresh = registry.Candidate(
         "26.1.0", now - timedelta(days=1), "oci-image-created-fallback", "26.1.0-slim",
@@ -4629,12 +4633,119 @@ def test_semver_refusal_lists_remedies_and_keeps_the_weak_evidence_warning_last(
     assert "(1 matching tag)" in message
     assert "`0` = no minimum age" in message
     assert "override is supported here" in message
-    # The weak-evidence warning is still appended exactly as today (KI-230 keeps it).
-    assert (
+    assert "set a future expires date after review" in message
+    # The remedy forms that apply to a SemVer target, numbered in the order they
+    # print (the literal-versioned-tag form only applies to rolling selection):
+    # the template it already uses with its measured count, the per-target window
+    # including `0`, and the override that needs a future `expires`.
+    numbered = [f"({index}) " for index in (1, 2, 3)]
+    remedy_offsets = [message.rindex(marker) for marker in numbered]
+    assert remedy_offsets == sorted(remedy_offsets)
+    assert "(1) this source already uses SemVer selection" in message
+    assert "(2) raise this target's `age_window_days`" in message
+    assert "(3) an exact `version` + `reason` override is supported here" in message
+    # The weak-evidence warning is the TAIL of that same message (SPEC S2.7).
+    warning = (
         "CMRU versions: warning: project:node uses publisher-supplied OCI image-created "
         "time because the registry has no Last-Modified timestamp"
-    ) in message
+    )
+    assert message.endswith(warning)
+    assert message.rindex("CMRU versions: warning") > max(remedy_offsets)
     assert "not supported for rolling selection" not in message
+
+
+def test_override_bypass_refusal_states_the_cutoff_eligibility_and_remedies(monkeypatch):
+    """REV-C2: the too-new exact override is an age-window refusal like the others.
+
+    It used to hand-roll its message, so it named neither the cutoff nor
+    `eligible from` nor the remedies CMRU honours, while SPEC S2.7 says *every*
+    age-window refusal MUST state them. It now goes through
+    :func:`versions._too_young_error` with the same measured match count the other
+    SemVer refusals print, so this witness pins: the published timestamp and the
+    cutoff, when the declared version becomes eligible (with its day count), the
+    measured count of the target's own template, the remedy list with the future
+    `expires` date, and the weak-evidence warning as the tail.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    published = now - timedelta(days=2)
+    candidate = registry.Candidate(
+        "26.1.0", published, "oci-image-created-fallback", "26.1.0-slim",
+    )
+    monkeypatch.setattr(versions, "candidate_for", lambda *_: candidate)
+    # Two of these three listed tags match `{version}-slim` under `*`.
+    _fake_listing(monkeypatch, [["26.1.0-slim", "26.0-slim", "latest"]])
+    target = {
+        "mode": "single", "constraint": "*", "version": "26.1.0", "reason": "reviewed pin",
+        "oci": {"image": "ghcr.io/acme/app", "tag": "{version}-slim"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "app", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "exact override '26.1.0'" in message
+    assert "is newer than the 14-day age cutoff" in message
+    assert versions._timestamp(published) in message
+    assert versions._timestamp(now - timedelta(days=14)) in message
+    # Two days old under a 14-day window: 12 more days until eligible.
+    assert f"eligible from {versions._timestamp(published + timedelta(days=14))}" in message
+    assert "(12 days remaining)" in message
+    # The measured count of this target's own template, and the remedies.
+    assert 'this source already uses SemVer selection with `tag = "{version}-slim"`' in message
+    assert "(2 matching tags)" in message
+    assert "`0` = no minimum age" in message
+    assert "override is supported here" in message
+    assert "set a future expires date after review" in message
+    assert "not supported for rolling selection" not in message
+    warning = (
+        "CMRU versions: warning: project:app uses publisher-supplied OCI image-created "
+        "time because the registry has no Last-Modified timestamp"
+    )
+    assert message.endswith(warning)
+    assert message.rindex("CMRU versions: warning") > message.rindex("(3) ")
+
+    # An unreadable listing must not become a count here either (F4's rule, on
+    # this path): the message says the count could not be obtained.
+    def unreachable(_self):
+        raise registry.RegistryError("could not reach registry https://ghcr.io/v2/acme/app/tags/list")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", unreachable)
+    with pytest.raises(versions.VersionsError) as unread:
+        versions._resolve_target(
+            "app", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    unread_message = _refusal_message(unread)
+    assert "the matched tag count could not be obtained" in unread_message
+    assert "None" not in unread_message
+    assert "matching tags)" not in unread_message
+    assert "set a future expires date after review" in unread_message
+
+
+def test_override_bypass_refusal_offers_no_semver_advice_outside_oci(monkeypatch):
+    """REV-C2: a non-OCI override gets the window/override remedies, no tag advice."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        versions, "candidate_for", lambda *_: _candidate("2.33.0", now - timedelta(days=2)),
+    )
+
+    def no_listing(_self):
+        raise AssertionError("a non-OCI override refusal must never page a registry")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", no_listing)
+    target = _pypi_target(version="2.33.0", reason="urgent fix")
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "requests", target, age_window_days=14, resolved_at=now, owner="root",
+        )
+    message = _refusal_message(caught)
+    assert f"eligible from {versions._timestamp(now - timedelta(days=2) + timedelta(days=14))}" in message
+    assert "(12 days remaining)" in message
+    assert "set a future expires date after review" in message
+    assert "`0` = no minimum age" in message
+    # No OCI source table means no tag template, so no SemVer remedy at all.
+    assert "this source already uses SemVer selection" not in message
+    assert "switch to SemVer selection" not in message
+    assert "matching tag" not in message
 
 
 def test_semver_advice_is_withheld_above_the_match_ceiling(monkeypatch):

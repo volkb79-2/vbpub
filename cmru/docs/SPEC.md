@@ -2255,7 +2255,10 @@ registry origin, except Docker Hub's documented `auth.docker.io` token host.
 
 A target's exact `version` override MUST carry a non-empty `reason`. If its version is newer
 than the age cutoff in any configured source, it MUST carry a future ISO-date `expires`; CMRU
-refuses an expired override. Otherwise CMRU selects the highest SemVer-compatible, age-eligible
+refuses an expired override, and an override that is too new without an `expires` date is
+refused as an age-window refusal under the rule below — the same one message shape, naming the
+declared version's publication time, the cutoff, its eligibility and the remedies. Otherwise
+CMRU selects the highest SemVer-compatible, age-eligible
 version. The cutoff is `resolve time - age_window_days`, and releases exactly at the cutoff are
 eligible for every source family, including literal rolling OCI tags. A target's effective window
 is its own `age_window_days` when it declares one, else the window of the project that owns it,
@@ -2273,7 +2276,8 @@ the exact `tag` template and its measured match count (offered only when that co
 below the OCI match ceiling, otherwise the message states the ceiling and the measured count and
 that a SemVer target would be refused), the target's own `age_window_days` including
 `0` for an own artifact, and the fact that an exact `version` + `reason` override is not
-supported for rolling selection while it is for SemVer selection. Whenever the refusal names one
+supported for rolling selection while it is for SemVer selection — where it is supported, the
+remedy names the future `expires` date that override needs. Whenever the refusal names one
 failed candidate, it MUST also state when that candidate becomes eligible
 (`eligible from <ISO timestamp> (<n> days remaining)`); an aligned target that finds no version
 shared by its sources names no single candidate and reports the per-source facts plus the same

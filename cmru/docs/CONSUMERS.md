@@ -832,7 +832,10 @@ exact `tag` template and its measured match count (offered only when that count 
 the OCI match ceiling; above it the message says a SemVer target would be refused and prints the
 measured count), the target's own `age_window_days` including `0`, and the fact that an exact
 `version` + `reason` override is not supported for rolling selection while it is for SemVer
-selection. The published remedies are the ones the shipped tool accepts, so following the message
+selection; where it is supported the remedy names the future `expires` date it needs. This holds
+for an exact override that is too new and has no `expires` date too: it is refused as an
+age-window refusal, so it names the declared version's publication time, the cutoff, its
+eligibility and the same remedy list instead of a bare "bypasses the window". The published remedies are the ones the shipped tool accepts, so following the message
 does not run into a second refusal. When the match count cannot be measured the message prints no
 count and says the listing could not be read, rather than recommending SemVer selection on a
 number it never obtained; a registry rate limit is a different answer — the listing exists and
@@ -888,7 +891,9 @@ use `name` and `registry`; Go tables use `module` and `proxy`; OCI tables use a 
 `image` and `tag` template. Use `mode = "single"` for one source or `mode = "aligned"` for a
 version shared by multiple sources. The constraint is a comma-separated SemVer-compatible range
 (`>=`, `>`, `<=`, `<`, `==`, `!=`, `^`, `~`, `~=`, or `*`). Exact `version` overrides require a
-`reason`; an override newer than the age cutoff also requires a future `expires` date.
+`reason`; an override newer than the age cutoff also requires a future `expires` date. An override
+that is too new and carries no `expires` date is refused with the same cutoff-eligibility-remedy
+message as any other age-window refusal.
 
 For a private source, add either `token_env` or the pair `username_env` and `password_env` to that
 source table. These values name environment variables; the credentials themselves stay outside

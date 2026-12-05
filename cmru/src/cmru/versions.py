@@ -701,8 +701,8 @@ def _age_window_remedies(
             "an exact `version` + `reason` override is not supported for rolling selection; "
             "it is for SemVer selection (with a future `expires` date when the version is too new)"
         ) if rolling else (
-            "an exact `version` + `reason` override is supported here (SemVer selection), and it "
-            "needs a future `expires` date when the version is newer than the cutoff"
+            "an exact `version` + `reason` override is supported here (SemVer selection): set a "
+            "future expires date after review when the version is newer than the cutoff"
         )
     )
     return " To proceed: " + "; ".join(
@@ -811,12 +811,33 @@ def _resolve_target(
                 )
             if too_new and expires is None:
                 freshest = max(too_new, key=lambda item: item.released_at)
-                warning = _age_evidence_warning(owner, target_id, freshest)
-                warning_text = f"; {warning}" if warning else ""
-                raise VersionsError(
-                    f"target {target_id!r} override {version!r} bypasses the {age_window_days}-day age window "
-                    f"(published {_timestamp(freshest.released_at)}){warning_text}; "
-                    "set a future expires date after review"
+                # REV-C2: this is an age-window refusal like every other one, so it
+                # goes through the one builder (SPEC S2.7 "Every age-window refusal
+                # MUST state ..."). It used to hand-roll its own message, which
+                # named neither the cutoff, nor `eligible from`, nor the remedies
+                # the tool honours. The declared override is the subject here:
+                # its version is genuinely newer than the cutoff (the published
+                # timestamp is what makes it ineligible), and the missing piece is
+                # the future `expires` date that the last remedy names.
+                #
+                # The match ceiling is measured for an OCI target exactly as the
+                # SemVer no-eligible-version refusal measures it: same remedies,
+                # same vocabulary (`under`/`over`/`unknown`), same REV-C3 rule that
+                # a 429 propagates instead of being reported as an unreadable
+                # listing. A non-OCI target has no tag template, so no SemVer
+                # remedy is printed for it and nothing is fetched.
+                oci_source = source_tables.get("oci")
+                template = oci_source.get("tag") if oci_source is not None else None
+                if oci_source is not None and template is not None:
+                    semver_template = str(template)
+                    cap_status = _oci_match_cap_status(oci_source, semver_template, constraint)
+                else:
+                    semver_template, cap_status = None, (None, "no-template")
+                raise _too_young_error(
+                    target_id, freshest, cutoff, age_window_days,
+                    owner=owner, subject=f"exact override {version!r}",
+                    resolved_at=resolved_at, rolling=False,
+                    semver_template=semver_template, cap_status=cap_status,
                 )
             return TargetResult(
                 target_id=target_id, version=version, resolved_at=resolved_at,
