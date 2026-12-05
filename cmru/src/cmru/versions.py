@@ -876,8 +876,6 @@ def _resolve_target(
                 newest = max(compatible.values(), key=lambda item: item.released_at)
                 detail = f"newest compatible release is {_timestamp(newest.released_at)}, newer than the cutoff"
                 warning = _age_evidence_warning(owner, target_id, newest)
-                if warning:
-                    detail += f"; {warning}"
                 if source_type == "oci":
                     template = str(source["tag"])
                     cap_status = _oci_match_cap_status(source, template, constraint)
@@ -892,6 +890,11 @@ def _resolve_target(
                         semver_template=template, cap_status=cap_status,
                         newest_eligible_tag=None,
                     )
+                    # SPEC S2.7: the weaker-evidence warning is the TAIL of this
+                    # same message, after the remedies. It used to be spliced into
+                    # the middle of the sentence, which is where the hollow
+                    # "warning last" test name came from (REV-C2).
+                    + (f"; {warning}" if warning else "")
                 )
             pools[source_type] = eligible
 
