@@ -371,7 +371,13 @@ BOOT_PACKAGES=grub-efi-amd64
 # bootctl is Debian's `systemd-boot-tools` package, not `systemd`: the booted system needs it for `set-default`/
 # `boot-once`/`gen-menu`, and this install needs it for `install-systemd-boot`.
 [ "$BOOTLOADER" = systemd-boot ] && BOOT_PACKAGES=systemd-boot,systemd-boot-efi,systemd-boot-tools
-run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+run debootstrap --include=linux-image-amd64,"$BOOT_PACKAGES",btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates "$SUITE" "$T" "$MIRROR"
+# cloud-init is in the list for one reason: the provider/host-owner runs debian-install-v2 afterwards, from its own
+# repository, the way a netcup image is installed and then v2 is started (PLAN-2026-12-04-layout §0 answer 7). v2 needs
+# /usr/bin/cloud-init (`cloud-init clean` at the end of stage2, `_cloud_init_cleanup`) and delivers its own work as this
+# system's first-boot seed. cloud-initramfs-growroot is deliberately NOT included: the root partition's size is decided
+# here and later by v2 (`_configure_root_cap_boot_guards` writes its own 99-debian-install-v2-root-cap.cfg on a capped
+# root), never by a hook that grows the root on a boot.
 # dbus, dbus-user-session and libpam-systemd are named explicitly: an installed system without them leaves
 # systemd-logind inactive ("skipped, no trigger condition checks were met"), so an ACPI power-button press does
 # nothing. debootstrap does not reliably choose among alternative dependencies, so the D-Bus side is spelled out.
@@ -675,9 +681,159 @@ DR_FIRSTBOOT_SCRIPT_HEREDOC
   run chroot "$target" systemctl enable dr-firstboot-password.service
 }
 # END first-boot password helpers
+# BEGIN cloud-init identity
+# cloud-init is installed in the target for a LATER debian-install-v2 run, and it still runs on EVERY boot of this system
+# - including the first one, with no seed attached. So DR-154's four values are written here instead of being left at
+# cloud-init's defaults, and the datasources are narrowed to the one a USB stick can serve.
+CLOUD_CFG=etc/cloud/cloud.cfg.d/99-dr.cfg
+CLOUD_REPORT_SCRIPT=usr/local/sbin/dr-cloud-init-seed-report
+CLOUD_REPORT_UNIT=etc/systemd/system/dr-cloud-init-seed-report.service
+install_cloud_init_identity() { # install_cloud_init_identity TARGET
+  local target=$1
+  run mkdir -p "$target/etc/cloud/cloud.cfg.d" "$target/$(dirname "$CLOUD_REPORT_SCRIPT")" \
+    "$target/$(dirname "$CLOUD_REPORT_UNIT")"
+  # Why each value is what it is. A value left out here is cloud-init's default, and that default is the defect DR-154
+  # exists to prevent:
+  #   ssh_deletekeys: false  the host public keys were printed at the end of this install and pinned beside the image
+  #                          (DR-AUTOINSTALL-HOSTKEY, DR-147). cloud-init's default (true) regenerates them on the first
+  #                          boot, which makes every pin stale and a recorded host unverifiable.
+  #   ssh_pwauth: false      no user logs in with a password over SSH. The installer also writes
+  #                          /etc/ssh/sshd_config.d/00-dr-no-password.conf, which sorts FIRST and sshd keeps the first
+  #                          value it reads (DR-150), so the installer's rule wins either way; these two now AGREE.
+  #   disable_root: true     root is reachable by the baked key(s) and the console, not by SSH.
+  #   system_info.default_user  Debian's OWN packaged cloud.cfg already carries this block: `name: debian`,
+  #                          `lock_passwd: True`, `shell: /bin/bash`, the nine `groups` Debian names, `gecos: Debian` and
+  #                          `sudo: ["ALL=(ALL) NOPASSWD:ALL"]`. The three values written below RESTATE it rather than
+  #                          inherit it (a file in cloud.cfg.d is merged ahead of cloud.cfg, so this file's block wins), and
+  #                          they are pinned for three reasons: the account is named 'debian' (the distro's own naming);
+  #                          its password is locked (the SOLE producer of a password is the first-boot generator, DR-154);
+  #                          and its shell is bash, because /etc/profile.d/dr-firstboot-password.sh is sourced by
+  #                          /etc/profile in every login shell and no user may be handed a shell the installed login files
+  #                          could break.
+  #                          THIS BLOCK SETS THESE THREE KEYS AND NOTHING ELSE, which poc/test-install-btrfs-cloud-init.sh
+  #                          asserts by counting them, so a fourth key cannot be added silently. Debian's own two values
+  #                          therefore survive unchanged: the gecos `Debian` (the distro's naming, not a foreign one) and
+  #                          the sudo rule `ALL=(ALL) NOPASSWD:ALL`.
+  #                          cloud-init's write_sudo_rules builds each line as '<the account being created> <rule>' and
+  #                          writes /etc/sudoers.d/90-cloud-init-users. The account being created here is Debian's own
+  #                          'debian' (the name above), so the source reading is that the rule names 'debian'; but that
+  #                          file has never been read on a booted target, so which account a passwordless sudo grants is
+  #                          UNPROVEN (DR-183, parked for that one observation). The rule itself is settled: this install
+  #                          adheres to Debian's cloud-image defaults, so no `sudo: false` and no rule of ours is added.
+  #                          Read the file there (and `sudo -l -U debian`) before changing either default.
+  #   datasource_list        NoCloud is a LABEL on a local medium, so the datasource search never asks a metadata service
+  #                          over the network; `None` last ends the search after it, so a seedless boot records "no
+  #                          datasource" instead of walking to EC2/OpenStack with their timeouts. The STAGE ORDER is the
+  #                          units' business, not this key's, and the two stages differ: `bootcmd` is the cloud-init-local
+  #                          stage (cloud-init-local.service runs Before=network-pre.target), so it runs before any
+  #                          network exists, while `runcmd` is the config stage (cloud-config.service is
+  #                          Wants=/After=network-online.target), so it DOES wait for network-online. The target's own
+  #                          DHCP client is a different thing and is unchanged.
+  #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
+  #                          own stricter 99-debian-install-v2-root-cap.cfg on a capped root; these two keys agree.
+  #   manual_cache_clean     after v2's stage2 runs `cloud-init clean` the cache is gone; a medium still attached is a
+  #                          LOCAL medium and is read again on a plain reboot without rediscovery.
+  write_file "$target/$CLOUD_CFG" <<'DR_CLOUD_CFG_HEREDOC'
+# written by install-btrfs.sh (debian-rollback): the cloud-init identity contract of the installed system.
+#
+# debian-install-v2 - or any other customScript the provider/host-owner starts - arrives as this system's FIRST-BOOT
+# seed, from a NoCloud medium labelled CIDATA. cloud-init is installed and runs on every boot even when no seed is
+# attached: with no seed it does nothing, records that it found no datasource, and dr-cloud-init-seed-report prints
+# one console line saying so (a missing stick can then be told from a slow boot). The image itself contains nothing
+# of debian-install-v2: no template, no branch, no repository URL.
+#
+# The four identity values belong to this file and are NOT cloud-init defaults; leaving one out is the defect DR-154
+# exists to prevent:
+#   ssh_deletekeys: false  keeps the host keys this install printed and DR-AUTOINSTALL-HOSTKEY pinned (DR-147)
+#   ssh_pwauth: false      agrees with /etc/ssh/sshd_config.d/00-dr-no-password.conf, which sorts first (DR-150)
+#   disable_root: true     root is reachable by the baked key(s) and the console, not by SSH password login
+#   system_info.default_user  a named account, locked password, bash login shell (see install-btrfs.sh for why)
+ssh_deletekeys: false
+ssh_pwauth: false
+disable_root: true
+system_info:
+  default_user:
+    name: debian
+    lock_passwd: true
+    shell: /bin/bash
+# NoCloud is a LABEL on a local medium: no metadata service is searched over the network, and None last stops the search
+# and records the miss. The stage order belongs to the units, not this key: bootcmd is cloud-init-local
+# (cloud-init-local.service, Before=network-pre.target) and runs before any network, while runcmd is the config stage
+# (cloud-config.service, Wants=/After=network-online.target) and does wait for network-online.
+datasource_list: [ NoCloud, None ]
+# The root partition is sized by this installer and later by debian-install-v2, never grown on a boot.
+growpart: {mode: off}
+resize_rootfs: false
+# A medium that is still attached after `cloud-init clean` is local and needs no rediscovery to be read again.
+manual_cache_clean: true
+DR_CLOUD_CFG_HEREDOC
+  run chmod 644 "$target/$CLOUD_CFG"
+  run own_target "$target/$CLOUD_CFG"
+  # The no-seed line is one sentence from one place: cloud-init's own journal lines differ per version and are not a
+  # console contract, a one-shot unit is. It reports three DIFFERENT states, because "no stick" and "still searching"
+  # must be distinguishable in that single line.
+  write_file "$target/$CLOUD_REPORT_SCRIPT" <<'DR_CLOUD_REPORT_HEREDOC'
+#!/bin/sh
+# dr-cloud-init-seed-report: print ONE line saying what cloud-init did with this boot's seed, or that it found none.
+#
+# The installed system carries cloud-init and boots with no seed attached: cloud-init exits 0, records that no
+# datasource was found, and does nothing else. An operator who forgot the stick after the install must be able to read
+# that here instead of waiting at a bare prompt, and a slow boot must not read as a missing stick. Three states:
+#   * cloud-id names a datasource: it was used, and the seed's own output is the interesting one;
+#   * cloud-id says none (or is empty): cloud-init searched and found no seed;
+#   * no result file at all: cloud-init has recorded nothing yet (still running, or did not start). That case must NOT
+#     read as "no seed found", and it exits 0 too, because a report must never fail a boot.
+#
+# The unit is ordered After=cloud-final.service, so this reads cloud-init's own result and never races it.
+#
+# Offline test hook: DR_CLOUD_INIT_ROOT prefixes every path this script reads (the shape the first-boot generator's
+# DR_FIRSTBOOT_ROOT has), so a test runs it against a temporary tree. Unset (every installed system) means the running
+# system. This script touches nothing under /etc: root's password and its first-boot flag belong to
+# /usr/local/sbin/dr-firstboot-password alone (DR-154) and are never read, set or removed here.
+set -u
+
+ROOT=${DR_CLOUD_INIT_ROOT:-}
+CLOUD_ID=$ROOT/run/cloud-init/cloud-id
+
+if [ -f "$CLOUD_ID" ]; then
+  cloud_id=$(tr -d '\040\011\012\015' <"$CLOUD_ID" 2>/dev/null) || cloud_id=""
+  if [ -n "$cloud_id" ] && [ "$cloud_id" != none ]; then
+    echo "dr-cloud-init: cloud-init used the datasource '$cloud_id'"
+    exit 0
+  fi
+  echo "dr-cloud-init: no seed found (cloud-init searched and recorded no datasource); attach a NoCloud medium labelled CIDATA and reboot to run the first-boot seed"
+  exit 0
+fi
+
+echo "dr-cloud-init: cloud-init recorded no datasource (still searching, still running, or did not start), so a seed attached now is not seen by this boot: 'cloud-init status --long' follows it"
+exit 0
+DR_CLOUD_REPORT_HEREDOC
+  run chmod 755 "$target/$CLOUD_REPORT_SCRIPT" \
+    || die "cannot make /$CLOUD_REPORT_SCRIPT executable in the target"
+  run own_target "$target/$CLOUD_REPORT_SCRIPT"
+  printf '%s\n' \
+    '[Unit]' \
+    'Description=debian-rollback: report in one console line what cloud-init did with this boot' \
+    'After=cloud-final.service' \
+    'Wants=cloud-final.service' \
+    '' \
+    '[Service]' \
+    'Type=oneshot' \
+    'StandardOutput=journal+console' \
+    'StandardError=journal+console' \
+    "ExecStart=/$CLOUD_REPORT_SCRIPT" \
+    '' \
+    '[Install]' \
+    'WantedBy=multi-user.target' | write_file "$target/$CLOUD_REPORT_UNIT"
+  run chmod 644 "$target/$CLOUD_REPORT_UNIT"
+  run own_target "$target/$CLOUD_REPORT_UNIT"
+  run chroot "$target" systemctl enable dr-cloud-init-seed-report.service
+}
+# END cloud-init identity
 # One code path for a real run and a dry run: `run`/`write_file` print instead of acting when DRY=1, so the dry run
 # still shows what an install would write and the test sees the same trace as a real one.
 [ "$ROOTPW_FIRSTBOOT" = 0 ] || install_first_boot_password "$T"
+install_cloud_init_identity "$T"
 if [ "$DRY" != 1 ]; then
   if [ "$ROOTPW_FIRSTBOOT" = 1 ]; then
     echo "root:$FIRSTBOOT_LOCKED_HASH" | chroot "$T" chpasswd -e   # locked until the first boot

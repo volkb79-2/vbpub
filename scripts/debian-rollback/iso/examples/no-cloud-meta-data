@@ -1,0 +1,10 @@
+# ----------------------------------------------------------------------------------------------------------------------------------
+# The NoCloud `meta-data` that belongs to `no-cloud-user-data`. cloud-init reads both files or neither, so an example pair
+# is shipped: a medium with only one of the two is a half seed that cannot run. The names on the medium are `user-data`
+# and `meta-data` exactly, at its top level (`iso/build-cidata.sh --user-data ... --meta-data ...`).
+#
+# `instance-id` is what cloud-init records in its cache to decide whether this seed is new: change it when you change
+# `user-data`, or a boot reuses the previous run's result. `local-hostname` is what the installed system will call itself;
+# leave it out if the installer's HOSTNAME setting should stay in force.
+instance-id: dr-no-cloud-example-1
+local-hostname: dr-example

@@ -193,6 +193,8 @@ DR-176 — A monitor and keyboard cannot see or answer the unattended entry's ty
 DR-177 — A line typed before the question appears is read as the answer
 DR-178 — A run by hand asks on the caller's terminal, and that is not proven in a guest
 DR-179 — The two-media refusal has no test for one device listed under two whole-disk names
+DR-180 — The no-seed console line has never been seen on a real serial console
+DR-181 — Whether sshd keeps `00-dr-no-password.conf` over cloud-init's drop-in is unproven
 DR-146 — The generated root password marker lands in every serial log
 DR-147 — DR-80's cloud image regenerates the recorded host-key pins
 DR-148 — The API-key build option has no consumer yet
@@ -503,6 +505,340 @@ for entry in "$README|without a top-level \`dr-install.conf\` therefore refuses 
   cases=$((cases + 1))
   grep -Fq -- "$term" "$doc" \
     || bad "$(basename "$doc") does not carry its own old-disk qualification '$term' (R3: one term per place, so removing it from this place fails)"
+done
+
+# --- DR-154 is closed by L2: the entry stays (its heading bytes are pinned above) and says closed, and the archive
+# carries its one line with the fix commit and the UTC close date -----------------------------------------------
+# A close that only flipped the state would leave the four values unpinned; a close that lost the archive line would let
+# the item vanish silently. Every half is asserted here, and the values themselves are pinned in the offline cloud-init
+# test (poc/test-install-btrfs-cloud-init.sh), so deleting a value from install-btrfs.sh still fails the lane.
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # the literal backlog heading, never an expansion
+grep -A2 -x '## DR-154 — The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user' "$BACKLOG" \
+  | grep -Fq '**State:** closed' \
+  || bad "DR-154 is not marked closed (its heading line must stay as it is)"
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # the literal archive line, never an expansion
+grep -qx 'DR-154 | The cloud-init step must keep `ssh_deletekeys: false` and settle `ssh_pwauth`, `disable_root` and its default user | b986e7769 | 2026-12-04' "$ARCHIVE" \
+  || bad "archive/2026-Q4.md has no one-line record for DR-154 (fix commit b986e7769, closed 2026-12-04)"
+# the close paragraph must keep the requirement this item does NOT discharge
+cases=$((cases + 1))
+grep -Fq 'a later step that itself sets a root password must remove the first-boot flag' "$BACKLOG" \
+  || bad "DR-154's close does not keep the forward requirement (a later password-setting step must remove the flag)"
+
+# --- the two VM-only facts this package cannot prove are filed, not implied -----------------------------------
+# A package that names an unprovable fact only in its report leaves a claim that dies with the report.
+# shellcheck disable=SC2016  # literal id lines with backticks, never an expansion
+for term in \
+  'DR-180 — The no-seed console line has never been seen on a real serial console' \
+  'DR-181 — Whether sshd keeps `00-dr-no-password.conf` over cloud-init'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (a VM-only fact must be filed)"
+done
+
+# --- the seed's guard and the medium's filesystem are stated in the documents, not only in the code -----------------
+# `test-no-cloud-example.sh` pins the example's own bytes; these terms pin what the three documents tell an OPERATOR,
+# because an adopter never reads the example's source. Each term is a behaviour that a false document could hide: the
+# guard's scope (bootcmd and runcmd only, one /bin/sh list), the safe predicate and why the stamp is not it, the live
+# image carrying no cloud-init, the filesystems cloud-init reads a seed from, and the two default-user values this
+# installer leaves alone (DR-183).
+for doc in "$GUIDE" "$README"; do
+  # shellcheck disable=SC2016  # literal document phrases with backticks, never expansions
+  for term in 'their guard covers `bootcmd` and `runcmd` ONLY' 'ONE `/bin/sh` script' 'STRING entry' 'test -f /etc/cloud/cloud.cfg.d/99-dr.cfg'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$doc" \
+      || bad "$(basename "$doc") lacks '$term' (the seed's guard covers bootcmd and runcmd only, its runcmd is a STRING-entry list, and its predicate is the marker the installer bakes into the root filesystem)"
+  done
+  # The form rule is the one fact that was WRONG in the shipped documents (they said a list-form first entry's `exit 1`
+  # ended the whole list, which it does not), and the phrase alone does not pin it: each document must say that a LIST entry
+  # runs as its own process. This term can only describe the true model, so a document reverting to the old wording fails.
+  cases=$((cases + 1))
+  if ! grep -Fqi -- 'own process' "$doc"; then
+    bad "$(basename "$doc") does not say that a LIST-form runcmd entry runs as its OWN process, so a reader cannot tell why such an entry must carry its own guard (the old wording claimed the whole list was one shell, which is false for a list-form entry)"
+  fi
+done
+for doc in "$GUIDE" "$README" "$ARCH"; do
+  cases=$((cases + 1))
+  grep -Fq -- 'reads only a vfat or ISO9660 volume' "$doc" \
+    || bad "$(basename "$doc") lacks 'reads only a vfat or ISO9660 volume' (the medium's filesystem decides whether cloud-init reads the seed at all)"
+done
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # a literal document phrase with backticks, never an expansion
+grep -Fq -- 'carries no `/etc/cloud` at all' "$ARCH" \
+  || bad "docs/INSTALLATION-ARCHITECTURE.md does not say that the live image carries no /etc/cloud at all"
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # a literal document phrase with backticks, never an expansion
+grep -Fq 'passwordless `sudo` rule' "$README" \
+  || bad "README.md does not say that the seeded default account keeps cloud-init's passwordless sudo (DR-183)"
+# DR-183's first version blamed the wrong distro: it said the sudo value was cloud-init's own default and that
+# "cloud-init's sudo template inserts the value as written", so the rule named `ubuntu` and the gecos stayed `Ubuntu`.
+# Debian's packaged /etc/cloud/cloud.cfg already names `debian` and writes the gecos `Debian`, so both claims were
+# false about this distro. The rule's VALUE is therefore pinned as correct, and the ACCOUNT is pinned as unproven: a
+# document that reverts to asserting which account the rule names fails here, which is what makes DR-183's parked state
+# (the decision made, the observation still missing) a load-bearing statement rather than a prose decoration.
+# THE CHECKS BELOW ARE SCOPED TO THE ROW OR PARAGRAPH THAT MAKES THE CLAIM, and that scope is the point: a term searched
+# across a whole 40k-line design guide is satisfied by some unrelated row, so "the guide states X" would be the message
+# while the code only proved "the guide contains the word somewhere". D44 is the row, and `paragraph_around` is the
+# README block, so a claim that disappears from the place a reader finds it fails here.
+d44=$WORK/d44-row
+# shellcheck disable=SC2016  # a literal row label, never an expansion
+awk '/^\| D44 \|/ { print }' "$GUIDE" >"$d44"
+cases=$((cases + 1))
+[ -s "$d44" ] || bad "docs/DESIGN-GUIDE.md has no D44 row, so nothing documents the seed medium's identity contract any more"
+paragraph_around() { # paragraph_around FILE ANCHOR -> the blank-line-delimited block containing ANCHOR
+  # `exit` in the main rule still runs END, so flush() clears its state before leaving: without that the block is printed
+  # twice (once from the blank-line rule, once from END), and a doubled passage is a passage a later term check cannot
+  # trust to be the one block it thinks it is reading.
+  awk -v anchor="$2" '
+    function flush() { if (buf != "" && found && !done) { print buf; done = 1 } buf = ""; found = 0 }
+    /^[[:space:]]*$/ { flush(); if (done) exit }
+    { if (done) next; buf = (buf == "" ? $0 : buf "\n" $0); if (index($0, anchor)) found = 1 }
+    END { flush() }' "$1"
+}
+# Anchor on the sentence that carries the item id, so the block is the seeded-default-user passage itself.
+paragraph_around "$README" 'DR-183' >"$WORK/readme-dr183"
+cases=$((cases + 1))
+[ -s "$WORK/readme-dr183" ] || bad "README.md has no passage mentioning DR-183, so the seeded default account's state is not documented where an adopter reads it"
+# Each of these three is a fact an OPERATOR's decision depends on: the rule's VALUE, the file whose ACCOUNT settles it,
+# and the word saying that account is unproven. Dropping any one of them turns DR-183's settled decision into a silent
+# claim about who gets passwordless sudo.
+for pair in "$d44:D44 row of docs/DESIGN-GUIDE.md" "$WORK/readme-dr183:README.md's seeded-default passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  for term in 'ALL=(ALL) NOPASSWD:ALL' '90-cloud-init-users' 'unproven' 'Debian'; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$file" \
+      || bad "$label lacks '$term' (DR-183: Debian's packaged cloud.cfg already names \`debian\` with the gecos \`Debian\`, the inherited rule's value is \`ALL=(ALL) NOPASSWD:ALL\`, which account it lands against is settled only by /etc/sudoers.d/90-cloud-init-users on a booted target, and that account is unproven)"
+  done
+done
+# The merge model itself, pinned on D44 alone because that row is where it is argued: the installer's block RESTATES
+# Debian's own values (a cloud.cfg.d file is merged ahead of cloud.cfg) rather than replacing a foreign default user.
+cases=$((cases + 1))
+grep -Fq -- 'restates' "$d44" \
+  || bad "the D44 row does not say the installer's default_user RESTATES Debian's own values, which is the corrected model (the claim that it replaces cloud-init's default user was false for this distro; DR-183)"
+# The four assertions DR-183's first version made, each FALSE about Debian and re-stated in several spellings: that a sudo
+# "template" inserts the value as written, that the rule therefore names cloud-init's own account `ubuntu`, that the default
+# user therefore replaces its distro's, and that the surviving gecos is `Ubuntu`. These are prose, so the list is a
+# spelling-level guard and cannot be exhaustive (there is no behaviour to execute here: the fact is a file on a booted
+# target, which is exactly what DR-183's Wanted asks for); what it does pin is that every spelling the first version used
+# stays out of the LIVE prose an operator reads. The BACKLOG is deliberately NOT scanned: it records that the first
+# correction was itself wrong, which means quoting those spellings — the same shape DR-182 uses for its own first
+# correction — so scanning it would forbid the record of the error while proving nothing about what an operator is told.
+for pair in "$d44:D44 row of docs/DESIGN-GUIDE.md" "$WORK/readme-dr183:README.md's seeded-default passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  cases=$((cases + 1))
+  if grep -Fq -- 'Ubuntu' "$file"; then
+    bad "$label carries a capital 'Ubuntu'; Debian's packaged cloud.cfg writes the gecos 'Debian', so a foreign gecos is back in the text (DR-183)"
+  fi
+  # The passage must tell a reader WHAT to check and that it is UNCHECKED: the file
+  # (`/etc/sudoers.d/90-cloud-init-users`, checked above) plus the words `booted target` and `unproven`.
+  cases=$((cases + 1))
+  grep -Fqi -- 'booted target' "$file" \
+    || bad "$label does not say the account is unproven on a BOOTED TARGET, so the derived answer would read as observed fact instead of the source reading it is (DR-183)"
+  # LIMIT, stated rather than hidden: whether the passage still DERIVES the answer (from `write_sudo_rules` building
+  # '<the account being created> <rule>', where the account created is Debian's own `debian`) is NOT checked here. A
+  # grep for the two halves cannot tell "the derivation was dropped" from "the word `debian` also appears in the next
+  # sentence about the gecos", and a pin that cannot fail is worse than no pin, so it is deliberately absent. What
+  # covers that claim is the STRUCTURAL check in `poc/test-install-btrfs-cloud-init.sh`: it requires the installer's
+  # default_user block to set exactly name/lock_passwd/shell, which is what makes the account being created Debian's
+  # own `debian` in the first place. Five mutants were run against that check (adding gecos, adding sudo, adding
+  # groups, removing lock_passwd, sudo: false) and every one of them failed it.
+done
+# shellcheck disable=SC2016  # literal document phrases with backticks, never expansions
+for wrong in \
+  'sudo template' \
+  'own account `ubuntu`' \
+  'the account therefore replaces' \
+  'replaces cloud-init' \
+  'gecos `Ubuntu`' \
+  'foreign gecos'; do
+  cases=$((cases + 1))
+  hit=$(grep -rlnF -- "$wrong" "$GUIDE" "$README" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
+  [ -z "$hit" ] || bad "the wrong claim '$wrong' is still stated as live prose in: $hit (Debian's packaged cloud.cfg already names the account 'debian' with the gecos 'Debian', so no template inserts cloud-init's own 'ubuntu' account or gecos; DR-183)"
+done
+# --- which STAGE which key belongs to is named, because the two answers differ (DR-183's neighbour, L1) ---------------
+# The installer's comments used to say the datasource_list makes cloud-init "wait for no network" — true of the SEARCH but
+# not of the stage: `bootcmd` is the cloud-init-local stage (cloud-init-local.service: Wants=/Before=network-pre.target, and
+# no network-online dependency at all), while `runcmd` is the config stage (cloud-config.service: Wants=/After=
+# network-online.target), so runcmd DOES wait for network-online. A comment that gives one answer for both keys stops an
+# operator from knowing whether a command in `runcmd` may fetch something. Both halves of that distinction are pinned here,
+# as prose, because the claim IS prose: the file it describes is written by the installer, and the units it names are
+# Debian's, so there is no behaviour of this repository to execute.
+for pair in \
+  'cloud-init-local.service:the cloud-init-local stage (which carries bootcmd)' \
+  'network-pre.target:the stage before the network exists' \
+  'cloud-config.service:the config stage (which carries runcmd)' \
+  'network-online.target:the stage that waits for network-online'; do
+  term=${pair%%:*}; what=${pair#*:}
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$ROOT/poc/install-btrfs.sh" \
+    || bad "poc/install-btrfs.sh does not name '$term', so it does not say which unit runs $what (bootcmd is cloud-init-local and runs before any network; runcmd is cloud-config and waits for network-online)"
+done
+# And the AFFIRMATIVE half, checked at EVERY site that mentions network-online rather than somewhere in the file: without
+# this, a comment could name both units and still claim runcmd does NOT wait, which is the same wrong answer in a new
+# spelling, and a whole-file grep for the positive phrase would pass on the one site that still says it right.
+# The two halves are deliberately asymmetric: a NEGATION is wrong at ANY site (an operator who reads that one comment is
+# told the opposite), while the AFFIRMATIVE only has to be stated SOMEWHERE, because a comment may legitimately name
+# `Wants=/After=network-online.target` without repeating "and therefore runcmd waits".
+cases=$((cases + 1))
+# shellcheck disable=SC2016  # the installer's literal text, never an expansion here
+awk '
+  # A "site" is one LINE that names network-online.target, widened by its wrapped continuation. Per-line rather than
+  # whole-file, because a whole-file grep for the positive phrase passes as long as ONE site still says it right, even
+  # after another site was changed to say the opposite. Negation is matched case-insensitively (a revert spells it "NOT").
+  { line[NR] = $0 }
+  END {
+    sites = 0; neg = 0; afirm = 0
+    for (i = 1; i <= NR; i++) {
+      if (line[i] !~ /network-online/) continue
+      sites++
+      ctx = line[i]
+      if (line[i+1] ~ /network-online/) ctx = ctx " " line[i+1]
+      if (line[i-1] ~ /network-online/) ctx = line[i-1] " " ctx
+      low = tolower(ctx)
+      if (low ~ /not wait|never wait|waits for no|no network/) neg = 1
+      if (low ~ /(does|do) wait for network-online/) afirm = 1
+    }
+    if (sites == 0) exit 25
+    if (neg) exit 26
+    if (!afirm) exit 27
+    exit 0
+  }' "$ROOT/poc/install-btrfs.sh"
+# Capture the status in a variable: inside `if ! awk ...`, `$?` is the status of the NEGATION (always 0), so a case built
+# on it would report the catch-all message for every failure. This is the estate's "read the exit status from the job,
+# never from the wrapper" rule, and it cost this test one round of wrong messages before it was caught.
+awk_rc=$?
+case $awk_rc in
+  0) ;;
+  25) bad "poc/install-btrfs.sh never names network-online.target, so it does not say which stage waits for the network (cloud-config.service carries runcmd and is Wants=/After=network-online.target)" ;;
+  26) bad "poc/install-btrfs.sh says at one site that runcmd does NOT wait for network-online; cloud-config.service is Wants=/After=network-online.target, so runcmd DOES wait, and a reader of the other site is told the opposite" ;;
+  *) bad "poc/install-btrfs.sh names network-online.target but never says that runcmd DOES wait for it (awk exit $awk_rc), so an operator cannot tell whether a runcmd command may fetch anything" ;;
+esac
+# The two spellings of the claim that was wrong: that the SEARCH's lack of network use says something about the STAGE.
+for wrong in 'waits for no network' 'does no network-discovery'; do
+  cases=$((cases + 1))
+  hit=$(grep -rlnF -- "$wrong" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
+  [ -z "$hit" ] || bad "the claim '$wrong' is back in: $hit (it is true of the datasource SEARCH but false of the stage: runcmd is the config stage, and cloud-config.service is Wants=/After=network-online.target, so it does wait for network-online)"
+done
+# --- the live image's two "no cloud-init" facts are stated on the surface each one is true of (L2) ----------------
+# The build can prove two different things and neither implies the other: no member of the ISO filesystem is NAMED after
+# cloud-init (`xorriso -find` over the image's tree, which covers what the build stages and every separate file the base
+# ships, but nothing inside the squashfs), and the live root's own package record `/live/filesystem.packages` lists no
+# cloud-init PACKAGE (where a cloud-init INSTALLED in the live root appears). A document that stated one as the other would
+# tell an operator the squashfs was inspected when it was not, which is exactly the false certification this estate's
+# check rule is about. Both surfaces are therefore required in every document that makes the claim, in the passage that
+# makes it: the D44 row, the README's seeded-default passage, and the architecture's "On the M2 Live ISO" section.
+# A passage is FLATTENED to one line before any term is looked for: every document here wraps its prose, so a term pinned
+# across a line break would fail on a correct sentence and prove nothing about a wrong one. Whitespace is collapsed; the
+# text is not touched.
+flatten() { # flatten FILE OUT
+  tr '\n' ' ' <"$1" | tr -s ' ' >"$2"
+}
+passage_has() { # passage_has LABEL FILE TERM... -> every TERM must appear in FILE (one grep each, so the message names it)
+  local label=$1 file=$2 term flat
+  shift 2
+  flat=$file.flat
+  flatten "$file" "$flat"
+  for term in "$@"; do
+    cases=$((cases + 1))
+    grep -Fq -- "$term" "$flat" \
+      || bad "$label lacks '$term' (the live image's no-cloud-init claim must name the surface it was checked on: a tree scan is not a package-list read, and neither one looks inside the squashfs)"
+  done
+}
+paragraph_around "$ARCH" 'filesystem.packages' >"$WORK/arch-live-passage"
+cases=$((cases + 1))
+[ -s "$WORK/arch-live-passage" ] \
+  || bad "docs/INSTALLATION-ARCHITECTURE.md has no passage naming /live/filesystem.packages, so the live image's package-level fact is nowhere stated"
+for pair in \
+  "$d44:D44 row of docs/DESIGN-GUIDE.md" \
+  "$WORK/readme-dr183:README.md's seeded-default passage" \
+  "$WORK/arch-live-passage:docs/INSTALLATION-ARCHITECTURE.md's live-image passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  passage_has "$label" "$file" 'filesystem.packages' 'named after cloud-init' 'squashfs'
+done
+# And the LIMIT has to be stated, not implied: a passage that named both surfaces without saying the squashfs is not read
+# leaves an operator free to conclude the live root's files were verified. The bare word `squashfs` (required above) does
+# not settle that - a passage can name it while claiming it was covered - so the pin is the sentence that states the limit,
+# in one spelling used by all three documents: "Neither check looks inside the squashfs". This is a spelling-level guard,
+# like the revocation list above: prose has no behaviour to execute here, and what it pins is that the sentence stating the
+# limit is where a reader of the claim will find it, rather than in a comment in the test that made it.
+for pair in \
+  "$d44:D44 row of docs/DESIGN-GUIDE.md" \
+  "$WORK/readme-dr183:README.md's seeded-default passage" \
+  "$WORK/arch-live-passage:docs/INSTALLATION-ARCHITECTURE.md's live-image passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  cases=$((cases + 1))
+  flatten "$file" "$file.flat"
+  grep -Fq -- 'Neither check looks inside the squashfs' "$file.flat" \
+    || bad "$label does not say what the two checks do NOT reach (the squashfs' own contents), so a reader can take the package list for an inspection of the live root's files"
+done
+
+# The documents' statement of DR-183's state is DERIVED from the backlog's own `**State:**` line, not restated beside it: the
+# backlog is the authority for the state, and a passage that named DR-183 but called the account settled (or closed) would tell
+# an operator a booted target had confirmed what no boot has read back. Reading the state from the authority is the only way
+# this can fail on a real disagreement; a grep for "open" alone would pass on any neighbouring sentence that happened to use
+# the word. What is asserted is the invariant the operator's decision leaves: the item must NOT be `open` (the decision is
+# made, so an `open` entry would put an operator question back on the table that this operator already answered), and the
+# passages must carry the backlog's OWN state word rather than a stale spelling of their own.
+dr183_state=$(awk '
+  /^## DR-183 / { on = 1; next }
+  on && /^## / { exit }
+  # The state is the WORD after the marker: the line continues with a `·`-separated list (severity, owner, links), and a
+  # match on the separator bytes would depend on which awk is installed. The first word is enough: the values are `open`,
+  # `closed` and `parked`, one word each. (No apostrophe may appear in this comment: it sits inside a single-quoted awk program.)
+  on && /^\*\*State:\*\*/ { sub(/^\*\*State:\*\*[[:space:]]*/, ""); print $1; exit }
+' "$BACKLOG")
+cases=$((cases + 1))
+[ -n "$dr183_state" ] \
+  || bad "DR-183 has no '**State:**' line, so the documents' own statement of its state has no authority to derive from"
+cases=$((cases + 1))
+# NOT `parked` spelled out here: the state is derived, and any of the settled words passes. What must not pass is `open`, the
+# one word that would say an operator question is still owed an answer.
+[ "$dr183_state" != open ] \
+  || bad "DR-183's backlog state is 'open', want a settled state (the operator decided on 2026-12-04 that this install keeps Debian's own passwordless sudo default; an 'open' entry offers that settled decision back as a question for the operator, which the passages below no longer do)"
+for pair in \
+  "$d44:D44 row of docs/DESIGN-GUIDE.md" \
+  "$WORK/readme-dr183:README.md's seeded-default passage"; do
+  file=${pair%%:*}; label=${pair#*:}
+  flatten "$file" "$file.flat"
+  cases=$((cases + 1))
+  # The state word must be attached to the ITEM ID, not merely present in the passage: each document states the pair in its
+  # own phrasing ("unproven (DR-183, parked)", "parked in DR-183"), so the rule is adjacency in EITHER order within a short
+  # window. That is what a reader takes away, and it is derived from the backlog's state rather than from a spelling of the
+  # sentence - prose wording is free, the id-and-state pair is not.
+  state_ok=$(awk -v id='DR-183' -v st="$dr183_state" '{
+    line = $0
+    n = split(line, parts, id)
+    if (n < 2) { print "no"; exit }
+    # every occurrence of the id: the state word must sit within 60 characters of one of them
+    rest = line
+    found = 0
+    while ((i = index(rest, id)) > 0) {
+      near = substr(rest, (i - 60 < 1 ? 1 : i - 60), 120)
+      if (index(near, st)) { found = 1; break }
+      rest = substr(rest, i + length(id))
+    }
+    print (found ? "yes" : "no")
+  }' "$file.flat")
+  [ "$state_ok" = yes ] \
+    || bad "$label does not attach DR-183's backlog state ('$dr183_state') to the item (want the word within 60 characters of 'DR-183', in either order): the passage and the backlog would then say two different things about a fact no boot has settled"
+  # Adjacency alone passes on a passage carrying BOTH words ("unproven (DR-183, open), now parked"), which is exactly the
+  # stale framing this fix removed; so each spelling of the old state pair is refused by name. These are the spellings the
+  # rewrite found in the live prose, not a grammar of English: a new phrasing of "the question is open" is prose to reword
+  # rather than a behaviour to pin, and the adjacency rule is what catches a passage that drops the state entirely.
+  for stale in 'DR-183, open' 'open in DR-183' "DR-183's open state" 'DR-183 leaves open' "DR-183's open question" 'the open part'; do
+    cases=$((cases + 1))
+    ! grep -Fq -- "$stale" "$file.flat" \
+      || bad "$label still carries the stale framing '$stale': the operator's decision is made (this install keeps Debian's own passwordless sudo default), so DR-183 is parked for one observation on a booted target and the prose must not offer that question again"
+  done
+done
+
+# DR-183 and DR-184 are filed, so the two facts this package could not settle or had to decide are in the backlog too
+# shellcheck disable=SC2016  # literal id lines with backticks, never an expansion
+for term in \
+  "DR-183 — Which account the seeded default user's passwordless sudo rule names is unproven" \
+  'DR-184 — A NoCloud medium cloud-init does not read is accepted and its seed is silently lost'; do
+  cases=$((cases + 1))
+  grep -Fq -- "$term" "$BACKLOG" || bad "KNOWN_ISSUES_TODO_BACKLOG.md lacks '$term' (a VM-only or design fact must be filed)"
 done
 
 if [ "$fail" = 0 ]; then echo "test-dr-ssh-docs: OK ($cases cases)"; fi

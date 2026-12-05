@@ -338,8 +338,8 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
         echo "the console prompts, but nothing it can type authenticates yet."
         echo
         echo "While the flag exists, a root password set WITHOUT an interactive root login - 'ssh -t root@host"
-        echo "passwd', 'ssh root@host chpasswd', automation or a later cloud-init step - is overwritten at the next"
-        echo "boot, because every boot of this image sets a new one. Log in interactively first (that removes the"
+        echo "passwd', 'ssh root@host chpasswd', automation or a NO-CLOUD SEED RUN ON THE FIRST BOOT - is overwritten at the"
+        echo "next boot, because every boot of this image sets a new one. Log in interactively first (that removes the"
         echo "flag), then change the password. First-boot mode is only supported on trixie (only its agetty shows"
         echo "/run/issue.d)." ;;
       fixed)
@@ -360,6 +360,14 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   echo "Root is reachable over SSH with the baked key(s) only; without a key, SSH login is impossible."
   echo "That holds for global sshd settings: a Match block added later in any sshd config file, or a drop-in"
   echo "whose name sorts before 00-dr-no-password.conf, can turn password login back on. 'sshd -T' shows it."
+  echo
+  echo "## cloud-init on the installed system, and the same stick's seed"
+  echo "The installed system carries cloud-init and runs it on every boot, so the FIRST BOOT can be seeded."
+  echo "ONE CIDATA medium carries both purposes: dr-install.conf (which this install used) and cloud-init's"
+  echo "NoCloud seed (user-data and meta-data) at its top level, built with iso/build-cidata.sh --user-data"
+  echo "FILE --meta-data FILE. With no seed attached cloud-init does nothing and prints ONE console line saying"
+  echo "so (dr-cloud-init-seed-report), so a forgotten stick can be told from a slow boot. This image"
+  echo "contains nothing of debian-install-v2 and stages no seed example: the seed is the operator's file."
   echo
   echo "## An install config replaces or extends this"
   echo "A dr-install.conf attached as a CIDATA medium REPLACES the config embedded at build time (--config);"

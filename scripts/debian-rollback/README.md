@@ -67,14 +67,53 @@ staged. `iso/build-cidata.sh` creates the `CIDATA` config image owner-only
 (`0600`) the same way, in a fresh `.dr-cidata.*` directory beside `--out`: the
 config it carries may hold a clear-text password.
 
+**One `CIDATA` stick serves the install and the installed system's first boot.**
+The installed system carries `cloud-init`, so its first boot can be seeded; `iso/build-cidata.sh
+--user-data FILE --meta-data FILE` images those two files under cloud-init's own names at the
+medium's top level, beside `dr-install.conf`. Both names or neither (`cloud-init` reads both, so
+half a seed cannot run), `--config` stays required, and a seed path that is missing, a symlink, not
+a regular file or unreadable is refused by name because a seed may also hold a password hash or
+a token. Nothing in the seed is validated — `dr-plan --check-config` judges `dr-install.conf` only
+and `cloud-init` is the seed's only reader. The medium must be ISO9660 or vfat: `cloud-init`'s
+NoCloud datasource reads only a vfat or ISO9660 volume, so the same `CIDATA` label on a btrfs or
+ext4 stick is an install config `cloud-init` never reads (the install itself still works).
+
+`iso/examples/no-cloud-user-data` and `iso/examples/no-cloud-meta-data` are a copy-ready pair, and
+their guard covers `bootcmd` and `runcmd` ONLY: cloud-init runs those two as separate STAGES, and it
+renders the whole `runcmd` list into ONE `/bin/sh` script, so the guard goes first in the list as a
+STRING entry — the guard's line is that outer shell, and its `exit 1` aborts every STRING entry after
+it. A LIST entry (`- [ sh, -c, "..." ]`) is written as one line that runs as its own process, so the
+guard cannot reach it and such an entry must repeat the guard inside its own string. Any other
+top-level key would run on ANY machine the stick is attached to. That is why the pair carries
+nothing else; on a stick it boots other machines too, and both files are readable by anyone who mounts
+it. The predicate is `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`, a file the installer bakes into the
+root filesystem, so the pair refuses to run on anything but a system this product installed — including
+the live image, which carries no `cloud-init` at all: no member of its ISO filesystem is named after
+cloud-init, and the live root's own package record (`/live/filesystem.packages`) lists no cloud-init
+package. Both are facts about surfaces this build can read — the image's tree, and the live root's dpkg
+record. Neither check looks inside the squashfs, so what is in there is the installed target's
+business. A seeded system's default account, `debian`, keeps Debian's own `gecos` and its own
+passwordless `sudo` rule, `ALL=(ALL) NOPASSWD:ALL`; the installer's block does not set either, so
+both survive. Which ACCOUNT that rule lands against is the part no boot has read back: cloud-init writes it
+as `<the account being created> <rule>` into `/etc/sudoers.d/90-cloud-init-users`, and the account being
+created here is Debian's own `debian`, so reading the source says the rule names `debian`; but nobody has
+read that file back on a booted target, so the account it really names is unproven (DR-183, parked). The
+decision itself is made: this install keeps Debian's default, `ALL=(ALL) NOPASSWD:ALL`, so there is no
+`sudo: false` and no rule of ours, and a later divergence is `debian-install-v2`'s to make. No build stages
+the pair. With no seed attached the installed system prints one console line saying cloud-init found no
+seed, so a forgotten stick is not mistaken for a slow boot.
+
 **A medium labelled as the config medium is used, or the install is refused.**
 The label counts in any letter case (`CIDATA`, `cidata`, `CiData`), and a label
 padded with leading or trailing blanks counts too. A medium so labelled that cannot
 be mounted, or that has no top-level `dr-install.conf`, refuses the install instead
 of falling back to the ISO-embedded or URL config (which may name another disk). A
-cloud-init NoCloud seed (also labelled `cidata`) or an old disk carrying that label
-without a top-level `dr-install.conf` therefore refuses the install too; an old
-medium that still holds the top-level `dr-install.conf` IS USED, however old, when
+cloud-init NoCloud seed on its own — a medium with `user-data`/`meta-data` and no
+`dr-install.conf`, which is how the cloud-image builder guest is seeded — is
+therefore refused as a config medium; with the two files beside a top-level
+`dr-install.conf` it is the same stick this product builds, and it installs.
+An old disk with that label without a top-level `dr-install.conf` therefore refuses the install too;
+an old medium that still holds the top-level `dr-install.conf` IS USED, however old, when
 it is the only labelled medium, so check `lsblk -o NAME,LABEL` before attaching
 one. Attach exactly one medium
 labelled `cidata`: with two or more the install is refused before anything is
