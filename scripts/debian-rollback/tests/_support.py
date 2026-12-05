@@ -20,7 +20,7 @@ from dr_state.storage import KernelPair, Space, Stored
 
 
 class StorageTestDouble:
-    """Shared unused operations for test doubles passed as Storage."""
+    """Shared protocol members and unexpected-call guards for Storage test doubles."""
 
     name = "btrfs"
     paths: Paths
