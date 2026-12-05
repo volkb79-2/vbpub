@@ -353,7 +353,7 @@ declare -A S=()
 while IFS= read -r line; do
   k=${line%%=*}
   v=${line#*=}
-  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|ROOT_SSH_AUTHORIZED_KEY|REINSTALL|ROOT_GIB) S[$k]=$v ;; esac
+  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|ROOT_SSH_AUTHORIZED_KEY|REINSTALL|FILESYSTEM|ROOT_GIB) S[$k]=$v ;; esac
 done <<<"$PLAN"
 
 # a medium that is still attached after a finished install must not wipe the installed system again
