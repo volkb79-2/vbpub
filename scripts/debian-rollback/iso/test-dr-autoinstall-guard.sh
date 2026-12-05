@@ -221,8 +221,13 @@ fi
 # shellcheck disable=SC2016  # the single-quoted sed range is a literal source line, never an expansion
 sed -n '/^# BEGIN installer arguments/,/^# END installer arguments/p' "$HERE/dr-autoinstall" >"$WORK/installer-args.sh"
 sed -n '/^secure_boot_from_dir() {/,/^}/p' "$HERE/dr-autoinstall" >"$WORK/secure-boot-helper.sh"
+sed -n '/^TARGET_BOOT_CHAIN=os$/,/^marker "BOOT-CHAIN chain=/p' "$HERE/dr-autoinstall" \
+  >"$WORK/secure-boot-selection.sh"
+# shellcheck disable=SC2016  # searched strings are literal production source, not expansions
 if [ ! -s "$WORK/installer-args.sh" ] || ! grep -Fq 'installer_args() {' "$WORK/installer-args.sh" \
-  || [ ! -s "$WORK/secure-boot-helper.sh" ]; then
+  || [ ! -s "$WORK/secure-boot-helper.sh" ] \
+  || ! grep -Fq 'secure_boot_from_dir "$HERE"' "$WORK/secure-boot-selection.sh" \
+  || ! grep -Fq 'TARGET_BOOT_CHAIN=signed-shim' "$WORK/secure-boot-selection.sh"; then
   echo "FAIL installer-argv: the argument assembly block is gone from dr-autoinstall"; fail=1
 else
   PAYLOAD=$WORK/payload
@@ -236,7 +241,7 @@ else
   cat >"$WORK/argv-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
 set -uo pipefail
-HERE=$1; PW=$2; IA=$3; SB=$4; MODE=$5; SETTINGS=$6; BROKEN=${7:-}
+HERE=$1; PW=$2; IA=$3; SB=$4; CHAIN=$5; MODE=$6; SETTINGS=$7; BROKEN=${8:-}
 target=/dev/vda
 TARGET_BOOTLOADER=grub
 ROOT_PASSWORD_MODE=$MODE
@@ -245,17 +250,13 @@ while IFS= read -r line; do
   [ -z "$line" ] || S[${line%%=*}]=${line#*=}
 done <<<"$SETTINGS"
 refuse() { printf 'REFUSED %s\n' "$*"; exit 1; }
+marker() { :; }
 # shellcheck disable=SC1090  # all sourced paths are given by the test
 . "$SB"
 . "$PW"
 . "$IA"
+. "$CHAIN"
 if [ "$BROKEN" = broken ]; then password_args() { return 0; }; fi
-TARGET_BOOT_CHAIN=os
-if tbc=$(secure_boot_from_dir "$HERE"); then
-  [ -z "$tbc" ] || TARGET_BOOT_CHAIN=signed-shim
-else
-  refuse "invalid ISO secure-boot marker"
-fi
 installer_args
 printf 'joined:%s\n' "${args[*]}"
 DRIVER
@@ -266,7 +267,8 @@ DRIVER
     [ "$marker" = __absent__ ] || printf '%s' "$marker" >"$PAYLOAD/secure-boot"
     ARGV_RC=0
     bash "$WORK/argv-driver.sh" "$PAYLOAD" "$WORK/pw-helpers.sh" "$WORK/installer-args.sh" \
-      "$WORK/secure-boot-helper.sh" "$1" "$2" "${3:-}" >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
+      "$WORK/secure-boot-helper.sh" "$WORK/secure-boot-selection.sh" "$1" "$2" "${3:-}" \
+      >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
   }
   joined() { sed -n 's/^joined://p' "$WORK/argv.out"; }
   argv_is() { # argv_is LABEL MODE SETTINGS EXPECT_JOINED
