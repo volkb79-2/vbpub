@@ -48,6 +48,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - fix(cmru): narrowed `versions resolve --target` refreshes preserve prior OCI
   entries for unselected targets, keep the full template context, and update the
   file-wide `resolved_at` timestamp while retaining any old entry without a new result.
+- fix(cmru): narrowed resolves that would regenerate shared constraints from only
+  some applicable PyPI targets refuse and name the omitted targets.
 - fix(cmru): registry request budgets count every redirect hop and name the
   redirect destination when the budget refuses a follow-up request.
 - fix(cmru): 429 diagnostics record the URL that answered after redirects, so

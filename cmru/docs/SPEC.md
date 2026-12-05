@@ -2397,6 +2397,9 @@ retain an old selected entry if the new results omit it; the file-wide `resolved
 Templates receive unselected targets from their existing `resolved` state or the prior OCI record.
 A template lookup absent from both MUST refuse with the missing target ID and narrowed `--target`
 selection in the diagnostic.
+If a narrowed selection would pass a strict subset of the PyPI targets applicable to a project's
+shared constraints compiler, CMRU MUST refuse before updating project files and name every omitted
+target ID because constraints artifacts are generated as one project-wide set.
 
 ---
 

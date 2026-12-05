@@ -1751,6 +1751,7 @@ def _compile_python_constraints(
     project_root: Path,
     results: Mapping[str, TargetResult],
     declarations: Mapping[str, Mapping[str, object]],
+    required_pypi_target_ids: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
     selected: dict[str, tuple[str, str, TargetResult, Mapping[str, str]]] = {}
     for target_id, result in results.items():
@@ -1770,6 +1771,14 @@ def _compile_python_constraints(
         selected[name] = (candidate.version, target_id, result, source)
     if not selected:
         return []
+    if required_pypi_target_ids is not None:
+        selected_pypi = {item[1] for item in selected.values()}
+        unselected_pypi = sorted(required_pypi_target_ids - selected_pypi)
+        if unselected_pypi:
+            raise VersionsError(
+                "cannot regenerate Python constraints for a narrowed --target selection; "
+                f"unselected PyPI target(s): {', '.join(unselected_pypi)}"
+            )
 
     registries = {str(item[3]["registry"]).rstrip("/") for item in selected.values()}
     if len(registries) != 1:
@@ -3023,6 +3032,16 @@ def _run_resolve(
             target_id: name if target_id in local_target_ids else "root"
             for target_id in declarations[name]
         }
+        required_pypi_target_ids = None
+        if target_ids is not None:
+            project_has_python = _project_has_python_manifest(project_root)
+            required_pypi_target_ids = {
+                target_id
+                for target_id, declaration in declarations[name].items()
+                if isinstance(declaration, Mapping)
+                and isinstance(declaration.get("pypi"), Mapping)
+                and (target_id in local_target_ids or project_has_python)
+            }
         prepared_native[name] = _native_output_files(
             project_root,
             results_by_project[name],
@@ -3038,6 +3057,7 @@ def _run_resolve(
                 project_root,
                 native_results_by_project[name].get("pypi", {}),
                 declarations[name],
+                required_pypi_target_ids,
             )
         )
         _assert_unique_output_paths(prepared_native[name])

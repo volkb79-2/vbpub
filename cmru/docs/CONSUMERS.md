@@ -1016,6 +1016,9 @@ be combined with `--dry-run`; if exhausted, resolve exits 5 and saves its resume
 command can continue from the saved targets.
 A narrowed resolve preserves unselected entries in existing OCI output records and updates the record-wide
 `resolved_at` timestamp.
+If a narrowed selection would regenerate a project's shared constraints files from only some of the PyPI targets that
+feed them, resolve refuses before updating project files and names the omitted target IDs; those files cannot be safely
+regenerated from a subset.
 
 Registry request economy (OCI). A single-source OCI target lists the tags (Docker Hub does not meter `tags/list`),
 filters them by template and constraint, sorts newest-first and fetches manifests only until the first tag at or
