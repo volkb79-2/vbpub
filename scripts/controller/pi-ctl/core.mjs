@@ -126,11 +126,50 @@ export function verifySessionLockDescriptor(fs, path, root, name, env) {
 function findRepositoryRoot(fs, path, cwd) {
 	let current = path.resolve(cwd);
 	while (true) {
-		if (fs.existsSync(path.join(current, ".git"))) return fs.realpathSync(current);
+		if (fs.existsSync(path.join(current, ".git"))) return gitToplevel(fs, path, fs.realpathSync(current));
 		const parent = path.dirname(current);
 		if (parent === current) return null;
 		current = parent;
 	}
+}
+
+// A git worktree's `.git` is a FILE (`gitdir: …/.git/worktrees/<name>`), so a controller launched
+// with its cwd inside `.worktrees/<branch>` would otherwise take the WORKTREE for the repository and
+// then look for `<worktree>/.worktrees`. Follow the gitfile: `<common dir>/worktrees/<name>` means the
+// repository is the main checkout that owns that common dir — confirmed by the main root holding a
+// `.git` DIRECTORY, which is exactly what distinguishes a linked worktree from an ordinary checkout
+// (whose `.git` is a directory, so it never reaches this code). Anything unconfirmed returns the
+// directory unchanged: refusing would break an ordinary checkout, and guessing would let a job
+// dispatch against the wrong tree.
+function gitWorktreeMainRoot(fs, path, directory) {
+	let content;
+	try {
+		content = String(fs.readFileSync(path.join(directory, ".git"), { encoding: "utf8" })).trim();
+	} catch {
+		return null;
+	}
+	const match = /^gitdir:\s*([^\n]+)$/.exec(content);
+	if (!match) return null;
+	const gitDir = path.resolve(directory, match[1].trim());
+	const marker = `${path.sep}worktrees${path.sep}`;
+	const index = gitDir.lastIndexOf(marker);
+	if (index < 0) return null;
+	const mainRoot = path.dirname(gitDir.slice(0, index));
+	let stat;
+	try {
+		stat = fs.statSync(path.join(mainRoot, ".git"));
+	} catch {
+		return null;
+	}
+	if (!stat.isDirectory()) return null;
+	// The linked worktree must still be the tree we resolved, not a sibling of the same main root.
+	return isInside(path, path.resolve(directory), mainRoot) ? mainRoot : null;
+}
+
+function gitToplevel(fs, path, directory) {
+	const stat = fs.statSync(path.join(directory, ".git"));
+	if (stat.isDirectory()) return directory;
+	return gitWorktreeMainRoot(fs, path, directory) ?? directory;
 }
 
 function isInside(path, candidate, parent) {
