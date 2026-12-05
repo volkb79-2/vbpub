@@ -354,3 +354,43 @@ env_file = ".env.ai"
     loaded = ag_providers.load(registry)
 
     assert loaded.providers["od"].accounts["volker"].env_file == home / ".env.ai"
+
+
+# The committed sample beside the module is *data*, never a default: nothing here reads it at
+# run time (DESIGN §5.1), so this test is the only thing that keeps it loadable. A sample the
+# shipped loader refuses would ship an adopter a starting point that does not start.
+SAMPLE = pathlib.Path(ag_providers.__file__).parent / "providers.sample.toml"
+
+
+def test_the_committed_provider_sample_loads_through_the_shipped_loader():
+    registry = ag_providers.load(SAMPLE)
+
+    assert sorted(registry.providers) == ["openai-codex", "opendesign"]
+
+    codex = registry.providers["openai-codex"]
+    assert codex.kind == "openai-subscription"
+    assert codex.api_dialect == "openai-codex"
+    assert codex.base_url is None
+    assert sorted(codex.accounts) == ["github2", "volker"]
+    # The DESIGN §5.5 agent directories, literally, resolved once at load.
+    assert codex.accounts["volker"].auth_home == str(
+        pathlib.Path("~").expanduser() / ".pi-codex-volker"
+    )
+    assert codex.accounts["github2"].auth_home == str(
+        pathlib.Path("~").expanduser() / ".pi-codex-github2"
+    )
+
+    opendesign = registry.providers["opendesign"]
+    assert opendesign.kind == "openai-compatible"
+    assert opendesign.api_dialect == "openai-compatible"
+    assert opendesign.base_url == "https://amr-link.open-design.ai/v1"
+    assert sorted(opendesign.accounts) == ["github2", "volker"]
+    # Both OD accounts name their own variable and read it out of the sourceable file.
+    for account_id, key_var in (
+        ("volker", "OPENDESIGN_API_KEY_VOLKER"),
+        ("github2", "OPENDESIGN_API_KEY_GITHUB2"),
+    ):
+        account = opendesign.accounts[account_id]
+        assert account.key_var == key_var
+        assert account.env_file == pathlib.Path("~").expanduser() / ".env.ai"
+        assert account.auth_home is None
