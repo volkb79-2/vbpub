@@ -656,9 +656,15 @@ def test_the_readme_documents_the_two_registries_among_its_verbs():
 
     assert "agctl providers" in text
     assert "agctl routes" in text
-    # The samples are named as a starting point, and the live files as their own location.
+    # The samples are named as a starting point, and each named sample really exists: a reader
+    # who follows the README's own install step must not hit a missing file.
+    from agctl import providers as provider_registry
+
+    seeds = pathlib.Path(provider_registry.__file__).parent
     assert "providers.sample.toml" in text
     assert "routes.sample.toml" in text
+    assert (seeds / "providers.sample.toml").is_file()
+    assert (seeds / "routes.sample.toml").is_file()
 
 
 def test_every_relative_link_in_the_three_documents_resolves():
@@ -709,17 +715,3 @@ def test_a_quoted_tilde_registry_path_is_expanded_not_taken_literally(tmp_path, 
 
     assert agcli.build_cli(_ident()).run(argv=[name, "--registry", f"~/{file_name}"]) == 2
     assert f"~/{file_name}" not in capsys.readouterr().err
-
-
-def test_every_document_example_is_a_file_the_repository_really_holds():
-    # The three documents name real files a reader will open. AGENTS.md's rule covers the two
-    # directions: a command that does not exist (checked above) and a PATH that does not exist.
-    # `docs/DESIGN-GUIDE.md` and `docs/CONSUMERS.md` sit in agctl/docs, the README beside the
-    # modules, so each named sample is resolved from the repository root.
-    repository = DOCS.parent
-    for name in ("providers.sample.toml", "routes.sample.toml"):
-        for relative in (f"src/agctl/{name}", f"agctl/src/agctl/{name}"):
-            if (repository / relative).exists():
-                break
-        else:
-            raise AssertionError(f"{name} is documented but exists at neither seed path")
