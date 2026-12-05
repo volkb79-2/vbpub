@@ -1097,16 +1097,37 @@ holds; the absence of a lock is the signal.
 
 A controller's **tool shells are a sandbox**, and long-running work started from
 them does not outlive the tool call. Every bash tool call runs inside
-`pi-pidns-bash`, whose `bwrap` carries `--die-with-parent` and an ephemeral
-`/tmp`; `setsid nohup` does not escape it (measured 2026-12-05: a detached
-writer logged one line and was gone before the next call), and the Docker socket
-is masked, so a registered gate cannot run from inside a controller either:
-`docker` fails with `dial unix /var/run/docker.sock: no such file or directory`.
+`pi-pidns-bash`, whose `bwrap` carries `--die-with-parent`, an ephemeral `/tmp`
+and a masked Docker socket. `setsid nohup` does not escape it (measured
+2026-12-05: a detached writer logged one line and was gone before the next call).
 A detached-looking start still prints its first line and exits 0, so the command
 *looks* like it worked — check that the process is alive in a later call, and
 read the exit marker the wrapper writes. Run gates and other long jobs from a
 controller's **monitor** tool, from a host shell, or through the wrapper's own
 `start_job`; treat "I started it detached from a tool call" as not started.
+
+**Registered gates DO work from a controller**, and the masking of `docker` does
+not prevent them: `remote-gate.sh` reaches the gate host over **ssh**, and the
+host has its own Docker socket. Measured 2026-12-05: `scripts/controller/hx.sh
+v1001 'ls /var/run/docker.sock'` succeeds from a controller's tool shell, and the
+`agctl` `tests` lane ran 20+ times through `remote-gate.sh` from a
+`pi-impl`-launched implementer. The earlier inference "docker is masked, so gates
+are the operator's alone" was wrong: local `docker` is masked, the *host's* is
+not, and ssh is the transport.
+
+**Opting out of the sandbox.** The namespace extension is optional and is disabled
+only by an explicit `PI_CTL_PIDNS=off` in the controller's environment (both
+launch paths honour it: `pi-ctl-pane.sh` and the launcher's own `pi_args`; it is
+forwarded across the pane boundary like the other `PI_CTL_*` settings). Any other
+value keeps the sandbox, and an unrecognised value is a launch refusal, so a typo
+cannot silently unsandbox a role. With the sandbox off the model-facing bash runs
+in the container directly — it can then reach the container's tmux server and the
+tmux socket directory is the real one, but it also loses the `bwrap` boundaries
+listed in `AGENTS.md` (no `--unshare-pid` signal protection, the real `/tmp`,
+`OPENDESIGN_API_KEY*` still unset but the Docker socket still absent because it
+does not exist *in this container*). This is a deliberate, documented operator
+choice, not a defect fix: it is the one switch that lets a controller drive a
+pane.
 
 Any local shell can queue a peer message without pi's `send_message` tool: the
 script writes the same envelope the extension writes, atomically, and prints the
