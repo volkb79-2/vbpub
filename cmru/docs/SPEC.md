@@ -2232,7 +2232,11 @@ the latest: an own artifact opts out with an explicit `0`, while external target
 inherited window (see `docs/DESIGN-GUIDE.md`). Unknown keys and source
 families are rejected (exit 2). Target source tables use the closed values `.pypi`, `.npm`,
 `.go`, and `.oci`; `mode` is exactly `single` or `aligned`. Constraints use the documented
-common SemVer-compatible subset. A single target has exactly one source; an aligned target has
+common SemVer-compatible subset. That subset has NO prerelease exclusion: a prerelease sorts
+below its own release, so `<X` also matches `X.0.0-alpha...` (and, with a `{version}`-only OCI
+`tag` template, every hyphenated registry variant such as `-windowsservercore-ltsc2025`); an
+upper bound that excludes them MUST be written `<X.0.0-0`, as `docs/CONSUMERS.md` states with
+the measured case. A single target has exactly one source; an aligned target has
 at least two and CMRU MUST find the same version in every source whose timestamp is at or before
 the target's cutoff. OCI source tables name a fully-qualified image. Their `selection` field is
 `selection = "semver"` by default or `selection = "rolling"`. SemVer selection uses a tag template with exactly one

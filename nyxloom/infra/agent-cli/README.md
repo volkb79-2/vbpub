@@ -28,13 +28,32 @@ Pass the **real host uid/gid** — the agent writes into a bind-mounted worktree
 owned by the host user, and a uid mismatch produces files the host cannot
 manage plus a git index the agent cannot write.
 
+Pass the **base image from the resolver's record**, never by typing a version.
+`NODE_IMAGE` comes from `infra/agent-cli/images.env`, which
+`cmru versions resolve nyxloom` renders from the `oci.node-agent` target (a
+released `node:26.<minor>.<patch>-slim`, currently `26.13.0-slim`). The
+Dockerfile must NOT carry a fixed node version — a `FROM node:26-slim` there is
+rejected by `tests/test_versions_image_pins.py`, because that rolling tag moves
+on every Docker Hub push and went younger than the 14-day age window, which is
+what made `cmru versions resolve` refuse this project outright.
+
+From the repository root:
+
 ```bash
 docker build \
+  --build-arg NODE_IMAGE="$(. nyxloom/infra/agent-cli/images.env && echo "$NODE_IMAGE")" \
   --build-arg AGENT_UID="$(id -u)" \
   --build-arg AGENT_GID="$(id -g)" \
   -t nyxloom-agent-cli:local \
   nyxloom/infra/agent-cli/
 ```
+
+Sourcing `images.env` directly is the intended form: it is a plain `KEY=value`
+file written by the resolver, so `. path` plus `$NODE_IMAGE` needs no parsing.
+A missing or empty `images.env` makes that build arg empty, which fails the
+build at `FROM` — loudly, which is the point. Refresh it with the resolve
+command in the project `cmru.toml` and commit the file alongside
+`versions/oci-images.json`: they are two views of one resolution.
 
 ## Auth — a one-time INSTALL step, never part of dispatch
 
@@ -97,6 +116,12 @@ regression, and would be attributed to the wrong layer — capability scores
 Current pins: `codex 0.145.0` · `reasonix 1.17.12` · `opencode-ai 1.18.1` ·
 `claude` via its native installer (not version-pinnable through npm).
 
-The `node:26-slim` base major must match the toolchain the CLIs were validated
-against (host: node v26.5.0 / npm 11.17.0). A mismatch fails the build rather
-than silently running on an untested runtime.
+The base image's major must match the toolchain the CLIs were validated
+against (host: node v26.5.0 / npm 11.17.0), and `oci.node-agent`'s
+`>=26.0.0,<27.0.0-0` constraint is what binds it. A mismatch fails the build
+rather than silently running on an untested runtime.
+
+`NODE_IMAGE` is NOT pinned here: it is rendered from the committed resolution
+(`infra/agent-cli/images.env`) and passed at build time, so no Dockerfile line
+decides the base version. The current pin is
+`docker.io/library/node:26.13.0-slim`; see [Build](#build).

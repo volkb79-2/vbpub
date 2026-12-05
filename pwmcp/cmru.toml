@@ -88,7 +88,11 @@ commands = [
 
 [versions.targets."oci.playwright"]
 mode = "single"
-constraint = ">=1.62.0,<2.0.0"
+# `<2.0.0-0` is the prerelease-excluding spelling. This target is currently SAFE
+# either way: the `-noble` literal sits AFTER the `{version}` group, so a Docker
+# Hub variant tag cannot match the template at all. Spelled `-0` anyway so the
+# exemption is a property of this template, not of the constraint.
+constraint = ">=1.62.0,<2.0.0-0"
 
 [versions.targets."oci.playwright".oci]
 image = "mcr.microsoft.com/playwright"

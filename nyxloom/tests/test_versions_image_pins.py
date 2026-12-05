@@ -85,3 +85,140 @@ def test_mdt_base_opts_out_of_the_age_window_at_target_level():
     assert target["age_window_days"] == 0
     assert isinstance(target["age_window_days"], int) and not isinstance(target["age_window_days"], bool)
     assert "age_window_days" not in target["oci"]
+
+
+# --- the base comes from the record, not from a Dockerfile line -----------------------------
+
+def test_the_dockerfile_carries_no_fixed_node_image():
+    """D4: the base is a BUILD ARG fed by the resolver's record."""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    code = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert not re.search(r"^FROM\s+node:", code, re.MULTILINE), (
+        "a fixed `FROM node:...` pins the base outside the resolver's record"
+    )
+    assert "ARG NODE_IMAGE" in code
+    assert re.search(r"^FROM\s+\$\{NODE_IMAGE\}", code, re.MULTILINE)
+    # The stage name is the contract other stages copy from; a rename would
+    # silently break every COPY --from=node-source below it.
+    assert re.search(r"^FROM\s+\$\{NODE_IMAGE\}\s+AS\s+node-source$", code, re.MULTILINE)
+
+
+def test_the_generated_images_env_carries_a_released_minor():
+    """D5: the committed record ends in `-slim` and names a full 26.x.y version."""
+    assert IMAGES_ENV.is_file(), (
+        "infra/agent-cli/images.env is rendered by `cmru versions resolve nyxloom`; "
+        "it is committed alongside versions/oci-images.json, so a missing file means "
+        "the resolution was never run or was never committed"
+    )
+    values = _env_values()
+    # A full `26.<minor>.<patch>` and the `-slim` suffix: the shape a SemVer target
+    # produces. The exact patch is NOT asserted here -- it moves on a legitimate
+    # resolve; agreement with the committed record is what this module pins.
+    assert re.fullmatch(r"docker\.io/library/node:26\.\d+\.\d+-slim", values["NODE_IMAGE"]), values
+
+
+def _env_values() -> dict[str, str]:
+    """`KEY=value` pairs of the rendered images.env (comments and blanks dropped)."""
+    return dict(
+        line.split("=", 1)
+        for line in IMAGES_ENV.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line
+    )
+
+
+def test_the_generated_images_env_agrees_with_the_versions_record():
+    """A generated file committed beside its record must not disagree with it.
+
+    `versions/oci-images.json` and `images.env` are two views of ONE resolve; a
+    hand-edit of either is exactly the drift the record exists to prevent, and
+    the resolve rewrites both, so disagreement means one was edited by hand.
+    """
+    import json
+
+    record = json.loads((NYXLOOM / "versions" / "oci-images.json").read_text(encoding="utf-8"))
+    entry = record["targets"]["oci.node-agent"]
+    values = _env_values()
+    assert values["NODE_IMAGE"] == f"{entry['image']}:{entry['tag']}", (
+        f"images.env NODE_IMAGE {values['NODE_IMAGE']!r} disagrees with the record's "
+        f"{entry['image']}:{entry['tag']!r}; both are written by one resolve"
+    )
+    assert entry["tag"].endswith("-slim")
+    assert re.fullmatch(r"26\.\d+\.\d+", entry["version"]), entry["version"]
+
+
+# --- the trap does not come back in ANY OCI target we resolve --------------------------------
+
+def _oci_targets(project: str) -> dict[str, dict]:
+    document = tomllib.loads((REPO / project / "cmru.toml").read_text(encoding="utf-8"))
+    targets = document["versions"]["targets"]
+    return {
+        target_id: target for target_id, target in targets.items()
+        if isinstance(target, dict) and "oci" in target and "constraint" in target
+    }
+
+
+# Targets whose LOWER bound is this estate's own `-r<N>` release spelling. cmru's
+# SemVer subset reads `1.61.0-r6` itself as a prerelease (stable = 0), so this
+# family is already ordered below any stable `2.0.0`, and the image is one WE
+# publish (ghcr), whose tag list carries no Docker Hub multi-arch variant
+# suffixes. Named one by one rather than detected: a new target cannot join this
+# list by accident, and P2's brief explicitly leaves these two alone.
+OWN_RELEASE_SPELLING = {("nyxloom", "oci.pwmcp"), ("topos", "oci.pwmcp")}
+
+
+def test_an_upper_bound_on_an_oci_target_excludes_prereleases():
+    """D6(c): `<X` admits `X.0.0-alpha...`; `<X.0.0-0` does not.
+
+    `tls-edge` measured this the expensive way: `>=3.7.0,<3.8.0` resolved traefik
+    to `v3.8.0-windowsservercore-ltsc2025` -- a WINDOWS multi-arch variant tag --
+    because cmru's `{version}` group captures any hyphenated suffix and a
+    prerelease sorts below its release, so `>=3.7.0` admitted it.
+    """
+    semver = _semver()
+    assert semver.version_satisfies("3.8.0-windowsservercore-ltsc2025", ">=3.7.0,<3.8.0-0") is False
+    assert semver.version_satisfies("3.7.20", ">=3.7.0,<3.8.0-0") is True
+    # And the spelling that produced the defect, so the regression is pinned.
+    assert semver.version_satisfies("3.8.0-windowsservercore-ltsc2025", ">=3.7.0,<3.8.0") is True
+
+    offenders = []
+    for project in ("nyxloom", "tls-edge", "pwmcp"):
+        for target_id, target in _oci_targets(project).items():
+            if (project, target_id) in OWN_RELEASE_SPELLING:
+                continue
+            for part in (piece.strip() for piece in target["constraint"].split(",")):
+                if part.startswith("<") and not part.endswith("-0"):
+                    offenders.append(f"{project}:{target_id}: {target['constraint']}")
+    assert not offenders, (
+        "an OCI target's upper bound admits prereleases (and with a `{version}` "
+        "template, Docker Hub's variant suffixes): write `<X.0.0-0`. Offenders: "
+        + "; ".join(offenders)
+    )
+
+    # The exemption is not a loophole: those targets carry an `-r<N>` lower bound
+    # TODAY, and the moment one stops doing so it loses the reason it is exempt.
+    for project, target_id in OWN_RELEASE_SPELLING:
+        constraint = _oci_targets(project).get(target_id, {}).get("constraint", "")
+        assert re.match(r">=[0-9.]*-r[0-9]+\b", constraint), (project, target_id, constraint)
+
+
+def test_a_template_suffix_outside_the_version_group_keeps_the_variant_tags_out():
+    """The one case where a bare `<` is still safe, stated so it is not copied blindly.
+
+    `pwmcp`'s playwright target is `v{version}-noble`: the literal `-noble` sits
+    after the `{version}` group, so a Docker Hub variant tag such as
+    `v1.62.0-windowsservercore` matches NO template. It is spelled `-0` anyway
+    (subtask 6(d)); this test records both halves through the matcher the
+    resolver itself uses, so the argument cannot be reused for a `{version}`-only
+    template like traefik's.
+    """
+    semver = _semver()
+    _pat, match = semver._oci_tag_matcher("v{version}-noble", ">=1.62.0,<2.0.0")
+    assert match("v1.62.0-windowsservercore") is None
+    assert match("v1.62.0-noble") == "1.62.0"
+    # The trap a template suffix cannot save: the constraint alone accepts a
+    # prerelease, so a `{version}`-only template would capture its suffix.
+    _pat, capture = semver._oci_tag_matcher("v{version}", ">=3.7.0,<3.8.0")
+    assert capture("v3.8.0-windowsservercore-ltsc2025") == "3.8.0-windowsservercore-ltsc2025"
+    assert semver.version_satisfies("1.62.0-alpha", ">=1.62.0,<2.0.0") is True
