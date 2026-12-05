@@ -1045,8 +1045,9 @@ scripts/controller/pi-ctl-launch.sh --print-command hostobs
 ```
 
 Defaults are provider `opendesign_volker`, model
-`deepseek-v4.1-flash-eco`, thinking `max`, and the current repository root as
-the working directory. Set `PI_CTL_PROVIDER=opendesign_github2` to switch to
+`deepseek-v4.1-flash-eco`, thinking `high` (the same default as the
+implementer launchers; say `PI_CTL_THINKING=max` to raise it), and the current
+repository root as the working directory. Set `PI_CTL_PROVIDER=opendesign_github2` to switch to
 the other Open Design account. The tmux pane alone sources `$HOME/.env.ai`;
 it clears both provider keys first, then exports only
 `OPENDESIGN_API_KEY_VOLKER` or `OPENDESIGN_API_KEY_GITHUB2` to pi according to
@@ -1093,6 +1094,19 @@ receipt. Check `ls ~/controller/pi-ctl/locks/` before relying on a reply
 channel, and treat an unread queue as "the peer is not running", not as "the
 peer is ignoring me". `locks/` names only roles some process started and still
 holds; the absence of a lock is the signal.
+
+A controller's **tool shells are a sandbox**, and long-running work started from
+them does not outlive the tool call. Every bash tool call runs inside
+`pi-pidns-bash`, whose `bwrap` carries `--die-with-parent` and an ephemeral
+`/tmp`; `setsid nohup` does not escape it (measured 2026-12-05: a detached
+writer logged one line and was gone before the next call), and the Docker socket
+is masked, so a registered gate cannot run from inside a controller either:
+`docker` fails with `dial unix /var/run/docker.sock: no such file or directory`.
+A detached-looking start still prints its first line and exits 0, so the command
+*looks* like it worked — check that the process is alive in a later call, and
+read the exit marker the wrapper writes. Run gates and other long jobs from a
+controller's **monitor** tool, from a host shell, or through the wrapper's own
+`start_job`; treat "I started it detached from a tool call" as not started.
 
 Any local shell can queue a peer message without pi's `send_message` tool: the
 script writes the same envelope the extension writes, atomically, and prints the
