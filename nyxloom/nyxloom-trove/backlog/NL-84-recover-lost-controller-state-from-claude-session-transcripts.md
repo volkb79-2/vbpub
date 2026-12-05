@@ -58,3 +58,29 @@ The root cause is ownership, not recovery: sub-controllers must write
 refusing an append to HANDOFF.md from a session whose role is not `vbpub-main-controller` would
 prevent the loss rather than repair it. Until that exists, every controller brief should say
 explicitly which file is the sub-controller's own.
+
+## Updates
+
+**2026-12-05** — DATED UPDATE 2026-12-05 — the supported search base exists: `nyxloom-harness` (SEPARATE CLI from `nyxloom`).
+`nyxloom-harness search` indexes Claude/Codex/OpenCode transcripts and prints session ids + file mtime +
+matched words, NEVER transcript text; `nyxloom-harness extract SESSION_ID` returns the text (with
+successor/readback/watch presets, and `--since`/`--until`/`--max-time-minutes` bounds).
+
+Because `search` has no date filter, a per-block sweep must bound itself. The working shape (measured 2026-12-05,
+PID 3924515, still running): one invocation per block number —
+
+    nyxloom-harness search "RESUME HERE <n>" --client claude --fast --progress quiet --no-color
+
+~2-3 h for 67 blocks because each call re-indexes the corpus. Results are tab-separated
+`block<TAB>session-ids` and the run ends with a `COMPLETE` line so a watcher can wait on it.
+
+MEASURED COVERAGE — do not over-promise recovery. Pairing each Read/Bash tool_use with its matching
+tool_result and filtering to reads of the real `.controller-state/HANDOFF.md` recovered only **5 of 67**
+lost blocks (#26, #65, #67, #70, #71). Claude Code truncates large tool results, so no single session read
+held the whole file. A sweep that ignores the tool_use/tool_result pairing reports 67/67 and is WRONG: those
+blocks come from `assay/HANDOFF.md`, `platform/HANDOFF.md` and `core/STATE.md`, which carry the same numbers.
+
+CONCLUSION for the tool design: `search` alone is not recovery. Recovery needs (a) per-block search to
+candidate sessions, then (b) `extract` those sessions and (c) a pairing-aware scan for text that actually
+came from the target file, then (d) a coverage report that STATES the gap. Step (c) is what stops the
+collision from being reported as success.
