@@ -2266,6 +2266,15 @@ values or embedded-credential URLs. Missing referenced credentials are unavailab
 (exit 3). CMRU MUST NOT forward credentials to an OCI bearer-token realm outside the configured
 registry origin, except Docker Hub's documented `auth.docker.io` token host.
 
+An OCI manifest read from canonical Docker Hub MAY fall back to `mirror.gcr.io` after a terminal
+429 or an unreachable primary. The fallback MUST be limited to manifest reads from sources without
+configured credentials; tag listings, non-Hub registries, and sources declaring `token_env` or
+`username_env`/`password_env` MUST NOT use it. CMRU MUST remove `Authorization` from the mirror
+request and MUST accept the mirror response only when it has a valid `sha256:<64 hex>`
+`docker-content-digest` whose digest matches the raw manifest body. A missing or invalid header,
+a mismatched body, or any mirror request failure MUST fail the resolve. After a successful verified
+fallback CMRU MUST warn once per registry and failure reason.
+
 A target's exact `version` override MUST carry a non-empty `reason`. If its version is newer
 than the age cutoff in any configured source, it MUST carry a future ISO-date `expires`; CMRU
 refuses an expired override, and an override that is too new without an `expires` date is

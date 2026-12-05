@@ -110,6 +110,13 @@ A 2026-12-05 measurement found the mirror's manifest bytes byte-identical to Doc
 CMRU does not treat that measurement as a lasting guarantee: it verifies each mirrored
 manifest's raw bytes against the mirror's `docker-content-digest` header before using it.
 
+The OCI output remains project-wide when `versions resolve --target` refreshes only part of it:
+selected entries replace their old values, unselected entries and old entries without a new result
+are retained, and the file-wide `resolved_at` advances for the refresh. Templates combine current
+results with unselected targets' existing `resolved` state or prior OCI record; when a requested
+target exists in neither, resolve refuses with its ID and the narrowed selection instead of a bare
+StrictUndefined error.
+
 Discovery defaults to the shipped dependency surface: Python project dependencies, explicitly
 selected Python extras, runtime npm dependency tables, and declared Go requirements. Test and
 build dependencies can change more frequently and do not necessarily ship with the product, so
