@@ -54,6 +54,22 @@ class _Response:
         return self.body
 
 
+class _RedirectThenSuccessOpener:
+    def __init__(self, redirect_handler, calls: list[str]):
+        self.redirect_handler = redirect_handler
+        self.calls = calls
+
+    def open(self, request, *, timeout):
+        self.calls.append(request.full_url)
+        if len(self.calls) == 1:
+            redirected = self.redirect_handler.redirect_request(
+                request, None, 302, "Found", {}, "https://registry.example/final",
+            )
+            assert redirected is not None
+            return self.open(redirected, timeout=timeout)
+        return _Response(b"ok")
+
+
 @pytest.fixture(autouse=True)
 def _reset_registry_request_state():
     registry.reset_request_state()
@@ -429,6 +445,42 @@ def test_request_budget_counts_plain_and_authorized_request_chokepoints(monkeypa
         registry._request("https://registry.example/over-budget")
     assert info.value.budget == 2 and info.value.requests == 2
     assert registry.request_count() == 2 and len(calls) == 2
+
+
+def test_request_budget_counts_redirect_hop_on_urlopen(monkeypatch):
+    calls: list[str] = []
+
+    def build_opener(handler):
+        return _RedirectThenSuccessOpener(handler, calls)
+
+    monkeypatch.setattr(registry.urllib.request, "build_opener", build_opener)
+    registry.install_request_budget(registry.RequestBudget(2))
+    registry._count_registry_request()  # The initial HTTP hop is counted by the caller.
+    with registry._urlopen(urllib.request.Request("https://registry.example/start"), timeout=1) as response:
+        assert response.read() == b"ok"
+
+    assert registry.request_count() == 2
+    assert calls == ["https://registry.example/start", "https://registry.example/final"]
+
+
+def test_request_budget_redirect_refusal_names_destination_before_following(monkeypatch):
+    calls: list[str] = []
+
+    def build_opener(handler):
+        return _RedirectThenSuccessOpener(handler, calls)
+
+    monkeypatch.setattr(registry.urllib.request, "build_opener", build_opener)
+    registry.install_request_budget(registry.RequestBudget(1))
+    registry._count_registry_request()
+    with pytest.raises(registry.RegistryRequestBudgetExceeded) as info:
+        registry._urlopen(urllib.request.Request("https://registry.example/start"), timeout=1)
+
+    assert str(info.value) == (
+        "registry request budget 1 reached while following a redirect to "
+        "https://registry.example/final"
+    )
+    assert registry.request_count() == 1
+    assert calls == ["https://registry.example/start"]
 
 
 def test_request_budget_interrupting_manifest_fallback_stays_a_budget_error(monkeypatch):

@@ -48,6 +48,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - fix(cmru): narrowed `versions resolve --target` refreshes preserve prior OCI
   entries for unselected targets, keep the full template context, and update the
   file-wide `resolved_at` timestamp while retaining any old entry without a new result.
+- fix(cmru): registry request budgets count every redirect hop and name the
+  redirect destination when the budget refuses a follow-up request.
 - feat(cmru): resolve each version target under its own supply-chain age window, filter
   OCI tag pages against the target template instead of accumulating every raw tag,
   and make every age-window refusal say how to proceed. A target may now declare
