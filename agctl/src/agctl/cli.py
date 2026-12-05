@@ -10,7 +10,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from cli_extended import (
     CliFailure,
@@ -24,6 +24,11 @@ from cli_extended import (
 
 from . import config as ag_config
 from .config import ConfigError
+
+if TYPE_CHECKING:
+    # Only for the annotation: the readers themselves are imported lazily inside the handlers,
+    # so a broken reader cannot break `--help` or `--version`.
+    from .providers import Account
 
 PROG = "agctl"
 DISTRIBUTION = "agctl"
@@ -67,7 +72,7 @@ def _named_registry(args: argparse.Namespace, default: Path) -> Path:
     return Path(text)
 
 
-def _credential(account: object, environment: Mapping[str, str]) -> dict[str, Any]:
+def _credential(account: Account, environment: Mapping[str, str]) -> dict[str, Any]:
     """One account's credential readiness, labelled as such and never as availability.
 
     A subscription account is ready when its agent directory holds the `auth.json` pi reads;
