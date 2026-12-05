@@ -1416,10 +1416,12 @@ def _esp_uuid(paths: Paths) -> str:
         raise Refused(f"cannot read {paths.fstab}: {error}") from error
     for line_number, raw_line in enumerate(lines, start=1):
         fields = raw_line.split()
+        # A UUID token containing whitespace shifts the mountpoint later in the
+        # six-field fstab record; catch that malformed line instead of skipping it.
         esp_pair_at = next(
             (
                 index
-                for index in range(1, len(fields) - 1)
+                for index in range(1, min(len(fields) - 1, 6))
                 if fields[index] == "/boot/efi" and fields[index + 1] == "vfat"
             ),
             None,
