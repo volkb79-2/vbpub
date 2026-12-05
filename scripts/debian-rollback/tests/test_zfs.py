@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 
 import _support
 from _zfs_support import ZfsModelRunner, put_boot
-from dr_state import ids
+from dr_state import core, ids
+from dr_state.boot.zbm import ZbmBoot
 from dr_state.errors import Refused, StorageError
 from dr_state.storage.zfs import ZfsStorage
 
@@ -39,8 +40,101 @@ class ZfsStorageTest(_support.TemporaryRootTest):
         self.runner.root_source = dataset(self.install)
         self.storage = ZfsStorage(self.paths, self.runner)
 
+    def test_core_detects_zfs_and_uses_its_control_directory(self) -> None:
+        detected = core.detect_storage(self.paths, self.runner)
+        self.assertIsInstance(detected, ZfsStorage)
+        context = core.make_context(self.paths, runner=self.runner)
+        self.assertEqual(context.paths.control_dir, detected.control_dir)
+        self.assertFalse(self.paths.top.exists())
+        core._ensure_top(context)
+
+    def test_other_root_filesystems_still_raise_storage_error(self) -> None:
+        self.runner.fstype = "ext4"
+        with self.assertRaisesRegex(StorageError, "unsupported storage backend 'ext4'"):
+            core.detect_storage(self.paths, self.runner)
+
+    def test_zbm_marker_selects_the_boot_backend(self) -> None:
+        self.paths.esp.mkdir(parents=True)
+        self.paths.esp_dir.mkdir(parents=True)
+        self.paths.esp_marker.write_text("zfsbootmenu\n", encoding="utf-8")
+        context = core.make_context(self.paths, runner=self.runner)
+        self.assertIsInstance(core._require_boot(context), ZbmBoot)
+
+    def test_core_publication_scopes_nonrunning_be_kernel_mounts(self) -> None:
+        version = "6.12.117+deb13-amd64"
+        kernels = {version: (b"kernel", b"initrd")}
+        self.runner.datasets[dataset(self.install)].kernels = kernels
+        self.runner.add_dataset(dataset(self.apt), kernels=kernels)
+        self.runner.bootfs = dataset(self.apt)
+        put_boot(self.root, kernels)
+        self.paths.esp.mkdir(parents=True)
+        self.paths.esp_dir.mkdir(parents=True)
+        self.paths.esp_marker.write_text("zfsbootmenu\n", encoding="utf-8")
+        context = core.make_context(self.paths, runner=self.runner)
+
+        core._publish(context)
+
+        self.assertEqual(self.runner.bootfs, dataset(self.apt))
+        self.assertEqual(self.runner.mounts, {})
+
+    def test_set_default_names_and_promotes_a_running_unmanaged_zbm_clone(self) -> None:
+        version = "6.12.117+deb13-amd64"
+        kernels = {version: (b"kernel", b"initrd")}
+        self.runner.datasets[dataset(self.install)].kernels = kernels
+        checkpoint = self.runner.add_snapshot(
+            dataset(self.install),
+            self.apt.bare,
+            properties={"org.dr-state:parent": self.install.name},
+        )
+        unmanaged = "rpool/ROOT/zbm-clone"
+        self.runner.add_dataset(unmanaged, origin=checkpoint)
+        self.runner.root_source = unmanaged
+        self.runner.bootfs = dataset(self.install)
+        put_boot(self.root, kernels)
+        self.paths.esp.mkdir(parents=True)
+        self.paths.esp_dir.mkdir(parents=True)
+        self.paths.esp_marker.write_text("zfsbootmenu\n", encoding="utf-8")
+        context = core.make_context(self.paths, runner=self.runner)
+
+        self.assertEqual(core.cmd_set_default(context, (self.apt.name,)), 0)
+
+        self.assertNotIn(unmanaged, self.runner.datasets)
+        self.assertEqual(self.runner.root_source, dataset(self.apt))
+        self.assertEqual(self.runner.bootfs, dataset(self.apt))
+        self.assertIn(f"{dataset(self.apt)}@{self.apt.bare}", self.runner.snapshots)
+        self.assertEqual(self.runner.mounts, {})
+
+    def test_set_default_refuses_a_missing_marker_before_renaming_storage(self) -> None:
+        version = "6.12.117+deb13-amd64"
+        self.runner.datasets[dataset(self.install)].kernels[version] = (b"kernel", b"initrd")
+        checkpoint = self.runner.add_snapshot(dataset(self.install), self.apt.bare)
+        unmanaged = "rpool/ROOT/zbm-clone"
+        self.runner.add_dataset(unmanaged, origin=checkpoint)
+        self.runner.root_source = unmanaged
+        context = core.make_context(self.paths, runner=self.runner)
+
+        with self.assertRaisesRegex(Refused, "install-zfsbootmenu"):
+            core.cmd_set_default(context, (self.apt.name,))
+
+        self.assertIn(unmanaged, self.runner.datasets)
+        self.assertNotIn(dataset(self.apt), self.runner.datasets)
+
+    def test_zfs_control_writes_require_the_control_dataset_mount(self) -> None:
+        context = core.make_context(self.paths, runner=self.runner)
+        self.runner.control_source = "rpool/ROOT/os-other"
+        with self.assertRaisesRegex(Refused, "rpool/DR-META"):
+            core._ensure_control(context)
+        self.assertFalse(context.paths.control_dir.exists())
+
+        self.runner.control_source = "rpool/DR-META"
+        core._ensure_control(context)
+        self.assertTrue(context.paths.metadata_dir.is_dir())
+
     def test_list_reports_live_and_checkpoint_once_and_keeps_unmanaged(self) -> None:
         self.runner.add_dataset("rpool/ROOT/os-0001")
+        duplicate = state(4, 18, "duplicate")
+        self.runner.add_dataset(dataset(duplicate))
+        self.runner.add_snapshot(dataset(self.install), duplicate.bare)
         checkpoint = self.runner.add_snapshot(
             dataset(self.install),
             self.apt.bare,
@@ -58,6 +152,12 @@ class ZfsStorageTest(_support.TemporaryRootTest):
         self.assertEqual(by_name[self.apt.name].kind, "live")
         self.assertEqual(by_name[self.manual.name].kind, "checkpoint")
         self.assertEqual(by_name["@os-0001"].kind, "live")
+        self.assertNotIn(duplicate.name, by_name)
+        self.assertEqual(by_name[duplicate.name + "~dataset"].kind, None)
+        self.assertEqual(
+            by_name[duplicate.name + "~duplicate-os-000001-20261124-101500Z-install"].kind,
+            None,
+        )
 
     def test_snapshot_records_parent_and_abandons_a_partial_snapshot(self) -> None:
         self.storage.snapshot(self.install, self.apt)
@@ -118,6 +218,23 @@ class ZfsStorageTest(_support.TemporaryRootTest):
         self.runner.add_dataset(dataset(self.install) + "/child")
         with self.assertRaisesRegex(Refused, "child"):
             self.storage.delete(self.install)
+
+    def test_delete_refuses_held_checkpoints_and_names_the_hold(self) -> None:
+        self.runner.add_snapshot(dataset(self.install), self.apt.bare, holds=("keep-before-upgrade",))
+
+        with self.assertRaisesRegex(Refused, "keep-before-upgrade"):
+            self.storage.delete(self.apt)
+
+        del self.runner.snapshots[f"{dataset(self.install)}@{self.apt.bare}"]
+        own_snapshot = self.runner.add_snapshot(
+            dataset(self.install),
+            self.install.bare,
+            holds=("keep-install",),
+        )
+        self.runner.root_source = "rpool/ROOT/recovery"
+        with self.assertRaisesRegex(Refused, "keep-install"):
+            self.storage.delete(self.install)
+        self.assertIn(own_snapshot, self.runner.snapshots)
 
     def test_delete_removes_a_live_be_and_its_unheld_same_leaf_snapshot(self) -> None:
         self.runner.add_snapshot(dataset(self.install), self.install.bare)
