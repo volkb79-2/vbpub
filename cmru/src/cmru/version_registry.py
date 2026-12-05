@@ -34,13 +34,15 @@ MAX_REGISTRY_ITEMS = 5000
 # because that is the set whose manifests this command would fetch.
 MAX_OCI_TAG_MATCHES = MAX_REGISTRY_ITEMS
 
-# The mirror warning is deduplicated for the lifetime of one resolve process,
-# so a sweep across many Docker Hub targets gets one line per failure reason.
+# The mirror warning is deduplicated per resolve (the CLI runs one resolve per
+# process), so a sweep across many Docker Hub targets gets one line per reason.
 _MANIFEST_FALLBACK_WARNINGS: set[tuple[str, str]] = set()
 
 
 def reset_request_state() -> None:
-    """Reset process-local registry request state between resolves and in tests."""
+    """Reset process-local budget and warning state between resolves and in tests."""
+    global _REQUEST_BUDGET
+    _REQUEST_BUDGET = None
     _MANIFEST_FALLBACK_WARNINGS.clear()
 
 
@@ -69,6 +71,53 @@ class RegistryRateLimitedError(RegistryError):
         self.retry_after = retry_after
         self.window = window
         self.url = url
+
+
+class RegistryRequestBudgetExceeded(RegistryError):
+    """A resolve reached its explicit registry-request ceiling."""
+
+    def __init__(self, budget: int, requests: int):
+        super().__init__(f"registry request budget {budget} reached after {requests} request(s)")
+        self.budget = budget
+        self.requests = requests
+
+
+class RequestBudget:
+    """One resolve's process-local cap, shared by every registry request path."""
+
+    def __init__(self, limit: int):
+        if limit < 1:
+            raise ValueError("registry request budget must be a positive integer")
+        self.limit = limit
+        self.requests = 0
+
+    def start_request(self) -> None:
+        if self.requests >= self.limit:
+            raise RegistryRequestBudgetExceeded(self.limit, self.requests)
+        self.requests += 1
+
+
+# One process, one resolve: versions.py installs this module-level budget for a
+# single command. Both network chokepoints count here, across OCI and other sources.
+_REQUEST_BUDGET: RequestBudget | None = None
+
+
+def install_request_budget(budget: RequestBudget | None) -> None:
+    global _REQUEST_BUDGET
+    _REQUEST_BUDGET = budget
+
+
+def request_budget_enabled() -> bool:
+    return _REQUEST_BUDGET is not None
+
+
+def request_count() -> int:
+    return _REQUEST_BUDGET.requests if _REQUEST_BUDGET is not None else 0
+
+
+def _count_registry_request() -> None:
+    if _REQUEST_BUDGET is not None:
+        _REQUEST_BUDGET.start_request()
 
 
 # A 429 that carries a short Retry-After is retried; anything longer (or no
@@ -205,6 +254,7 @@ def _urlopen(request: urllib.request.Request, *, timeout: int):
 
 
 def _request(url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes, dict[str, str]]:
+    _count_registry_request()
     request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     request_headers.update(headers or {})
     request = urllib.request.Request(url, headers=request_headers)
@@ -619,6 +669,8 @@ class _OCIClient:
         }
         try:
             response = _request(mirror_url, mirror_headers)
+        except RegistryRequestBudgetExceeded:
+            raise
         except RegistryError as mirror_error:
             # Keep the mirror's host and response detail in this message. The
             # original Hub failure remains the cause; a mirror quota is not a
@@ -631,6 +683,7 @@ class _OCIClient:
         return response
 
     def _authorized_request_once(self, url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes, dict[str, str]]:
+        _count_registry_request()
         request_headers = {"User-Agent": USER_AGENT, **dict(headers or {})}
         if self.token:
             request_headers["Authorization"] = f"Bearer {self.token}"

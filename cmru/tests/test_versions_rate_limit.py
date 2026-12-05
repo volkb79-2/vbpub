@@ -341,6 +341,45 @@ def test_authorized_request_once_maps_429_before_auth_challenge(monkeypatch):
     assert info.value.window == 3600
 
 
+def test_request_budget_counts_plain_and_authorized_request_chokepoints(monkeypatch):
+    calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        return _Response(b"ok")
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    registry.install_request_budget(registry.RequestBudget(2))
+    registry._request("https://registry.example/plain")
+    client = _client()
+    client.token = "hub-only-test-token"
+    client._authorized_request_once("https://registry.example/authorized")
+
+    with pytest.raises(registry.RegistryRequestBudgetExceeded) as info:
+        registry._request("https://registry.example/over-budget")
+    assert info.value.budget == 2 and info.value.requests == 2
+    assert registry.request_count() == 2 and len(calls) == 2
+
+
+def test_request_budget_interrupting_manifest_fallback_stays_a_budget_error(monkeypatch):
+    calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        raise _http_error(429, url=request.full_url, ratelimit_remaining="0;w=3600")
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    registry.install_request_budget(registry.RequestBudget(1))
+    client = registry._OCIClient("https://registry-1.docker.io", "library/alpine", {})
+    client.token = "hub-only-test-token"
+
+    with pytest.raises(registry.RegistryRequestBudgetExceeded) as info:
+        client.tag_evidence("latest")
+
+    assert info.value.budget == 1 and info.value.requests == 1
+    assert len(calls) == 1 and "registry-1.docker.io" in calls[0]
+
+
 # --- newest-first OCI scan ------------------------------------------------------------------
 
 def _scan(monkeypatch, tags: list[str], stamps: dict[str, datetime], cutoff, constraint="*"):
