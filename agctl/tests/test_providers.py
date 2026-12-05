@@ -73,35 +73,36 @@ def test_a_valid_document_loads_every_declared_fact(tmp_path):
 
 
 def test_a_quoted_dotted_id_is_one_provider_key(tmp_path):
-    # A bare `[provider.openai-codex]` header is TOML for nested tables and is refused below;
-    # the quoted form is the one the registry accepts, and it yields ONE provider id.
+    # Quoting is the documented spelling, and it yields ONE provider id per table.
     registry = ag_providers.load(_write(tmp_path, VALID))
 
     assert "openai-codex" in registry.providers
     assert "openai" not in registry.providers
 
 
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        # A bare header with no keys: TOML splits the id, so the loader sees `openai` holding a
-        # `codex` sub-table and NO provider key at all.
-        ("", "declares no provider key"),
-        # A bare header carrying the real keys: the split is the same mistake spelled with a
-        # full table, and the refusal names the id TOML actually produced.
-        (
-            'kind = "openai-subscription"\napi_dialect = "openai-codex"\n',
-            "provider id 'openai' was read as nested tables",
-        ),
-    ],
-)
-def test_an_unquoted_dotted_id_is_refused_rather_than_read_as_nested_tables(
-    tmp_path, body, expected
-):
-    text = "schema_version = 1\n\n[provider.openai-codex]\n" + body
+def test_a_hyphenated_id_needs_no_quotes_to_stay_one_key(tmp_path):
+    # TOML nests on the DOT, so `openai-codex` has no dot: quoted and bare spellings parse
+    # identically and both yield one provider id. Only an id that CONTAINS a dot splits.
+    bare = _write(tmp_path, VALID.replace('[provider."openai-codex"]', "[provider.openai-codex]"))
 
-    with pytest.raises(ag_config.ConfigError, match=expected):
+    registry = ag_providers.load(bare)
+
+    assert "openai-codex" in registry.providers
+
+
+def test_a_dotted_provider_id_is_refused_rather_than_read_as_nested_tables(tmp_path):
+    # A real id with a dot in it (`gpt-6.2-sol`-shaped service names exist) is `provider.gpt-6`
+    # + `.2-sol` when unquoted: the registry would see a provider of only sub-tables and no
+    # service fact at all, so the refusal names the id TOML actually produced and says to quote.
+    text = 'schema_version = 1\n\n[provider.gpt-6.2-sol]\nkind = "openai-subscription"\n'
+
+    with pytest.raises(ag_config.ConfigError, match="quote every dotted id") as raised:
         ag_providers.load(_write(tmp_path, text))
+
+    message = str(raised.value)
+    assert str(tmp_path / "providers.toml") in message
+    assert "gpt-6" in message
+    assert "provider table needs the scalar keys" in message
 
 
 def test_a_document_declaring_no_provider_is_an_empty_registry(tmp_path):

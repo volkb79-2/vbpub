@@ -238,29 +238,19 @@ def _provider(provider_id: str, body: Any, path: Path) -> Provider:
 def _nested_id_refusal(path: Path, provider_id: str, body: Mapping[str, Any]) -> str:
     """The refusal message for a provider id TOML read as nested tables.
 
-    A provider id is usually dotted (`openai-codex`), so a bare header has two possible
-    readings and the refusal names the one the document produced:
-
-    * a table of only sub-tables (`[provider.openai-codex]` + `[provider.openai-codex.account.
-      "volker"]`) is a provider that declares no provider key;
-    * a table of scalars and sub-tables (`[provider."openai"...]` split, or a bare header with
-      real keys) is a provider whose canonical spelling is quoted. Refusing by the id it
-      actually produced means the reader is told to quote, not to add a field they wrote.
+    A hyphenated id (`openai-codex`) has no dot and parses identically quoted or not; an id
+    that CONTAINS a dot (`gpt-6.2-sol`) splits on that dot when the header is unquoted, so the
+    registry would see a provider whose only content is a sub-table and no service fact.
+    Quoting is the spelling that keeps one id, so the refusal says so and names the id TOML
+    actually produced.
     """
 
     nested = ", ".join(sorted(body)) or "(no keys)"
-    scalars = sorted(key for key, value in body.items() if not isinstance(value, dict))
-    if scalars:
-        return (
-            f"{path}: provider id {provider_id!r} was read as nested tables (keys: "
-            f"{', '.join([*scalars, nested])}); every dotted id must be quoted, so a provider "
-            'table is spelled [provider."<id>"] and its id stays ONE registry key'
-        )
     return (
         f"{path}: [provider.{provider_id}] declares no provider key, only nested table(s) "
-        f"({nested}); a bare dotted id is read as nested tables, so quote every dotted id "
-        f'([provider."{provider_id}"]) and every dotted id below it, and a provider table '
-        "needs the scalar keys kind and api_dialect"
+        f"({nested}); an unquoted id containing a dot is read as nested tables, so quote "
+        f'every dotted id ([provider."{provider_id}"]) and every dotted id below it, and a '
+        "provider table needs the scalar keys kind and api_dialect"
     )
 
 
@@ -278,12 +268,15 @@ def load(path: Path) -> ProviderRegistry:
         )
     providers: dict[str, Provider] = {}
     for provider_id, body in table.items():
-        if isinstance(body, dict) and all(isinstance(value, dict) for value in body.values()):
-            # Only tables, no scalar at all: a real provider carries `kind` and `api_dialect` as
-            # strings, so this is either a bare dotted header (`[provider.openai-codex]` is TOML
-            # for `provider.openai.codex`) or a provider table that declares nothing usable.
-            # Both are refused here rather than reported as a missing `kind` in a table the
-            # reader never meant to write.
+        if (
+            isinstance(body, dict)
+            and ACCOUNT_TABLE not in body
+            and all(isinstance(value, dict) for value in body.values())
+        ):
+            # A table holding only sub-tables and no provider key (not even an account list):
+            # an id with a dot was split into nesting, so nothing in this document describes a
+            # service. A provider that DOES declare accounts is a real provider table, and it
+            # goes through the normal field checks (where a missing `kind` is named).
             raise ConfigError(_nested_id_refusal(path, provider_id, body))
         providers[provider_id] = _provider(provider_id, body, path)
     return ProviderRegistry(path=path, providers=providers)
