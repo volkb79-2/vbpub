@@ -105,6 +105,29 @@ class Paths:
         return self.esp / "EFI" / "debian"
 
     @property
+    def esp_zbm_dir(self) -> Path:
+        """ZFSBootMenu's primary ESP directory."""
+
+        return self.esp / "EFI" / "ZBM"
+
+    @property
+    def esp_zbm_efi(self) -> Path:
+        return self.esp_zbm_dir / "zfsbootmenu.EFI"
+
+    @property
+    def esp_zbm_backup(self) -> Path:
+        return self.esp_zbm_dir / "zfsbootmenu.EFI.bak"
+
+    @property
+    def zbm_efi_source(self) -> Path:
+        """The versioned, installer-verified ZBM artifact staged on the target."""
+
+        return self.absolute(
+            "/usr/local/share/debian-rollback/"
+            "zfsbootmenu-recovery-x86_64-v3.1.0-linux6.12.EFI"
+        )
+
+    @property
     def esp_debian_shim(self) -> Path:
         return self.esp_debian_dir / "shimx64.efi"
 
