@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Added
+- **tmux extended keys: Shift+Enter now inserts a newline in `pi` (and terminal-features `extkeys`).**
+  `customization/tmux.conf` (installed to `/etc/tmux.conf` by the Dockerfile) never set `extended-keys`,
+  so tmux ran at its default `off` and, per tmux(1), "reports only standard keys": the outer terminal's
+  Shift+Enter was reduced to a plain CR before the pane, so TUI agents that request xterm
+  `modifyOtherKeys=2` (pi writes `ESC[>4;2m` and parses `ESC[13;2u`) saw Enter and submitted instead of
+  inserting a newline. Claude Code was unaffected (it has its own native Shift+Enter path). The file now
+  sets `terminal-features ",*:extkeys"` (tells tmux the outer terminal supports extended keys),
+  `extended-keys on`, and `extended-keys-format csi-u` (the form pi parses; `xterm` emits
+  `ESC[27;2;13~` which it does not). `extended-keys` is server-scope, so it takes effect on the next
+  server start (a devcontainer rebuild or a fresh tmux server); a live server keeps what it booted with. The
+  block carries a comment with the byte-level test (raw-read `\x1b[13;2u` vs a plain `\x1b\r`).
 - `mdt-docker-auth`: the docker.io credential source for a VS Code devcontainer's shell. Measured
   2026-12-04: the Dev Containers extension's `credsStore` helper forwards over the Unix socket of the
   window that last connected (`$REMOTE_CONTAINERS_IPC`); a terminal from another window gets `err: exit
