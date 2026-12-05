@@ -1185,6 +1185,11 @@ def cmd_prune(context: Context, command: Sequence[str]) -> int:
     for state in doomed:
         try:
             context.storage.delete(state)
+        except Refused as error:
+            prefix = "warning: " if context.storage.name == "zfs" else ""
+            context.err(f"dr-state: {prefix}could not delete {state.name}: {error}")
+            failed = failed or context.storage.name != "zfs"
+            continue
         except DrStateError as error:
             context.err(f"dr-state: could not delete {state.name}: {error}")
             failed = True
