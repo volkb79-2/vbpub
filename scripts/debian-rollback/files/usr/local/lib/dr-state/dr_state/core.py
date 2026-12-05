@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TextIO
 
 from . import FORMAT, apt, ids, metadata, retention
@@ -862,56 +862,63 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
         delegator_status.st_mode
     ):
         raise Refused(f"GRUB delegator {delegator} is not a regular file")
-    # Read its content because a regular leftover or tampered delegator can name another menu.
+    # A negative parser cannot enumerate GRUB's grammar; accept only dr-state's own exact template.
     try:
-        delegator_contents = delegator.read_text(encoding="utf-8")
+        delegator_contents = delegator.read_bytes().decode("utf-8")
     except (OSError, UnicodeError) as error:
         raise Refused(
-            f"cannot determine the menu the delegator names from {delegator}: {error}"
+            f"cannot read GRUB delegator {delegator}: {error}"
         ) from error
-    named_menus: list[PurePosixPath] = []
-    for line in delegator_contents.splitlines():
-        directive = line.partition("#")[0]
-        fields = directive.split()
-        commands = [part for field in fields for part in field.split(";") if part]
-        if "configfile" not in commands:
-            continue
-        if fields[0] != "configfile" or len(fields) != 2 or ";" in directive:
-            raise Refused(
-                f"cannot determine the menu the delegator names from {delegator}"
-            )
-        named_menu = PurePosixPath(fields[1])
-        if (
-            not named_menu.is_absolute()
-            or named_menu.parts[0] != "/"
-            or ".." in named_menu.parts
-            or "\0" in fields[1]
-        ):
-            raise Refused(
-                f"cannot determine the menu the delegator names from {delegator}"
-            )
-        named_menus.append(named_menu)
-    if len(named_menus) != 1:
-        raise Refused(
-            f"cannot determine the menu the delegator names from {delegator}"
-        )
-    target_path = context.paths.absolute(
-        PurePosixPath("/boot/efi") / named_menus[0].relative_to("/")
+    expected_uuid = _esp_uuid(context.paths)
+    expected_template = (
+        f"search --no-floppy --fs-uuid --set=root {expected_uuid}\n"
+        "configfile /EFI/dr/grub.cfg\n"
     )
-    try:
-        target_status = os.lstat(target_path)
-    except FileNotFoundError as error:
-        raise Refused(
-            f"GRUB delegator {delegator} names missing menu {target_path} after gen-menu"
-        ) from error
-    except OSError as error:
-        raise Refused(
-            f"cannot inspect menu {target_path} named by GRUB delegator {delegator}: {error}"
-        ) from error
-    if stat.S_ISLNK(target_status.st_mode) or not stat.S_ISREG(target_status.st_mode):
-        raise Refused(
-            f"GRUB delegator {delegator} names menu {target_path} that is not a regular file after gen-menu"
-        )
+    if delegator_contents not in (expected_template, expected_template[:-1]):
+        expected_lines = expected_template.splitlines()
+        actual_lines = delegator_contents.splitlines()
+        actual_nonempty_lines = [line for line in actual_lines if line]
+        if len(actual_nonempty_lines) > len(expected_lines):
+            difference = (
+                "has extra non-empty line(s); expected exactly "
+                f"{expected_lines!r}, got {actual_nonempty_lines!r}"
+            )
+        elif len(actual_nonempty_lines) < len(expected_lines):
+            difference = (
+                "is missing non-empty line(s); expected exactly "
+                f"{expected_lines!r}, got {actual_nonempty_lines!r}"
+            )
+        elif actual_nonempty_lines[0] != expected_lines[0]:
+            search_prefix = "search --no-floppy --fs-uuid --set=root "
+            if actual_nonempty_lines[0].startswith(search_prefix):
+                actual_uuid = actual_nonempty_lines[0][len(search_prefix) :]
+                difference = (
+                    f"has wrong UUID {actual_uuid!r} in its search line; "
+                    f"expected {expected_uuid!r}"
+                )
+            else:
+                difference = (
+                    f"has a different search line; expected {expected_lines[0]!r}, "
+                    f"got {actual_nonempty_lines[0]!r}"
+                )
+        elif actual_nonempty_lines[1] != expected_lines[1]:
+            configfile_prefix = "configfile "
+            if actual_nonempty_lines[1].startswith(configfile_prefix):
+                actual_target = actual_nonempty_lines[1][len(configfile_prefix) :]
+                difference = (
+                    f"has wrong target {actual_target!r}; expected "
+                    "'/EFI/dr/grub.cfg'"
+                )
+            else:
+                difference = (
+                    f"has a different configfile line; expected {expected_lines[1]!r}, "
+                    f"got {actual_nonempty_lines[1]!r}"
+                )
+        elif "" in actual_lines:
+            difference = "contains an extra blank line outside the exact template"
+        else:
+            difference = "uses noncanonical line endings or trailing bytes"
+        raise Refused(f"GRUB delegator {delegator} {difference}")
     menu = context.paths.esp_grub_cfg
     try:
         menu_status = os.lstat(menu)
