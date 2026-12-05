@@ -122,7 +122,7 @@ else
   exit 1
 fi
 
-sha256sum --check "$WORK/positive.iso.sha256" >/dev/null \
+(cd "$WORK" && sha256sum --check positive.iso.sha256) >/dev/null \
   || { echo "FAIL synthetic-build: output checksum does not match the built ISO" >&2; exit 1; }
 xorriso -osirrox on -indev "$WORK/positive.iso" -extract /dr/target-filesystem "$WORK/target-filesystem" >/dev/null 2>&1
 printf 'zfs\n' >"$WORK/expected-filesystem"
