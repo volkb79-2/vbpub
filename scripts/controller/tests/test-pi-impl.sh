@@ -3303,6 +3303,53 @@ check_mode_rule_paragraph() {
   contains "$REVIEW_RULES" 'say that it is unknown' 'the review rule names the honest report of an unreadable fact'
 }
 
+# CTL-106: an EXPLICITLY EMPTY PI_EXTRA_ARGS is a caller saying "no extra
+# arguments". lib.sh sources controller.local.env with `set -a`, so without the
+# `caller_pi_extra_args_set` restore in pi-impl.sh the host file's seam leaks into
+# the launch -- and for a REVIEW launch that is a widening, from a file the caller
+# never consulted. No mutant targeted that line, so this witness is what makes the
+# guarantee scoreable. The non-empty twin is witnessed by mode-local-env above.
+check_extra_args_empty_not_weaker() {
+  local home=$ROOT/extra-env-home rc=0
+  rm -rf "$home"; mkdir -p "$home"
+  printf 'PI_EXTRA_ARGS="--verbose"\n' > "$home/controller.local.env"
+  clean_worktree
+  argv_reset
+  # PI_EXTRA_ARGS='' is SET and EMPTY: pi-impl.sh must keep it empty rather than
+  # adopt the file's --verbose. An unset value would legitimately keep the file's.
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker CONTROLLER_HOME="$home" \
+    CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    CONTROLLER_OD_STATE="$ROOT/extra-env-state.json" PI_LIVE=0 PI_EXTRA_ARGS='' \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=extra-env-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" extra-env > "$ROOT/extra-env.launch.log" 2>&1 < /dev/null || rc=$?
+  [[ $rc == 0 ]] || { cat "$ROOT/extra-env.launch.log" >&2; fail 'a launch with an empty caller PI_EXTRA_ARGS failed'; }
+  argv_elements
+  local arg
+  for arg in "${ARGV[@]}"; do
+    [[ $arg != --verbose ]] || fail 'an explicitly empty PI_EXTRA_ARGS let controller.local.env add --verbose'
+  done
+  # The launch must not ANNOUNCE a seam it did not carry: the announcement counts
+  # the arguments actually added, so "adds 1" here would mean the leak returned.
+  ! grep -q 'PI_EXTRA_ARGS adds' "$ROOT/extra-env.launch.log" \
+    || fail 'an empty caller PI_EXTRA_ARGS still announced extra arguments'
+  # The other direction: the SAME host file with an UNSET caller value DOES apply,
+  # so this witness is proven to observe the file rather than a broken fixture.
+  rm -rf "$home"; mkdir -p "$home"
+  printf 'PI_EXTRA_ARGS="--verbose"\n' > "$home/controller.local.env"
+  argv_reset
+  rc=0
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker CONTROLLER_HOME="$home" \
+    CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    CONTROLLER_OD_STATE="$ROOT/extra-env-state2.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=extra-env-session2 FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" extra-env2 > "$ROOT/extra-env2.launch.log" 2>&1 < /dev/null || rc=$?
+  [[ $rc == 0 ]] || { cat "$ROOT/extra-env2.launch.log" >&2; fail 'the unset-caller control launch failed'; }
+  grep -q 'PI_EXTRA_ARGS adds 1' "$ROOT/extra-env2.launch.log" \
+    || fail 'an UNSET caller value did not adopt controller.local.env, so this witness proves nothing'
+}
+
 # A controller.local.env that names a mode must not survive a caller who named
 # the other one: lib.sh sources that file with `set -a`, so this is the seam a
 # host setting would otherwise use to flip a review back to a shell. And on a
@@ -4347,6 +4394,7 @@ PY
     mode-review-material-unreadable) clean_worktree; check_mode_review_material_unreadable ;;
     mode-rules-file) check_rule_file_missing_refused ;;
     mode-local-env) check_mode_local_env_not_weaker ;;
+    extra-args-empty) check_extra_args_empty_not_weaker ;;
     mode-prompt|mode-prompt-review)
       # The rule paragraph is appended to EVERY prompt of the mode, and the review
       # one says the opposite of the implementer one among things an agent may do.
