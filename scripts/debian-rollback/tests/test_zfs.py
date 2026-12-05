@@ -130,6 +130,25 @@ class ZfsStorageTest(_support.TemporaryRootTest):
         core._ensure_control(context)
         self.assertTrue(context.paths.metadata_dir.is_dir())
 
+    def test_prune_skips_a_held_zfs_checkpoint_and_continues(self) -> None:
+        version = "6.12.117+deb13-amd64"
+        kernels = {version: (b"kernel", b"initrd")}
+        self.runner.datasets[dataset(self.install)].kernels = kernels
+        held = self.runner.add_snapshot(
+            dataset(self.install), self.apt.bare, holds=("keep-before-upgrade",)
+        )
+        removable = self.runner.add_snapshot(dataset(self.install), self.manual.bare)
+        put_boot(self.root, kernels)
+        self.paths.esp.mkdir(parents=True)
+        self.paths.esp_dir.mkdir(parents=True)
+        self.paths.esp_marker.write_text("zfsbootmenu\n", encoding="utf-8")
+        context = core.make_context(self.paths, runner=self.runner)
+
+        self.assertEqual(core.cmd_prune(context, ("--keep", "0")), 0)
+
+        self.assertIn(held, self.runner.snapshots)
+        self.assertNotIn(removable, self.runner.snapshots)
+
     def test_list_reports_live_and_checkpoint_once_and_keeps_unmanaged(self) -> None:
         self.runner.add_dataset("rpool/ROOT/os-0001")
         duplicate = state(4, 18, "duplicate")
