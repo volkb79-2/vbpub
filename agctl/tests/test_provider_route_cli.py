@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 
@@ -589,6 +590,18 @@ def _fenced(text: str, language: str) -> list[str]:
         else:
             current.append(line)
     return blocks
+
+
+def _relative_links(text: str) -> list[str]:
+    """Every relative `[text](target)` link target in one document (absolute and anchors skipped)."""
+
+    targets: list[str] = []
+    for match in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", text):
+        target = match.group(1).strip()
+        if not target or target.startswith(("http://", "https://", "#", "mailto:")):
+            continue
+        targets.append(target.split("#", 1)[0])
+    return targets
 
 
 def _bash_verbs(text: str) -> list[str]:
