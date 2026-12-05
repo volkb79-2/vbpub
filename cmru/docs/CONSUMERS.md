@@ -833,7 +833,11 @@ the OCI match ceiling; above it the message says a SemVer target would be refuse
 measured count), the target's own `age_window_days` including `0`, and the fact that an exact
 `version` + `reason` override is not supported for rolling selection while it is for SemVer
 selection. The published remedies are the ones the shipped tool accepts, so following the message
-does not run into a second refusal.
+does not run into a second refusal. When the match count cannot be measured the message prints no
+count and says the listing could not be read, rather than recommending SemVer selection on a
+number it never obtained; a registry rate limit is a different answer — the listing exists and
+the run was refused by the registry, so it reports exit 5 and tells you to rerun after the window
+instead of claiming the listing was unreadable.
 
 For `cmru versions init`, package names and ranges come from the project's declared discovery
 scope. `scope = "shipped"` is the default: it includes `requirements.in`, Python

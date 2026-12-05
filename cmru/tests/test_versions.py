@@ -4776,3 +4776,66 @@ def test_semver_refusal_never_prints_a_count_it_could_not_measure(monkeypatch):
     assert "(13 days remaining)" in message
     assert "`0` = no minimum age" in message
     assert "override is supported here" in message
+
+
+def test_cap_probe_propagates_a_rate_limit_rather_than_an_unreadable_listing(
+    monkeypatch, capsys, tmp_path,
+):
+    """REV-C3: a 429 during the cap probe is a rate limit (exit 5), not `"unknown"`.
+
+    ``_oci_match_cap_status`` used to fold every :class:`registry.RegistryError`
+    into ``(None, "unknown")``, so a rate limit reached the operator as "the
+    listing could not be read" and the refusal that decorates it exited 2. The
+    two states are different: ``"unknown"`` means a comparison could not be made,
+    a 429 means the registry refused this run and a rerun after its window
+    succeeds (CONSUMERS.md's exit-5 contract). The tags exist in both cases, but
+    only one of them is worth retrying.
+    """
+    source = {"image": "ghcr.io/acme/app", "tag": "v{version}"}
+
+    def limited(_self):
+        raise registry.RegistryRateLimitedError("registry rate limit (HTTP 429)", window=3600)
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", limited)
+    # (a) the probe itself propagates: it does not answer "unknown" for a 429.
+    with pytest.raises(registry.RegistryRateLimitedError):
+        versions._oci_match_cap_status(source, "v{version}", "*")
+    # ...and the unreadable-listing state is still exactly what it was, so this
+    # test pins the distinction rather than only the new arm.
+    monkeypatch.setattr(
+        registry._OCIClient, "iter_pages",
+        lambda _self: (_ for _ in ()).throw(registry.RegistryError("could not reach registry")),
+    )
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (None, "unknown")
+
+    # (b) end to end: a rolling refusal that must measure the ceiling exits 5.
+    # Before this fix the same path exited 2 through the refusal it decorates.
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", limited)
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim",
+        "sha256:" + "a" * 64,
+    ))
+    rolling_root = (
+        '[versions]\nage_window_days = 14\n\n[versions.targets."oci.node"]\n'
+        'mode = "single"\nconstraint = "*"\n\n[versions.targets."oci.node".oci]\n'
+        'image = "docker.io/library/node"\ntag = "26-slim"\nselection = "rolling"\n'
+    )
+    root_config, _project_root = _estate(tmp_path, root_versions=rolling_root)
+    monkeypatch.chdir(tmp_path)
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.RATE_LIMITED
+    ) == 5
+    error = capsys.readouterr().err
+    # The operator gets the documented 429 answer, not a false "unreadable listing".
+    assert "HTTP 429" in error
+    assert "rerun the same command after the rate-limit window" in error
+    assert "could not be assessed" not in error
+    assert "did not answer" not in error
