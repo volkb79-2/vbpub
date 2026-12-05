@@ -140,21 +140,33 @@ class ZfsStorage:
                 snapshot
                 for snapshot in candidates
                 if snapshot.split("@", 1)[0] == f"{ROOT_DATASET}/{leaf}"
-                or any(origin == snapshot for origin in direct.values())
+                or any(
+                    self._leaf(dataset) == leaf and origin == snapshot
+                    for dataset, origin in direct.items()
+                )
             ]
             remaining = [snapshot for snapshot in candidates if snapshot not in folded]
             if not remaining:
                 continue
 
-            if len(remaining) > 1:
-                if not folded and name in result:
-                    live = result.pop(name)
-                    synthetic = f"{name}~dataset"
+            if name in result:
+                live = result.pop(name)
+                synthetic = f"{name}~dataset"
+                result[synthetic] = Stored(
+                    name=synthetic,
+                    kind=None,
+                    origin=live.origin,
+                )
+                for snapshot in sorted(remaining):
+                    holder = snapshot.split("@", 1)[0].removeprefix(ROOT_DATASET + "/")
+                    synthetic = f"{name}~duplicate-{holder}"
                     result[synthetic] = Stored(
                         name=synthetic,
                         kind=None,
-                        origin=live.origin,
+                        origin=self._snapshot_parent(snapshot),
                     )
+                continue
+            if len(remaining) > 1:
                 for snapshot in sorted(remaining):
                     holder = snapshot.split("@", 1)[0].removeprefix(ROOT_DATASET + "/")
                     synthetic = f"{name}~duplicate-{holder}"
@@ -165,14 +177,6 @@ class ZfsStorage:
                     )
                 continue
             snapshot = remaining[0]
-            if name in result and not folded:
-                live = result.pop(name)
-                synthetic = f"{name}~dataset"
-                result[synthetic] = Stored(
-                    name=synthetic,
-                    kind=None,
-                    origin=live.origin,
-                )
             parent = self._snapshot_parent(snapshot)
             result[name] = Stored(
                 name=name,
@@ -409,6 +413,38 @@ class ZfsStorage:
         self._run(["zfs", "promote", dataset])
         self._ensure_be_properties(dataset, holder)
 
+    def rename_running_clone(self, state: ids.StateId) -> None:
+        """Name a running unmanaged ZBM clone after the checkpoint it came from."""
+
+        running = self.running()
+        if running is None or ids.parse(running) is not None:
+            raise Refused("running ZFS root is not an unmanaged boot-environment clone")
+        leaf = self._safe_leaf(running)
+        if leaf is None:
+            raise Refused(f"running ZFS root {running} has an unsafe dataset name")
+        source = f"{ROOT_DATASET}/{leaf}"
+        datasets, _ = self._inventory()
+        origin = datasets.get(source)
+        if not origin or origin == "-" or "@" not in origin:
+            raise Refused(f"running ZFS root {running} has no checkpoint origin")
+        origin_leaf = origin.rsplit("@", 1)[1]
+        if ids.parse(self._state_name(origin_leaf)) != state:
+            raise Refused(
+                f"running ZFS root {running} was not cloned from checkpoint {state.name}"
+            )
+        destination = self.locator(state)
+        if destination in datasets:
+            raise Refused(
+                f"cannot rename running ZFS root {running}; {destination} already exists"
+            )
+        self._run(["zfs", "rename", "-u", source, destination])
+        renamed_running = self.running()
+        if renamed_running != state.name:
+            raise StorageError(
+                f"ZFS root rename left findmnt reporting {renamed_running!r}; "
+                f"expected {state.name}"
+            )
+
     def _clones(self, snapshot: str, datasets: dict[str, str]) -> list[str]:
         clones = sorted(name for name, origin in datasets.items() if origin == snapshot)
         value, _ = self._property(snapshot, "clones")
@@ -419,6 +455,16 @@ class ZfsStorage:
                 if name.strip() and name.strip() not in clones
             )
         return sorted(clones)
+
+    def _holds(self, snapshot: str) -> list[str]:
+        output = self._run(["zfs", "holds", "-H", snapshot])
+        holds: list[str] = []
+        for line in output.splitlines():
+            fields = line.split("\t")
+            if len(fields) != 3 or fields[0] != snapshot or not fields[1]:
+                raise StorageError(f"malformed ZFS hold row {line!r}")
+            holds.append(fields[1])
+        return sorted(holds)
 
     def _bootfs(self) -> str:
         output = self._run(
@@ -433,11 +479,16 @@ class ZfsStorage:
         dataset = f"{ROOT_DATASET}/{state.bare}"
         if dataset not in datasets:
             snapshot = self._choose_checkpoint(state, snapshots)
+            holds = self._holds(snapshot)
             clones = self._clones(snapshot, datasets)
+            blockers: list[str] = []
+            if holds:
+                blockers.append("holds: " + ", ".join(holds))
             if clones:
+                blockers.append("dependent clones: " + ", ".join(clones))
+            if blockers:
                 raise Refused(
-                    f"cannot delete checkpoint {state.name}; dependent clones: "
-                    + ", ".join(clones)
+                    f"cannot delete checkpoint {state.name}; " + "; ".join(blockers)
                 )
             self._run(["zfs", "destroy", snapshot])
             return
@@ -463,11 +514,17 @@ class ZfsStorage:
                 + ", ".join(other_snapshots)
             )
         if own_snapshot in snapshots:
+            holds = self._holds(own_snapshot)
             clones = self._clones(own_snapshot, datasets)
+            blockers = []
+            if holds:
+                blockers.append("holds: " + ", ".join(holds))
             if clones:
+                blockers.append("dependent clones: " + ", ".join(clones))
+            if blockers:
                 raise Refused(
-                    f"cannot delete BE {state.name}; dependent clones of "
-                    f"{own_snapshot}: " + ", ".join(clones)
+                    f"cannot delete BE {state.name}; {own_snapshot} "
+                    + "; ".join(blockers)
                 )
             self._run(["zfs", "destroy", own_snapshot])
         self._run(["zfs", "destroy", dataset])

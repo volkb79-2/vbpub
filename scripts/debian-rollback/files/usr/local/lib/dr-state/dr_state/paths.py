@@ -11,12 +11,18 @@ class Paths:
     """The complete path vocabulary for a dr-state invocation."""
 
     sysroot: Path
+    control_root: Path | None = None
 
     def __post_init__(self) -> None:
         root = Path(self.sysroot)
         if not root.is_absolute():
             raise ValueError("sysroot must be an absolute path")
         object.__setattr__(self, "sysroot", root)
+        if self.control_root is not None:
+            control = Path(self.control_root)
+            if not control.is_absolute():
+                raise ValueError("control directory must be an absolute path")
+            object.__setattr__(self, "control_root", control)
 
     @classmethod
     def from_sysroot(cls, value: str | Path | None = None) -> Paths:
@@ -40,7 +46,12 @@ class Paths:
 
     @property
     def control_dir(self) -> Path:
-        return self.top / ".dr-state"
+        return self.control_root if self.control_root is not None else self.top / ".dr-state"
+
+    def with_control_dir(self, control_dir: Path) -> Paths:
+        """Return the same sysroot with the selected storage control directory."""
+
+        return Paths(self.sysroot, Path(control_dir))
 
     @property
     def metadata_dir(self) -> Path:

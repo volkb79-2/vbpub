@@ -135,7 +135,9 @@ class ZbmBoot:
             status = None
         except OSError as error:
             raise BootError(f"cannot inspect ESP file {destination}: {error}") from error
-        if status is not None and (stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode)):
+        if status is not None and (
+            stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode)
+        ):
             raise BootError(f"ESP file {destination} is not a regular file")
 
         file_descriptor, temporary_name = tempfile.mkstemp(
@@ -308,15 +310,26 @@ class ZbmBoot:
                 active, _ = self._property(dataset, "org.zfsbootmenu:active")
 
                 if canmount != "noauto" or canmount_source not in _LOCAL_SOURCES:
-                    violation(item.name, f"canmount must be local or received noauto, got {canmount!r} ({canmount_source})")
+                    violation(
+                        item.name,
+                        f"canmount must be local or received noauto, got {canmount!r} ({canmount_source})",
+                    )
                 if mountpoint != "/" or mountpoint_source not in _LOCAL_SOURCES:
-                    violation(item.name, f"mountpoint must be local or received /, got {mountpoint!r} ({mountpoint_source})")
-                if commandline_source not in _LOCAL_SOURCES:
-                    violation(item.name, "org.zfsbootmenu:commandline must be local or received")
+                    violation(
+                        item.name,
+                        f"mountpoint must be local or received /, got {mountpoint!r} ({mountpoint_source})",
+                    )
+                if commandline_source not in _LOCAL_SOURCES or commandline in {"", "-"}:
+                    violation(
+                        item.name,
+                        "org.zfsbootmenu:commandline must be present and local or received",
+                    )
                 if any(argument.startswith("root=") for argument in commandline.split()):
                     violation(item.name, "org.zfsbootmenu:commandline must not contain root=")
                 if active == "off":
-                    violation(item.name, "org.zfsbootmenu:active must not be off")
+                    violation(
+                        item.name, "org.zfsbootmenu:active must not be off"
+                    )
                 for prop in _LIMIT_PROPERTIES:
                     value, _ = self._property(dataset, prop)
                     if value not in {"", "-", "none", "0"}:

@@ -24,6 +24,7 @@ class Dataset:
 @dataclass
 class Snapshot:
     properties: dict[str, tuple[str, str]] = field(default_factory=dict)
+    holds: tuple[str, ...] = ()
 
 
 class ZfsModelRunner:
@@ -71,13 +72,14 @@ class ZfsModelRunner:
         leaf: str,
         *,
         properties: dict[str, tuple[str, str] | str] | None = None,
+        holds: tuple[str, ...] = (),
     ) -> str:
         name = f"{dataset}@{leaf}"
         values = {
             key: raw if isinstance(raw, tuple) else (raw, "local")
             for key, raw in (properties or {}).items()
         }
-        self.snapshots[name] = Snapshot(values)
+        self.snapshots[name] = Snapshot(values, holds)
         return name
 
     def _value(self, name: str, prop: str) -> tuple[str, str]:
@@ -149,6 +151,13 @@ class ZfsModelRunner:
             return self._list(argv)
         if argv[:2] == ["zfs", "get"]:
             return self._get(argv)
+        if argv[:2] == ["zfs", "holds"]:
+            name = argv[-1]
+            snapshot = self.snapshots.get(name)
+            rows = "" if snapshot is None else "".join(
+                f"{name}\t{tag}\t-\n" for tag in snapshot.holds
+            )
+            return Completed(stdout=rows)
         if argv[:2] == ["zfs", "snapshot"]:
             source = argv[-1]
             properties = dict(field.split("=", 1) for field in argv[3:-1])
@@ -183,6 +192,20 @@ class ZfsModelRunner:
                 dataset.origin = "-"
                 if holder in self.datasets:
                     self.datasets[holder].origin = promoted_snapshot
+            return Completed()
+        if argv[:2] == ["zfs", "rename"] and argv[2] == "-u":
+            source, target = argv[-2:]
+            self.datasets[target] = self.datasets.pop(source)
+            if self.root_source == source:
+                self.root_source = target
+            moved_snapshots: dict[str, Snapshot] = {}
+            for name in tuple(self.snapshots):
+                if name.startswith(source + "@"):
+                    moved_snapshots[name.replace(source + "@", target + "@", 1)] = self.snapshots.pop(name)
+            self.snapshots.update(moved_snapshots)
+            for dataset in self.datasets.values():
+                if dataset.origin.startswith(source + "@"):
+                    dataset.origin = dataset.origin.replace(source + "@", target + "@", 1)
             return Completed()
         if argv[:2] == ["zfs", "set"]:
             key, value = argv[2].split("=", 1)
