@@ -246,7 +246,7 @@ class SignedChainTest(_support.TemporaryRootTest):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(Refused, "extra non-empty line"):
+        with self.assertRaisesRegex(Refused, "extra line"):
             execute(context, ("gen-menu",))
 
     def test_gen_menu_refuses_delegator_with_extra_unrelated_line(self) -> None:
@@ -262,7 +262,7 @@ class SignedChainTest(_support.TemporaryRootTest):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(Refused, "extra non-empty line"):
+        with self.assertRaisesRegex(Refused, "extra line"):
             execute(context, ("gen-menu",))
 
     def test_gen_menu_refuses_delegator_with_wrong_esp_uuid(self) -> None:
