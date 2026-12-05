@@ -138,7 +138,7 @@ not_contains "$O" 'PRIME-MAIN-MARKER' 'platform does not print the main PRIME'
 not_contains "$O" 'D-BODY' 'platform does not print operator-decisions.md'
 rr core
 contains "$O" 'STATE-CORE-MARKER' 'core: STATE.md'
-not_contains "$O" 'CORE-HANDOFF-MARKER' 'core has no HANDOFF slice (only platform and assay do)'
+contains "$O" 'CORE-HANDOFF-MARKER' 'core: a HANDOFF.md with a RESUME block is printed (the file decides, not a list)'
 not_contains "$O" 'SUCCESSOR-CORE-MARKER' 'core: a successor older than STATE.md is not printed'
 contains "$O" 'vbpub-core-successor.md [successor handover] SKIPPED (not newer than STATE.md)' 'core: the skipped successor says so'
 contains "$O" 'PRIME-CORE-MARKER' 'core: PRIME-core.md'
@@ -191,6 +191,25 @@ rr vbpub-nostate PI_CTL_NAME=vbpub-nostate
 contains "$ROOT/err" 'usage:' 'a derived role without STATE.md prints the usage'
 mkdir -p "$STATE/nostate"
 rm -rf -- "$STATE/agctl" "$STATE/nostate"
+
+# --- 2c. a NEWEST-FIRST handover (the highest #N wins, not the last line) -------------------------
+# platform appends (oldest first); a project trove may prepend. "#N is newest" is the
+# block's own claim, so the read must follow the number, not the line order.
+mkdir -p "$STATE/revorder"
+printf 'STATE-REVORDER-MARKER\n' > "$STATE/revorder/STATE.md"
+cat > "$STATE/revorder/HANDOFF.md" <<'MD'
+## RESUME HERE #7 (newest, listed FIRST)
+REV-NEWEST-BLOCK
+(#7 12:00Z) REV-NEWEST-UPDATE
+## RESUME HERE #6 (older, listed after)
+REV-OLDER-BLOCK
+MD
+rr revorder PI_CTL_NAME=vbpub-revorder
+[[ $RC == 0 ]] || fail "newest-first project role exited $RC, not 0"
+contains "$O" 'newest RESUME HERE #7 block' 'a newest-first handover: the highest number is called newest'
+contains "$O" 'REV-NEWEST-BLOCK' 'a newest-first handover: the NEWEST block is printed'
+not_contains "$O" 'REV-OLDER-BLOCK' 'a newest-first handover: the older block is not printed'
+rm -rf -- "$STATE/revorder"
 
 # --- 3. missing everything --------------------------------------------------------------------------
 EMPTY=$ROOT/empty-state

@@ -792,6 +792,10 @@ mutant("scripts/controller/resume-read.sh", "resume-read-project-role-unguarded.
 mutant("scripts/controller/resume-read.sh", "resume-read-project-role-nopidns.sh",
        'if [[ -n $name && $role == "$name" ]]; then',
        'if false; then')
+# The newest RESUME block is the HIGHEST-numbered one, not the last line in the file:
+# a newest-first handover is legitimate and its #N claim is what names the newest block.
+mutant("scripts/controller/resume-read.sh", "resume-read-block-last-line.sh",
+       'if (n+0 >= best) { best=n+0; line=$1 }', 'if (1) { line=$1 }')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-agent-soft.py",
        '        if fill < soft:\n            return marker', '        if True:\n            return marker')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-role-env.py",
