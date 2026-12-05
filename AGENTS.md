@@ -575,6 +575,17 @@ commit — HEAD may have already moved under concurrent commits; leave the bad o
 buried and land a correct new commit instead. (Inside a private worktree none of
 this applies — commit normally.)
 
+**Never `git stash push`/`pop` in the shared checkout either (measured 2026-12-05).**
+It looks scoped and is not. `git stash push -- <pathspec>` stashes whatever that
+pathspec matches, including another agent's uncommitted work and *not* only your
+own, and a bare `git stash pop` takes the NEWEST entry — which in this repo may be
+weeks old. Both happened in one step: a push that captured nothing of mine, followed
+by a pop that replayed a two-month-old stash over a live checkout and conflicted.
+The owner could not have told the resurrected work from their own. To answer "is
+this failure pre-existing?", read `git show HEAD:<file>` or run the test in a
+throwaway worktree; if applying is genuinely needed, use `git stash apply <ref>`
+with an explicit ref, never bare `pop`, and only in a private worktree.
+
 ## User-facing docs are part of the change, not a follow-up (MANDATORY, estate-wide)
 
 > **A capability is not shipped when its code is green. It is shipped when a
