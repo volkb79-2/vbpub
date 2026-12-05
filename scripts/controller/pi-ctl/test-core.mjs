@@ -8,7 +8,7 @@ const { acknowledge, ackTimeoutMs, watchOnce } = await import(process.env.PI_CTL
 
 const { createController, verifySessionLockDescriptor } = await import(process.env.PI_CTL_CORE_MODULE ?? "./core.mjs");
 
-function fixture(envExtra = {}) {
+function fixture(envExtra = {}, options = {}) {
 	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ctl-core-"));
 	const repo = path.join(temp, "repo");
 	const root = path.join(temp, "state");
@@ -135,10 +135,11 @@ function fixture(envExtra = {}) {
 		PI_CTL_LOCK_FD: "12",
 		...envExtra,
 	};
+	const controllerCwd = typeof options.cwd === "function" ? options.cwd(temp, repo) : (options.cwd ?? repo);
 	const controller = createController(fakePi, {
 		fs: injectedFs,
 		env,
-		cwd: repo,
+		cwd: controllerCwd,
 		wrapperPath: wrapper,
 		spawn: (...args) => spawnImpl(...args),
 		pid: 987654321,
@@ -150,6 +151,7 @@ function fixture(envExtra = {}) {
 	return {
 		temp,
 		repo,
+		controllerCwd,
 		root,
 		wrapper,
 		jobWorktree,
@@ -1259,6 +1261,42 @@ test("start_job refuses invalid launchers, paths, routes and launcher-specific p
 		assert.match(result.content[0].text, expected);
 	}
 	assert.equal(spawnCalls, 0, "refusals happen before controller path lookup or launcher spawn");
+});
+
+// CTL-104: a controller launched with its cwd inside a git worktree took the WORKTREE for the
+// repository (a worktree's `.git` is a gitfile), so start_job looked for `<worktree>/.worktrees`
+// and refused every job. A sub-controller isolated in a worktree is the normal arrangement, so the
+// two rules (isolate in a worktree, dispatch only through start_job) composed into a dead end.
+test("start_job dispatches a job from a controller whose cwd is a linked git worktree", async (t) => {
+	let linkedDir;
+	const f = fixture({}, {
+		cwd(temp, repo) {
+			// A real linked-worktree layout: the main checkout's `.git` is a DIRECTORY holding
+			// `.git/worktrees/<name>`, and the worktree itself carries a `.git` FILE pointing at it.
+			fs.rmSync(path.join(repo, ".git"), { force: true });
+			const gitWorktreeDir = path.join(repo, ".git", "worktrees", "linked");
+			linkedDir = path.join(repo, ".worktrees", "linked");
+			fs.mkdirSync(gitWorktreeDir, { recursive: true, mode: 0o700 });
+			fs.mkdirSync(linkedDir, { recursive: true, mode: 0o700 });
+			fs.writeFileSync(path.join(gitWorktreeDir, "gitdir"), `${path.join(linkedDir, ".git")}\n`, { mode: 0o600 });
+			fs.writeFileSync(path.join(linkedDir, ".git"), `gitdir: ${gitWorktreeDir}\n`, { mode: 0o600 });
+			return linkedDir;
+		},
+	});
+	t.after(f.cleanup);
+	// The linked worktree has no `.worktrees` of its own, so accepting a job that lives under the
+	// MAIN checkout's `.worktrees` proves the repository resolved to the main checkout.
+	assert.equal(fs.existsSync(path.join(linkedDir, ".worktrees")), false, "the linked worktree has no .worktrees of its own");
+	const calls = configureJobSpawn(f, ({ options, child }) => {
+		fs.writeFileSync(path.join(f.jobRuns, "job-one.lock"), `pid=42 started_epoch=1 launch_token=${options.env.CONTROLLER_RUN_TOKEN}\n`);
+		return child;
+	});
+	const result = await startJobResultWithin(f.tools.get("start_job").execute("j1", jobParams(f, { launcher: "pi-impl" })));
+	// The old failure was the raw ENOENT from realpathSync; a refusal must never be that.
+	assert.doesNotMatch(result.content[0].text, /ENOENT|no such file or directory/,
+		"a job under the main checkout's .worktrees is accepted, so the repository resolved to the main checkout");
+	assert.match(result.content[0].text, /started with pi-impl/);
+	assert.ok(calls.length > 0, "the job actually launched");
 });
 
 test("start_job launches codex through the PID namespace with a sanitized environment and detached stdio", async (t) => {
