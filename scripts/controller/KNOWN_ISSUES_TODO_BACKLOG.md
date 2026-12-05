@@ -2809,3 +2809,30 @@ and the focus for this case is not in that list, so nothing runs it.
 owns the stream), or it asserts the DONE half only and drops the stdout half; then register a focus and a
 mutant so the lane can see a regression. Do not just delete the assertion: the `.done`-before-the-end half
 is a real false-verdict guard and should survive.
+
+## CTL-108 — `PI_CTL_PIDNS` typo refusal was unscored because the harness derived the script path
+
+**State:** FIXED 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl` sweeping the "correct but unscoreable" class
+
+**Problem.** `pi-ctl-pane.sh:142` refuses a `PI_CTL_PIDNS` value that is neither `on` nor `off`
+(`*) printf 'ERROR: ...'; exit 2`), and that is deliberately fail-closed: accepting a typo would move the
+sandbox boundary silently, in whichever direction the typo happened to resemble. The guard was correct,
+documented and tested (`test-pi-ctl.sh:283-293` requires a mistyped `=of` to be refused AND named), but no
+mutant could score it, so a regression would have been invisible.
+
+**Why it was unscoreable.** `mutate-sources.py` had zero targets on `pi-ctl-pane.sh`, and the reason was
+mechanical rather than neglect: `test-pi-ctl.sh:10` derives `CONTROLLER_DIR` from `SCRIPT_DIR/..` and the four
+call sites invoked `"$CONTROLLER_DIR/pi-ctl-pane.sh"` directly. Without a seam, a mutant copy cannot be
+injected, so a "killed" result could only ever prove that the real script passes.
+
+**Resolution.** Added `PANE_SCRIPT=${PI_CTL_PANE_SCRIPT:-$CONTROLLER_DIR/pi-ctl-pane.sh}` and routed all four
+call sites through it -- the same override seam `test-pi-pidns.sh` already uses as `PI_PIDNS_WORKER_SCRIPT`.
+The mutant `pi-ctl-pidns-typo-accepted` replaces the refusal with `:`; the harness now dies with "a mistyped
+PI_CTL_PIDNS was accepted instead of refused". Verified both directions: clean `test-pi-ctl.sh` exit 0,
+mutant exit 1.
+
+**The general lesson, now seen three times in one day.** A guard can be correct, documented and tested and
+still be unscoreable, and the usual cause is that the harness has no seam to inject a mutation through --
+either it derives a path (here), or the guarded line is unreachable from the code under test (CTL-106), or a
+table stands in for a fact (the `TOPICS_WITH_HANDOFF` defect). When adding a guard, add the seam that lets a
+mutant reach it.

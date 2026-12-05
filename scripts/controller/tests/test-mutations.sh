@@ -575,6 +575,10 @@ expect_killed resume-read-block-last-line \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-block-last-line.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
 expect_killed pi-extra-args-not-restored \
   env PI_TEST_FOCUS=extra-args-empty PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-extra-args-not-restored.sh" bash "$SCRIPT_DIR/test-pi-impl.sh"
+# A mistyped PI_CTL_PIDNS must refuse the launch; accepting it would move the
+# sandbox boundary silently in whichever direction the typo resembled.
+expect_killed pi-ctl-pidns-typo-accepted \
+  env PI_CTL_PANE_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-pidns-typo-accepted.sh" bash "$SCRIPT_DIR/test-pi-ctl.sh"
 expect_killed push-pipeline-exit-propagation \
   env PUSH_IMAGE_SCRIPT="$ROOT/mutants/scripts/controller/push-image-status.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 for skills_mutant in skills-stamp-ownership skills-modified-clobber skills-stale-detection \
