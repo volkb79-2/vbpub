@@ -685,6 +685,24 @@ def test_resume_store_round_trip_and_staleness(tmp_path):
     assert not path.exists()
 
 
+def test_narrow_success_consumes_only_resolved_resume_entry(tmp_path):
+    path = tmp_path / "resume.json"
+    store = versions._ResumeStore(path, NOW)
+    fingerprint = "same-config-fingerprint"
+    for target_id in ("oci.a", "oci.b", "oci.c"):
+        store.put("root", fingerprint, _result(target_id))
+    before = json.loads(path.read_text(encoding="utf-8"))["entries"]
+
+    store.finish_successful_resolve(
+        {"oci.a": _result("oci.a")}, {}, target_ids={"oci.a"},
+    )
+
+    after = json.loads(path.read_text(encoding="utf-8"))["entries"]
+    assert set(after) == {store._key("root", "oci.b"), store._key("root", "oci.c")}
+    assert after[store._key("root", "oci.b")] == before[store._key("root", "oci.b")]
+    assert after[store._key("root", "oci.c")] == before[store._key("root", "oci.c")]
+
+
 @pytest.mark.parametrize("content", ["not json", json.dumps({"schema": 2, "entries": {"a": {}}}),
                                      json.dumps({"schema": 1, "entries": []}), json.dumps([1])])
 def test_resume_store_ignores_unusable_files(tmp_path, content):
