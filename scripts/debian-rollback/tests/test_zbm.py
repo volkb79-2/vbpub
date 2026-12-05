@@ -57,6 +57,7 @@ class ZbmTest(_support.TemporaryRootTest):
             dataset(self.apt),
             kernels={"6.12.117+deb13-amd64": (b"other-kernel", b"other-initrd")},
         )
+        self.runner.root_target = str(self.root)
         self.runner.root_source = dataset(self.install)
         self.runner.bootfs = dataset(self.install)
         self.storage = ZfsStorage(self.paths, self.runner)
