@@ -3089,13 +3089,12 @@ Verbs that exit `4` (root and delegates):
 - `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate);
 - `versions resolve` / `versions check`: an age-window refusal — a target whose only candidates
   are newer than its age cutoff, including a too-new exact override with no `expires` date.
-  Nothing is
-  invalid and nothing is written; rerunning after the window succeeds. The two refusal shapes that
-  are not age-window refusals keep exit `2`: a source that publishes no candidate satisfying the
-  `constraint` at all, and an aligned target whose sources share no version (which is also reachable
-  when one source's version is merely too young, so the run cannot honestly promise that waiting
-  fixes it). "Refuse before writing" is the invariant either way: `resolve` still writes no file
-  until every target resolves.
+  Nothing is invalid and nothing is written; rerunning after the window succeeds. The two refusal
+  shapes that are not age-window refusals keep exit `2`: a source that publishes no candidate
+  satisfying the `constraint` at all, and an aligned target whose sources share no version (which
+  is also reachable when one source's version is merely too young, so the run cannot honestly
+  promise that waiting fixes it). "Refuse before writing" is the invariant either way: `resolve`
+  still writes no file until every target resolves.
 
 No other verb exits `4`.
 

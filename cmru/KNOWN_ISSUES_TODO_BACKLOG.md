@@ -4805,12 +4805,11 @@ the operator deferred both to a later decision.
    `test_a_rate_limit_still_wins_over_a_policy_refusal`.
    **Remaining for this KI:** the collect-and-continue half (item 2 below).
 
-1. **Exit code.** `cmru versions resolve` for `nyxloom` exited **2** (`CONFIG_ERROR`,
-   `exit_codes.py`) although nothing in the declaration is invalid — the tag is too young, a
-   policy condition. `REFUSED = 4` is documented as "refused or blocked by policy/verification;
-   nothing changed", which is this. Either the taxonomy is wrong here or the doc needs to say why
-   an age-window refusal is a configuration error; a CI consumer cannot currently tell a
-   misconfiguration from "wait two weeks".
+1. **Exit code (the observed symptom, now historical).** `cmru versions resolve` for `nyxloom`
+   exited **2** (`CONFIG_ERROR`, `exit_codes.py`) although nothing in the declaration is invalid —
+   the tag is too young, a policy condition, and `REFUSED = 4` is documented as "refused or
+   blocked by policy/verification; nothing changed". See item 0 for the decision and the shipped
+   change.
 2. **First-failure abort.** The sweep stops at the first failing target and prints no report, so
    the operator learns about one blocker per run. Reproduced 2026-12-04: with `oci.node-agent`
    blocking, `oci.mdt-base` (also too young) was invisible until a second run. KI-176 set the
