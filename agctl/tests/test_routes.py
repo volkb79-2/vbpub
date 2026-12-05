@@ -9,6 +9,7 @@ registry survives a refusal.
 from __future__ import annotations
 
 import pathlib
+import tomllib
 
 import pytest
 
@@ -369,3 +370,107 @@ def test_the_committed_route_sample_loads_against_the_committed_provider_sample(
     )
     assert registry.routes["od-eco"].account == "volker"
     assert all(route.harnesses == ("pi",) for route in registry.routes.values())
+
+
+# ----------------------------------------------------- schema 2: arrays of tables
+#
+# A route is a `[[route]]` element naming itself with `id = "..."`, so a route id with a dot
+# in it is a value and needs no quoting. Two `[[route]]` entries with the same id are two
+# array elements TOML accepts, so the duplicate check is the loader's own.
+
+V2_PROVIDERS = """
+schema_version = 2
+
+[[provider]]
+id = "openai-codex"
+kind = "openai-subscription"
+api_dialect = "openai-codex"
+
+[[provider.account]]
+id = "github2"
+auth_home = "~/.pi-codex-github2"
+"""
+
+V2_ROUTES = """
+schema_version = 2
+
+[[route]]
+id = "impl-github2-luna"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "high"
+harnesses = ["pi"]
+"""
+
+
+def test_a_schema_2_route_document_loads(tmp_path):
+    registry = ag_routes.load(_routes(tmp_path, V2_ROUTES), _providers(tmp_path, V2_PROVIDERS))
+
+    route = registry.routes["impl-github2-luna"]
+    assert (route.provider, route.account) == ("openai-codex", "github2")
+    assert (route.model, route.effort) == ("gpt-6-luna", "high")
+    assert route.harnesses == ("pi",)
+
+
+def test_a_route_id_containing_a_dot_is_a_plain_value_and_needs_no_quoting(tmp_path):
+    text = (
+        'schema_version = 2\n\n[[route]]\nid = "impl.gpt-6.2"\nprovider = "openai-codex"\n'
+        'account = "github2"\nmodel = "gpt-6.2-sol"\neffort = "medium"\nharnesses = ["pi"]\n'
+    )
+
+    registry = ag_routes.load(_routes(tmp_path, text), _providers(tmp_path, V2_PROVIDERS))
+
+    assert list(registry.routes) == ["impl.gpt-6.2"]
+    assert registry.routes["impl.gpt-6.2"].model == "gpt-6.2-sol"
+
+
+def test_a_schema_1_route_document_is_refused_naming_the_version_and_the_new_shape(tmp_path):
+    path = _routes(
+        tmp_path,
+        'schema_version = 1\n\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
+        'model = "m"\neffort = "high"\nharnesses = ["pi"]\n',
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_routes.load(path, _providers(tmp_path, V2_PROVIDERS))
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "must be 2" in message
+    assert "found 1" in message
+    assert "[[route]]" in message
+    assert "unknown" not in message.lower()
+    assert raised.value.exit_code == 2
+
+
+def test_a_duplicate_route_id_is_refused(tmp_path):
+    text = (
+        'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+        'account = "github2"\nmodel = "a"\neffort = "high"\nharnesses = ["pi"]\n\n'
+        '[[route]]\nid = "r"\nprovider = "openai-codex"\naccount = "github2"\n'
+        'model = "b"\neffort = "high"\nharnesses = ["pi"]\n'
+    )
+
+    assert [entry["id"] for entry in tomllib.loads(text)["route"]] == ["r", "r"]
+
+    with pytest.raises(ag_config.ConfigError, match='route id "r" is declared twice') as raised:
+        ag_routes.load(_routes(tmp_path, text), _providers(tmp_path, V2_PROVIDERS))
+
+    assert str(tmp_path / "routes.toml") in str(raised.value)
+
+
+def test_the_old_root_table_route_shape_is_refused_as_the_schema_1_shape(tmp_path):
+    text = (
+        'schema_version = 2\n\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
+        'model = "m"\neffort = "high"\nharnesses = ["pi"]\n'
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_routes.load(_routes(tmp_path, text), _providers(tmp_path, V2_PROVIDERS))
+
+    message = str(raised.value)
+    assert str(tmp_path / "routes.toml") in message
+    assert "schema 1 shape" in message
+    assert "[[route]]" in message
+    assert "must be quoted" not in message
