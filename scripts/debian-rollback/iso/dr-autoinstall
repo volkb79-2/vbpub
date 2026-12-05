@@ -50,6 +50,7 @@ secure_boot_from_dir() { # DIR -> `yes` on stdout when the signed chain was buil
   # An ABSENT marker is the unsigned chain. A path that EXISTS but is not a readable regular file is refused: reading it
   # as "absent" would silently install the unsigned chain on a host whose operator asked for the signed one.
   if [ ! -e "$dir/secure-boot" ] && [ ! -L "$dir/secure-boot" ]; then return 0; fi
+  [ ! -L "$dir/secure-boot" ] || return 1
   [ -f "$dir/secure-boot" ] && [ -r "$dir/secure-boot" ] || return 1
   marker_file=$dir/secure-boot
   # Compare whole-file bytes: a Windows-written stick may spell the one line with CRLF, but extra newlines or bytes refuse.

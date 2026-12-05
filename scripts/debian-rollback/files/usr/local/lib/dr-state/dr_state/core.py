@@ -1193,12 +1193,10 @@ def _boot_chain_value(paths: Paths) -> str:
     The record is what decides the signed branch, never the presence of a package's
     files: an operator who upgrades the signed pair onto an unsigned install must
     still get the unsigned chain it was installed with. An absent record means
-    ``os`` only when neither signed sources nor signed ESP stages exist. If both
-    signed sources and evidence on the ESP (the two fallback stages or the Debian
-    delegator) exist, the missing record cannot safely downgrade that chain; partial
-    signed evidence is ambiguous too, so both cases refuse by name. A present record
-    must be exactly one known token on one line; malformed values are never cleaned
-    up into a valid chain.
+    ``os`` only when none of the signed source files, ESP stages, or Debian
+    delegator exists. Any partial signed evidence is ambiguous, so it refuses by
+    name instead of guessing. A present record must be exactly one known token on
+    one line; malformed values are never cleaned up into a valid chain.
     """
 
     record = paths.boot_chain_record

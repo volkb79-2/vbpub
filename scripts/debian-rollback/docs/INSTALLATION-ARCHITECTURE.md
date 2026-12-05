@@ -180,9 +180,11 @@ build time**, not at install time:
 
 - **The signed chain (`build-iso.sh --secure-boot`, record value `signed-shim`).**
   The firmware reads the ESP's `EFI/BOOT/BOOTX64.EFI`, which is Debian's
-  `shim-signed` shim under that name. Shim verifies `EFI/BOOT/grubx64.efi`
-  against the Microsoft UEFI CA in the firmware's own `db`, then hands over to
-  the signed Debian GRUB. The signed GRUB image carries the embedded prefix
+  `shim-signed` shim under that name and verifies it against the Microsoft UEFI
+  CA in the firmware's own `db`. Shim verifies `EFI/BOOT/grubx64.efi` using
+  Debian's signing keys embedded in shim, then hands over to the signed Debian
+  GRUB ([Debian Secure Boot documentation](https://wiki.debian.org/SecureBoot)).
+  The signed GRUB image carries the embedded prefix
   `/EFI/debian`, so the file it reads is `EFI/debian/grub.cfg` — the delegator,
   not the menu. That file is two lines: a `search --no-floppy --fs-uuid
   --set=root` naming the ESP's UUID, then `configfile /EFI/dr/grub.cfg`. It is

@@ -193,7 +193,6 @@ done
   || { echo "FAIL the cloud-init checks ran $(wc -l <"$CLOUD_TRACE") times over the images this test built, want two (a tree scan and a package-list read) per image; the trace holds: $(tr '\n' ' ' <"$CLOUD_TRACE")" >&2; exit 1; }
 unset CLOUD_TRACE
 
-
 # --- each of the two live-image checks is shown to be able to say its other answer -------------------------------------
 # Every branch of both helpers is exercised here on a throwaway ISO built in $WORK. Two of them are otherwise unreachable: an
 # ISO that carries a cloud-named member, and a search that cannot run. Without these, the loop above only says the checks
