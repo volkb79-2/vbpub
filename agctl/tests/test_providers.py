@@ -8,6 +8,7 @@ partially built registry behind.
 from __future__ import annotations
 
 import pathlib
+import tomllib
 
 import pytest
 
@@ -394,3 +395,183 @@ def test_the_committed_provider_sample_loads_through_the_shipped_loader():
         assert account.key_var == key_var
         assert account.env_file == pathlib.Path("~").expanduser() / ".env.ai"
         assert account.auth_home is None
+
+
+# ----------------------------------------------------- schema 2: arrays of tables
+#
+# The id of a provider or account is a VALUE (`id = "..."`) rather than a table header, so
+# TOML has no dotted key to split and no id ever needs quoting. What TOML stops doing for the
+# loader is refusing a duplicate id: two `[[provider]]` entries with `id = "a"` are two
+# distinct array elements and both parse, so the loader must own that check.
+
+V2 = """
+schema_version = 2
+
+[[provider]]
+id = "openai-codex"
+kind = "openai-subscription"
+api_dialect = "openai-codex"
+
+[[provider.account]]
+id = "volker"
+auth_home = "~/.pi-codex-volker"
+
+[[provider]]
+id = "opendesign"
+kind = "openai-compatible"
+api_dialect = "openai-compatible"
+
+[[provider.account]]
+id = "volker"
+key_var = "OPENDESIGN_API_KEY_VOLKER"
+env_file = "secrets.env"
+"""
+
+
+def test_a_schema_2_document_loads_as_an_array_of_tables(tmp_path):
+    registry = ag_providers.load(_write(tmp_path, V2))
+
+    assert sorted(registry.providers) == ["openai-codex", "opendesign"]
+    assert registry.providers["openai-codex"].kind == "openai-subscription"
+    assert sorted(registry.providers["openai-codex"].accounts) == ["volker"]
+    assert registry.providers["openai-codex"].accounts["volker"].auth_home == str(
+        pathlib.Path("~").expanduser() / ".pi-codex-volker"
+    )
+    # A relative credential path still resolves against the registry's own directory, once.
+    assert registry.providers["opendesign"].accounts["volker"].env_file == tmp_path / "secrets.env"
+
+
+def test_an_id_containing_a_dot_is_a_plain_value_and_needs_no_quoting(tmp_path):
+    # The whole point of the grammar: `gpt-6.2-sol` is a value now, so the rule "quote every
+    # dotted id" has nothing left to describe.
+    text = (
+        'schema_version = 2\n\n[[provider]]\nid = "gpt-6.2-sol"\nkind = "x"\n'
+        'api_dialect = "openai-codex"\n'
+    )
+
+    registry = ag_providers.load(_write(tmp_path, text))
+
+    assert list(registry.providers) == ["gpt-6.2-sol"]
+
+
+def test_a_schema_1_document_is_refused_naming_the_version_and_the_new_shape(tmp_path):
+    # Schema 1 is never translated or upgraded: a silent rewrite would turn a deliberate
+    # operator decision into an invisible edit. The refusal states what to write instead.
+    path = _write(
+        tmp_path,
+        'schema_version = 1\n\n[provider."openai-codex"]\nkind = "x"\n'
+        'api_dialect = "openai-codex"\n',
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_providers.load(path)
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "must be 2" in message
+    assert "found 1" in message
+    assert "[[provider]]" in message
+    assert "[[provider.account]]" in message
+    assert raised.value.exit_code == 2
+
+
+def test_the_schema_1_refusal_is_actionable_and_never_an_unknown_version(tmp_path):
+    # "unknown version" names nothing an operator can act on; the message must say which
+    # version was found and which shape to write.
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_providers.load(_write(tmp_path, "schema_version = 1\n"))
+
+    message = str(raised.value)
+    assert "unknown" not in message.lower()
+    assert "array of tables" in message
+
+
+def test_a_duplicate_provider_id_is_refused(tmp_path):
+    # This document PARSES (proved below), so only the loader's own check can refuse it.
+    text = (
+        'schema_version = 2\n\n[[provider]]\nid = "a"\nkind = "x"\napi_dialect = "openai-codex"\n\n'
+        '[[provider]]\nid = "a"\nkind = "x"\napi_dialect = "openai-codex"\n'
+    )
+
+    assert [entry["id"] for entry in tomllib.loads(text)["provider"]] == ["a", "a"]
+
+    with pytest.raises(ag_config.ConfigError, match="provider id \"a\" is declared twice") as raised:
+        ag_providers.load(_write(tmp_path, text))
+
+    assert str(tmp_path / "providers.toml") in str(raised.value)
+
+
+def test_a_duplicate_account_id_within_one_provider_is_refused(tmp_path):
+    text = (
+        'schema_version = 2\n\n[[provider]]\nid = "p"\nkind = "x"\napi_dialect = "openai-codex"\n\n'
+        '[[provider.account]]\nid = "a"\nkey_var = "V"\n\n'
+        '[[provider.account]]\nid = "a"\nkey_var = "W"\n'
+    )
+
+    assert [account["id"] for account in tomllib.loads(text)["provider"][0]["account"]] == [
+        "a",
+        "a",
+    ]
+
+    with pytest.raises(ag_config.ConfigError, match='declares account id "a" twice') as raised:
+        ag_providers.load(_write(tmp_path, text))
+
+    message = str(raised.value)
+    assert str(tmp_path / "providers.toml") in message
+    assert 'provider "p"' in message
+
+
+def test_the_same_account_id_under_two_different_providers_is_allowed(tmp_path):
+    # The other direction of the rule. `volker` is legitimately an account of both services,
+    # so a check that refused this would refuse a real document to protect nothing.
+    registry = ag_providers.load(_write(tmp_path, V2))
+
+    assert registry.providers["openai-codex"].accounts["volker"].key_var is None
+    assert (
+        registry.providers["opendesign"].accounts["volker"].key_var
+        == "OPENDESIGN_API_KEY_VOLKER"
+    )
+
+
+def test_an_orphaned_account_array_is_refused_by_name(tmp_path):
+    # TOML gives `[[provider.account]]` to the most recently declared `[[provider]]`; a file
+    # that opens with an account produces an account on no provider. The refusal names the
+    # account id, never an array index (an index would tell a reader nothing to fix).
+    text = 'schema_version = 2\n\n[[provider.account]]\nid = "ghost"\nauth_home = "x"\n'
+
+    with pytest.raises(ag_config.ConfigError, match="ghost") as raised:
+        ag_providers.load(_write(tmp_path, text))
+
+    message = str(raised.value)
+    assert str(tmp_path / "providers.toml") in message
+    assert "[[provider]]" in message
+
+
+def test_an_account_array_before_its_provider_never_joins_a_provider(tmp_path):
+    # The half TOML refuses itself: an orphan account followed by a provider is a parse error,
+    # so no path can attach the account to that provider. Proving it is refused -- rather than
+    # loaded with the account silently on the following provider -- is the point here.
+    text = (
+        'schema_version = 2\n\n[[provider.account]]\nid = "ghost"\nauth_home = "x"\n\n'
+        '[[provider]]\nid = "shadow"\nkind = "x"\napi_dialect = "openai-codex"\n'
+    )
+
+    with pytest.raises(ag_config.ConfigError, match="cannot be read as TOML"):
+        ag_providers.load(_write(tmp_path, text))
+
+
+def test_the_old_root_table_shape_is_refused_as_the_schema_1_shape(tmp_path):
+    # `[provider."a"]` is a root table, not an array element: it is the schema 1 spelling, and
+    # the refusal says which array to write instead of naming a quoting rule that no longer
+    # exists.
+    text = 'schema_version = 2\n\n[provider."a"]\nkind = "x"\napi_dialect = "openai-codex"\n'
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_providers.load(_write(tmp_path, text))
+
+    message = str(raised.value)
+    assert str(tmp_path / "providers.toml") in message
+    assert "schema 1 shape" in message
+    assert "[[provider]]" in message
+    assert "must be quoted" not in message
+    assert "quote every dotted id" not in message
