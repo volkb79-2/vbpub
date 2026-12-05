@@ -4885,3 +4885,32 @@ unchanged as the positive control.
 **Closed by this change.** A 429 carrying only the `x-` spelling produces a message that names the
 window and sets `exception.window`; the only-`x-` case and precedence case are covered by the tests
 listed in the status line above.
+
+## KI-236 - `versions resolve --target` shrinks `constraints/constraints.txt` (the PyPI twin of the OCI record drop)
+
+**Status:** OPEN (filed 2026-12-05, found while reviewing the fixes for the cmru series review).
+
+**Problem.** `_native_output_files` now merges prior OCI record entries for unselected targets
+(`33a436b04`), so `versions/oci-images.json` no longer loses targets. `_compile_python_constraints`
+(`versions.py:1750`) was NOT given the same treatment: its `selected` map is built from
+`native_results_by_project[name].get("pypi", {})`, which after `--target` holds only the selected
+pypi targets. So `cmru versions resolve <project> --target pypi.one` rewrites
+`constraints/constraints.txt` through `uv pip compile` with only `pypi.one` pinned — every other
+pypi target's pin disappears from the file.
+
+**Consequence.** The OCI half of the same bug is caught by every project's drift test
+(`record["targets"][id]` -> KeyError). The `constraints.txt` half has NO such witness: a project
+whose Dockerfile or CI installs from `constraints.txt` would silently lose pins and resolve
+whatever the index offers. `mdt-cockpit` is the estate's largest `constraints.txt` consumer and
+has no test that counts its lines.
+
+**Wanted.** Either refuse a narrowed resolve whose project has pypi targets outside the
+selection, or rebuild the constraints input from the retained `resolved` states exactly as the
+OCI record is now rebuilt from the prior file (`_template_target_from_state` shows the shape).
+The refusal is the cheaper and safer of the two: `uv pip compile` is a network + 15-minute
+operation, and a merge would have to reproduce every retained target's `--exclude-newer` argument
+from its stored `age_cutoff`.
+
+**Close when.** A test drives `_run_resolve` with `--target` over a two-pypi-target project and
+asserts that `constraints.txt` either still pins both or the run refuses naming the unselected
+pypi targets.
