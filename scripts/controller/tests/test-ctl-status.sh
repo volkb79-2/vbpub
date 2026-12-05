@@ -126,4 +126,67 @@ rm -f -- "$HOME_ROOT/runs/pi-review-notsettled."* "$HOME_ROOT/runs/pi-review-lin
 rm -f -- "$HOME_ROOT/runs/pi-review-flagged."* "$HOME_ROOT/runs/pi-review-clean."* \
   "$HOME_ROOT/runs/pi-review-budget."* "$HOME_ROOT/runs/pi-review-notext."*
 
+# Queue liveness must survive a pid namespace. The check above wrote `$$` as the
+# queue pid, which is in the CALLER's namespace, so `kill -0` answered it and the
+# namespace blindness stayed invisible for the whole life of this test. The real
+# shape is a host pid seen from inside a sandbox: a procfs entry exists (the
+# procfs is the host's) while `kill(2)`, which resolves in the CALLER's namespace,
+# answers ESRCH. "I could not signal it" must not be reported as "it is gone".
+#
+# This is checked on the helper directly, with a constructed seam, rather than by
+# hunting for a real un-signalable host pid: the gate container has no pid
+# namespace at all, so a host-dependent witness would pass for the wrong reason
+# there -- which is exactly how the defect survived. lib.sh is unit-checked the
+# same way the rest of the controller kit is (test-lib.sh).
+CTL_LIB=$SCRIPT_DIR/../lib.sh
+[[ -r $CTL_LIB ]] || fail 'lib.sh is missing; cannot check the liveness helper'
+(
+  # shellcheck source=../lib.sh
+  . "$CTL_LIB" || exit 1
+  seam=$ROOT/proc-seam
+  mkdir -p "$seam"
+
+  # (a) procfs lists it, kill cannot reach it -> ALIVE (the namespace case).
+  mkdir -p "$seam/924001"
+  printf '%s (%s) S 1 2 3 4 5
+' 924001 fake > "$seam/924001/stat"
+  CONTROLLER_PROC_ROOT=$seam controller_pid_alive 924001 \
+    || { echo 'FAIL: a pid procfs lists was reported DEAD when kill could not reach it'; exit 1; }
+
+  # (b) neither procfs nor kill knows it -> DEAD (must not always say alive).
+  CONTROLLER_PROC_ROOT=$seam controller_pid_alive 924002 \
+    && { echo 'FAIL: an absent pid was reported alive'; exit 1; }
+
+  # (c) a zombie has ended -> DEAD, even though its procfs entry exists.
+  mkdir -p "$seam/924003"
+  printf '%s (%s) Z 1 2 3 4 5
+' 924003 fake > "$seam/924003/stat"
+  CONTROLLER_PROC_ROOT=$seam controller_pid_alive 924003 \
+    && { echo 'FAIL: a zombie was reported alive'; exit 1; }
+
+  # (d) a live pid in the caller's own namespace -> ALIVE (the ordinary case).
+  controller_pid_alive $$ \
+    || { echo 'FAIL: a live same-namespace pid was reported DEAD'; exit 1; }
+) || fail 'the liveness helper does not answer the four states correctly'
+
+# The integration point: the status report must route through that helper, so a
+# queue pid the caller cannot signal still reads alive. The seam is how that is
+# made observable here.
+printf '%s\n' 924001 > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
+mkdir -p "$ROOT/proc-seam-integration/924001"
+printf '%s (%s) S 1 2 3 4 5\n' 924001 fake > "$ROOT/proc-seam-integration/924001/stat"
+CONTROLLER_PROC_ROOT=$ROOT/proc-seam-integration CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO \
+  "$SRC" > "$ROOT/status-unsignalable.out" 2>&1
+contains "$ROOT/status-unsignalable.out" 'runner-a: loop alive pid=924001' \
+  'status reports a queue pid alive from procfs even when kill cannot reach it'
+
+# And an absent pid is still DEAD through the same path.
+printf '%s\n' 924002 > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-absent.out" 2>&1
+contains "$ROOT/status-absent.out" 'runner-a: loop DEAD' \
+  'an absent queue pid is still reported DEAD'
+
+# Restore a live queue pid for any later section.
+printf '%s\n' "$$" > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
+
 echo 'PASS ctl-status: repo snapshot, queue liveness, streak, pause metadata, attention, pi run stalls, review verdicts, missing config'

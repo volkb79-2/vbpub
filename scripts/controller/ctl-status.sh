@@ -111,7 +111,7 @@ if [[ -f $CONTROLLER_HOSTS_FILE ]]; then
       [[ -n $host ]] || continue
       queue=$CONTROLLER_HOME/logs/host-sat-queue
       pid=$(cat "$queue/$host.pid" 2>/dev/null || true)
-      if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then alive="alive pid=$pid"; else alive=DEAD; fi
+      if [[ -n $pid ]] && controller_pid_alive "$pid"; then alive="alive pid=$pid"; else alive=DEAD; fi
       current=$(cut -c1-100 "$queue/$host.current" 2>/dev/null || true)
       read -r streak last_pass <<<"$(awk -F '\t' -v h="$host" '
         NR>1 && $2==h {
