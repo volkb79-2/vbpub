@@ -41,6 +41,9 @@ ROUTE_TABLE = "route"
 
 ROUTE_KEYS = frozenset({"provider", "account", "model", "effort", "harnesses"})
 REQUIRED_ROUTE_KEYS = frozenset({"provider", "account", "model", "effort", "harnesses"})
+# The order a missing required key is reported in: the order a reader would write them, so
+# a document missing several fields always names the first one it would have typed.
+REQUIRED_ROUTE_ORDER = ("provider", "account", "model", "effort", "harnesses")
 
 
 @dataclass(frozen=True)
@@ -101,10 +104,8 @@ def _check_keys(table: Mapping[str, Any], allowed: frozenset[str], where: str, p
 
 
 def _require_str(table: Mapping[str, Any], key: str, label: str, path: Path) -> str:
-    """A mandatory non-empty string field, refused by name when it is missing or blank."""
+    """A mandatory non-empty string field; presence is checked by the caller first."""
 
-    if key not in table:
-        raise ConfigError(f"{path}: {label} is missing the required key {key!r}")
     value = table[key]
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{path}: {label} key {key!r} must be a non-empty string, found {value!r}")
@@ -134,10 +135,11 @@ def _route(route_id: str, body: Any, path: Path, providers: ProviderRegistry) ->
     if not isinstance(body, dict):
         raise ConfigError(f"{path}: {label} must be a table, found {type(body).__name__}")
     _check_keys(body, ROUTE_KEYS, label, path)
-    for key in sorted(REQUIRED_ROUTE_KEYS - set(body)):
-        # Named before the value checks so a route missing several fields still reports the
-        # first one the brief's decision table names.
-        raise ConfigError(f"{path}: {label} is missing the required key {key!r}")
+    for key in REQUIRED_ROUTE_ORDER:
+        # Named before any value check, so a route missing several fields still reports the
+        # first one the brief's decision table names rather than a type error on a missing key.
+        if key not in body:
+            raise ConfigError(f"{path}: {label} is missing the required key {key!r}")
     provider_id = _require_str(body, "provider", label, path)
     provider = providers.providers.get(provider_id)
     if provider is None:
