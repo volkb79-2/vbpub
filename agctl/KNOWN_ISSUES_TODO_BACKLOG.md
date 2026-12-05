@@ -4,6 +4,26 @@
 
 Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
+## AGC-7 — the starter samples are not shipped as package data
+
+**State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** agctl/pyproject.toml, agctl/src/agctl/providers.sample.toml, agctl/docs/CONSUMERS.md section 1
+
+**Problem.** `providers.sample.toml` and `routes.sample.toml` live beside the modules in
+`src/agctl/` and are used by tests only, which is the intended topology (they are data, never
+a default). But `agctl/pyproject.toml` declares no `[tool.setuptools.package-data]`, so a wheel
+installs `agctl.providers`/`agctl.routes` without those two files: `CONSUMERS.md`'s
+`install -m 0644 agctl/src/agctl/providers.sample.toml ...` step works from a checkout and the
+`python3 -c 'import agctl.providers ...'` locator names an installed directory that holds no
+sample. Nothing fails loudly — a reader following the guide from an installed wheel gets
+`No such file or directory` from `install`, which is at least honest, but the guide cannot be
+followed end to end there.
+
+**Wanted.** Either declare the two samples as package data
+(`[tool.setuptools.package-data]` `agctl = ["*.sample.toml"]`) and re-copy the guide's step to
+read them via `importlib.resources`, or drop the locator sentence and state that adoption starts
+from a checkout. Either way `CONSUMERS.md` and the shipped wheel agree. `pyproject.toml` is
+outside P01's file list, which is why this is filed rather than fixed here.
+
 ## AGC-4 — the machine plan source and a real gate-to-package join
 
 **State:** open · **Severity:** medium · **Owner:** platform · **Links:** reopens AGC-1, docs/design/agctl/DESIGN.md sections 3 and 4a, agctl/src/agctl/runs.py, agctl/src/agctl/sources.py
@@ -43,13 +63,27 @@ those levels.
 **Wanted.** An `assay.toml` judge lane for the readers (the parsers are the mutation-worthy
 surface) and a canary lane that proves the gate rejects a seeded defect.
 
-## AGC-6 — later verbs of the same design
+## AGC-6 — provider routes, Pi launch and the remaining controller verbs
 
-**State:** parked · **Severity:** low · **Owner:** platform · **Links:** docs/design/agctl/DESIGN.md sections 5-7
+**State:** open (phase 1 partly landed) · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9
 
-**Problem.** The routes, `run`, `status`/`check`/`limits`, `plan.yaml` and the handover verbs
-(`handover check`, `handover ready`, `prime`, `finalize`, `successor`) are separate packages
-(DESIGN section 8). Today a controller gets `agctl estate` only.
+**Landed (P01, 2026-12-05).** The Phase-1 configuration half: `agctl/src/agctl/providers.py`,
+`routes.py`, `capability.py` and `creds.py` load `$CONTROLLER_HOME/providers.toml` and
+`routes.toml` strictly (required per-route `effort`, no `default_effort` inheritance, per-pair
+capability refusals, env-first credential resolution with the declared file as a fallback), and
+`agctl providers` / `agctl routes` render both registries read-only (`--registry`, `--json`,
+`--provider`/`--route`). Committed samples ship beside the modules; a lane test loads every TOML
+block and command the consumer guide prints.
 
-**Wanted.** Slice 2 and the routines of DESIGN sections 5-7, each with its own lane. Revived by
-the packages that own them; not a defect of slice 1.
+**Still open (the rest of Phase 1).** The Pi harness launch/resume with strict cached-resume
+semantics and the explicit cold-fallback opt-in; the live read-only provider availability view
+(`agctl status providers`, DESIGN §5.3) with per-model effort introspection over the Pi RPC and
+credential readiness kept a separate labelled field; and `agctl limits` (blocked on the Phase-1b
+usage reader below). Until those land, the registry views say nothing about model availability.
+
+**Problem.** `agctl` currently provides `estate` and the provider/route registries, but not
+harness launch/resume or the provider availability view. The existing controller bash kit owns those behaviors and is a shared-main floating directory; it remains rollback-owned until a separate additive cutover is agreed.
+
+**Wanted.** Implement rev 5 in phases: (0) docs-only design gate; (1) Pi provider/route configuration, capability validation, read-only provider/account/model availability, effort introspection and Pi run/resume with strict cached-resume semantics plus an explicit, surfaced cold-fallback opt-in; (1b) one supported provider usage reader (OpenDesign first), which is the only way `agctl limits` replaces `unknown` with a dated figure; (2) Claude Code controller/agent adapters; (3) the Codex adapter only after Claude Code (Codex wrapper parity itself already stands on `main`, CTL-102 `48a33b676`); then an agreed Pi shim cutover and retirement after coverage. Host/fleetd status is deferred. The remaining `plan.yaml`, handover, `check`, `finalize`, `prime`, and `successor` routines retain separate packages/lanes. No Phase-1 code starts until the operator reviews the rev-5 design.
+
+**Contracts fixed by the round-1 design review (2026-12-05).** Every `[route.<id>]` states `effort` explicitly and no launch ever reads a provider default; agent directories are the literal `~/.pi-codex-volker` and `~/.pi-codex-github2`; the supported-effort set comes from the harness's own introspection (`get_available_thinking_levels` over pi's RPC), which wins over a `thinkingLevelMap` in configuration. A Phase-1 review that lets a route omit `effort`, or reads effort legality out of config, is a defect against DESIGN §5.1/§5.4.
