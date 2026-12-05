@@ -135,9 +135,14 @@ constraint = ">=26.0.0,<27.0.0-0"
 image = "docker.io/library/node"
 tag = "{version}-slim"
 
+# This estate's OWN devcontainer image (ghcr, published by mdt-cockpit), so the
+# 14-day external-vetting window does not apply: it is adopted at its release.
+# `age_window_days = 0` is a TARGET key (a sibling of `mode`), NEVER a `.oci`
+# sub-table key -- under `.oci` cmru exits 2.
 [versions.targets."oci.mdt-base"]
 mode = "single"
 constraint = "*"
+age_window_days = 0
 
 [versions.targets."oci.mdt-base".oci]
 image = "ghcr.io/volkb79-2/mdt-cockpit-devcontainer"
