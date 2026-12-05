@@ -60,7 +60,9 @@ def _named_registry(args: argparse.Namespace, default: Path) -> Path:
     """The registry file the caller named, or the controller-home default.
 
     A named but empty value is refused: `Path('')` would become the current directory and
-    silently load whatever registry happens to be its neighbour.
+    silently load whatever registry happens to be its neighbour. The documented spelling is
+    `--registry ~/controller/routes.toml`, and a quoted argument reaches this handler with the
+    tilde intact, so `~` is expanded here — the one place a caller-supplied path enters.
     """
 
     declared = args.registry
@@ -69,7 +71,7 @@ def _named_registry(args: argparse.Namespace, default: Path) -> Path:
     text = str(declared).strip()
     if not text:
         raise ConfigError("--registry: names no file (the value is empty)")
-    return Path(text)
+    return Path(text).expanduser()
 
 
 def _credential(account: Account, environment: Mapping[str, str]) -> dict[str, Any]:
