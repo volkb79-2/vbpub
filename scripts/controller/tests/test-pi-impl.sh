@@ -52,7 +52,7 @@ PI_PROMPT_LOG=$ROOT/pi-prompt.log
 TEST_CONTROLLER=$ROOT/controller-source
 PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
-for sibling in lib.sh pi-live.py opendesign-accounts.py pi-review-argv \
+for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
   review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
@@ -2564,7 +2564,7 @@ check_mode_claimed_name_reread() {
   clean_worktree
   mkdir -p "$race_dir" "$runs/session-modes"
   src_dir=$(dirname -- "$SRC")
-  for sibling in lib.sh opendesign-accounts.py continue-empty-completion.md \
+  for sibling in lib.sh .env.controller opendesign-accounts.py continue-empty-completion.md \
     implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md pi-review-argv \
     pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
     cp -- "$src_dir/$sibling" "$race_dir/$sibling"

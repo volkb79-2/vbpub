@@ -19,8 +19,19 @@ a base. A key comes from the install-config setting `ROOT_SSH_AUTHORIZED_KEY`
 seed path `build-seed.sh --root-ssh-authorized-key-file`), or is baked into the
 ISO at build time with `build-iso.sh --root-ssh-keys FILE`.
 
-**The operator chooses at ISO build time what the image ships**, and the build
-writes a document beside the image saying what it chose:
+There is also a combined Live ISO builder, `iso/build-combined-iso.sh`, which
+stages both the btrfs and ZFS installer payloads. Its resolved
+`dr-install.conf` selects the filesystem with `FILESYSTEM=btrfs` or
+`FILESYSTEM=zfs`; when the key is absent, including when there is no config,
+the image selects btrfs. Every other value is refused. The ZFS branch uses
+ZFSBootMenu and refuses root SSH keys and the btrfs signed-shim marker, which
+the existing ZFS installer does not consume. The combined builder has only a
+synthetic-base offline build test: no real Debian Live ISO has been built from
+this candidate and no guest boot or install of the combined image has run. See
+[the installation architecture](docs/INSTALLATION-ARCHITECTURE.md#combined-filesystem-selection).
+
+**For the btrfs ISO, the operator chooses at build time what the image ships**,
+and the build writes a document beside the image saying what it chose:
 
 - `build-iso.sh --secure-boot` installs the **signed** boot chain instead of the
 unsigned one: shim (`BOOTX64.EFI`), verified by the firmware against the
@@ -41,12 +52,22 @@ stops the generation; run `passwd` afterwards. `first-boot` is refused for any
 suite other than trixie, because only trixie's agetty shows `/run/issue.d`. The
 mode is never logged; `fixed` generates the password at build time and writes it
 **only** into the credentials document.
+- `build-combined-iso.sh --bootloader grub|systemd-boot --zbm-assets DIR`
+  creates the combined image. `FILESYSTEM=btrfs` uses the btrfs installer;
+  `FILESYSTEM=zfs` uses the ZFS installer; an absent key defaults to btrfs,
+  including when no config is found; other values are refused. The choice is
+  read from the resolved install config, never from the kernel command line.
 - `<OUT>.credentials.md` (mode 0600, atomic, path printed by the build) records
 the ISO's name and sha256, the target bootloader **and boot chain**
 (`signed-shim` or `os`), where the root password comes
 from, the baked public keys or `none`, that SSH password login is refused, and
 that an install config can still add a key or set the password. It also states
 whether **the ISO itself is a credential**.
+
+The combined image's target bootloader, baked root SSH keys and signed-shim
+Secure Boot marker apply to its btrfs branch. The ZFS branch uses ZFSBootMenu;
+its existing installer refuses image-baked or config-provided root SSH keys
+and refuses the signed-shim marker.
 
 **An ISO that embeds a secret is a credential, and it is created as one.** The
 image carries the crypt(3) hash of a `fixed` root password and/or the whole

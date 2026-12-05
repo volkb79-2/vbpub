@@ -218,8 +218,8 @@ selection = "rolling"
 
 [versions.targets."oci.mdt-base".resolved]
 version = "trixie-py3.14-php8.5-latest"
-resolved_at = "2026-12-05T07:25:40Z"
-age_cutoff = "2026-12-05T07:25:40Z"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-12-05T08:09:18Z"
 age_window_days = 0
 
 [versions.targets."oci.mdt-base".resolved.sources.oci]
@@ -228,6 +228,28 @@ released_at = "2026-11-24T08:02:44Z"
 age_source = "oci-image-created-fallback"
 tag = "trixie-py3.14-php8.5-latest"
 digest = "sha256:be8d913f095f35ab62fdcf6c239e707afdcd2b8137d0aac7102f0660fa35762e"
+
+[versions.targets."oci.python-wheelbuild"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.python-wheelbuild".oci]
+image = "mirror.gcr.io/library/python"
+tag = "3.14.9-slim"
+selection = "rolling"
+
+[versions.targets."oci.python-wheelbuild".resolved]
+version = "3.14.9-slim"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-11-21T08:09:18Z"
+age_window_days = 14
+
+[versions.targets."oci.python-wheelbuild".resolved.sources.oci]
+version = "3.14.9-slim"
+released_at = "2026-10-24T06:04:16Z"
+age_source = "oci-image-created-fallback"
+tag = "3.14.9-slim"
+digest = "sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8"
 
 [versions.targets."oci.ntfy"]
 mode = "single"

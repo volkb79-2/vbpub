@@ -29,6 +29,7 @@ from dr_state.boot.sdboot import (
     _pair_id,
 )
 from dr_state.errors import BootConfigError, BootError, CapacityError
+from dr_state.paths import Paths
 from dr_state.storage import KernelPair, Stored
 
 
@@ -52,10 +53,10 @@ class FakeRunner:
         return Completed()
 
 
-class FakeStorage:
+class FakeStorage(_support.StorageTestDouble):
     name = "btrfs"
 
-    def __init__(self, states: list[ids.StateId], paths: Path) -> None:
+    def __init__(self, states: list[ids.StateId], paths: Paths) -> None:
         self.states = states
         self.paths = paths
 

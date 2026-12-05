@@ -39,9 +39,15 @@ guide; work packages are tracked below.
 
 ## ZFS
 
-ZFS is paused for the core split (D28, DR-84, DR-96). PoC evidence is archived
-outside git (it contains a password hash); index in the rollback controller
-state. The install and runtime history remains in the
+The L3 core port now includes `storage/zfs.py` and `boot/zbm.py`; DR-84 records
+the earlier core split. The separate ZFS builder and the combined
+btrfs-or-ZFS builder are in the source tree, with offline synthetic-base
+coverage. No real ISO has been built from a checksum-verified Debian Live base;
+the combined image has not booted or installed in a guest, and P-44 guest
+acceptance has not run. DR-96 tracks the still-unproven snapshot,
+clone/promote rollback and no-swap behavior; DR-192 tracks the ISO and guest
+handoff. PoC evidence is archived outside git (it contains a password hash);
+the install and runtime history remains in the
 [ZFS PoC plan](docs/ZFS-POC-PLAN.md) and its dated reports.
 
 2026-11-24: the last PoC candidate ISO (`findmnt-securehandoff`) installed in a TCG guest (3072 MiB, 4 vCPUs): `DR-ZFS-AUTOINSTALL-DONE rc=0` after 4,978 s, clean power-off. First-boot acceptance was not run: it tests the superseded state manager. The installed disk is kept read-only as the base for the ZFS guest acceptance.
@@ -74,7 +80,8 @@ state. The install and runtime history remains in the
 - Later:
   - Loader-contract tier.
   - Release matrix on ISO-built disks.
-  - ZFS rebuilt on the core.
+  - Build the combined installer ISO from a verified Debian Live base and run
+    P-44 guest acceptance against its ZFS selection (DR-192, DR-96).
 
 ## Open items
 

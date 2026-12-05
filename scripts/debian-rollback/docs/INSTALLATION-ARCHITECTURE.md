@@ -20,21 +20,31 @@ counts.
   metadata live outside the OS-state subvolumes.
 - The NoCloud seed is required only by the cloud-image builder recipe. It is
   optional for the M2 product install.
-- ZFS: see [TODO.md](../TODO.md) and D28.
+- The shared `dr-state` core includes btrfs and ZFS storage backends, plus a
+  ZFSBootMenu backend (`boot/zbm.py`): ZFS snapshots are checkpoints,
+  clone/promote creates a boot environment, and ZBM's `bootfs` property selects
+  the persistent default. `iso/build-combined-iso.sh` stages both installer
+  payloads and selects one from `FILESYSTEM` in the resolved install config.
+  Its synthetic-base build is covered offline. No real Debian Live ISO has
+  been built from this candidate, and no guest boot or install of the combined
+  image has run; guest acceptance remains open (DR-192, DR-96, P-44). See
+  [TODO.md](../TODO.md) and [the ZFS PoC plan](ZFS-POC-PLAN.md).
 
 ## The layers
 
-There are two ways to provision the same target-system design. They have
-different boot environments and automation, but converge on the same target
-installer and installed rollback runtime.
+There are three ways to provision the target-system design: the btrfs Live
+installer, the combined Live installer that chooses btrfs or ZFS from its
+resolved config, and the cloud-image PoC builder. Their boot environments and
+automation differ, while both installed filesystem variants use the shared
+`dr-state` runtime.
 
 ```mermaid
 flowchart TB
   subgraph M2[Product install path: bootable Debian Live ISO]
     LIVEBASE[Official Debian Live ISO]
-    LIVEISO[M2 Live ISO variant<br/>GRUB target or systemd-boot target]
+    LIVEISO[M2 btrfs ISO or combined filesystem-choice ISO]
     LIVEENV[Debian Live environment<br/>boots through GRUB]
-    LIVECTRL[dr-autoinstall<br/>config + disk safety checks]
+    LIVECTRL[dr-autoinstall<br/>resolved config + disk safety checks]
     LIVEBASE --> LIVEISO --> LIVEENV --> LIVECTRL
   end
 
@@ -48,10 +58,13 @@ flowchart TB
     BLANK --> BUILDER
   end
 
-  LIVECTRL --> INSTALL[Shared target installer<br/>install-btrfs.sh + debootstrap]
-  BUILDER --> INSTALL
-  INSTALL --> TARGET[Installed Debian target disk<br/>btrfs OS states + persistent data]
-  TARGET --> RUNTIME[dr-state + apt/kernel hooks<br/>GRUB or systemd-boot]
+  LIVECTRL -->|btrfs or absent FILESYSTEM| BTRFS[install-btrfs.sh + debootstrap]
+  LIVECTRL -->|FILESYSTEM=zfs| ZFS[dr-zfs-autoinstall.sh<br/>install-zfs.sh]
+  BUILDER --> BTRFS
+  BTRFS --> TARGETB[Installed btrfs target<br/>OS states + persistent data]
+  ZFS --> TARGETZ[Installed ZFS target<br/>boot environments + persistent data]
+  TARGETB --> RUNTIME[shared dr-state runtime + hooks]
+  TARGETZ --> RUNTIME
 ```
 
 ### Layer responsibilities
@@ -60,16 +73,17 @@ flowchart TB
 |---|---|---|
 | Debian input media | Supplies a Debian Live installer environment or a booted cloud-image builder guest | Path-specific |
 | Installation media | Adds the M2 installer payload to Debian Live, or gives cloud-init its NoCloud instructions and PoC payload | Path-specific |
-| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, credentials, `ROOT_GIB` and one root SSH key | M2 uses `dr-install.conf`; the builder uses cloud-init data. The image's own root password mode and baked keys are chosen at ISO build time, not here |
+| Install configuration | Chooses target disk and install settings; M2 config can also set hostname, suite, mirrors, credentials, and `ROOT_GIB`; combined config additionally selects `FILESYSTEM` | M2 uses `dr-install.conf`; the builder uses cloud-init data. Image-level password mode and baked keys are chosen at ISO build time, not here |
 | Disk planning and guards | Selects/validates a whole target disk and refuses ambiguous or unsafe targets | M2 runs `dr-plan`; the cloud PoC controls its disposable VM disks |
-| Target installer | Partitions the target, installs Debian with `debootstrap`, creates btrfs subvolumes, and installs the requested bootloader | Shared: `poc/install-btrfs.sh` |
+| Target installer | Partitions the target and installs Debian with `debootstrap`, then creates btrfs subvolumes or a ZFS pool and installs the corresponding boot path | Filesystem-specific: `poc/install-btrfs.sh` or `poc/install-zfs.sh` |
 | Rollback runtime | Snapshots before package changes, refreshes boot entries, lists states, changes defaults, selects one-shot boots, and manages state retention | Shared `dr-state` and hooks; boot-entry writer is backend-specific |
-| Installed target | Boots a chosen OS-state subvolume and mounts data subvolumes separately | Shared target layout; bootloader determines how kernels and entries are loaded |
+| Installed target | Boots a chosen btrfs OS-state subvolume or ZFS boot environment and keeps persistent data outside rollback | Shared runtime; GRUB/systemd-boot or ZFSBootMenu supplies the filesystem-specific boot path |
 
-The installer core is shared; the setup around it is not. The Live path uses
-`dr-autoinstall` to make a guarded disk decision. The cloud-image PoC uses
-cloud-init to automate a disposable builder guest. Neither the cloud image nor
-the seed ISO is installed onto the final target disk.
+The rollback runtime is shared; installer setup is filesystem-specific. The
+Live path uses `dr-autoinstall` to resolve configuration, select an installer,
+and make a guarded disk decision. The cloud-image PoC uses cloud-init to
+automate a disposable builder guest. Neither the cloud image nor the seed ISO
+is installed onto the final target disk.
 
 ## ISO and disk artifacts
 
@@ -82,23 +96,49 @@ directory, not in Git.
 | Official Debian Live ISO | Yes | Upstream Live installer and GRUB boot path; read-only input to the M2 remaster | Read-only input |
 | M2 Debian rollback Live ISO, GRUB target | Yes | Debian Live plus `/dr` installer payload, live-config hook, and added GRUB entries; installs GRUB on the target | Product ISO variant |
 | M2 Debian rollback Live ISO, systemd-boot target | Yes | Same Live install experience, with the build-time choice passed to the target installer | Product ISO variant |
+| ZFS-only Debian rollback Live ISO | Yes | Debian Live plus the fixed ZFS installer path, shared `files/` payload, and pinned ZBM EFI assets | Product ISO variant built by `iso/build-zfs-iso.sh` |
+| Combined Debian rollback Live ISO | Yes | Debian Live plus both installer payloads and one `dr-autoinstall` entry point; `/dr/target-filesystem` declares `combined` | Product ISO variant built by `iso/build-combined-iso.sh` |
 | M2 `CIDATA` configuration ISO | No; attach to the M2 Live guest | A `dr-install.conf` volume for `dr-autoinstall`, and, when the build was given `--user-data`/`--meta-data`, cloud-init's NoCloud seed beside it: ONE medium serves the install and the installed system's first boot | Optional configuration medium and first-boot seed |
 | NoCloud seed ISO | No; attach to the cloud-image builder guest | `user-data`, `meta-data`, installer scripts, and a `bootloader` marker | Automated builder input |
 | Debian generic cloud image | Yes | Boots the automated builder guest; it is not the rollback product image | Builder input |
-| Installed target disk | Yes, after installation | UEFI ESP, btrfs OS state and separate persistent-data subvolumes, plus the selected target bootloader | Installed system |
+| Installed target disk | Yes, after installation | UEFI ESP, btrfs OS state and persistent-data subvolumes, or a ZFS pool with boot environments | Installed system |
 
-The two M2 Live ISO variants differ in the **bootloader installed on
+The two btrfs-target M2 Live ISO variants differ in the **bootloader installed on
 the target disk**. Both Live media continue to boot the Debian Live
 environment through GRUB. The systemd-boot variant does not need a separate
 systemd-boot live environment.
 
-The bootloader selection belongs to the ISO build, not the install config.
-`build-iso.sh` requires `--bootloader grub|systemd-boot` and writes the choice
-to `/dr/target-bootloader`; `dr-autoinstall` validates the marker and passes it
-to `install-btrfs.sh`. A `dr-install.conf` file or optional config medium
-cannot change which target bootloader the selected ISO installs. The current
-NoCloud builder is different: it uses a one-line
-`bootloader` marker on the seed to select which backend to exercise.
+For the btrfs ISO variants, target bootloader selection belongs to the ISO
+build, not the install config. `build-iso.sh` requires
+`--bootloader grub|systemd-boot` and writes `/dr/target-bootloader`; the
+combined builder has the same btrfs choice and ZFS always uses ZFSBootMenu.
+The separate ZFS builder carries a fixed ZFS choice. A `dr-install.conf` file
+or optional config medium cannot override the btrfs target bootloader. The
+NoCloud builder instead uses a one-line `bootloader` marker on the seed.
+
+### Combined filesystem selection
+
+`iso/build-combined-iso.sh` writes `/dr/target-filesystem` as `combined` and
+stages both complete installer payloads under `/dr/`. At install time,
+`dr-autoinstall` resolves the config through the existing CIDATA, embedded
+config, and URL flow, then reads `FILESYSTEM` from `dr-plan`'s emitted plan.
+The selector is not read from `/proc/cmdline` and it is separate from btrfs
+geometry settings such as `ROOT_GIB`.
+
+- `FILESYSTEM=btrfs` runs the existing `install-btrfs.sh` path.
+- `FILESYSTEM=zfs` dispatches through the existing `dr-zfs-autoinstall.sh` and
+  `install-zfs.sh` path.
+- If `FILESYSTEM` is absent, btrfs is selected. This includes a config without
+  the key and the no-config path, which still asks for typed disk confirmation.
+- Any other value is refused with the value named in the error.
+
+The combined image's `dr-autoinstall` dispatcher may select the ZFS branch only
+when it carries the combined marker and passes payload checks for both
+installers. The separate ZFS-only image declares `target-filesystem=zfs` and
+uses its standalone ZFS hook. A btrfs-only image refuses a ZFS config instead
+of falling back or starting a second installer entry point. The combined image
+has only one live-config hook, so the two installers cannot race for the target
+disk.
 
 ## What changes from vanilla Debian
 
@@ -142,6 +182,18 @@ squashfs, so a cloud-init file there under an unrelated name would pass both;
 what settles that remainder is the installed target's own filesystem, not this
 image.
 
+### On the combined Live ISO
+
+`iso/build-combined-iso.sh` adds the btrfs and ZFS installer files, ZFS helper
+scripts, the shared `/dr/files/` runtime, and the pinned ZBM EFI asset and
+manifest to one Debian Live image. It declares the combined contract at
+`/dr/target-filesystem` and installs only the `10-dr-autoinstall` hook. That
+entry point resolves the install config and dispatches to one installer after
+`dr-plan` emits `FILESYSTEM`; see [Combined filesystem selection](#combined-filesystem-selection).
+The offline lane built this image from a synthetic ISO fixture and checked the
+extracted `/dr/` listing. No image has been built from a real Debian Live base,
+and no combined-image boot or guest install has run.
+
 ### On the installed target
 
 `poc/install-btrfs.sh` wipes the selected whole target disk, creates a 512 MiB
@@ -175,8 +227,9 @@ success with nothing looked at.
 
 ### The boot chains, and Secure Boot
 
-Two chains can be installed, and which one an image installs is fixed at **ISO
-build time**, not at install time:
+The btrfs installer supports two chains, and which one it installs is fixed at
+**ISO build time**, not at install time. The combined ZFS branch uses its ZBM
+EFI payload and does not use the image's btrfs target-bootloader marker:
 
 - **The signed chain (`build-iso.sh --secure-boot`, record value `signed-shim`).**
   The firmware reads the ESP's `EFI/BOOT/BOOTX64.EFI`, which is Debian's
@@ -211,6 +264,12 @@ build time**, not at install time:
   writes it to `EFI/BOOT/BOOTX64.EFI` itself. Nothing in it is signed, and a
   firmware with Secure Boot ON refuses it.
 
+On both GRUB chains, the selector environment file is `<ESP>/EFI/dr/grubenv`.
+The generated menu reads it with `load_env -f /EFI/dr/grubenv` and clears a
+one-shot selection with `save_env -f /EFI/dr/grubenv next_entry`. These paths
+are rooted at the ESP, so the signed chain does not look for the file beneath
+its `/EFI/debian` prefix.
+
 `--secure-boot` requires `--bootloader grub`. This installer builds no signed
 systemd-boot chain: its `bootctl` / `install-systemd-boot` path lays down the
 unsigned `systemd-bootx64.efi` at the removable-media path with no shim in
@@ -238,7 +297,9 @@ owner-owned key and a MOK path is **not implemented** here.
 ### SSH on the installed target
 
 `install-btrfs.sh` decides what SSH can do on the installed system, and the
-install config only supplies one optional input for it.
+install config only supplies one optional input for it. In the combined image,
+the ZFS installer path refuses a config key or image-baked key because that
+existing path does not consume root SSH keys.
 
 - **One root key, optional, and repeatable on the command line.** `ROOT_SSH_AUTHORIZED_KEY` in `dr-install.conf`
   names exactly one OpenSSH public key (`ssh-ed25519`, `ecdsa-sha2-nistp256`,
@@ -405,12 +466,14 @@ any more (DR-146 is closed by the build-time credential choice described below).
 
 ### Root password and the credentials document
 
-The root password of the installed system is chosen at **ISO build time**, and
-the build writes a document beside the image saying what that image ships. There
-is no "no password" image: every image ends up with a working console login
-(in `first-boot` mode the first boot makes and shows the password, because a
-system nobody can log in to on the console is not recoverable), and before that
-boot only a baked SSH key gets in.
+The root password source depends on the filesystem branch, and the build writes
+a document beside the image describing its choices. The btrfs branch uses the
+image-level mode; the combined ZFS branch uses a resolved config password/hash,
+the image-baked hash when mode is `fixed`, or the existing generated-password
+flow. There is no "no password" image: every image ends up with a working
+console login. On the btrfs `first-boot` path, the first boot generates and
+shows a password; before then only a supported SSH key can log in. The ZFS
+generated-password path displays its password during installation.
 
 - **`build-iso.sh --root-password first-boot|fixed`** (default `first-boot`)
   selects where the password comes from and is always staged as
@@ -426,6 +489,12 @@ boot only a baked SSH key gets in.
     disk write. Because the image now carries the hash, **a `fixed` build makes
     the ISO itself a credential** (see the subsection "The ISO is a credential
     when it embeds a secret" below).
+- **The combined image's password sources are branch-specific.** Its btrfs
+  branch uses the same image-level mode and baked hash as `build-iso.sh`. The
+  ZFS branch uses a password or hash from the resolved config, the image-baked
+  hash when the image mode is `fixed`, or the existing ZFS generated-password
+  flow. ZFS selection refuses when the image contains baked root SSH keys or
+  the btrfs signed-shim marker.
 - **`build-iso.sh --root-ssh-keys FILE`** (optional) bakes the image's root SSH
   keys in, `authorized_keys` style: blank lines and lines starting with `#` are
   skipped, one trailing CR is ignored, and every other line must pass the key
@@ -445,7 +514,7 @@ boot only a baked SSH key gets in.
   keys and password do not apply to such an install. Passing `--root-password`
   explicitly together with a config that sets a password is therefore refused by
   the build instead of silently losing.
-- **Password precedence at install time** is exactly one of three sources, and
+- **On the btrfs branch, password precedence at install time** is exactly one of three sources, and
   `dr-autoinstall` names the one it used with the marker
   `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` (no secret): the
   config's own `ROOT_PASSWORD_HASH`/`ROOT_PASSWORD`, else the hash baked into a
@@ -846,7 +915,9 @@ automation, where cloud-init uses it to start the builder install.
 
 | Topic | Source or evidence |
 |---|---|
-| M2 ISO construction and config flow | `iso/build-iso.sh`, `iso/dr-autoinstall`, `iso/dr-plan`, `iso/build-cidata.sh` |
+| M2 btrfs ISO construction and config flow | `iso/build-iso.sh`, `iso/dr-autoinstall`, `iso/dr-plan`, `iso/build-cidata.sh` |
+| Combined filesystem selection and image construction | `iso/build-combined-iso.sh`, `iso/dr-autoinstall`, `iso/dr-zfs-autoinstall.sh`, `iso/dr-plan`, `iso/test-build-combined-iso.sh` |
+| ZFS-only ISO construction | `iso/build-zfs-iso.sh`, `iso/dr-zfs-autoinstall.sh`, `iso/zfs-config-hook.sh`, `iso/fetch-zbm-efi.sh` |
 | Root SSH key, no-password SSH, host-key pins | `poc/install-btrfs.sh`, `iso/dr-plan`, `iso/dr-parse-hostkeys`, `poc/build-seed.sh`, `poc/seed/user-data` |
 | Shared target installation and layout | `poc/install-btrfs.sh` |
 | Snapshots, menus, boot-once, defaults, deletion, pruning | `files/usr/local/sbin/dr-state` and `files/usr/local/lib/dr-state/dr_state/` |

@@ -4886,3 +4886,46 @@ existing prefixed test as a positive control.
 
 **Close when.** A 429 carrying only the `x-` spelling produces a message that names the window and
 sets `exception.window`, and the case is covered by a test in `tests/test_versions_rate_limit.py`.
+
+## KI-235 - a SemVer OCI target cannot record a digest, so a pinned base has no enforced record
+
+**Status:** OPEN (filed 2026-12-05, found by the P3 estate-base-pins series review).
+
+**Problem.** `versions.py` writes a per-source `digest` into the committed record only when
+the candidate carries one:
+
+```python
+**({"digest": candidate.digest} if candidate.digest else {}),
+```
+
+`Candidate.digest` is set in exactly ONE place, `oci_rolling_candidate()`. The function
+`oci_candidates()`, which serves every `selection = "semver"` target, contains no `digest`
+at all — verified 2026-12-05 by reading `version_registry.py` (`grep -n digest` inside the
+function body returns nothing). The semver scan fetches each candidate tag's manifest via
+`tag_timestamp()` (which calls `tag_evidence()`), and `tag_evidence()` DOES return a
+`docker-content-digest`; the value is simply discarded.
+
+**Consequence.** Every semver OCI target in the estate has `digest: null` in
+`versions/oci-images*.json`: `nyxloom` (`oci.node-agent`, `oci.ntfy`, `oci.pwmcp`,
+`oci.python-wheelbuild`), `pwmcp` (`oci.playwright`), `cgprofile` (`oci.python.314`),
+`vm-lab` (`oci.debian.trixie`). A Dockerfile can therefore hold a hand-typed digest that no
+CMRU record certifies, and no test can compare the two — which is exactly what the estate
+base-pin doctrine asks for. The P3 series pinned the Dockerfiles by resolving digests by
+hand (`crane digest`) and recording the constant in a comment, because there was no record
+to point at.
+
+**Wanted.** A semver OCI candidate carries the digest of the manifest it was resolved from,
+so the record can pin it. The value is already fetched; the change is to keep it. Then a
+drift test can assert "Dockerfile digest == record digest" for a semver target the same way
+it already does for a rolling one (see `nyxloom/nyxloomd/Dockerfile` + `oci.mdt-base`, the
+one existing digested pair).
+
+**Open questions for the operator.** (a) Should `digest` appear for semver targets always,
+or only when the target opts in (a digest is per-tag and moves if a publisher re-tags, so a
+recorded digest could go stale in a way a version does not)? (b) The repo deliberately
+decided to keep `NODE_DIGEST` absent in `nyxloom/infra/agent-cli/images.env:16-18`
+("would drift"), so implementing this must reconcile with that decision, not silently
+reverse it.
+
+**Close when.** A semver OCI target's record carries the manifest digest it was resolved
+from, and at least one project's drift test compares a Dockerfile digest against it.

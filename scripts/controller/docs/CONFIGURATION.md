@@ -5,6 +5,43 @@ Copy them to `$CONTROLLER_HOME` and add local paths and host facts there. The
 controller scripts derive runtime files from `CONTROLLER_HOME`, defaulting to
 `$HOME/controller`.
 
+## Two layers, in this order
+
+ALL controller-script configuration is externalised, and it is layered. Precedence,
+lowest first:
+
+| layer | file | owner | committed |
+|---|---|---|---|
+| the shipped default | `scripts/controller/.env.controller` | this repository | **yes** — the default is estate policy, so changing it is a reviewable change |
+| the host's overrides | `$CONTROLLER_HOME/controller.local.env` | each host | no |
+| the caller's environment | whatever a command sets or exports | the caller | — |
+
+The caller's environment always wins, and then the host file, and then the shipped
+default. An **explicitly empty** caller value does not win (`PI_TRANSPORT=` falls
+back to the configured value), because `VAR=` has to be able to mean "use what is
+configured". Both files are read by `controller_load_config` in `lib.sh`, which
+every controller entrypoint calls; a value in either file may reference another
+variable (`PI_SESSION_DIR="$HOME/.pi/agent/sessions"`) and it expands at load time,
+exactly as sourcing it always did.
+
+**No script invents its own default.** If a key is missing from both files, an
+entrypoint refuses with `${KEY:?}` rather than falling back to a literal. That is
+the rule this layer exists to enforce: the same setting used to be spelled as
+`max` in one launcher and `high` in another, and the first anyone noticed was a
+test disagreeing with the code. `tests/test-controller-config.sh` reads the
+entrypoints and fails if an inline `KEY=${KEY:-literal}` comes back.
+
+**What is deliberately NOT in `.env.controller`**, because each one has an owner
+that derives it or validates it elsewhere:
+
+- `CODEX_MODEL`, `CODEX_EFFORT`, `CODEX_AUTO_CONTINUE` — per-route in `codex-impl.sh`
+- `RUN_GATE_PROFILE` — owned by `gate-run.sh`; `chain-run.sh` must pass its
+  environment through untouched
+- `CONTROLLER_REMOTE_GATE_HOSTS` — owned by the host table, which `ctl-doctor.sh`
+  validates it against
+- the implementer context thresholds — `context-policy.json`, read by BOTH
+  `pi-impl.sh` and `pi-ctx-extension.js`
+
 ## `controller.local.env`
 
 This is shell syntax, SOURCED by `scripts/controller/lib.sh` in every controller
@@ -38,7 +75,9 @@ Useful settings:
 | `CODEX_EFFORT` | Optional Codex reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; DeepSeek routes default to `max`, Luna and Sol to `xhigh`. |
 | `CODEX_AUTO_CONTINUE` | Optional non-negative Codex resume count after a reasoning-only completed turn; defaults to `0` for Luna and `2` for DeepSeek. |
 | `CONTROLLER_OD_STATE` | Optional absolute path for key-free Open Design account state; defaults to `$CONTROLLER_RUNS_DIR/opendesign-accounts.json`. |
-| `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `high` (`max` only when a caller or `controller.local.env` names it). Pi records no thinking level in its `.done` marker. |
+| `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `high`, from `.env.controller` (the single source: `PI_CTL_THINKING` and `PI_THINKING` are both set there, so controller and implementer launchers cannot drift). Pi records no thinking level in its `.done` marker. |
+| `PI_CTL_PIDNS` | `on` or `off`: whether a controller's model-facing bash runs under `pi-pidns-bash`'s bwrap (`--unshare-pid`, ephemeral /tmp, masked Docker socket). **Defaults to `off`** in `.env.controller` (operator 2026-12-05): the sandbox is right for a model shell and wrong for a controller that must reach a tmux pane it owns. Anything other than the explicit `off` enables it; an unrecognised value refuses the launch, so a typo cannot move the boundary. |
+| `E021_SOFT` / `E021_HARD` | The implementer's yield thresholds. Their DEFAULT is `context-policy.json`'s `soft_tokens`/`hard_tokens` (read by BOTH `pi-impl.sh` and `pi-ctx-extension.js`, so what the agent is TOLD and what the harness ENFORCES cannot disagree). Currently `220000`/`252000`: the soft threshold moved from 120000 (operator 2026-12-05) because an early yield is a LOSS for deepseek — measured, `agctl/docs/CONTEXT-ECONOMICS.md`. A caller may override both; they are validated at launch. |
 | `PI_TRANSPORT` | `print` (default, also when unset or empty) or `rpc`. `rpc` starts `pi-rpc-driver.py` instead of `pi -p --mode json -- <prompt>`: only the start of the argv changes, and a live run then accepts `state`, `steer`, `abort` and `compact` through `pi-run-ctl.sh`. A non-empty caller value beats `controller.local.env`, restored exactly like `PI_THINKING`; any other value is refused with exit 2 before the run name is claimed, and so is a missing or unreadable `pi-rpc-driver.py` beside the script. |
 | `PI_RUN_CTL_FROM` | Default sender recorded in a command queued by `pi-run-ctl.sh`; defaults to `controller` and is overridden per call by `--from <name>`. The name must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. |
 | `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. |
@@ -106,7 +145,7 @@ retires its records). No text in `texts.how` may name `{how}`.
 
 | Field or variable | Meaning |
 |---|---|
-| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; `120000` here; a positive integer of at most 9 digits. `pi-impl.sh` renders it into the yield block, so it is validated before the run name is claimed. The variable, set on the launch, wins. |
+| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; `220000` here (moved from `120000` on 2026-12-05: an early yield is a loss for deepseek, see `agctl/docs/CONTEXT-ECONOMICS.md`); a positive integer of at most 9 digits. `pi-impl.sh` renders it into the yield block, so it is validated before the run name is claimed. The variable, set on the launch, wins. |
 | `hard_tokens` / `E021_HARD` | At this size the yield is forced; `250000` here; a positive integer of at most 9 digits and not below the soft value. Same pre-claim validation. The variable, set on the launch, wins. |
 | `step_tokens` | Growth between two status notes; default `20000`. |
 | `window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); default `40000`. |

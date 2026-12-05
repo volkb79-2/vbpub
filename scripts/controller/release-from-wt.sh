@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Run cmru release from a clean worktree after memory PSI is below its configured ceiling.
 # Usage: release-from-wt.sh <worktree> <log-name-or-absolute-path> [--venv <path>] [--no-archive|--archive-evidence] -- <cmru release args...>
 set -uo pipefail

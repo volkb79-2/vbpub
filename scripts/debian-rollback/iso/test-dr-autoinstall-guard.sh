@@ -41,6 +41,49 @@ for bad_marker in missing malformed multiple; do
   [ "$rc" != 0 ] || { echo "FAIL target-bootloader-$bad_marker-REFUSES"; fail=1; }
 done
 
+# The selected filesystem must have its installer and runtime payload staged. This helper is the same one the live
+# dispatcher calls after dr-plan has resolved the config; a btrfs-only image cannot claim it can install zfs.
+PAYLOAD=$WORK/payload
+mkdir -p "$PAYLOAD/files/usr/local/sbin" "$PAYLOAD/files/usr/local/lib/dr-state/dr_state"
+for executable in install-btrfs.sh dr-pick-disk; do
+  printf '#!/bin/sh\nexit 0\n' >"$PAYLOAD/$executable"
+  chmod +x "$PAYLOAD/$executable"
+done
+printf '#!/bin/sh\nexit 0\n' >"$PAYLOAD/files/usr/local/sbin/dr-state"
+chmod +x "$PAYLOAD/files/usr/local/sbin/dr-state"
+printf 'core fixture\n' >"$PAYLOAD/files/usr/local/lib/dr-state/dr_state/core.py"
+"$HERE/dr-autoinstall" _installer-payload btrfs "$PAYLOAD" >"$WORK/payload-btrfs.out" 2>"$WORK/payload-btrfs.err"; rc=$?
+[ "$rc" = 0 ] || { echo "FAIL installer-payload-btrfs: want rc 0, got $rc ($(cat "$WORK/payload-btrfs.err"))"; fail=1; }
+"$HERE/dr-autoinstall" _installer-payload zfs "$PAYLOAD" >"$WORK/payload-zfs-missing.out" 2>"$WORK/payload-zfs-missing.err"; rc=$?
+[ "$rc" = 1 ] || { echo "FAIL installer-payload-zfs-missing: want rc 1, got $rc"; fail=1; }
+grep -Fq 'selected FILESYSTEM=zfs but ISO payload lacks executable /dr/dr-zfs-autoinstall.sh' "$WORK/payload-zfs-missing.err" \
+  || { echo "FAIL installer-payload-zfs-missing: refusal does not name the missing ZFS entry point: $(cat "$WORK/payload-zfs-missing.err")"; fail=1; }
+for executable in dr-zfs-autoinstall.sh install-zfs.sh zfs-root-mountpoint.sh zfs-network-config.sh; do
+  printf '#!/bin/sh\nexit 0\n' >"$PAYLOAD/$executable"
+  chmod +x "$PAYLOAD/$executable"
+done
+mkdir -p "$PAYLOAD/assets"
+printf 'synthetic EFI\n' >"$PAYLOAD/assets/zfsbootmenu.efi"
+printf 'synthetic manifest\n' >"$PAYLOAD/assets/zbm-artifact.manifest"
+"$HERE/dr-autoinstall" _installer-payload zfs "$PAYLOAD" >"$WORK/payload-zfs.out" 2>"$WORK/payload-zfs.err"; rc=$?
+[ "$rc" = 0 ] || { echo "FAIL installer-payload-zfs-complete: want rc 0, got $rc ($(cat "$WORK/payload-zfs.err"))"; fail=1; }
+rm -f "$PAYLOAD/install-zfs.sh"
+"$HERE/dr-autoinstall" _installer-payload zfs "$PAYLOAD" >"$WORK/payload-zfs-incomplete.out" 2>"$WORK/payload-zfs-incomplete.err"; rc=$?
+[ "$rc" = 1 ] || { echo "FAIL installer-payload-zfs-incomplete: want rc 1, got $rc"; fail=1; }
+grep -Fq 'selected FILESYSTEM=zfs but ISO payload lacks executable /dr/install-zfs.sh' "$WORK/payload-zfs-incomplete.err" \
+  || { echo "FAIL installer-payload-zfs-incomplete: refusal does not name the missing installer: $(cat "$WORK/payload-zfs-incomplete.err")"; fail=1; }
+# Tie the setting read and internal handoff to the tested payload guard. The resolved config file and CIDATA exclusion
+# are forwarded to the existing ZFS entry point; no second hook is armed to race the btrfs path.
+# shellcheck disable=SC2016  # each literal names a production dispatch statement
+grep -Fq 'selected_filesystem=${S[FILESYSTEM]-}' "$HERE/dr-autoinstall" \
+  || { echo "FAIL filesystem-dispatch-source: dr-autoinstall does not read FILESYSTEM from dr-plan settings"; fail=1; }
+# shellcheck disable=SC2016
+grep -Fq 'exec "$HERE/dr-zfs-autoinstall.sh" "${zfs_args[@]}"' "$HERE/dr-autoinstall" \
+  || { echo "FAIL filesystem-dispatch-source: zfs does not exec through the existing ZFS entry point"; fail=1; }
+# shellcheck disable=SC2016
+grep -Fq 'CONFIG=$DISPATCH_CONFIG; CONFIG_DISK=$DISPATCH_CONFIG_DISK' "$HERE/dr-zfs-autoinstall.sh" \
+  || { echo "FAIL filesystem-dispatch-config: the ZFS entry point does not use the already-resolved config and exclusion"; fail=1; }
+
 # The ISO secure-boot marker, read from the payload DIRECTORY (`dr-autoinstall _secure-boot DIR`): a `yes` marker
 # selects the signed shim/GRUB chain, an ABSENT marker selects the unsigned chain (every image built before this option
 # existed carries none), and any other content is refused by name - never read as the unsigned chain, because that would

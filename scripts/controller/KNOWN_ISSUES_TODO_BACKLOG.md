@@ -96,6 +96,8 @@ together.
 | CTL-98 | pi RPC run control: remaining gaps — the series review's L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle, plus the R1-R5 follow-ups of the re-check at `6843db395`, the undocumented `finish` exit-1 rule and `ps` failing inside the implementer's PID namespace | Low | OPEN 2026-12-01 |
 | CTL-102 | `codex-impl.sh` lacks the pi wrappers' implementer scaffolding: no E-021 yield block with the priming-brief path, no `--report`/`NO-REPORT`, no `.live` progress sidecar, no steering, and no prompt-rules append. Measured 2026-12-05 from the operator's switch to Codex-luna implementers: a luna fix run stopped after its first subtask with **no report and no `.prime.md`**, so the successor-priming discipline did not exist for it | High | OPEN 2026-12-05 |
 | CTL-103 | `pi-review.sh` derives the reviewed diff from `merge-base HEAD origin/main`, which on a long-lived branch is the FORK POINT, not the series base: an L4 Secure Boot review was handed 46 commits and 23 files including L2's cloud-init/CIDATA work and then reported out-of-scope changes as a finding (the true series diff is 18 commits, 13 files, 0 CIDATA). Every review through this wrapper is silently widened or narrowed | High | OPEN 2026-12-05 |
+| CTL-104 | `start_job` resolves the repository from the controller's LAUNCH cwd, so a controller launched with `PI_CTL_CWD` inside a git worktree treats that worktree as the repository and refuses every job with `ENOENT ... lstat '<worktree>/.worktrees'`; the whole dispatch path is dead for a sub-controller that legitimately sits in its own worktree, and no `cd` in a tool call can fix it | High | OPEN 2026-12-05 |
+| CTL-105 | `resume-read.sh` has a fixed role list, so a project sub-controller role reads nothing after a compaction: the hook's own first command exits 2 with a usage line | Minor | OPEN 2026-12-05 |
 
 ---
 
@@ -2691,3 +2693,57 @@ material (`meta`/`commits.txt` already show the base). When the caller passes no
 branch's own base — the head the worktree branch was created from, or the largest commit the caller declared —
 never a merge base with a branch that may have moved. A refusal is better than a guess: if no base can be
 established, ask for one rather than reviewing an unknown range.
+
+## CTL-104 — `start_job` cannot dispatch from a controller launched inside a worktree
+
+**State:** OPEN 2026-12-05 · **Severity:** high · **Found by:** `vbpub-agctl` (managed pi-ctl role), three
+identical refusals on the P01 dispatch, in the period when `vbpub-rollback` was unreachable
+
+**Problem.** `core.mjs:126-134` `findRepositoryRoot` walks up from the **controller's launch cwd** and returns
+the first directory containing `.git`. A git worktree's `.git` is a **gitfile**
+(`gitdir: …/.git/worktrees/<name>`), not a directory, so a controller launched with `PI_CTL_CWD` inside
+`.worktrees/<branch>` resolves `repository` to that **worktree**. `startJob` (`core.mjs:1280`) then does
+`realpathSync(path.join(repository, ".worktrees"))`, which does not exist, and every job is refused:
+
+```
+Job refused: ENOENT: no such file or directory, lstat '/workspaces/vbpub/.worktrees/agctl-agc6-rev5/.worktrees'
+```
+
+Measured, not inferred: (a) the refusal's path proves the failing call used the *worktree* as repository;
+(b) a bash tool shell in the same session reported `cwd=/workspaces/vbpub`, and a direct `node` simulation of
+`findRepositoryRoot` on that cwd returned `repository=/workspaces/vbpub` with `.worktrees` present — yet the
+refusal was unchanged, so the value is the **launch** cwd, fixed before any tool call and reachable by no
+`cd`; (c) no `PI_CTL_REPO`/`CONTROLLER_REPO` override exists.
+
+**Why it matters.** A sub-controller that sits in its own worktree is the *normal* arrangement, not an edge
+case: it must not edit the main checkout, so it is launched in a worktree — and that is precisely the launch
+input that disables `start_job`, the only permitted dispatch path. The two failures compose: following the
+isolation rule breaks the dispatch rule. The obvious "fix" (create `<worktree>/.worktrees`) is untraceable
+because `.worktrees/` is gitignored (`.gitignore:342`), and a bash launch of the implementer is forbidden by
+the brief and violates `start_job`-only dispatch.
+
+**Wanted.** Resolve the repository from the git **common dir** / main root — `pi-ctl-launch.sh:66-67` already
+computes `COMMON_GIT_DIR` and `MAIN_ROOT` — or accept an explicit repo override, and revert `PI_CTL_CWD`
+to `$REPO_ROOT` for controllers that dispatch. Prefer a refusal naming the launch value over a silent
+fallback: the honest alternative is "this controller cannot dispatch; relaunch it from the main checkout",
+which is what the operator did in the end. Documentation landed 2026-12-05 (`README.md`, "Defaults" section,
+where `PI_CTL_CWD` is described).
+
+## CTL-105 — a project sub-controller has no restart read
+
+**State:** OPEN 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl` after an estate self-compaction
+
+**Problem.** The SessionStart hook tells a restarting session to run
+`scripts/controller/resume-read.sh <role>`, but `resume-read.sh:35` fixes `TOPICS` to
+`platform core assay hostobs edge rollback` (plus `main`). A per-project sub-controller role such as
+`vbpub-agctl` is not in that set, so the hook's first command exits 2 with
+`usage: resume-read.sh <main|platform|core|assay|hostobs|edge|rollback>` and prints **nothing**. The failure
+is loud, so nothing is silently lost today, but it teaches the next agent that the hook's first
+instruction is unreliable — which is the worst thing a recovery instruction can teach.
+
+**Wanted.** Either accept a role whose project trove carries `PRIME-<role>.md`/`STATE.md` (slices: its
+STATE, its PRIME, its successor handover, the section 1-3 headings and section 8), or have the hook emit the
+role-appropriate command instead of a fixed one. The budget machinery (`fit_caps`, `RESUME_READ_TOTAL`)
+already supports an arbitrary slice set; only the role table is fixed. Workaround landed 2026-12-05: the
+project session reads `PRIME.md`, `HANDOFF.md` and the latest `STATE.md` blocks directly, by absolute path
+because its cwd is a worktree (`README.md`, "Restart read").

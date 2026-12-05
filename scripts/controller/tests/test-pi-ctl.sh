@@ -12,6 +12,12 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-ctl.XXXXXX")
 cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+has_arg() {
+  local wanted=$1 argument
+  shift
+  for argument in "$@"; do [[ $argument == "$wanted" ]] && return 0; done
+  return 1
+}
 contains_arg() {
   local wanted=$1 argument
   shift
@@ -116,8 +122,8 @@ run_launcher() {
 }
 
 print_output=$(run_launcher --print-command hostobs)
-[[ $print_output == *"opendesign_volker"* && $print_output == *"deepseek-v4.1-flash-eco"* && $print_output == *"max"* ]] \
-  || fail '--print-command did not show the resolved defaults'
+[[ $print_output == *"opendesign_volker"* && $print_output == *"deepseek-v4.1-flash-eco"* && $print_output == *"high"* ]] \
+  || fail '--print-command did not show the resolved defaults (thinking defaults to high since bea44ae93)'
 [[ $print_output == *"$STATE_ROOT/locks/hostobs.lock"* && $print_output == *'flock held by the pane until pi exits'* ]] \
   || fail '--print-command did not describe the persistent pane lock'
 [[ ! -e $TMUX_ARGV && ! -e $STATE_ROOT ]] || fail '--print-command started or wrote launcher state'
@@ -170,7 +176,7 @@ command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'default provider was not an exact pane-command argument'
 command_contains_word 'deepseek-v4.1-flash-eco' "$pane_command" \
   || fail 'default model was not an exact pane-command argument'
-command_contains_word 'max' "$pane_command" \
+command_contains_word 'high' "$pane_command" \
   || fail 'default thinking level was not an exact pane-command argument'
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == 'vbpub-hostobs' ]] || fail 'launcher did not persist the per-role pi session id'
 [[ $(stat -c '%a' "$STATE_ROOT") == 700 && $(stat -c '%a' "$STATE_ROOT/sessions") == 700 ]] \
@@ -222,7 +228,8 @@ run_pane() {
   local provider=$1
   local role=${2:-hostobs}
   local state_root=${3:-$STATE_ROOT}
-  env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_TEST_PI_ARGV="$PI_ARGV" \
+  env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS="${PI_CTL_PIDNS:-on}" \
+    PI_CTL_TEST_PI_ARGV="$PI_ARGV" \
     PI_CTL_TEST_PI_KEYS="$PI_KEYS" PI_CTL_TEST_LOCK_PATH="$state_root/locks/$role.lock" \
     "$CONTROLLER_DIR/pi-ctl-pane.sh" "$role" "$provider" deepseek-v4.1-flash-eco max \
       "$fresh_id" "$state_root" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
@@ -230,7 +237,7 @@ run_pane() {
       "$CONTROLLER_DIR/pi-pidns-bash" "vbpub-$role"
 }
 
-if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" /bin/bash "$CONTROLLER_DIR/pi-ctl-pane.sh" \
+if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" PI_CTL_PIDNS=off /bin/bash "$CONTROLLER_DIR/pi-ctl-pane.sh" \
   hostobs opendesign_volker deepseek-v4.1-flash-eco max "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" \
   "$ROOT/sessions" "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
   "$CONTROLLER_DIR/pi-pidns-bash" vbpub-hostobs > "$ROOT/no-flock-pane.out" 2>&1; then
@@ -249,6 +256,41 @@ contains_arg 'opendesign_volker' "${pi_args[@]}"
 contains_arg 'deepseek-v4.1-flash-eco' "${pi_args[@]}"
 contains_arg 'max' "${pi_args[@]}"
 contains_arg "$fresh_id" "${pi_args[@]}"
+
+# PI_CTL_PIDNS=off drops ONLY the namespace extension; the controller extension
+# (inbox, tools, locks) must stay, or the role would lose its controller".
+# Anything but the explicit `off` keeps the sandbox, and a bad value is a refusal.
+run_pane_off() {
+  env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS=off \
+    PI_CTL_TEST_PI_ARGV="$PI_ARGV" PI_CTL_TEST_PI_KEYS="$PI_KEYS" \
+    PI_CTL_TEST_LOCK_PATH="$STATE_ROOT/locks/$role_off.lock" \
+    "$CONTROLLER_DIR/pi-ctl-pane.sh" "$role_off" opendesign_volker deepseek-v4.1-flash-eco high \
+      "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
+      "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
+      "$CONTROLLER_DIR/pi-pidns-bash" "vbpub-$role_off"
+}
+role_off=nosandbox
+run_pane_off > "$ROOT/pane-off.out" 2>&1
+mapfile -d '' -t pi_args_off < "$PI_ARGV"
+if has_arg "$CONTROLLER_DIR/pi-pidns-extension.js" "${pi_args_off[@]}"; then
+  fail 'PI_CTL_PIDNS=off still loaded the namespace extension'
+fi
+contains_arg "$CONTROLLER_DIR/pi-ctl/extension.mjs" "${pi_args_off[@]}" \
+  || fail 'PI_CTL_PIDNS=off dropped the controller extension too'
+grep -Fq 'PI_CTL_PIDNS=off' "$ROOT/pane-off.out" \
+  || fail 'PI_CTL_PIDNS=off left no trace saying the sandbox was disabled'
+# A bad value refuses rather than silently choosing one of the two behaviours.
+if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_PIDNS=of \
+    PI_CTL_TEST_PI_ARGV="$PI_ARGV" PI_CTL_TEST_PI_KEYS="$PI_KEYS" \
+    PI_CTL_TEST_LOCK_PATH="$STATE_ROOT/locks/bad.lock" \
+    "$CONTROLLER_DIR/pi-ctl-pane.sh" bad opendesign_volker deepseek-v4.1-flash-eco high \
+      "$fresh_id" "$STATE_ROOT" "$PRIME" "$BIN/pi" "$ROOT/sessions" \
+      "$CONTROLLER_DIR/pi-pidns-extension.js" "$CONTROLLER_DIR/pi-ctl/extension.mjs" \
+      "$CONTROLLER_DIR/pi-pidns-bash" vbpub-bad > "$ROOT/pane-bad.out" 2>&1; then
+  fail 'a mistyped PI_CTL_PIDNS was accepted instead of refused'
+fi
+grep -Fq 'PI_CTL_PIDNS=of' "$ROOT/pane-bad.out" \
+  || fail 'the refused PI_CTL_PIDNS value was not named'
 if grep -aFq 'test-volker-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'volker key appeared in pi argv or output'; fi
 if grep -aFq 'test-github2-secret-marker' "$PI_ARGV" "$ROOT/pane.out"; then fail 'github2 key appeared in pi argv or output'; fi
 

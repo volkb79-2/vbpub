@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Host-table-driven SSH wrapper. The provider identity command and remote guard run on every call.
 # Usage: hx.sh <host-alias> <remote-shell-command>
 set -uo pipefail

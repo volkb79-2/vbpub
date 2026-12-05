@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config loader is sourced by path, not followed
 set -euo pipefail
 
 usage() {
@@ -66,13 +67,22 @@ REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
 COMMON_GIT_DIR=$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)
 MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 : "${HOME:?HOME is required}"
-provider=${PI_CTL_PROVIDER:-opendesign_volker}
+
+# Every default comes from the centralised config (`.env.controller`, then the
+# host's `controller.local.env`), never from an inline literal here: the same
+# values are read by pi-impl.sh and the pane, and an inline copy is how
+# `thinking` came to default to `max` in one launcher and `high` in the other.
+# shellcheck source=lib.sh
+. "$SCRIPT_DIR/lib.sh"
+controller_load_config
+
+provider=${PI_CTL_PROVIDER:?PI_CTL_PROVIDER is not configured (see .env.controller)}
 case $provider in
   opendesign_volker|opendesign_github2) ;;
   *) printf 'ERROR: PI_CTL_PROVIDER must be opendesign_volker or opendesign_github2\n' >&2; exit 2 ;;
 esac
-model=${PI_CTL_MODEL:-deepseek-v4.1-flash-eco}
-thinking=${PI_CTL_THINKING:-max}
+model=${PI_CTL_MODEL:?PI_CTL_MODEL is not configured (see .env.controller)}
+thinking=${PI_CTL_THINKING:?PI_CTL_THINKING is not configured (see .env.controller)}
 cwd_input=${PI_CTL_CWD:-$REPO_ROOT}
 [[ -d $cwd_input ]] || { printf 'ERROR: PI_CTL_CWD is not a directory: %s\n' "$cwd_input" >&2; exit 2; }
 cwd=$(cd -- "$cwd_input" && pwd -P)
@@ -136,14 +146,25 @@ else
   session_id=vbpub-$role
 fi
 
+# The role's own launch (the non-pane path, `--print-command` and the direct
+# invocation) honours the same `PI_CTL_PIDNS` switch as the pane script, so the
+# two paths cannot disagree about whether the model-facing bash runs sandboxed.
+role_extensions=(-e "$controller_extension")
+pidns_mode=${PI_CTL_PIDNS:?PI_CTL_PIDNS is not configured (see .env.controller)}
+case $pidns_mode in
+  off) printf 'pi-ctl-launch: PI_CTL_PIDNS=off, model bash runs WITHOUT the bwrap namespace\n' >&2 ;;
+  on) role_extensions=(-e "$pidns_extension" "${role_extensions[@]}") ;;
+  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\n' "$pidns_mode" >&2; exit 2 ;;
+esac
+
 pi_args=(--no-extensions --no-approve
-  -e "$pidns_extension" -e "$controller_extension"
+  "${role_extensions[@]}"
   --provider "$provider" --model "$model" --thinking "$thinking"
   --session-dir "$session_dir" --session-id "$session_id" --name "$session_name")
 controller_env=()
 for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
   PI_CTL_SEND_LIMIT PI_CTL_INBOUND_LIMIT PI_CTL_LOOP_WINDOW_SECONDS \
-  PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS; do
+  PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS PI_CTL_PIDNS; do
   if [[ -v $env_name ]]; then controller_env+=("$env_name=${!env_name}"); fi
 done
 ready_token=$session_id-$$

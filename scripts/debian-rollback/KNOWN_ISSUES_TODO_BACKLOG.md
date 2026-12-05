@@ -70,11 +70,13 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** The runner scripts and evidence are archived only in controller state outside git; the runner is not committed and evidence is not durably archived. `poc/dr-qemu.sh` also copies vm-lab's argv. **Wanted.** The matrix runner (manifest, admission, fresh overlay per scenario, SHA256SUMS) is committed, `dr-qemu.sh` is deleted, and evidence is archived durably.
 
-## DR-96 — ZFS snapshot checkpoints with clone/promote rollback
+## DR-96 — ZFS snapshot checkpoints with clone/promote rollback: backends built (L3), guest behaviour unproven
 
-**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/ZFS-POC-PLAN.md, P-rollback-42, M7
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/ZFS-POC-PLAN.md, P-rollback-42, P-rollback-44, M7
 
-**Problem.** The ZFS storage and ZBM boot backends described in ZFS-POC-PLAN are unbuilt. **Wanted.** Build them in P-rollback-42 on the core: a checkpoint is `zfs snapshot <live>@<ID>`, a boot environment is created by clone and promote on rollback, and the dataset name equals the state ID.
+**Problem (original).** The ZFS storage and ZBM boot backends described in ZFS-POC-PLAN were unbuilt; wanted in P-rollback-42 on the core: a checkpoint is `zfs snapshot <live>@<ID>`, a boot environment is created by clone and promote on rollback, and the dataset name equals the state ID.
+
+**Status 2026-12-05 (L3 merged, `f4562cc8d`).** The build half is DONE: `storage/zfs.py` (`ZfsStorage`) and `boot/zbm.py` (`ZbmBoot`) are in the shared core behind the UNCHANGED `Storage`/`Boot` protocols, with `tests/test_zfs.py`, `tests/test_zbm.py` and a fake boundary in `tests/_zfs_support.py`. What is NOT proven is the runtime on a real ZFS guest — the backends have never executed against a real pool. **Wanted (this is ladder P-44).** Build the ZFS image, then on its installed disk demonstrate: snapshot-before-apt, clone/promote rollback booting the pre-change checkpoint, booting with NO swap device or file created, and the state persisting across a reboot. That is the whole of the remaining acceptance.
 
 ## DR-97 — Release matrix on an ISO-built disk
 
@@ -218,13 +220,6 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **Problem.** P-20b temporarily refuses a global or verb-option `--json` with `Unsupported` (exit 4) while preserving `--json` as a value after `--note`, `--reason` or `--apt-actions`.
 **Wanted.** In P-24, replace the refusal with per-verb support, including `show STATE --json` and `check --json`, using the D25 schemas.
-
-## DR-123 — ZFS set-default mutates storage before boot resolution
-
-**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** P-rollback-42, scripts/debian-rollback/files/usr/local/lib/dr-state/dr_state/core.py
-
-**Problem.** `cmd_set_default` calls `storage.activate`, which is a real `zfs clone`/`promote` for the ZFS backend, before `_require_boot` validates the marker and boot backend. A missing or bad marker therefore refuses only after storage has changed.
-**Wanted.** Resolve the boot backend before `storage.activate` so every refusal happens before a storage mutation.
 
 ## DR-124 — Acceptance scenarios need a verify-only fresh-disk path
 
@@ -450,8 +445,8 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 **State:** open · **Severity:** low · **Owner:** rollback · **Links:** INDEX.md, docs/BACKLOG-FORMAT.md, agctl
 
-**Problem.** `INDEX.md` is a generated view (`agctl backlog index`, "do not edit") and its newest row is DR-132, while this file carries 87 `##` entries: 44 of ids DR-139 and later (40 `open`, DR-146, DR-154 and DR-182 the three marked `closed`, DR-183 marked `parked`; ids 156, 160, 161, 162 are closed and archived and absent here; the whole file 77 `open`, 7 `parked` and 3 `closed`; the highest id is DR-186). It is therefore stale for every entry this programme filed, and the file cannot be repaired by hand without breaking its "generated" contract.
-**Wanted.** Regenerate it with `agctl backlog index` (`agctl backlog check` reports a stale index as a failure, and it is not yet part of this project's lane), then add the check to the lane so a stale index cannot be committed again. Also remove the DR-146 entry that still sits in the open backlog marked `closed` beside its archive line (DR-146 was closed by an earlier package, not by the CIDATA series; DR-160, DR-161 and DR-162 were closed and archived later, DR-156 by an earlier package too): the format forbids a closed entry in the open backlog, and the regeneration will report it. `iso/test-dr-ssh-docs.sh` asserts that entry's presence and closure, so those assertions go with the entry. The counts above are those of this file at the head that added DR-176 to DR-179; recount them when an entry is added or an entry's state changes.
+**Problem.** `INDEX.md` is a generated view (`agctl backlog index`, "do not edit") and its newest row is DR-132, while this file now extends through DR-190. The index is stale for later entries and cannot be repaired by hand without breaking its generated contract. The open backlog still contains entries marked closed (DR-146, DR-154 and DR-182); DR-146 and DR-154 also have archive lines, and the format error can make regeneration fail.
+**Wanted.** Move every closed-marked entry out of the open backlog, adjust any tests that pin those entries, run `agctl backlog index` and `agctl backlog check`, then add the check to the lane so the index cannot go stale again. This checkout does not provide `agctl`, so the generated index and cleanup remain open.
 
 ## DR-166 — The target fingerprint compares equal when `lsblk` fails
 
@@ -616,8 +611,166 @@ thereby silently overriding Debian's value — fails there instead of shipping.
 **Problem (the chain is assembled from upstream documentation, never booted here).** The signed chain is implemented and covered offline: `iso/build-iso.sh --secure-boot` stages `/dr/secure-boot` and refuses `--bootloader systemd-boot`, `iso/dr-autoinstall` reads the marker fail-closed and passes `--secure-boot`, and `dr-state install-grub` writes shim to `EFI/BOOT/BOOTX64.EFI`, GRUB to `EFI/BOOT/grubx64.efi`, and the delegator to `EFI/debian/grub.cfg`; `dr-state gen-menu` writes the real menu to `/EFI/dr/grub.cfg`. What has **never** happened is a boot with Secure Boot ON: no guest has loaded shim, verified the second stage with Debian's signing key embedded in shim, and chainloaded the signed kernel. The one fact the layout depends on — that upstream shim's default stage-2 name resolves to `grubx64.efi` beside `BOOTX64.EFI` — is **upstream behaviour, not an observation here**; shim's built-in default was read from its documentation, and every test in this repository stops at the files on the ESP.
 **Wanted.** One sequenced VM run that installs from a `--secure-boot` ISO and then boots that installed system with OVMF Secure Boot enabled (Microsoft keys enrolled), recording: the firmware's own Secure Boot state, that shim loaded, that the stage-2 verification passed, that the delegator was followed, and that a rollback to an earlier state still boots under Secure Boot. Until that run is recorded, every document stating the signed chain must state it as implemented-but-unproven (README, `docs/INSTALLATION-ARCHITECTURE.md`), and DR-183's parked observation is the same shape: a booted target is the only thing that turns a source reading into a fact.
 
+**Progress 2026-12-05 (SB guest run 3, ISO built at merged head `641400846`).** The firmware state, the signed
+chain, and the L1 geometry are now observed: the `--secure-boot` ISO installed unattended under OVMF secboot
+(`secureboot: Secure boot enabled`, `DR-AUTOINSTALL-BOOT-CHAIN chain=signed-shim`, `DR-AUTOINSTALL-DONE rc=0`),
+and the installed disk booted with Secure Boot ON (`secureboot: Secure boot enabled`, `Kernel is locked down from
+EFI Secure Boot`, GRUB menu entry `@os-000001-…`, `root=UUID=… rootflags=subvol=@os-000001-…`). Two items remain
+**unproven** and keep this open: (a) **the delegator was NOT demonstrably followed** — the installed boot printed
+`error: file '/EFI/debian/grubenv' not found` and booted via the subvolume-entry path (`BOOT_IMAGE=/@os-…`), not the
+`EFI/debian/grub.cfg -> configfile /EFI/dr/grub.cfg` delegator; (b) **the in-guest `mokutil`/stage-2-verification and
+the rollback-under-Secure-Boot steps were not captured**, because the installed system hung at `networking.service`
+(no console login — see DR-189) and the reseed set no SSH key. Evidence report
+`.controller-state/rollback/reports/dr186-sb-proof-20261205.md`; disk `…/sb-20261205/rollback-vm-sb/disk.raw` is
+preserved as the base for those steps.
+
+**Correction 2026-12-05 11:45Z — item (a) is now PROVEN, from the preserved disk's ESP, not from the console.**
+The installed disk `disk.raw` was read offline (`mtools` at the GPT offset 1048576 from the GPT entry table) and the
+ESP carries `/EFI/debian/grub.cfg` = `search --no-floppy --fs-uuid --set=root A8AD-258F` +
+`configfile /EFI/dr/grub.cfg` (78 B, exactly the installer's template at `poc/install-btrfs.sh:498`), and
+`/EFI/dr/grub.cfg` is the `# generated by dr-state gen-menu` menu. The signed GRUB image at both
+`EFI/debian/grubx64.efi` and `EFI/BOOT/grubx64.efi` is byte-identical (sha256 `970bccf3…`) and its only embedded
+prefix string is `/EFI/debian`, and the boot's sole config-bearing menu was `# generated by dr-state gen-menu`, whose
+text exists only in `/EFI/dr/grub.cfg`. So the signed GRUB ran the delegator, the delegator handed over, and the menu
+it printed is dr-state's own — **the delegator IS followed.** The `error: file '/EFI/debian/grubenv' not found` line
+is not a failure of the delegator; it is the separate defect DR-190 below (the env file `load_env` reads lives at
+the prefix, not at `/EFI/dr`). What remains open for DR-186 is only (b): the in-guest `mokutil`/`efi-readvar`
+stage-2-verification and a rollback-to-an-earlier-state under Secure Boot, still blocked by DR-189 (no console login
+while `networking.service` blocks) — and note the serial console went silent after cloud-init's IPv6-only report at
+11:10Z with no `getty` line, so this guest has no usable console either.
+
 ## DR-187 — Duplicate ESP UUIDs are ambiguous to GRUB search
 
 **State:** parked · **Severity:** medium · **Owner:** rollback · **Links:** files/usr/local/lib/dr-state/dr_state/core.py, docs/INSTALLATION-ARCHITECTURE.md
 
 **Known limitation.** The delegator's `search --fs-uuid` cannot disambiguate a duplicate ESP UUID at boot; offline checks prove only what dr-state wrote, not which ESP GRUB resolves. This is a physical-environment limitation, not a defect; no mechanism is requested. Reopen only if the product takes responsibility for resolving duplicate UUIDs.
+
+## DR-188 — debootstrap does not pull python3-cffi-backend through cloud-init's virtual dependency
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** poc/install-btrfs.sh
+
+On the SB guest run 2026-12-05, `python3-cryptography` failed to configure (rc=1) because `python3-cffi-backend-api-min` and `python3-cffi-backend-api-max` were unsatisfied, cascading through `python3-oauthlib` and `cloud-init` until debootstrap failed. The cloud-init dependency reaches the real `python3-cffi-backend` only through virtual `Provides:` packages, which debootstrap does not reliably resolve; `install-btrfs.sh` now names `python3-cffi-backend` explicitly. The installer bootstraps from an UNPINNED live mirror, so future mirror drift can expose the same class of gap again; a pinned snapshot mirror is the durable answer if the product wants one, and that is a separate decision not made here.
+
+## DR-189 — An installed system hangs at `networking.service` when the NIC gets no DHCP answer
+
+**State:** open · **Severity:** high · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`/etc/network/interfaces.d/eth0`), DR-186
+
+**Problem (measured 2026-12-05 on the SB guest run 3).** The installed system boots to
+`Starting networking.service - Raise network interfaces...` and does not proceed: no
+`Reached target multi-user.target`, no `serial-getty`, no console login. The installer writes
+`allow-hotplug eth0` + `iface eth0 inet dhcp`, so `ifupdown`/`dhclient` blocks waiting for a lease.
+On a network with no DHCP server — the normal case for a freshly restored or recovered host on a
+bench, and for this guest until the DHCP reply arrives — the machine never reaches a usable console,
+which is exactly what a recovery product must not do. The boot was still blocked ≥5 minutes after
+multi-user would normally be reached; the serial console was unresponsive. After ~7 minutes the DHCP wait
+finally FAILED (`Failed to start networking.service`), `network.target` was reached, and cloud-init
+proceeded with IPv6-only routes — so the block is bounded but still long (~7 min) and lands before the
+console is usable.
+
+**Wanted.** Either make the network wait bounded so `multi-user` (and the serial console) is reached
+without a lease, or confirm the intended behaviour explicitly. This overlaps DR-176/DR-180 (console
+access) and blocks the in-guest half of DR-186 (a console login is needed for `mokutil`/`dr-state`).
+
+## DR-190 — Under the signed chain `load_env`/`save_env` read and write `/EFI/debian/grubenv`, but dr-state only ever creates `/EFI/dr/grubenv`
+
+**State:** closed · **Severity:** high · **Owner:** rollback · **Links:** files/usr/local/lib/dr-state/dr_state/boot/grub.py (`_menu_text`, `default`, `one_shot`), files/usr/local/lib/dr-state/dr_state/paths.py (`esp_grubenv`), files/usr/local/lib/dr-state/dr_state/core.py (`cmd_install_grub`), poc/install-btrfs.sh, DR-186, DR-187
+
+**Fixed 2026-12-05 (1b2181ff0848a59383b66ede5acb6553f993fef1):** `_menu_text` now emits `load_env -f /EFI/dr/grubenv` and `save_env -f /EFI/dr/grubenv next_entry`, deriving that ESP-relative path from `paths.esp_grubenv`. The signed and unsigned chains therefore use the one environment block dr-state creates. The unsigned chain was never affected: its `/EFI/dr` prefix already selected that same file.
+
+**Problem (measured 2026-12-05 on the preserved SB-install disk, from its ESP bytes plus the boot's serial).** At the
+time of measurement, dr-state's menu began `load_env` / … / `save_env next_entry` with **no `-f FILE`** (then in
+`boot/grub.py`'s `_menu_text`).
+GRUB's default env file is `$prefix/grubenv`, and the *signed* GRUB's embedded prefix is `/EFI/debian` (the code
+comment at `core.py:1396` states this, and the shipped image confirms it: the only prefix string in the binary is
+`/EFI/debian`). dr-state, however, creates and writes exactly one env block, `context.paths.esp_grubenv` =
+`esp_dir / "grubenv"` = `/EFI/dr/grubenv` (`paths.py:87`, written by `grub-editenv` at `grub.py:204`/`:214`,
+`grub.py:344`/`:348`, `core.py:1499`). On the installed disk the two are different files and only `/EFI/dr/grubenv`
+exists — so the observed boot printed `error: file '/EFI/debian/grubenv' not found` (serial line 2293/2294 of run 3), `load_env`
+leaves `saved_entry` and `next_entry` unset, `set default="${saved_entry}"` yields an empty default, and GRUB falls
+through to its first menu entry.
+
+**Why this was high, not cosmetic.** At the measured code revision, the rollback selector was inert on the signed
+chain: (a) `dr-state set-default` wrote `saved_entry` into `/EFI/dr/grubenv`, which that boot never read, so "make
+state N the default" did not change what booted; (b) the one-shot path (`next_entry`) was likewise never seen, so a
+one-shot rollback silently persisted instead of clearing; (c) `_targets` sorted targets by `state.name` ascending
+(`core.py`, `_targets`), so the install state `@os-000001-…` happened to sort first and boot — the default only
+"worked" while the oldest state sorted first. A lower-sorting state (sequence `000000`, or a slug sorting before
+`install` at equal prefix) could make the system boot a state the operator had not chosen. The **unsigned** chain was
+never affected: its `grub-mkimage -p /EFI/dr` prefix (`core.py:1472-1473`) matched `esp_grubenv` exactly, which is why
+the offline tests and unsigned VM runs passed.
+
+**Resolution.** The generated menu names the one env block at `/EFI/dr/grubenv` for both chains. Its path is rendered
+from `paths.esp_grubenv` relative to the ESP, which is GRUB's root after the signed delegator runs. The registered
+offline lane's publication test asserts both command lines and the signed-chain tests still pass. This change did not
+include a post-fix Secure Boot VM boot.
+## DR-191 — ZFS prune `--dry-run` omits the reasons a skipped victim would be refused
+
+**State:** open · **Severity:** low · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/ZFS-POC-PLAN.md, scripts/debian-rollback/files/usr/local/lib/dr-state/dr_state/core.py, DR-84
+
+**Problem.** ZFS `prune --dry-run` lists retention candidates as `would delete` without reporting that a held checkpoint, other snapshot, child or dependent clone will refuse deletion. The plan's P-42 row requires each skipped victim's reason, while `Storage` intentionally has no blocker-inspection method. (Re-numbered from the L3 branch's own DR-190 by the merge: main had already filed the signed-chain `load_env` defect as DR-190.)
+**Wanted.** Provide a read-only ZFS blocker view without changing the storage protocol, or revise that plan decision with evidence.
+
+## DR-192 — Combined ZFS ISO and guest acceptance after the core port
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-84, P-rollback-42, P-rollback-43, P-rollback-44, scripts/debian-rollback/docs/ZFS-POC-PLAN.md, DR-96
+
+**Problem.** The artifact tooling includes the separate ZFS builder (`iso/build-zfs-iso.sh`) and the combined builder (`iso/build-combined-iso.sh`), which carries both installer payloads and selects btrfs or ZFS from `FILESYSTEM` in the resolved config; an absent key selects btrfs. The registered `offline` lane PASS is bound to code head `e01f4da76c31bb1076dd807d7945c01d4f9feadd`: 20 shell test scripts (the 19 existing scripts plus the combined-builder test), 240 unittest cases, and `test-dr-serial: OK`. Its synthetic-base test extracts the combined `/dr` tree and checks both installers, the shared `files/` runtime, ZBM assets, and the `combined` marker. No ISO has been built from a real Debian Live base, and no guest boot or install of the combined image has run. The older separate ZFS PoC guest run does not establish combined-image acceptance.
+**Wanted.** Build the combined ISO from a checksum-verified Debian Live base, install it on the target box with `FILESYSTEM=zfs`, then run P-44 and record the boot, rollback, and no-swap observations. Verify its absent-key btrfs default on a guest as part of that acceptance. This remains the ISO and guest acceptance half of DR-96, so it stays in this row rather than creating a separate row for the combined artifact.
+
+**Progress 2026-12-05 (vbpub-rollback).** All three ISOs are now built from the real, checksum-verified Debian Live base at merged head `7a0101cfe`, and the btrfs one completed an unattended guest install (`DR-AUTOINSTALL-DONE rc=0`, 3 host keys, `FILESYSTEM selected=btrfs`, self-poweroff, exit 0, 0 refusals). The ZBM assets that blocked the ZFS and combined builders now exist and verify (`9910458d…a2198`), and the combined image's absent-key default is proven only as far as `dr-plan`'s own tests — not on a guest. **The acceptance is nevertheless BLOCKED at the booted-system stage by DR-193**, so the install is proven and the post-install checks are not.
+
+## DR-193 — vm-lab guests are on SLIRP user-mode networking, not the Docker network, so a guest cannot reach the estate and boot-time DHCP is not reproducible
+
+**State:** open · **Severity:** high · **Owner:** rollback · **Links:** vm-lab/src/vm_lab (qemu netdev), DR-189, DR-186, DR-192
+
+**Corrected 2026-12-05 18:0xZ — my first write-up of this row was WRONG and is replaced below.** It claimed SLIRP "never answers" DHCP. It does: the same live system on the same SLIRP netdev pulled **239 packages from `deb.debian.org`** during the install, and the install log's own `net.ifnames=0` cmdline is the same one the installed system boots with, so NIC naming is not the difference either.
+
+**What is actually measured.** The QEMU process that `vm_lab start` launches carries `-netdev "user,id=net0,hostfwd=tcp:0.0.0.0:${VM_FWD1_PORT}-:22"` with `-device virtio-net-pci,netdev=net0` — SLIRP user-mode, **no bridge or tap device**. Two consequences, both verified:
+1. **A guest can never reach anything on the Docker networks** (including the devcontainer's), and nothing on them can reach a guest except through QEMU's `hostfwd`. A `dnsmasq` placed on `rollback-vm-net` received **zero** DHCP packets, which is the proof the guest is off the bridge — it is not evidence about DHCP working.
+2. **Boot-time DHCP is non-deterministic.** At install the live system got a lease; after install the booted system did not — `networking.service` FAILED, cloud-init reported **IPv6 link-local only** (`fec0::/64`, `fe80::/64`), `cloud-init-network.service` started and never finished, the serial console went silent indefinitely, and port 22 never opened. The 2026-12-01 run booted the same image to `multi-user`, so the same nondeterminism is the reason that run passed. **Cause not yet established** — SLIRP's timing versus `dhclient` on a cold boot is a hypothesis, not a finding.
+
+**Wanted (two separate deliverables, do not conflate them).**
+- **Harness:** a deterministic guest network path for `vm_lab start` — either a bridge/tap netdev attached to the requested Docker network (which also gives guests access to the estate, useful for acceptance), or an explicit `-net user,dhcpstart=` contract documented as the lab's guarantee. Either way an acceptance boot must be reproducible.
+- **Product (operator asked 2026-12-05):** an installed system must reach a console **with no DHCP server present at all**. That is DR-189's original ask and is independent of this row; the installer currently writes `iface eth0 inet dhcp` with no bounded wait (`poc/install-btrfs.sh:483`).
+This row should be closed only when a boot with **no** DHCP server still reaches `multi-user` + a console, and a boot **with** one gets a lease — both cases tested.
+
+## DR-194 — The installer cannot install offline: it bootstraps from a live network mirror, so no network means no install
+
+**State:** open · **Severity:** high · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`debootstrap`, `:41`, `:395`), iso/build-iso.sh, PLAN-2026-11-29-install.md, DR-193
+
+**Problem (operator asked 2026-12-05: "our rollback installer should allow installation also when no DHCP/network is available (the vanilla debian does also work)").** It cannot, and this is not a cloud-init question — it is `debootstrap`. `poc/install-btrfs.sh:41` hardcodes `MIRROR=http://deb.debian.org/debian` and `SECURITY_MIRROR=…debian-security`, and `:395` bootstraps the whole base system from that mirror. Measured on the 2026-12-05 acceptance install: **239 package retrievals** over the network, before a single byte reaches the target disk. `MIRROR` is a config key, but changing it only points at a *different* live server; nothing in the ISO can supply a local package set. **With no network the installer does not fail gracefully — it cannot produce a system at all.** This also means every install so far has depended on an unpinned live mirror, which is the same exposure DR-188's cffi defect came from.
+
+**Wanted.** An install path that needs no network, matching the vanilla-Debian behaviour the operator expects: a Debian-installer-style base on the medium (a full mirror or a curated base package set baked into the ISO, e.g. a `debootstrap --make-tarball`/local-`file://` repository), selected explicitly rather than as a silent fallback; the network path stays available and unchanged as the default. The combined image's `FILESYSTEM` key and the config-medium contract must keep working on both paths.
+
+**Why it is not just "point MIRROR elsewhere".** `file://` works for `debootstrap` only when the package set is actually on the medium, and a `trixie` base set is large; the ISO builder currently stages only the `dr` payload and never a package set (`iso/build-iso.sh` overlay list). So this is a builder + installer change, not a config change.
+
+**Note on ordering.** DR-193 (deterministic guest network) is not a prerequisite for this row and should not gate it; this row *removes* the installer's dependence on the network that DR-193 is about.
+
+## DR-195 — `dr-cloud-init-seed-report.service` is in an ordering cycle and is SKIPPED on every boot
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`:869-870`, `:882`), DR-193
+
+**Problem (measured 2026-12-05 on the btrfs acceptance boot).** systemd logs, at every boot:
+`cloud-final.service: Found ordering cycle on multi-user.target/start` → `dependency on
+dr-cloud-init-seed-report.service/start` → `dependency on cloud-final.service/start` → **`Job
+dr-cloud-init-seed-report.service/start deleted to break ordering cycle`** → `[SKIP] Ordering cycle found,
+skipping dr-cloud-init-seed-report.service`.
+
+**Cause.** The unit is written with `Wants=cloud-final.service` + `After=cloud-final.service`
+(`install-btrfs.sh:869-870`) and `WantedBy=multi-user.target`. cloud-final is itself pulled into `multi-user`,
+so ordering this unit *after* cloud-final while pulling it *from* multi-user closes the loop, and systemd
+resolves it by deleting the unit's start job. **Net effect: the unit never runs, so the one-line console report
+it exists to produce never appears on any installed system.** Nobody has ever seen its output.
+
+**Wanted.** Break the cycle without losing the ordering intent — the unit must run after cloud-final *when
+cloud-final is in this transaction*, so it should be pulled by something other than `multi-user`
+(`WantedBy=cloud-final.service` would be circular too, so a `multi-user.target.wants`-free pull such as
+`WantedBy=cloud-config.service` would still be wrong if cloud-config also orders on it). The correct shape needs
+a decision, not a guess, and the red test should assert that systemd no longer logs an ordering cycle for this
+unit and that its `ExecStart` actually runs.
+
+**Why this matters for the console question.** It is the only unit in the boot designed to *report* on the
+console when cloud-init cannot find a seed. That is precisely the situation DR-189 and DR-193 leave an operator
+in — a boot that says nothing on the console about why it stopped — and the reporting unit is silently skipped
+by a cycle of our own making.
+

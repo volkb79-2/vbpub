@@ -19,6 +19,7 @@ from dr_state.errors import (
     Refused,
     Unsupported,
 )
+from dr_state.paths import Paths
 from dr_state.storage import KernelPair, Stored
 
 
@@ -64,11 +65,12 @@ class FakeRunner:
         return Completed(64, stderr="unsupported fake operation")
 
 
-class FakeStorage:
+class FakeStorage(_support.StorageTestDouble):
     name = "btrfs"
 
-    def __init__(self, states: tuple[ids.StateId, ...]) -> None:
+    def __init__(self, states: tuple[ids.StateId, ...], paths: Paths) -> None:
         self._states = states
+        self.paths = paths
 
     def list(self) -> list[Stored]:
         return [Stored(state.name, None, None) for state in self._states]
@@ -107,7 +109,7 @@ class GrubTest(_support.TemporaryRootTest):
         self.later = state(3, 14, "manual-later")
         self.paths.esp_dir.mkdir(parents=True)
         self.paths.esp_marker.write_text("grub\n", encoding="utf-8")
-        self.storage = FakeStorage((self.install, self.apt, self.later))
+        self.storage = FakeStorage((self.install, self.apt, self.later), self.paths)
         self.runner = FakeRunner()
         self.boot = GrubBoot(self.paths, self.storage, self.runner)
 
@@ -157,6 +159,15 @@ class GrubTest(_support.TemporaryRootTest):
         selected = self.boot.default(strict=True)
         self.assertIsNotNone(selected)
         self.assertEqual(selected.state, self.apt.name)
+
+    def test_published_menu_uses_the_single_grub_environment_path(self) -> None:
+        self.boot.publish((self.target(self.install), self.target(self.apt)), self.apt)
+        menu_lines = self.paths.esp_grub_cfg.read_text(encoding="utf-8").splitlines()
+        # GRUB's root is the ESP, so assert the ESP-relative rendering of the
+        # same path dr-state uses on the mounted filesystem.
+        env_path = f"/{self.paths.esp_grubenv.relative_to(self.paths.esp).as_posix()}"
+        self.assertIn(f"load_env -f {env_path}", menu_lines)
+        self.assertIn(f"  save_env -f {env_path} next_entry", menu_lines)
 
     def test_publish_refuses_a_foreign_menu_without_changing_it(self) -> None:
         self.paths.esp_grub_cfg.write_text("title foreign\n", encoding="utf-8")
@@ -286,7 +297,7 @@ class MarkerTest(_support.TemporaryRootTest):
         super().setUp()
         self.paths.esp.mkdir(parents=True, exist_ok=True)
         self.paths.esp_dir.mkdir(parents=True)
-        self.storage = FakeStorage(())
+        self.storage = FakeStorage((), self.paths)
 
     def context(self, *, boot: object | None = None) -> object:
         from dr_state.core import Context
@@ -334,7 +345,7 @@ class MarkerTest(_support.TemporaryRootTest):
 
         self.paths.top.mkdir()
         installed = state(1, 12, "install")
-        self.storage = FakeStorage((installed,))
+        self.storage = FakeStorage((installed,), self.paths)
         (self.paths.top / installed.name).mkdir()
         marker_target = self.root / "marker-target"
         marker_target.write_text("grub\n", encoding="utf-8")

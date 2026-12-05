@@ -1,0 +1,24 @@
+{
+  "generated_by": "cmru versions resolve",
+  "resolved_at": "2026-12-05T07:35:40Z",
+  "schema_version": 1,
+  "targets": {
+    "oci.debian.bookworm": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc",
+      "image": "docker.io/library/debian",
+      "reason": null,
+      "released_at": "2026-11-04T21:23:39Z",
+      "tag": "bookworm-20261104-slim",
+      "version": "bookworm-20261104-slim"
+    },
+    "oci.playwright": {
+      "age_source": "oci-image-created-fallback",
+      "image": "mcr.microsoft.com/playwright",
+      "reason": null,
+      "released_at": "2026-11-13T22:40:52Z",
+      "tag": "v1.65.1-noble",
+      "version": "1.65.1"
+    }
+  }
+}

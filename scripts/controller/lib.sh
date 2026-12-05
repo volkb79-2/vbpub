@@ -9,18 +9,139 @@ controller_init_resolve() {
   target=$(cd -- "$target" && pwd -P)
 }
 
+controller_apply_config_file() {
+  # $1 = a KEY=value file. $2 = may_replace_defaults (1 = yes).
+  #
+  # A key already set in the environment is never overwritten, so an explicit
+  # caller value always wins. A plain `. file` with `set -a` would clobber it --
+  # silently inverting the precedence an operator expects.
+  #
+  # The second layer (the host file) must be able to override the committed
+  # default set, or `controller.local.env` could not change anything the default
+  # already names. It may only replace keys whose value CAME from the default
+  # set, which is tracked in `CONTROLLER_CONFIG_DEFAULT_KEYS`; a key the caller
+  # exported is still never touched.
+  local file=$1 may_replace_defaults=${2:-0} line key value
+  local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
+  # Recorded, then applied, so a key named TWICE takes the LAST value, exactly as
+  # `. file` does -- the host files rely on it (a default line followed by an
+  # override line).
+  local -a pending_keys=() pending_values=()
+  local origin_keys=" ${CONTROLLER_CONFIG_DEFAULT_KEYS-} "
+  local idx=0 found=0 seen_keys=' '
+  [[ -r $file ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*([#]|[[:space:]]*$) ]] && continue
+    [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key=${BASH_REMATCH[2]}
+    value=${BASH_REMATCH[3]}
+    # A value that references an EARLIER key in this same file must see it
+    # (`CONTROLLER_LOGS_DIR=$CONTROLLER_PROGRAM_DIR/logs` is the real shape), so
+    # the expansion below happens line by line as the file is read. Replacing a
+    # pending value keeps the position but takes the newest text, which is what
+    # makes "last assignment wins" true without breaking forward references.
+    if [[ $value =~ $config_re_single ]]; then
+      value=${BASH_REMATCH[1]}
+    elif [[ $value =~ $config_re_double ]]; then
+      value=${BASH_REMATCH[1]}
+    fi
+    # Expand the value exactly as the previous loader did. It sourced the file
+    # with `set -a` and `.`, so `PI_SESSION_DIR="$HOME/.pi/agent/sessions"`
+    # expanded AT LOAD TIME and every existing host file depends on that. A
+    # parser that keeps `$HOME` literal would silently change what those files
+    # mean -- the value would still look configured.
+    #
+    # `eval` is safe here because the text is first REQUIRED to match an
+    # assignment shape (the regexp above) whose right-hand side cannot contain
+    # a newline; a command substitution or backtick is still expanded, exactly
+    # like sourcing, which is why this file is host-owned and never committed.
+    if [[ -n $value ]]; then
+      # On an expansion failure keep the RAW text rather than the empty result,
+      # so a broken value is visible instead of silently becoming "".
+      expanded=$(eval "printf '%s' \"$value\"") 2>/dev/null || expanded=$value
+      value=$expanded
+    fi
+    # This file may set a key when it was unset, when it came from the shipped
+    # default set (which this layer is allowed to override), or when THIS file
+    # already set it (a second assignment in the same file -- last wins). It may
+    # never replace a value the CALLER exported, which is the precedence the
+    # layering promises.
+    #
+    # An explicitly EMPTY caller value does NOT win (L8 in pi-impl.sh/pi-rpc.sh):
+    # `PI_TRANSPORT=` must still take the value from controller.local.env, because
+    # otherwise a caller could not clear-and-fall-back, and an empty value would
+    # silently mean the wrong transport. `-v` alone is not enough; it treats a
+    # set-but-empty variable as a value.
+    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then
+      (( may_replace_defaults )) || continue
+      [[ $origin_keys == *" $key "* ]] || continue
+    fi
+    seen_keys+="$key "
+    # Assign NOW so a later line in this file can reference it; keep the pending
+    # entry so the final applied value is the last one for this key.
+    printf -v "$key" '%s' "$value"
+    # shellcheck disable=SC2163 # a dynamic name, which shellcheck cannot see through
+    export "$key"
+    found=0
+    for (( idx = 0; idx < ${#pending_keys[@]}; idx++ )); do
+      if [[ ${pending_keys[idx]} == "$key" ]]; then
+        pending_values[idx]=$value
+        found=1
+        break
+      fi
+    done
+    if (( found == 0 )); then
+      pending_keys+=("$key")
+      pending_values+=("$value")
+      if (( may_replace_defaults == 0 )); then
+        CONTROLLER_CONFIG_DEFAULT_KEYS="${CONTROLLER_CONFIG_DEFAULT_KEYS-} $key"
+        origin_keys+="$key "
+      fi
+    fi
+  done < "$file"
+}
+
+controller_load_config() {
+  # Load the controller's configuration, centralised and layered. Precedence,
+  # lowest first:
+  #
+  #   1. `scripts/controller/.env.controller` -- the COMMITTED default set. The
+  #      default is estate policy, so it is versioned and reviewable in one place
+  #      instead of scattered as inline `${VAR:-literal}` fallbacks.
+  #   2. `$CONTROLLER_HOME/controller.local.env` -- the host's overrides, never
+  #      committed (a host owns its machines, gate slots and account homes).
+  #   3. The caller's real environment, which always wins.
+  #
+  # A missing default set is reported, not tolerated silently: without it a script
+  # would fall back to whatever literal it still carries, which is the sprawl this
+  # replaced.
+  local lib_dir defaults_file host_file
+  lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 0
+  defaults_file=$lib_dir/.env.controller
+  host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/controller.local.env"}
+  if [[ -r $defaults_file ]]; then
+    controller_apply_config_file "$defaults_file" 0
+  else
+    printf 'controller: WARNING: the committed default set is missing: %s\n' "$defaults_file" >&2
+  fi
+  if [[ -r $host_file ]]; then
+    # The host file overrides the shipped default, so it may replace a key that ONLY
+    # the default set provided. The caller's own environment still wins over both:
+    # only origin=default values are eligible for replacement here.
+    controller_apply_config_file "$host_file" 1
+  elif [[ -e $host_file ]]; then
+    printf 'controller: WARNING: the host config file is unreadable: %s\n' "$host_file" >&2
+  fi
+}
+
 controller_init() {
   : "${HOME:?HOME must be set}"
   CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
   local requested_runs_dir=${CONTROLLER_RUNS_DIR-}
   local requested_run_token=${CONTROLLER_RUN_TOKEN-} requested_run_token_set=0
   [[ -v CONTROLLER_RUN_TOKEN ]] && requested_run_token_set=1
-  if [[ -f $CONTROLLER_HOME/controller.local.env ]]; then
-    set -a
-    # shellcheck disable=SC1090,SC1091
-    . "$CONTROLLER_HOME/controller.local.env"
-    set +a
-  fi
+  controller_load_config
   [[ -z $requested_runs_dir ]] || CONTROLLER_RUNS_DIR=$requested_runs_dir
   if (( requested_run_token_set == 1 )); then
     CONTROLLER_RUN_TOKEN=$requested_run_token
@@ -115,6 +236,42 @@ controller_run_record_extensions() {
   # other records; `mv` moves the directory whole, which is why the two readers
   # below test existence (`-e`) rather than `-f`.
   printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
+}
+
+controller_pid_alive() {
+  # $1 pid. 0 = this pid is alive *on this machine*, answered without trusting
+  # `kill -0` alone.
+  #
+  # Why not `kill -0`: a pid namespace is a different VIEW of the same kernel, and
+  # `kill(2)` resolves a number in the CALLER's namespace. A checker running inside
+  # a namespace (a controller's sandboxed tool shell, any `pi-pidns-bash` call) gets
+  # ESRCH for a host pid that is perfectly alive -- while `/proc/<pid>` still lists
+  # it, because that procfs is the host's. Measured 2026-12-05: `/proc/250996` read
+  # `Name: bash`, `State: S (sleeping)` and its start ticks resolved, yet
+  # `kill -0 250996` answered "No such process" in the same shell. Reading that as
+  # "gone" is the estate's absence-for-emptiness defect: "I could not signal it"
+  # certified as "it does not exist".
+  #
+  # So liveness is answered from procfs (which is not namespace-scoped for a host
+  # procfs) and `kill -0` is only a fallback for a procfs that is absent. A pid
+  # number that is present is not enough on its own either -- a recycled number is
+  # a different process -- so callers that recorded `pid_start_ticks` should
+  # compare it, as controller_run_claim and job-check.sh do.
+  local pid=${1:-} live_state='' proc_root
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  # The procfs root is overridable ONLY so a check can construct the namespace case
+  # deterministically (a pid that the root lists while `kill -0` cannot reach it).
+  # Production never sets it; an unset or empty value is the real `/proc`.
+  proc_root=${CONTROLLER_PROC_ROOT:-/proc}
+  if [[ -r $proc_root/$pid/stat ]]; then
+    # A zombie has ended and merely waits to be collected, so it is not alive.
+    IFS= read -r live_state < "$proc_root/$pid/stat" 2>/dev/null || live_state=''
+    case ${live_state##*) } in
+      Z* | X*) return 1 ;;
+    esac
+    return 0
+  fi
+  kill -0 "$pid" 2>/dev/null
 }
 
 controller_pid_start_ticks() {

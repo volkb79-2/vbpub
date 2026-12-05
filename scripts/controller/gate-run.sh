@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Run a gate in one of the configured local controller slots (CONTROLLER_GATE_SLOTS, 1..8, default 2).
 # Usage: gate-run.sh <run-gate arguments...> (run from the project directory)
 #   slot 1 = CONTROLLER_GATE_LOCK, slot 2 = CONTROLLER_GATE2_LOCK, slot N >= 3 = <dir>/gate<N>.lock where <dir> is
@@ -13,6 +14,10 @@ controller_init
 # Operator decision 2026-11-17: local gates run WITHOUT profiling data, so they behave the same before and after the
 # host's resource-observer cutover (the observer needs the rebuilt container). The caller can still set RUN_GATE_PROFILE=on.
 # A lane that declares resource_observer = "cgprofile" cannot run here at all: it goes to a remote gate worker (remote-gate.sh).
+# This script OWNS this default (it is the only reader, and chain-run.sh must pass its environment
+# through untouched so a lane sees RUN_GATE_PROFILE only when a caller set it). A default in
+# `.env.controller` would export it into every child of every controller command instead.
+# UNSET means: nobody asked for profiling, so run without it.
 export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}
 
 [[ $# -gt 0 ]] || { echo "usage: $0 <run-gate arguments...>" >&2; exit 2; }

@@ -1232,7 +1232,7 @@ if [[ $mode == new ]]; then
   fi
 fi
 
-route=${PI_ROUTE:-deepseek-pi}
+route=${PI_ROUTE:?PI_ROUTE is not configured (see .env.controller)}
 route_record=$route
 od_account=''
 od_start_kind=''
@@ -1274,8 +1274,9 @@ case $route in
   *) echo "unknown PI_ROUTE=$route" >&2; exit 2 ;;
 esac
 
-model=${PI_MODEL:-deepseek-v4.1-flash-eco}
-thinking=${PI_THINKING:-high}
+model=${PI_MODEL:?PI_MODEL is not configured (see .env.controller)}
+thinking=${PI_THINKING:?PI_THINKING is not configured (see .env.controller)}
+# An unset session directory is a DERIVATION of HOME, not a config default.
 session_dir=${PI_SESSION_DIR:-"$HOME/.pi/agent/sessions"}
 # A subscription route overrides all three from its own agent dir below; it needs
 # no Open Design account, so the selection block is skipped for it.
