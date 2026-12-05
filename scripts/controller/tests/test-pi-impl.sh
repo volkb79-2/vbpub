@@ -514,7 +514,24 @@ resolved_runs() {
   (cd -- "$CONTROLLER_ROOT/runs" && pwd -P)
 }
 assert_yield_block() {
-  local run=$1 text=$2 runs=${3:-} soft=${4:-120000} hard=${5:-250000}
+  # The soft/hard defaults are NOT literals here: they are read from the same
+  # `context-policy.json` the wrapper renders the block from, so a policy change
+  # moves this check with it instead of leaving a test that passes for a policy
+  # nobody ships. (They were hardcoded once; the 2026-12-05 threshold change from
+  # 120000/250000 to 220000/252000 made the block stop matching and this test
+  # failed for the wrong reason.)
+  local run=$1 text=$2 runs=${3:-} soft=${4:-} hard=${5:-}
+  local policy_for_defaults
+  policy_for_defaults=$(dirname -- "$YIELD_BLOCK")/context-policy.json
+  if [[ -z $soft || -z $hard ]]; then
+    local psoft phard
+    psoft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
+    phard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
+    [[ -n $psoft && -n $phard ]] \
+      || fail "cannot read the shipped soft/hard thresholds from $policy_for_defaults"
+    soft=${soft:-$psoft}
+    hard=${hard:-$phard}
+  fi
   local line rendered=''
   [[ -n $runs ]] || runs=$(resolved_runs)
   [[ -r $YIELD_BLOCK ]] || fail 'the implementer yield block file is missing'
