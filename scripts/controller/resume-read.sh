@@ -41,9 +41,6 @@ REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 PROGRAM=${RESUME_READ_PROGRAM:-PROGRAM-2026-11-24}
 TOPICS="platform core assay hostobs edge rollback"
 TOPICS_WITH_HANDOFF="platform assay"
-# Only used in the usage line. The real project roles are derived at run time
-# from PI_CTL_NAME and the state directory, not enumerated here.
-PROJECT_ROLE_EXAMPLE='vbpub-<project>'
 TAIL_LINES=40
 # The output budget: the Bash tool inlines output up to about 30,000 characters and persists anything
 # larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 26.5 kB leaves room
