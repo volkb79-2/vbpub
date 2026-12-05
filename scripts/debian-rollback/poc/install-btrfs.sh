@@ -209,11 +209,14 @@ done
 [ -n "$DEVICE" ] || die "--device is required"
 [ "$YES" = 1 ] || die "refusing to wipe $DEVICE without --yes"
 case "$BOOTLOADER" in grub|systemd-boot) ;; *) die "--bootloader must be grub or systemd-boot" ;; esac
-# Secure Boot needs a signed second stage, and the only one Debian publishes for this chain is GRUB's. Refusing here
-# (before the disk is touched) keeps the choice a decision the caller makes, never a fallback this script picks.
+# Secure Boot can only be honoured with GRUB: this installer builds no signed systemd-boot chain, and a Secure Boot
+# firmware starts nothing at the removable-media path unless Microsoft-signed shim is the first stage. Debian does ship
+# a signed systemd-boot EFI (`systemd-boot-efi-amd64-signed`) -- it would be the input of a different chain this
+# package does not build. Refusing here, before the disk is touched, keeps the choice a decision the caller makes,
+# never a fallback this script picks.
 [ "$SECURE_BOOT" = 0 ] \
   || [ "$BOOTLOADER" = grub ] \
-  || die "--secure-boot needs --bootloader grub; systemd-boot has no signed chain here, so --secure-boot and --bootloader systemd-boot cannot both be honoured"
+  || die "--secure-boot needs --bootloader grub; this installer has no signed systemd-boot chain, so --secure-boot and --bootloader systemd-boot cannot both be honoured"
 # the same rule dr-plan applies to ROOT_SSH_AUTHORIZED_KEY: this script can also be run by hand, so it validates itself.
 # Each occurrence is validated on its own and the value is never echoed back (a key is credential-shaped).
   for key in "${ROOT_SSH_KEYS[@]}"; do
