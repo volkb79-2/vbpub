@@ -4566,6 +4566,10 @@ def test_narrow_resolve_merges_existing_oci_record_and_preserves_unselected_entr
         "schema_version": 1, "generated_by": "cmru versions resolve",
         "resolved_at": "2026-09-01T00:00:00Z", "targets": previous_targets,
     }), encoding="utf-8")
+    dated = tmp_path / "versions" / "oci-images-20260924.json"
+    dated.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {},
+    }), encoding="utf-8")
     declarations = {
         target_id: {"oci": {"image": f"ghcr.io/acme/{target_id[-1]}"}}
         for target_id in previous_targets
@@ -4652,6 +4656,9 @@ def test_narrow_resolve_template_context_includes_unselected_resolved_state(monk
 
     class Rendered:
         def render(self, **context):
+            assert context["targets"]["oci.y"]["version"] == "2.1.0"
+            assert context["targets"]["oci.stale"]["version"] == "3.0.0"
+            assert "oci.opaque" not in context["targets"]
             return context["targets"]["oci.y"]["version"]
 
     class Environment:
@@ -4664,6 +4671,15 @@ def test_narrow_resolve_template_context_includes_unselected_resolved_state(monk
     monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {
+            "oci.y": {"version": "1.9.0"},
+            "oci.stale": {"version": "3.0.0", "released_at": "2026-08-01T00:00:00Z"},
+            "oci.opaque": "preserve this legacy entry",
+        },
+    }), encoding="utf-8")
     declarations = {
         "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
         "oci.y": {
@@ -4676,6 +4692,7 @@ def test_narrow_resolve_template_context_includes_unselected_resolved_state(monk
                 }},
             },
         },
+        "oci.stale": None,
     }
 
     files = versions._native_output_files(
@@ -4713,6 +4730,72 @@ def test_narrow_resolve_template_missing_target_names_id_and_selection(monkeypat
             now=now, outputs={"custom": {
                 "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
             }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+def test_template_target_projection_handles_malformed_saved_shapes():
+    assert versions._template_target_from_state({"version": 2.0}, {}, None) is None
+    no_source_map = versions._template_target_from_state(
+        {"version": "2.0", "sources": []}, {}, None,
+    )
+    assert no_source_map is not None and no_source_map["sources"] == {}
+    invalid_source = versions._template_target_from_state(
+        {"version": "2.0", "sources": {"oci": None}}, {}, None,
+    )
+    assert invalid_source is not None and invalid_source["sources"] == {}
+    assert versions._template_target_from_oci_record({"version": None}, {}, None) is None
+
+
+def test_narrow_template_refuses_target_without_valid_state_or_record(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.missing'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.missing"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {
+            "oci.missing": {"version": None},
+        },
+    }), encoding="utf-8")
+
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {
+                "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+                "oci.missing": {"resolved": {"version": None}},
+            }, now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+def test_native_output_refuses_oci_record_with_non_mapping_targets(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": ["not", "a", "mapping"],
+    }), encoding="utf-8")
+
+    with pytest.raises(versions.VersionsError, match="unrecognized OCI output"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
         )
 
 

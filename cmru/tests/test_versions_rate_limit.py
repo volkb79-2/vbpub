@@ -517,6 +517,22 @@ def test_request_budget_redirect_refusal_names_destination_before_following(monk
     assert calls == ["https://registry.example/start"]
 
 
+def test_redirect_handler_does_not_count_when_parent_declines_redirect(monkeypatch):
+    monkeypatch.setattr(
+        urllib.request.HTTPRedirectHandler,
+        "redirect_request",
+        lambda *_args, **_kwargs: None,
+    )
+    registry.install_request_budget(registry.RequestBudget(1))
+    handler = registry._RegistryRedirectHandler()
+
+    assert handler.redirect_request(
+        urllib.request.Request("https://registry.example/start"),
+        None, 302, "Found", {}, "https://registry.example/final",
+    ) is None
+    assert registry.request_count() == 0
+
+
 def test_request_budget_interrupting_manifest_fallback_stays_a_budget_error(monkeypatch):
     calls: list[str] = []
 
@@ -705,10 +721,13 @@ def test_narrow_success_consumes_only_resolved_resume_entry(tmp_path):
     fingerprint = "same-config-fingerprint"
     for target_id in ("oci.a", "oci.b", "oci.c"):
         store.put("root", fingerprint, _result(target_id))
+    store.put("demo", fingerprint, _result("oci.project"))
     before = json.loads(path.read_text(encoding="utf-8"))["entries"]
 
     store.finish_successful_resolve(
-        {"oci.a": _result("oci.a")}, {}, target_ids={"oci.a"},
+        {"oci.a": _result("oci.a")},
+        {"demo": {"oci.project": _result("oci.project")}},
+        target_ids={"oci.a", "oci.project"},
     )
 
     after = json.loads(path.read_text(encoding="utf-8"))["entries"]
