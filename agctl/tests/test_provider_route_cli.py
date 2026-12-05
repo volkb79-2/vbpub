@@ -646,3 +646,25 @@ def test_the_readme_documents_the_two_registries_among_its_verbs():
     # The samples are named as a starting point, and the live files as their own location.
     assert "providers.sample.toml" in text
     assert "routes.sample.toml" in text
+
+
+def test_every_relative_link_in_the_three_documents_resolves():
+    # AGENTS.md: every cross-document anchor must resolve. The three reader-facing documents
+    # are README.md (what), docs/DESIGN-GUIDE.md (why) and docs/CONSUMERS.md (how); a link
+    # between them, or to the frozen design, is checked against the filesystem here.
+    documents = {
+        DOCS.parent / "README.md": DOCS.parent,
+        DOCS / "DESIGN-GUIDE.md": DOCS,
+        DOCS / "CONSUMERS.md": DOCS,
+    }
+    for document, base in documents.items():
+        broken = [link for link in _relative_links(document.read_text(encoding="utf-8")) if not (base / link).exists()]
+        assert broken == [], f"{document.name} links to absent path(s): {broken}"
+
+
+def test_the_link_checker_reports_a_target_that_does_not_exist():
+    # The witness that the check above compares the filesystem and is not vacuous: a synthetic
+    # document whose only link names nothing must be reported.
+    text = "see [`docs/GONE.md`](docs/GONE.md) and [`absent.md`](absent.md)\n"
+
+    assert _relative_links(text) == ["docs/GONE.md", "absent.md"]
