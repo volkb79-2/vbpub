@@ -184,7 +184,7 @@ if [ "$SECURE_BOOT" = 1 ]; then printf 'yes\n' >"$STAGE/dr/secure-boot"; fi
 ROOT_PASSWORD_MODE=${ROOT_PASSWORD_MODE:-first-boot}
 # The boot CHAIN this image installs, stated once here and used by both the staged marker and the credentials document
 # (they cannot disagree, the way the password claim and the staged hash cannot). `signed-shim` and `os` are dr-state's
-# own BOOT_CHAIN_* values (core.py:31-32), so an installed system reads back exactly what this build decided.
+# own BOOT_CHAIN_* values (core.py:46-49), so an installed system reads back exactly what this build decided.
 if [ "$SECURE_BOOT" = 1 ]; then TARGET_BOOT_CHAIN=signed-shim; else TARGET_BOOT_CHAIN=os; fi
 ISO_SECRET_REASONS=""
 if [ "$ROOT_PASSWORD_MODE" = fixed ]; then ISO_SECRET_REASONS="root password hash"; fi
@@ -343,7 +343,7 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
     echo "signed kernel. On a host whose firmware has Secure Boot ON there is nothing to enrol or accept: the firmware"
     echo "already trusts that CA chain. Add a MOK only if this host has its OWN keys enrolled and ours is not among them."
   else
-    echo "UNSIGNED: a grub-mkimage EFI image built here. A host with Secure Boot ON refuses to boot it: turn Secure Off in"
+    echo "UNSIGNED: a grub-mkimage EFI image built here. A host with Secure Boot ON refuses to boot it: turn Secure Boot off in"
     echo "the firmware, or build the image with --secure-boot for the signed chain."
   fi
   echo

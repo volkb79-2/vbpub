@@ -47,8 +47,10 @@ fi
 # unsigned chain, because that would install an unsigned system on a host whose operator asked for the signed one.
 secure_boot_from_dir() { # DIR -> `yes` on stdout when the signed chain was built, NOTHING for the unsigned one
   local dir=$1 flag
-  [ -f "$dir/secure-boot" ] || return 0     # absent: the unsigned chain, and nothing is printed
-  [ -r "$dir/secure-boot" ] || return 1
+  # An ABSENT marker is the unsigned chain. A path that EXISTS but is not a readable regular file is refused: reading it
+  # as "absent" would silently install the unsigned chain on a host whose operator asked for the signed one.
+  if [ ! -e "$dir/secure-boot" ] && [ ! -L "$dir/secure-boot" ]; then return 0; fi
+  [ -f "$dir/secure-boot" ] && [ -r "$dir/secure-boot" ] || return 1
   flag=$(cat -- "$dir/secure-boot") || return 1
   [ "$flag" = yes ] || return 1
   printf '%s\n' "$flag"
@@ -135,7 +137,7 @@ installer_args() { # installer_args -> the installer's argv in the global `args`
   }
   args=(--device "$target" --yes --bootloader "$TARGET_BOOTLOADER")
   # the chain was fixed by the ISO build, so this install must never re-decide it
-  [ "$TARGET_BOOT_CHAIN" = os ] || args+=(--secure-boot)
+  if [ "$TARGET_BOOT_CHAIN" = signed-shim ]; then args+=(--secure-boot); fi
   [ -z "${S[HOSTNAME]:-}" ] || args+=(--hostname "${S[HOSTNAME]}")
   [ -z "${S[SUITE]:-}" ] || args+=(--suite "${S[SUITE]}")
   [ -z "${S[MIRROR]:-}" ] || args+=(--mirror "${S[MIRROR]}")
