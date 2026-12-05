@@ -249,18 +249,18 @@ def load(path: Path) -> ProviderRegistry:
         )
     providers: dict[str, Provider] = {}
     for provider_id, body in table.items():
-        if isinstance(body, dict) and ACCOUNT_TABLE not in body:
-            # A bare `[provider.openai-codex]` header is TOML for a nested table: the id is
-            # split on the dot, so `provider.openai` becomes the key and `codex` a sub-table.
-            # One level deeper (`[provider.openai-codex.account."volker"]`) lands here too.
-            # Quoting the id is the only spelling that loads as one provider, and quoting is
-            # mandatory, so the refusal says that instead of naming a missing `kind` in a table
-            # the reader never meant to write.
+        if isinstance(body, dict) and all(isinstance(value, dict) for value in body.values()):
+            # Only tables, no scalar at all: a real provider carries `kind` and `api_dialect` as
+            # strings, so this is either a bare dotted header (`[provider.openai-codex]` is TOML
+            # for `provider.openai.codex`) or a provider table that declares nothing usable.
+            # Both are refused here rather than reported as a missing `kind` in a table the
+            # reader never meant to write.
             nested = ", ".join(sorted(body)) or "(no keys)"
             raise ConfigError(
-                f"{path}: [provider.{provider_id}] holds nested table(s) ({nested}) and no "
-                "provider key; a bare dotted id is read as nested tables, so quote every "
-                f'dotted id ([provider."{provider_id}"]) and every dotted id below it'
+                f"{path}: [provider.{provider_id}] declares no provider key, only nested "
+                f"table(s) ({nested}); a bare dotted id is read as nested tables, so quote "
+                f'every dotted id ([provider."{provider_id}"]) and every dotted id below it',
+                "and a provider table needs the scalar keys kind and api_dialect",
             )
         providers[provider_id] = _provider(provider_id, body, path)
     return ProviderRegistry(path=path, providers=providers)
