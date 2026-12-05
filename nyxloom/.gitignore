@@ -4,3 +4,11 @@ controller/.env
 # Python bytecode -- carve it out of the root `*.py[codz]` ignore rule
 # (mirror of ciu/.gitignore's `!tools/assay/*.pyz`, cmru precedent).
 !tools/assay/*.pyz
+
+# `cmru versions resolve` writes pip constraints here as a FOURTH view of the
+# resolution, in addition to the three that ARE committed (`cmru.toml`,
+# `versions/oci-images.json`, `versions/oci-images-{date}.json`). It is
+# regenerated output that nothing in `cmru.toml` references, and committing it
+# would mean keeping four files in step instead of three -- exactly the drift
+# the committed record exists to prevent. Regenerate it when a build needs it.
+/constraints/
