@@ -41,6 +41,42 @@ for bad_marker in missing malformed multiple; do
   [ "$rc" != 0 ] || { echo "FAIL target-bootloader-$bad_marker-REFUSES"; fail=1; }
 done
 
+# The ISO secure-boot marker, read from the payload DIRECTORY (`dr-autoinstall _secure-boot DIR`): a `yes` marker
+# selects the signed shim/GRUB chain, an ABSENT marker selects the unsigned chain (every image built before this option
+# existed carries none), and any other content is refused by name - never read as the unsigned chain, because that would
+# install an unsigned system on a Secure-Boot-ON host while the operator asked for the signed one.
+secure_case() { # secure_case LABEL WANT_RC [CONTENT]  (CONTENT __absent__ = no marker file at all)
+  local label=$1 want_rc=$2 content=${3-__absent__} dir=$WORK/secure-$1 rc
+  rm -rf "$dir"; mkdir -p "$dir"
+  [ "$content" = __absent__ ] || printf '%s' "$content" >"$dir/secure-boot"
+  "$HERE/dr-autoinstall" _secure-boot "$dir" >"$WORK/$label.out" 2>"$WORK/$label.err"; rc=$?
+  [ "$rc" = "$want_rc" ] || { echo "FAIL secure-boot-$label: want rc $want_rc, got $rc ($(cat "$WORK/$label.err"))"; fail=1; }
+}
+secure_case yes 0 $'yes\n'
+secure_case absent 0
+secure_case no 1 $'no\n'
+secure_case true 1 $'true\n'
+secure_case blank 1 $'\n'
+secure_case empty 1 ''
+secure_case double 1 $'yes\nyes\n'
+[ "$(cat "$WORK/yes.out")" = yes ] || { echo "FAIL secure-boot-yes: it did not print 'yes'"; fail=1; }
+[ ! -s "$WORK/absent.out" ] || { echo "FAIL secure-boot-absent: an absent marker printed '$(cat "$WORK/absent.out")', want nothing"; fail=1; }
+for n in no true blank empty double; do
+  grep -q 'secure-boot marker' "$WORK/$n.err" \
+    || { echo "FAIL secure-boot-$n: the refusal does not name the marker: $(cat "$WORK/$n.err")"; fail=1; }
+done
+# The marker the runner reads must come from the ISO payload directory and reach the installer's argv, and the run must
+# say which chain it installs. Each is a source line grep (the value only exists at run time on the live medium).
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'secure_boot_from_dir "$HERE"' "$HERE/dr-autoinstall" \
+  || { echo "FAIL secure-boot-read: dr-autoinstall does not read the marker from its payload directory"; fail=1; }
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'args+=(--secure-boot)' "$HERE/dr-autoinstall" \
+  || { echo "FAIL secure-boot-argv: dr-autoinstall does not pass --secure-boot to install-btrfs.sh"; fail=1; }
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'marker "BOOT-CHAIN chain=$TARGET_BOOT_CHAIN"' "$HERE/dr-autoinstall" \
+  || { echo "FAIL secure-boot-marker: dr-autoinstall prints no BOOT-CHAIN marker"; fail=1; }
+
 printf '\n\nEFI\ndrroot\n' >"$WORK/labels";   check "drroot-on-a-partition-is-detected" 0
 # lsblk itself failing must NOT read as "clean": the guard fails closed (rc 0 = holds a system = the runner refuses)
 cat >"$WORK/bin/lsblk-fail" <<'EOF'
