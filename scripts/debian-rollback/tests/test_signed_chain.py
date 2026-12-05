@@ -24,7 +24,7 @@ from pathlib import Path
 
 import _support
 from dr_state import ids
-from dr_state.core import Completed, Context, execute
+from dr_state.core import Completed, Context, _esp_uuid, execute
 from dr_state.errors import Refused
 from dr_state.storage import KernelPair, Stored
 
@@ -231,11 +231,52 @@ class SignedChainTest(_support.TemporaryRootTest):
         )
         self.assertEqual(self.delegator.read_text(encoding="utf-8"), DELEGATOR)
 
+    def test_real_vfat_esp_uuid_round_trip_matches_installer_and_menu_guard(
+        self,
+    ) -> None:
+        self.add_signed_sources()
+        context = self.installer_context()
+
+        # blkid reports the ESP's vfat UUID in 4-4 form. Include the observed
+        # digits-only value and alphabetic values in both cases so this also
+        # witnesses the validator's case-insensitive contract.
+        for esp_uuid in ("0080-0500", "00AF-05B0", "00af-05b0"):
+            with self.subTest(esp_uuid=esp_uuid):
+                self.paths.fstab.write_text(
+                    f"UUID={ROOT_UUID} / btrfs defaults,noatime 0 0\n"
+                    f"UUID={esp_uuid} /boot/efi vfat umask=0077 0 1\n",
+                    encoding="ascii",
+                )
+                self.assertEqual(_esp_uuid(self.paths), esp_uuid)
+
+                self.assertEqual(execute(context, ("install-grub",)), 0)
+                expected_delegator = (
+                    f"search --no-floppy --fs-uuid --set=root {esp_uuid}\n"
+                    "configfile /EFI/dr/grub.cfg\n"
+                )
+                self.assertEqual(
+                    self.delegator.read_text(encoding="utf-8"),
+                    expected_delegator,
+                )
+                self.assertEqual(execute(context, ("gen-menu",)), 0)
+                self.assertTrue(self.paths.esp_grub_cfg.is_file())
+
+    def test_esp_uuid_refuses_ext_filesystem_uuid_shape(self) -> None:
+        self.paths.fstab.write_text(
+            f"UUID={ROOT_UUID} / btrfs defaults,noatime 0 0\n"
+            "UUID=66666666-7777-8888-9999-aaaaaaaaaaaa "
+            "/boot/efi vfat umask=0077 0 1\n",
+            encoding="ascii",
+        )
+
+        with self.assertRaises(Refused):
+            _esp_uuid(self.paths)
+
     def test_signed_install_refuses_noncanonical_esp_uuid_token(self) -> None:
         self.add_signed_sources()
         self.paths.fstab.write_text(
             f"UUID={ROOT_UUID} / btrfs defaults,noatime 0 0\n"
-            "UUID=66666666-7777-8888-9999-aaaaaaaaaaaa;set\\040root=(hd1,gpt2) "
+            "UUID=0080-0500;set\\040root=(hd1,gpt2) "
             "/boot/efi vfat umask=0077 0 1\n",
             encoding="ascii",
         )
@@ -253,7 +294,7 @@ class SignedChainTest(_support.TemporaryRootTest):
         self.add_signed_sources()
         self.paths.fstab.write_text(
             f"UUID={ROOT_UUID} / btrfs defaults,noatime 0 0\n"
-            "UUID=66666666-7777-8888-9999-aaaaaaaaaaaa;set root=(hd1,gpt2) "
+            "UUID=0080-0500;set root=(hd1,gpt2) "
             "/boot/efi vfat umask=0077 0 1\n",
             encoding="ascii",
         )
