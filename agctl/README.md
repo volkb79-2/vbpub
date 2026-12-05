@@ -7,10 +7,12 @@ belongs to which head — each field naming the source it came from and that sou
 
 **Status: slice 1 is being built.** `agctl estate` reads git, the legacy flat run records, the
 remote-gate results and gate lock files, each peer's `STATE.md` package lines, the handover's
-merge-queue line and the handover ages; the routes, `run`, `status`/`check`/`limits`, `plan.yaml`
-and the handover verbs are later packages (backlog AGC-4 and AGC-6). `agctl estate --header`
-prints the compact block DESIGN section 8 item 1d describes. Design:
-[`docs/design/agctl/DESIGN.md`](../../docs/design/agctl/DESIGN.md) sections 2, 4a and 8 item 1d.
+merge-queue line and the handover ages; `agctl providers` and `agctl routes` print the two
+launch registries (the provider/route split of DESIGN §5, below). `run`, `status`/`check`/`limits`,
+the live provider availability view, `plan.yaml` and the handover verbs are later packages
+(backlog AGC-4 and AGC-6). `agctl estate --header` prints the compact block DESIGN section 8
+item 1d describes. Design: [`docs/design/agctl/DESIGN.md`](../../docs/design/agctl/DESIGN.md)
+sections 2, 4a, 5 and 8 item 1d.
 
 ## Install
 
@@ -28,7 +30,53 @@ python3 -m pip install --no-index --find-links . agctl-*.whl cli_extended-*.whl
 agctl estate             # human rows, one per package, with field provenance
 agctl estate --json      # the same rows as agctl-estate/1 JSON
 agctl estate --header    # the compact injected block (merge queue, leases, live runs, ages)
+agctl providers          # the loaded provider registry: service facts and credential readiness
+agctl routes             # the loaded route registry: each route's own model, effort, harnesses
 ```
+
+### The two launch registries (DESIGN §5)
+
+A launch identity is the operator's tuple `(harness, provider/account, model, effort)`, and
+it is spelled by two files under `$CONTROLLER_HOME` (`~/controller` by default), both written
+by the operator and both gitignored:
+
+| file | declares | verb |
+|---|---|---|
+| `providers.toml` | `[provider.<id>]` service facts (`kind`, `api_dialect`, `base_url` where applicable, the documentation-only `default_effort`) and one `[provider.<id>.account.<a>]` table per subscription/credential | `agctl providers` |
+| `routes.toml` | `[route.<id>]` assignments: `provider`, `account`, `model`, **`effort`**, `harnesses = [...]` | `agctl routes` |
+
+- **Every route states its own `effort`.** A route without it is refused at load, naming the
+  route and the field; a provider's `default_effort` is documentation the view labels
+  "not inherited" and no launch ever reads. A route whose effort differs from the provider's
+  documented default is an ordinary use-case choice, not an error (DESIGN §5.4).
+- **The load is strict.** An unknown key, a missing or dangling `provider`/`account`
+  reference, a duplicate identity, an `api_dialect` outside the supported set, an effort
+  outside the seven Pi accepts (`off, minimal, low, medium, high, xhigh, max`) or a
+  `schema_version` other than `1` refuses the whole file with exit 2, naming the file, table
+  and field; no partially built registry is ever used. Absence is a refusal naming the path,
+  never "no providers".
+- **Capability is checked per `(harness, api_dialect)` pair.** Only the pairs an adapter really
+  exercises are enabled — `pi` with `openai-codex` and `pi` with `openai-compatible` in this
+  milestone. Claude Code and Codex have no enabled pair yet, so a route listing them is
+  refused with the accepted pairs named. Protocol compatibility alone proves nothing.
+- **Quoted keys are mandatory for a dotted id**: `[provider."openai-codex"]` is one id,
+  `[provider.openai.codex]` would be nested tables and is refused.
+- **`agctl providers` reports credential readiness, not model availability.** Each account
+  gets `credential=ready` or `credential=not_ready:<reason>` in its own field: a subscription
+  is ready when its agent directory holds the `auth.json` pi reads, a key account when its
+  variable resolves. A credential that resolves does not prove the account serves a model
+  (DESIGN §5.3, measured 2026-12-05), so the two facts are never merged and no message or view
+  ever prints a credential value.
+- **`--registry PATH`** names a file instead of the controller-home default, **`--provider`/
+  `--route`** restrict the view to one entry and refuse an undeclared id with exit 2 naming it
+  and the declared ids, and `--json` prints `agctl-providers/1` / `agctl-routes/1`. Both verbs
+  are read-only: nothing is written, no lock is taken, no host or network is reached and no
+  subprocess runs.
+
+The two committed `providers.sample.toml` and `routes.sample.toml` beside the modules are a
+**starting point, never a default**: nothing falls back to them, and a missing live file is a
+refusal naming its path. Adoption steps and pasteable examples:
+[`docs/CONSUMERS.md`](docs/CONSUMERS.md); why it works this way: [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
 
 ### Rows: what the key is, and what a row is not
 
@@ -70,6 +118,8 @@ question, one shape of answer.
 | merged into `origin/main` | `git branch --merged origin/main --format=%(refname)` | read |
 | repository root | `$CONTROLLER_REPO` when set, else the caller's cwd | read; `CONTROLLER_REPO` that names no checkout is a stated error, and the **controller home is never asked** |
 | run records | `$CONTROLLER_RUNS_DIR`, `$CONTROLLER_HOME/runs`, `~/c5-runs`, `[runs].legacy_dirs` in `agctl.toml` | read: `.done` outcome, `.live` context, `.wt`/`.route`/`.thread`, `.last.txt` READY/YIELD position, `<run>-y<N>` chains, `.lock` |
+| provider and route registries | `$CONTROLLER_HOME/providers.toml` and `routes.toml`, or `--registry PATH` | read, strictly: a missing, malformed, mismatched or partly invalid file is a refusal (exit 2), never a partial registry |
+| account credential readiness | the account's `auth_home`/`auth.json`, else its `key_var` from the inherited environment or its `env_file` | read as a yes/no readiness fact; never a value, never a model-availability claim |
 | registry records | `<runs>/<id>/run.json` | read when present, parseable, schema `agctl-run/1` and id == its directory; ignored otherwise |
 | run liveness | the run's `.lock` file, matched by device **and** inode in `/proc/locks` | read: `active` (held), `DIED` (free and no `.done`), `undecided` (no lock file at all) |
 | gate slots | `$CONTROLLER_HOME/remote-gate-locks/*.admit`, `*.slot<N>` | read: held/free from `/proc/locks` by device **and** inode, `unknown` when that cannot be decided |
@@ -124,6 +174,11 @@ real gate admission or launcher see "busy"; held/free is decided from `/proc/loc
 and no network is contacted, and the only subprocess is `git` with `--no-optional-locks` and an
 allow-listed environment (never the caller's whole one: an exported `GIT_DIR` would make
 `worktree list` describe another repository).
+
+The registry files are read whole (they are small and human-sized, one document each) and the
+credential file is read as data, not sourced: `KEY=VALUE` lines with an optional `export`, no
+shell expansion and no subprocess, and a line that is neither is refused by its **line number**,
+never by its content.
 
 Every read is bounded: record files at 4 KB, `STATE.md` at 256 KB, and the two files whose *last*
 matching line is the answer (`last.txt`'s READY/YIELD position, `lane.log`'s verdict,

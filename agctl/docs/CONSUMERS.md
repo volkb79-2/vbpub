@@ -84,10 +84,33 @@ harnesses = ["pi"]
 ```bash
 agctl providers                    # human rows; credential readiness labelled, never a value
 agctl providers --json             # {"schema": "agctl-providers/1", ...}
+agctl providers --provider opendesign    # one provider, or exit 2 naming the id
 agctl routes                       # each route's resolved effort, marked as its own choice
 agctl routes --json                # {"schema": "agctl-routes/1", ...}
 agctl routes --registry ~/controller/routes.toml
 agctl routes --route impl-github2-luna   # one route, or exit 2 naming the id
+```
+
+`agctl providers` prints one block per provider and one row per account:
+
+```text
+provider openai-codex
+  kind=openai-subscription api_dialect=openai-codex
+  documented default (not inherited)=xhigh
+  account volker
+    credential=ready
+  account github2
+    credential=ready
+```
+
+`agctl routes` prints each route's own assignment, and its effort is marked as the route's
+stated choice rather than as a default it inherited:
+
+```text
+route review-sol
+  provider=openai-codex account=github2 model=gpt-6.2-sol
+  effort=medium (route's own stated choice)
+  harnesses=pi
 ```
 
 Exit 0 renders a view; exit 2 is a refusal or an unknown subject, and the message names the
@@ -104,12 +127,13 @@ development container does *not* export by default:
 
 ```bash
 # inherited environment first; the file is consulted only when the name is absent
-agctl providers           # credential: not_ready (name absent from the environment)
+agctl providers           # credential=not_ready: OPENDESIGN_API_KEY_GITHUB2: ...
 set -a; . ~/.env.ai; set +a
-agctl providers           # credential: ready
+agctl providers           # credential=ready
 ```
 
-`credential: ready` means a credential resolves. It is **not** a claim that the account
+The reason names the variable and the file; it never prints a value. `credential=ready` means a
+credential resolves. It is **not** a claim that the account
 serves a particular model: `pi auth check` reports ready for a model a limited subscription
 refuses at generation. The two facts are deliberately reported separately (DESIGN §5.3).
 
