@@ -26,8 +26,10 @@ traefik's WINDOWS variant tag `v3.8.0-windowsservercore-ltsc2025`).
 """
 from __future__ import annotations
 
+import json
 import re
 import tomllib
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,7 @@ import pytest
 NYXLOOM = Path(__file__).resolve().parents[1]
 REPO = NYXLOOM.parent
 DOCKERFILE = NYXLOOM / "infra" / "agent-cli" / "Dockerfile"
+NYXLOOMD_DOCKERFILE = NYXLOOM / "nyxloomd" / "Dockerfile"
 IMAGES_ENV = NYXLOOM / "infra" / "agent-cli" / "images.env"
 BAKE_FILE = NYXLOOM / "docker-bake.hcl"
 BUILD_PUSH = NYXLOOM / "build-push.py"
@@ -46,6 +49,29 @@ def _target(project: str, target_id: str) -> dict:
     target = document["versions"]["targets"][target_id]
     assert isinstance(target, dict), target_id
     return target
+
+
+def _record(project: str) -> dict:
+    path = REPO / project / "versions" / "oci-images.json"
+    assert path.is_file(), f"{path} is missing: run `cmru versions resolve {project}` and commit versions/"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["generated_by"] == "cmru versions resolve"
+    return record
+
+
+def _parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _age_window_days(target: dict) -> int:
+    project = tomllib.loads((NYXLOOM / "cmru.toml").read_text(encoding="utf-8"))
+    root = tomllib.loads((REPO / "cmru.orchestration.toml").read_text(encoding="utf-8"))
+    return int(
+        target.get(
+            "age_window_days",
+            project.get("versions", {}).get("age_window_days", root["versions"]["age_window_days"]),
+        )
+    )
 
 
 def _semver():
@@ -87,6 +113,54 @@ def test_mdt_base_opts_out_of_the_age_window_at_target_level():
     assert target["age_window_days"] == 0
     assert isinstance(target["age_window_days"], int) and not isinstance(target["age_window_days"], bool)
     assert "age_window_days" not in target["oci"]
+
+
+def test_nyxloomd_base_uses_the_mdt_base_record_digest():
+    """The owned GHCR base is adopted at release with a recorded digest and a zero-day window."""
+    target = _target("nyxloom", "oci.mdt-base")
+    record = _record("nyxloom")
+    entry = record["targets"]["oci.mdt-base"]
+    dockerfile = NYXLOOMD_DOCKERFILE.read_text(encoding="utf-8")
+    defaults = re.findall(r"^ARG NYXLOOM_BASE=(\S+)$", dockerfile, re.MULTILINE)
+    assert len(defaults) == 1
+    assert re.search(r"^FROM \$\{NYXLOOM_BASE\}$", dockerfile, re.MULTILINE)
+    assert target["age_window_days"] == target["resolved"]["age_window_days"] == 0
+    assert "age_window_days" not in target["oci"]
+    assert target["oci"]["image"] == entry["image"]
+    assert target["resolved"]["sources"]["oci"]["digest"] == entry["digest"]
+    assert defaults[0] == f"{entry['image']}:{entry['tag']}@{entry['digest']}"
+
+
+def test_wheelbuild_python_literal_matches_its_cmru_record_and_age_window():
+    """The external wheel builder uses its 14-day-vetted mirror tag and digest."""
+    target_id = "oci.python-wheelbuild"
+    target = _target("nyxloom", target_id)
+    record = _record("nyxloom")
+    entry = record["targets"][target_id]
+    oci = target["oci"]
+    assert target["constraint"] == "*"
+    assert oci["selection"] == "rolling"
+    assert oci["image"] == entry["image"] == "mirror.gcr.io/library/python"
+    assert target["resolved"]["sources"]["oci"]["digest"] == entry["digest"]
+    assert target["resolved"]["sources"]["oci"]["tag"] == entry["tag"]
+
+    dockerfile = NYXLOOMD_DOCKERFILE.read_text(encoding="utf-8")
+    release_args = re.findall(r"^ARG PYTHON_RELEASE=(\S+)$", dockerfile, re.MULTILINE)
+    digest_args = re.findall(r"^ARG PYTHON_IMAGE_DIGEST=(sha256:[0-9a-f]{64})$", dockerfile, re.MULTILINE)
+    from_lines = re.findall(r"^FROM\s+(.+)$", dockerfile, re.MULTILINE)
+    expected = "mirror.gcr.io/library/python:${PYTHON_RELEASE}-slim@${PYTHON_IMAGE_DIGEST} AS wheelbuild"
+    assert len(release_args) == len(digest_args) == 1
+    assert from_lines.count(expected) == 1, "wheelbuild FROM must use its recorded image, tag, and digest args"
+    assert f"{release_args[0]}-slim" == entry["tag"] == oci["tag"]
+    assert digest_args[0] == entry["digest"]
+
+    window = _age_window_days(target)
+    assert window == 14
+    assert target["resolved"]["age_window_days"] == window
+    cutoff = _parse_time(record["resolved_at"]) - timedelta(days=window)
+    assert _parse_time(entry["released_at"]) <= cutoff, (
+        f"{entry['tag']} is newer than the {window}-day cutoff {cutoff.isoformat()}"
+    )
 
 
 # --- the base comes from the record, not from a Dockerfile line -----------------------------
@@ -137,9 +211,7 @@ def test_the_generated_images_env_agrees_with_the_versions_record():
     hand-edit of either is exactly the drift the record exists to prevent, and
     the resolve rewrites both, so disagreement means one was edited by hand.
     """
-    import json
-
-    record = json.loads((NYXLOOM / "versions" / "oci-images.json").read_text(encoding="utf-8"))
+    record = _record("nyxloom")
     entry = record["targets"]["oci.node-agent"]
     values = _env_values()
     assert values["NODE_IMAGE"] == f"{entry['image']}:{entry['tag']}", (

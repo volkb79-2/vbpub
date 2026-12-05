@@ -91,8 +91,8 @@ registry = "https://pypi.org"
 
 [versions.targets."pypi.pyyaml".resolved]
 version = "6.0.4"
-resolved_at = "2026-12-05T04:53:00Z"
-age_cutoff = "2026-11-21T04:53:00Z"
+resolved_at = "2026-12-05T07:40:05Z"
+age_cutoff = "2026-11-21T07:40:05Z"
 age_window_days = 14
 
 [versions.targets."pypi.pyyaml".resolved.sources.pypi]
@@ -110,8 +110,8 @@ registry = "https://pypi.org"
 
 [versions.targets."pypi.jsonschema".resolved]
 version = "4.26.0"
-resolved_at = "2026-12-05T04:53:00Z"
-age_cutoff = "2026-11-21T04:53:00Z"
+resolved_at = "2026-12-05T07:40:05Z"
+age_cutoff = "2026-11-21T07:40:05Z"
 age_window_days = 14
 
 [versions.targets."pypi.jsonschema".resolved.sources.pypi]
@@ -129,8 +129,8 @@ registry = "https://pypi.org"
 
 [versions.targets."pypi.structlog".resolved]
 version = "26.1.0"
-resolved_at = "2026-12-05T04:53:00Z"
-age_cutoff = "2026-11-21T04:53:00Z"
+resolved_at = "2026-12-05T07:40:05Z"
+age_cutoff = "2026-11-21T07:40:05Z"
 age_window_days = 14
 
 [versions.targets."pypi.structlog".resolved.sources.pypi]
@@ -148,8 +148,8 @@ registry = "https://pypi.org"
 
 [versions.targets."pypi.rich".resolved]
 version = "15.0.0"
-resolved_at = "2026-12-05T04:53:00Z"
-age_cutoff = "2026-11-21T04:53:00Z"
+resolved_at = "2026-12-05T07:40:05Z"
+age_cutoff = "2026-11-21T07:40:05Z"
 age_window_days = 14
 
 [versions.targets."pypi.rich".resolved.sources.pypi]
@@ -167,8 +167,8 @@ registry = "https://pypi.org"
 
 [versions.targets."pypi.pygments".resolved]
 version = "2.21.0"
-resolved_at = "2026-12-05T04:53:00Z"
-age_cutoff = "2026-11-21T04:53:00Z"
+resolved_at = "2026-12-05T07:40:05Z"
+age_cutoff = "2026-11-21T07:40:05Z"
 age_window_days = 14
 
 [versions.targets."pypi.pygments".resolved.sources.pypi]
@@ -192,8 +192,8 @@ tag = "{version}-slim"
 
 [versions.targets."oci.node-agent".resolved]
 version = "26.13.0"
-resolved_at = "2026-12-05T07:25:40Z"
-age_cutoff = "2026-11-21T07:25:40Z"
+resolved_at = "2026-12-05T07:40:05Z"
+age_cutoff = "2026-11-21T07:40:05Z"
 age_window_days = 14
 
 [versions.targets."oci.node-agent".resolved.sources.oci]
@@ -218,8 +218,8 @@ selection = "rolling"
 
 [versions.targets."oci.mdt-base".resolved]
 version = "trixie-py3.14-php8.5-latest"
-resolved_at = "2026-12-05T07:25:40Z"
-age_cutoff = "2026-12-05T07:25:40Z"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-12-05T08:09:18Z"
 age_window_days = 0
 
 [versions.targets."oci.mdt-base".resolved.sources.oci]
@@ -228,6 +228,28 @@ released_at = "2026-11-24T08:02:44Z"
 age_source = "oci-image-created-fallback"
 tag = "trixie-py3.14-php8.5-latest"
 digest = "sha256:be8d913f095f35ab62fdcf6c239e707afdcd2b8137d0aac7102f0660fa35762e"
+
+[versions.targets."oci.python-wheelbuild"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.python-wheelbuild".oci]
+image = "mirror.gcr.io/library/python"
+tag = "3.14.9-slim"
+selection = "rolling"
+
+[versions.targets."oci.python-wheelbuild".resolved]
+version = "3.14.9-slim"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-11-21T08:09:18Z"
+age_window_days = 14
+
+[versions.targets."oci.python-wheelbuild".resolved.sources.oci]
+version = "3.14.9-slim"
+released_at = "2026-10-24T06:04:16Z"
+age_source = "oci-image-created-fallback"
+tag = "3.14.9-slim"
+digest = "sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8"
 
 [versions.targets."oci.ntfy"]
 mode = "single"
@@ -239,8 +261,8 @@ tag = "v{version}"
 
 [versions.targets."oci.ntfy".resolved]
 version = "2.38.1"
-resolved_at = "2026-12-05T07:25:40Z"
-age_cutoff = "2026-11-21T07:25:40Z"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-11-21T08:09:18Z"
 age_window_days = 14
 
 [versions.targets."oci.ntfy".resolved.sources.oci]
@@ -267,8 +289,8 @@ tag = "{version}"
 
 [versions.targets."oci.pwmcp".resolved]
 version = "1.64.1"
-resolved_at = "2026-12-05T07:25:40Z"
-age_cutoff = "2026-11-21T07:25:40Z"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-11-21T08:09:18Z"
 age_window_days = 14
 
 [versions.targets."oci.pwmcp".resolved.sources.oci]
