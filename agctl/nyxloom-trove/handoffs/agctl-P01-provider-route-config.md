@@ -77,6 +77,13 @@ Worktree `/workspaces/vbpub/.worktrees/agctl-agc6-p1a`, branch `agctl-agc6-p1a`,
 `689e043d6` (the operator-approved rev 5 design). All paths in this brief are relative to
 that worktree unless they start with `/`.
 
+**Launch route and effort (house rule 4, stated here so the caller's selection is on the
+record):** route `deepseek-pi-volker` (OpenDesign, `deepseek-v4.1-flash-eco`), effort
+`PI_THINKING=high`. This package is contract class `2d`: every public name, field, refusal
+and gate command is fixed above, so the remaining work is ordinary construction and local
+debugging, not frontier design. `high` is the wrapper default and the right level here;
+`max` is reserved for packages whose design is still open.
+
 ## Context to read first
 
 Read exactly these, then start. Each is a pointer, not a summary to trust.
