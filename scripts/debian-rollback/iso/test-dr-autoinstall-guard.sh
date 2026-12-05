@@ -227,9 +227,10 @@ else
   cat >"$WORK/argv-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
 set -uo pipefail
-HERE=$1; PW=$2; IA=$3; MODE=$4; SETTINGS=$5; BROKEN=${6:-}
+HERE=$1; PW=$2; IA=$3; MODE=$4; SETTINGS=$5; BROKEN=${6:-} CHAIN=${7:-os}
 target=/dev/vda
 TARGET_BOOTLOADER=grub
+TARGET_BOOT_CHAIN=$CHAIN
 ROOT_PASSWORD_MODE=$MODE
 declare -A S=()
 while IFS= read -r line; do
@@ -244,10 +245,10 @@ installer_args
 printf 'joined:%s\n' "${args[*]}"
 DRIVER
   # run_argv MODE SETTINGS [broken] -> $WORK/argv.out; sets ARGV_RC
-  run_argv() {
+  run_argv() { # run_argv MODE SETTINGS [broken] [boot-chain]
     ARGV_RC=0
     bash "$WORK/argv-driver.sh" "$PAYLOAD" "$WORK/pw-helpers.sh" "$WORK/installer-args.sh" \
-      "$1" "$2" "${3:-}" >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
+      "$1" "$2" "${3:-}" "${4:-os}" >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
   }
   joined() { sed -n 's/^joined://p' "$WORK/argv.out"; }
   argv_is() { # argv_is LABEL MODE SETTINGS EXPECT_JOINED
@@ -289,6 +290,22 @@ SUITE=trixie
 MIRROR=https://mirror.example/debian
 SECURITY_MIRROR=https://mirror.example/debian-security" \
     "--device /dev/vda --yes --bootloader grub --hostname h1 --suite trixie --mirror https://mirror.example/debian --security-mirror https://mirror.example/debian-security $BAKED_ARGS --root-password-first-boot"
+  # 6b. the signed chain: the marker's decision reaches the installer as --secure-boot, right after the bootloader
+  argv_chain_is() { # argv_chain_is LABEL CHAIN MODE SETTINGS EXPECT_JOINED
+    run_argv "$3" "$4" "" "$2"
+    if [ "$ARGV_RC" != 0 ]; then
+      echo "FAIL installer-argv-$1: refused (rc=$ARGV_RC): $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1
+      return
+    fi
+    [ "$(joined)" = "$5" ] \
+      || { echo "FAIL installer-argv-$1: got '$(joined)', want '$5'"; fail=1; }
+  }
+  argv_chain_is secure-boot signed-shim first-boot '' \
+    "--device /dev/vda --yes --bootloader grub --secure-boot $BAKED_ARGS --root-password-first-boot"
+  # and the unsigned chain passes NO such option: an installed system must never be moved onto the signed chain by a
+  # flag this build did not set
+  argv_chain_is unsigned-chain-omits-flag os first-boot '' \
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-first-boot"
   # 7. a first-boot install for another suite is REFUSED by name, before the installer (the only disk writer) runs
   run_argv first-boot 'SUITE=bookworm'
   if [ "$ARGV_RC" = 0 ] || ! grep -q '^REFUSED ' "$WORK/argv.out"; then
