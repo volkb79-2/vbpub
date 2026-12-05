@@ -64,10 +64,19 @@ secure_case yes-double-newline 1 $'yes\n\n'
 secure_case yes-space 1 $'yes \n'
 secure_case yesY 1 'yesY'
 secure_case uppercase 1 'YEs'
+secure_case_symlink() { # a marker symlink is present but is not a regular marker file
+  local dir=$WORK/secure-symlink rc
+  mkdir -p "$dir"
+  printf 'yes\n' >"$dir/target"
+  ln -s target "$dir/secure-boot"
+  "$HERE/dr-autoinstall" _secure-boot "$dir" >"$WORK/symlink.out" 2>"$WORK/symlink.err"; rc=$?
+  [ "$rc" = 1 ] || { echo "FAIL secure-boot-symlink: want rc 1, got $rc ($(cat "$WORK/symlink.err"))"; fail=1; }
+}
+secure_case_symlink
 [ "$(cat "$WORK/yes.out")" = yes ] || { echo "FAIL secure-boot-yes: it did not print 'yes'"; fail=1; }
 [ "$(cat "$WORK/yes-crlf.out")" = yes ] || { echo "FAIL secure-boot-yes-crlf: it did not print 'yes'"; fail=1; }
 [ ! -s "$WORK/absent.out" ] || { echo "FAIL secure-boot-absent: an absent marker printed '$(cat "$WORK/absent.out")', want nothing"; fail=1; }
-for n in no true blank empty double yes-double-newline yes-space yesY uppercase; do
+for n in no true blank empty double yes-double-newline yes-space yesY uppercase symlink; do
   grep -q 'secure-boot marker' "$WORK/$n.err" \
     || { echo "FAIL secure-boot-$n: the refusal does not name the marker: $(cat "$WORK/$n.err")"; fail=1; }
 done
