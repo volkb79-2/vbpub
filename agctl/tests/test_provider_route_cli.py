@@ -663,6 +663,31 @@ def test_every_command_the_consumer_guide_shows_is_a_verb_this_cli_registers():
     assert set(verbs) <= registered, f"{sorted(set(verbs) - registered)} is not registered"
 
 
+def test_every_toml_block_in_the_readme_loads_through_the_shipped_loader():
+    # The README shows the shape as well as naming the verbs, so its blocks are witnesses too:
+    # a grammar the shipped loader rejects must not survive in a document facing an adopter.
+    # The blocks are consecutive (providers first, then routes), which this pairs them by.
+    text = (DOCS.parent / "README.md").read_text(encoding="utf-8")
+    blocks = _fenced(text, "toml")
+
+    assert len(blocks) == 2, "README.md must show one providers.toml and one routes.toml"
+
+    from agctl import providers as provider_registry
+    from agctl import routes as route_registry
+
+    with tempfile.TemporaryDirectory() as directory:
+        base = pathlib.Path(directory)
+        (base / "providers.toml").write_text(blocks[0], encoding="utf-8")
+        (base / "routes.toml").write_text(blocks[1], encoding="utf-8")
+
+        providers = provider_registry.load(base / "providers.toml")
+        routes = route_registry.load(base / "routes.toml", providers)
+
+    assert sorted(providers.providers) == ["openai-codex"]
+    assert sorted(routes.routes) == ["impl-github2-luna"]
+    assert routes.routes["impl-github2-luna"].account == "github2"
+
+
 def test_the_readme_documents_the_two_registries_among_its_verbs():
     text = (DOCS.parent / "README.md").read_text(encoding="utf-8")
 

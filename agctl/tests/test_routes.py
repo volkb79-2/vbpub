@@ -469,10 +469,45 @@ def test_a_duplicate_route_id_is_refused(tmp_path):
 
     assert [entry["id"] for entry in tomllib.loads(text)["route"]] == ["r", "r"]
 
-    with pytest.raises(ag_config.ConfigError, match='route id "r" is declared twice') as raised:
+    with pytest.raises(ag_config.ConfigError, match="route id 'r' is declared twice") as raised:
         ag_routes.load(_routes(tmp_path, text), _providers(tmp_path, V2_PROVIDERS))
 
     assert str(tmp_path / "routes.toml") in str(raised.value)
+
+
+# A route element with the required `id` and `provider`, so each case below can add the one
+# field it is about.
+ELEMENT = 'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A route ELEMENT must be a table: `route = [3]` parses as a list of integers.
+        ("schema_version = 2\nroute = [3]\n", "must be a table"),
+        # Schema 2 names every element, and an `id` must be a usable string.
+        (
+            'schema_version = 2\n\n[[route]]\nid = 3\nprovider = "openai-codex"\n',
+            "non-empty string",
+        ),
+        (
+            'schema_version = 2\n\n[[route]]\nid = ""\nprovider = "openai-codex"\n',
+            "non-empty string",
+        ),
+        # An empty value is not a declared field, whichever field it is.
+        (
+            ELEMENT + 'account = ""\nmodel = "m"\neffort = "high"\nharnesses = ["pi"]\n',
+            "non-empty string",
+        ),
+    ],
+)
+def test_a_schema_2_route_element_that_is_malformed_is_refused(tmp_path, text, expected):
+    path = _routes(tmp_path, text)
+
+    with pytest.raises(ag_config.ConfigError, match=expected) as raised:
+        ag_routes.load(path, _providers(tmp_path, V2_PROVIDERS))
+
+    assert str(path) in str(raised.value)
 
 
 def test_the_old_root_table_route_shape_is_refused_as_the_schema_1_shape(tmp_path):
