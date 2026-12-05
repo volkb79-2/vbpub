@@ -193,6 +193,7 @@ done
   || { echo "FAIL the cloud-init checks ran $(wc -l <"$CLOUD_TRACE") times over the images this test built, want two (a tree scan and a package-list read) per image; the trace holds: $(tr '\n' ' ' <"$CLOUD_TRACE")" >&2; exit 1; }
 unset CLOUD_TRACE
 
+
 # --- each of the two live-image checks is shown to be able to say its other answer -------------------------------------
 # Every branch of both helpers is exercised here on a throwaway ISO built in $WORK. Two of them are otherwise unreachable: an
 # ISO that carries a cloud-named member, and a search that cannot run. Without these, the loop above only says the checks
@@ -497,6 +498,53 @@ nonsecret_umask027() { # nonsecret_umask027 LABEL OUT
   no_part_left "$label" "$(dirname "$out")"
 }
 nonsecret_umask027 umask027-plain "$WORK/umask027-plain.iso"
+
+# --- the secure-boot build option: the marker is staged CONDITIONALLY, and a chain with no signed second stage is refused
+# `--secure-boot` fixes the target boot CHAIN at build time exactly as `--bootloader` fixes the loader: the payload
+# carries /dr/secure-boot = yes, and an image built without the option carries NO such member (not one holding "no"),
+# because dr-autoinstall reads the member's PRESENCE as the chain and every image built before this option existed must
+# keep meaning what it meant then. The chain is named in the credentials document, which is what an operator reads.
+build secure-boot --out "$WORK/secure-boot.iso" --secure-boot
+[ "$BUILD_RC" = 0 ] || bad "secure-boot: build failed ($(tr '\n' ' ' <"$WORK/secure-boot.err"))"
+iso_member "$WORK/secure-boot.iso" /dr/secure-boot "$WORK/secure-boot-marker" || bad "secure-boot: no /dr/secure-boot in the ISO"
+[ "$(cat "$WORK/secure-boot-marker")" = yes ] || bad "secure-boot: /dr/secure-boot is '$(cat "$WORK/secure-boot-marker" 2>/dev/null)', want yes"
+[ "$(wc -l <"$WORK/secure-boot-marker")" = 1 ] || bad "secure-boot: the staged marker is not exactly one line"
+grep -qx 'Target boot chain: signed-shim' "$WORK/secure-boot.iso.credentials.md" \
+  || bad "secure-boot: the credentials document does not say 'Target boot chain: signed-shim'"
+grep -qF 'Secure Boot: this ISO installs the SIGNED chain' "$WORK/secure-boot.out" \
+  || bad "secure-boot: the build does not tell the operator on its console that the image installs the signed chain"
+# the live entries carry the firmware sentence: what an operator on a Secure-Boot-ON host has to do (nothing) is stated
+# where they read the boot menu, not only in the credentials document
+iso_member "$WORK/secure-boot.iso" /boot/grub/grub.cfg "$WORK/secure-boot-grub.cfg" \
+  || bad "secure-boot: no /boot/grub/grub.cfg in the ISO"
+grep -qF 'Secure-Boot-ON' "$WORK/secure-boot-grub.cfg" \
+  || bad "secure-boot: the live boot menu does not carry the Secure-Boot firmware sentence"
+# the unsigned build: no member at all, and the document names the chain it really installs
+if iso_member "$WORK/default.iso" /dr/secure-boot "$WORK/secure-boot-absent"; then
+  bad "default-mode: a /dr/secure-boot member was staged without --secure-boot ('$(cat "$WORK/secure-boot-absent" 2>/dev/null)')"
+fi
+grep -qx 'Target boot chain: os' "$WORK/default.iso.credentials.md" \
+  || bad "default-mode: the credentials document does not say 'Target boot chain: os'"
+if grep -qF 'SIGNED chain' "$WORK/default-mode.out"; then
+  bad "default-mode: an unsigned build claims on its console that the image installs the signed chain"
+fi
+# SECURE_BOOT needs a signed second stage and Debian publishes only GRUB's: the refusal names both options, produces no
+# image and no document, and mirrors install-btrfs.sh's own wording for the same rule.
+build secure-boot-systemd-boot --out "$WORK/secure-boot-systemd-boot.iso" --secure-boot --bootloader systemd-boot
+[ "$BUILD_RC" != 0 ] || bad "secure-boot-systemd-boot: --secure-boot with --bootloader systemd-boot was accepted"
+grep -qF -- '--secure-boot needs --bootloader grub' "$WORK/secure-boot-systemd-boot.err" \
+  || bad "secure-boot-systemd-boot: the refusal does not name '--secure-boot needs --bootloader grub' ($(tr '\n' ' ' <"$WORK/secure-boot-systemd-boot.err"))"
+grep -qF -- 'systemd-boot' "$WORK/secure-boot-systemd-boot.err" \
+  || bad "secure-boot-systemd-boot: the refusal does not name systemd-boot"
+[ ! -e "$WORK/secure-boot-systemd-boot.iso" ] || bad "secure-boot-systemd-boot: a refused build left an ISO"
+[ ! -e "$WORK/secure-boot-systemd-boot.iso.credentials.md" ] || bad "secure-boot-systemd-boot: a refused build wrote a credentials document"
+no_part_left secure-boot-systemd-boot "$WORK"
+# the plain grub build stays the unsigned chain: --bootloader grub alone must never stage the secure-boot marker
+if iso_member "$WORK/umask027-plain.iso" /dr/secure-boot "$WORK/secure-boot-plain"; then
+  bad "plain-grub: a /dr/secure-boot member was staged for a build that did not ask for Secure Boot"
+fi
+grep -qx 'Target boot chain: os' "$WORK/umask027-plain.iso.credentials.md" \
+  || bad "plain-grub: the credentials document does not say 'Target boot chain: os'"
 # r4: the umask restore is kept; the value the test just assigned needs no comparison and the helper above already checks
 # for leftovers, so the second call after it is gone.
 umask "$SAVED_UMASK"
