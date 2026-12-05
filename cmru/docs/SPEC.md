@@ -3068,11 +3068,12 @@ identical to, CIU S10.3 (redesign section E, CLI-16):
 | `1` | The operation failed after it started: build/publish failure or native version-artifact writer failure |
 | `2` | Usage or configuration error (missing required field, unknown key, parse error, bad argument) |
 | `3` | Missing prerequisite, including an unavailable registry metadata source, required environment variable, external tool, a `tester-gate` missing its required configuration, and a cmru that is not installed as a distribution |
-| `4` | Refused by policy or verification; nothing was changed |
+| `4` | Refused by policy or verification; nothing was changed. `cmru versions` uses it for an age-window refusal (the release exists but is newer than the target's cutoff) |
 
 A refusal made before anything changed exits `4` in EVERY verb that can refuse; `1` is reserved
 for failure after the operation started. The refusal is one exception type
-(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`), mapped to
+(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`, and
+`versions.VersionsRefusedError` for an age-window refusal), mapped to
 `4` by the verb dispatch, never recognised by message text.
 
 Verbs that exit `4` (root and delegates):
@@ -3085,7 +3086,16 @@ Verbs that exit `4` (root and delegates):
 - `abandon`: ambiguous or published transactions block it (also on `--dry-run`), origin state
   changed on the post-confirmation re-check, or another release transaction already holds the lock;
 - `standards`: any standards issue is reported (delegate);
-- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate).
+- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate);
+- `versions resolve` / `versions check`: an age-window refusal — a target whose only candidates
+  are newer than its age cutoff, including a too-new exact override with no `expires` date.
+  Nothing is
+  invalid and nothing is written; rerunning after the window succeeds. The two refusal shapes that
+  are not age-window refusals keep exit `2`: a source that publishes no candidate satisfying the
+  `constraint` at all, and an aligned target whose sources share no version (which is also reachable
+  when one source's version is merely too young, so the run cannot honestly promise that waiting
+  fixes it). "Refuse before writing" is the invariant either way: `resolve` still writes no file
+  until every target resolves.
 
 No other verb exits `4`.
 

@@ -842,6 +842,13 @@ number it never obtained; a registry rate limit is a different answer — the li
 the run was refused by the registry, so it reports exit 5 and tells you to rerun after the window
 instead of claiming the listing was unreadable.
 
+An age-window refusal exits **4** (`REFUSED`), not 2: nothing in your declaration is invalid and
+nothing was written, so a rerun after the window succeeds — which is what tells a CI consumer to
+wait rather than to fix a config. Two refusals keep exit 2 because waiting does not fix them: a
+source that publishes no candidate satisfying the `constraint` at all, and an aligned target whose
+sources share no version at all. Treat 4 as "retry later", 5 as "retry after the registry's
+rate-limit window", and 2 as "a declaration has to change".
+
 For `cmru versions init`, package names and ranges come from the project's declared discovery
 scope. `scope = "shipped"` is the default: it includes `requirements.in`, Python
 `project.dependencies`, the Python extras listed in the project's `pypi_extras`, npm

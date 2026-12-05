@@ -70,6 +70,19 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   deliberate hold goes through, where an operator guessing is most expensive. A
   non-OCI override gets the window and override remedies only: there is no tag
   template to measure, so no SemVer advice and no registry page.
+- fix(cmru): an age-window refusal now exits `4` (`REFUSED`) instead of `2`
+  (`CONFIG_ERROR`), because nothing in the declaration is invalid and nothing was
+  written: the release exists, it is merely newer than the cutoff, and a rerun
+  after the window succeeds. A CI consumer could not previously tell "wait two
+  weeks" from a misconfiguration. The refusal keeps one exception type
+  (`versions.VersionsRefusedError`, a `RefusedBeforeChange`) at every refusal
+  site, so the message text is never what decides the code. Two shapes keep exit
+  `2` on purpose: a source that publishes no candidate satisfying the
+  `constraint` at all, and an aligned target whose sources share no version (this
+  run cannot distinguish that from a shared version that is merely too young, so
+  it must not promise that waiting helps). A registry rate limit still wins over
+  the policy refusal: a 429 met while measuring the match ceiling exits `5`
+  (KI-232).
 - test(cmru): the shared Git isolation helper disables the receiving side's
   automatic maintenance in its global config file, so a push into a local bare
   repository leaves no maintenance process behind (KI-227). No product change.

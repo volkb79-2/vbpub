@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
 | KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
-| KI-232 | OPEN, DECISION PENDING (filed 2026-12-04: first refusal aborts the sweep; a policy refusal exits 2 `CONFIG_ERROR` although `REFUSED=4` exists) | — |
+| KI-232 | OPEN, PARTLY FIXED (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — DECIDED as `D-180`, an age-window refusal now exits 4; still open: the first refusal aborts the whole sweep) | — |
 | KI-233 | OPEN (filed 2026-12-04: a committed `resolved` record has no staleness signal, so a consumer that compares `released_at` against the record's own `resolved_at` passes forever) | — |
 | KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
 | KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
@@ -4787,8 +4787,23 @@ clause gains the required-content list.
 
 ## KI-232 - a policy refusal exits 2 (CONFIG_ERROR) and aborts the whole sweep at the first target
 
-**Status:** OPEN, DECISION PENDING (filed 2026-12-04). Severity: minor. Two behaviours observed in
-one run; the operator deferred both to a later decision.
+**Status:** OPEN, PARTLY FIXED (filed 2026-12-04; the exit-code half is decided and implemented as
+`D-180` in `nyxloom-trove/decisions.md`). Severity: minor. Two behaviours observed in one run;
+the operator deferred both to a later decision.
+
+0. **Exit code — DECIDED AND IMPLEMENTED (D-180).** An age-window refusal now exits `4`
+   (`REFUSED`) through one exception type (`versions.VersionsRefusedError`, a
+   `RefusedBeforeChange`) raised at every age-window refusal site and translated after the
+   rate-limit and prerequisite arms in `_run_versions`. Two shapes keep `2` on purpose: no
+   candidate satisfies the `constraint` at all, and an aligned target whose sources share no
+   version (also reachable when one source's version is merely too young, so the run cannot
+   promise that waiting helps). A 429 still exits `5`. SPEC S8, CONSUMERS, the README, the design
+   guide and the changelog carry the rule; `tests/test_versions.py` pins exit 4 against exit 2 and
+   the rate limit winning. Witnesses:
+   `test_age_window_refusal_is_one_refused_error_at_every_refusal_site`,
+   `test_a_policy_refusal_exits_four_and_an_unsatisfiable_constraint_still_exits_two`,
+   `test_a_rate_limit_still_wins_over_a_policy_refusal`.
+   **Remaining for this KI:** the collect-and-continue half (item 2 below).
 
 1. **Exit code.** `cmru versions resolve` for `nyxloom` exited **2** (`CONFIG_ERROR`,
    `exit_codes.py`) although nothing in the declaration is invalid — the tag is too young, a
