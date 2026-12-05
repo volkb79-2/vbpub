@@ -1110,3 +1110,41 @@ the lock after pi exits.
 Outside the repo is scratch: anything reusable, cited, or decided lives in the
 repo. See [`scripts/controller/README.md`](scripts/controller/README.md) for
 the controller operating procedure and local configuration boundary.
+
+## When you hit an infra or setup gap, fix it and record it in the project's own docs (MANDATORY, estate-wide, operator 2026-12-05)
+
+> **An infra stumble that leaves only a one-off command, a temporary flag, or a
+> note buried in `.controller-state/` will cost the next agent the same
+> investigation. The durable home is the subproject's OWN canonical doc.**
+
+This binds every agent, tool, controller and implementer — not just product
+capabilities (that is the section above). Any time you hit, or answer, one of:
+
+- **a setup/infra gap** — a missing package, firmware, credential, mount, tool
+  flag, or an environment assumption nothing documents;
+- **"how was this done before?"** — a question about prior method whose answer
+  lives only in someone's head, a scratch note, or a chat log;
+
+do two things in the SAME work item, before it is done:
+
+1. **Fix the canonical project doc** (the subproject's `README.md`, `docs/`,
+   `CHANGES.md`/backlog — whichever a future reader of *that project* would open)
+   with the fact needed to make the work efficient next time. Verify the fact
+   against the real files, not from memory or a plausible-looking source.
+2. **If a hazard is still reachable from code**, file it in THAT subproject's
+   own backlog for a coded run. Never a local workaround, never a silent-failure
+   left for a human to remember. (Controllers do not hand-edit engine code —
+   the doc/backlog fix is the controller's, the code fix is a dispatched run;
+   see [Worktree protocol](#worktree-protocol) and the sub-controller rule.)
+
+A scratch/operator-state note is a POINTER, never the sole record. The name of
+the game is: the next agent opens the project, finds the fact where they look
+for that project's truth, and does not re-derive it.
+
+Incident behind this: the vm-lab run needed a Secure Boot guest, but the
+`vm-lab` README documented only the plain OVMF pair, so a guest meant to prove a
+signed chain could silently run non-SB and prove nothing; the fact (which
+firmware pair is SB-capable, and how to verify the VARS carries the Microsoft
+keys) lived nowhere a reader would look. Recorded 2026-12-05: docs fixed in
+`vm-lab/README.md` + `CHANGES.md`, the still-reachable `start` hazard filed as
+`VML-BL-33`.
