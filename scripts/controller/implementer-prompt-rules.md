@@ -1,5 +1,20 @@
 Never kill by pattern: no `pkill`, no `killall`, no `pgrep`-then-kill, no shell loop over `/proc`, and no signal to a group, a negative pid or any pid you did not start. Pi implementer bash and user `!`/`!!` commands run in a fresh user namespace and private PID namespace while the tracked guard files are unchanged. `/proc` remains the host procfs, so the shell can see outer PIDs; the PID namespace prevents the current command from signaling those processes by PID. Namespace PID 1 is `bwrap`, so `kill -0 1` succeeds by design. A `trap` changes only the shell's local signal handling. This guard prevents accidental signal commands through the current launch path; it is not tamper-resistant because a same-user agent can edit the tracked extension, wrapper, worker, or launcher and change how a later command starts (CTL-65). This isolation does not authorize signal experiments in the devcontainer. Signal and TERM-trap tests (`kill`, `trap`, `wait`, process and signal behaviour) run ONLY inside a capped container with a private PID namespace, against the exact PIDs that the test spawned and recorded itself; this devcontainer is shared with live controller and production sessions, and a pattern kill here ends other people's work. Run no shell experiment in the devcontainer to try out signal, trap, wait or process behaviour: reason from the code and the bash manual, and let the gate container prove it. If a task appears to need a signal outside such a container, stop and report that instead of experimenting.
 
+**Every commit you make must carry exactly ONE provenance trailer**, as the LAST line of the
+message, matching the route this run was launched with:
+
+```
+Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+```
+
+(`Codex gpt-6-luna ...` or `Codex gpt-6-sol ...` for those routes.) `scripts/controller/job-check.sh`
+verifies this mechanically for EVERY commit in `base..HEAD` and reports `NO/WRONG TRAILER` plus a
+`JOB-CHECK: RED FLAGS` verdict when it is absent. A missing trailer is not a defect in your work,
+but it makes the run's provenance unverifiable after the fact, and it is checked before the work
+is merged: add it AS you commit, because a trailer added in a later commit does not attach to the
+earlier ones. (Measured 2026-12-05: the whole `agctl` P01 branch, 40 commits, carried none,
+because nothing instructed it -- this paragraph is the instruction that was missing.)
+
 Before you report DONE, review your own change as a reviewer would. Read
 `git diff <base>..HEAD` as a whole (not the pieces you wrote), and answer these for every hunk: does
 it do what the brief asked, and nothing else; can the new code be reached at all; does each new test
