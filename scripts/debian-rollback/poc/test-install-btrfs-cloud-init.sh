@@ -102,13 +102,14 @@ ok_case
 grep -Fq -- '99-dr.cfg' "$CFG" || grep -Fq -- 'cloud-init' "$CFG" \
   || bad "/$CLOUD_CFG does not say what it is"
 
-# --- the values the installer DELIBERATELY does not set must stay unset (DR-183's open state, made load-bearing) -----
+# --- the values the installer DELIBERATELY does not set must stay unset (DR-183's decision, made load-bearing) ------
 # Debian's packaged /etc/cloud/cloud.cfg already carries, under the same `system_info.default_user`, `gecos: Debian` and
 # `sudo: ["ALL=(ALL) NOPASSWD:ALL"]`, and a file in cloud.cfg.d is merged AHEAD of it, so a value written here would
 # override Debian's. The installer sets exactly the three values above and nothing else: that is why the gecos and the
-# sudo rule survive as Debian wrote them, and it is the fact DR-183 leaves open (which ACCOUNT the sudo rule names on a
-# first boot) rather than settled by a guess. A fourth key appearing here would silently change that, which is what these
-# cases catch. They do not and cannot prove what /etc/sudoers.d/90-cloud-init-users holds on a booted target.
+# sudo rule survive as Debian wrote them, which is the decision the operator made: adhere to Debian's own cloud-image
+# defaults. What is still unobserved is the ACCOUNT the inherited rule names on a first boot, so a fourth key appearing
+# here would silently change the very value that decision is about, which is what these cases catch. They do not and
+# cannot prove what /etc/sudoers.d/90-cloud-init-users holds on a booted target (DR-183 is parked for that observation).
 # The block is read structurally, not by matching whole lines: the three shipped keys are counted inside it, so any
 # extra key - `gecos`, `sudo`, `groups`, or one nobody has thought of - fails here without the test knowing its name.
 default_user_block=$(awk '
@@ -129,12 +130,12 @@ printf '%s\n' "$default_user_block" | grep -qx 'shell' || bad "/$CLOUD_CFG's def
 for key in gecos sudo groups gecos2 uids; do
   ok_case
   if printf '%s\n' "$default_user_block" | grep -qx "$key"; then
-    bad "/$CLOUD_CFG's default_user block sets '$key'; the installer sets exactly name, lock_passwd and shell, so Debian's own gecos (Debian) and sudo rule (ALL=(ALL) NOPASSWD:ALL) survive and DR-183's open question stays open"
+    bad "/$CLOUD_CFG's default_user block sets '$key'; the installer sets exactly name, lock_passwd and shell, so Debian's own gecos (Debian) and sudo rule (ALL=(ALL) NOPASSWD:ALL) survive as the decision to keep Debian's defaults requires (DR-183)"
   fi
 done
 ok_case
 [ "$(printf '%s\n' "$default_user_block" | grep -c .)" = 3 ] \
-  || bad "/$CLOUD_CFG's default_user block sets $(printf '%s\n' "$default_user_block" | grep -c .) keys ($(printf '%s\n' "$default_user_block" | tr '\n' ' ')), want exactly the 3 the code documents (name, lock_passwd, shell); a fourth key silently overrides a Debian default that DR-183 leaves open"
+  || bad "/$CLOUD_CFG's default_user block sets $(printf '%s\n' "$default_user_block" | grep -c .) keys ($(printf '%s\n' "$default_user_block" | tr '\n' ' ')), want exactly the 3 the code documents (name, lock_passwd, shell); a fourth key silently overrides a Debian default the operator's decision keeps intact (DR-183)"
 owned() { # owned PATH -> the installer asserted root:root on it (through its run/own_target helpers)
   # In this file `own_target` is the recorder, so each of its lines is the absolute path it was given, and the install
   # path is relative to the target: the line must END with "/PATH".

@@ -718,7 +718,9 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #                          writes /etc/sudoers.d/90-cloud-init-users. The account being created here is Debian's own
   #                          'debian' (the name above), so the source reading is that the rule names 'debian'; but that
   #                          file has never been read on a booted target, so which account a passwordless sudo grants is
-  #                          UNPROVEN (DR-183, open). Read it there (and `sudo -l -U debian`) before changing either default.
+  #                          UNPROVEN (DR-183, parked for that one observation). The rule itself is settled: this install
+  #                          adheres to Debian's cloud-image defaults, so no `sudo: false` and no rule of ours is added.
+  #                          Read the file there (and `sudo -l -U debian`) before changing either default.
   #   datasource_list        NoCloud is a LABEL on a local medium, so the datasource search never asks a metadata service
   #                          over the network; `None` last ends the search after it, so a seedless boot records "no
   #                          datasource" instead of walking to EC2/OpenStack with their timeouts. The STAGE ORDER is the
