@@ -85,15 +85,27 @@ def _rate_limited(url: str, headers: Mapping[str, str]) -> RegistryRateLimitedEr
     raw_retry = lowered.get("retry-after", "").strip()
     if raw_retry.isdigit():
         retry_after = int(raw_retry)
+
+    def rate_header(name: str) -> tuple[str | None, str | None]:
+        # Docker Hub was measured sending both spellings with identical values;
+        # prefer x-ratelimit-* if a response ever disagrees.
+        for spelling in (f"x-{name}", name):
+            if spelling in lowered:
+                return spelling, lowered[spelling]
+        return None, None
+
+    limit_name, limit_value = rate_header("ratelimit-limit")
+    remaining_name, remaining_value = rate_header("ratelimit-remaining")
     window: int | None = None
-    window_match = re.search(r"w=(\d+)", lowered.get("ratelimit-limit", "") + ";" + lowered.get("ratelimit-remaining", ""))
+    window_text = ";".join(value for value in (limit_value, remaining_value) if value is not None)
+    window_match = re.search(r"w=(\d+)", window_text)
     if window_match:
         window = int(window_match.group(1))
     parts = []
-    if "ratelimit-limit" in lowered:
-        parts.append(f"ratelimit-limit {lowered['ratelimit-limit']}")
-    if "ratelimit-remaining" in lowered:
-        parts.append(f"ratelimit-remaining {lowered['ratelimit-remaining']}")
+    if limit_name is not None and limit_value is not None:
+        parts.append(f"{limit_name} {limit_value}")
+    if remaining_name is not None and remaining_value is not None:
+        parts.append(f"{remaining_name} {remaining_value}")
     if retry_after is not None:
         parts.append(f"Retry-After {retry_after}s")
     detail = f" ({', '.join(parts)})" if parts else ""
