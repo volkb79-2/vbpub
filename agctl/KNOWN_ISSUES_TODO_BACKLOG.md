@@ -4,6 +4,26 @@
 
 Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
+## AGC-7 — the starter samples are not shipped as package data
+
+**State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** agctl/pyproject.toml, agctl/src/agctl/providers.sample.toml, agctl/docs/CONSUMERS.md section 1
+
+**Problem.** `providers.sample.toml` and `routes.sample.toml` live beside the modules in
+`src/agctl/` and are used by tests only, which is the intended topology (they are data, never
+a default). But `agctl/pyproject.toml` declares no `[tool.setuptools.package-data]`, so a wheel
+installs `agctl.providers`/`agctl.routes` without those two files: `CONSUMERS.md`'s
+`install -m 0644 agctl/src/agctl/providers.sample.toml ...` step works from a checkout and the
+`python3 -c 'import agctl.providers ...'` locator names an installed directory that holds no
+sample. Nothing fails loudly — a reader following the guide from an installed wheel gets
+`No such file or directory` from `install`, which is at least honest, but the guide cannot be
+followed end to end there.
+
+**Wanted.** Either declare the two samples as package data
+(`[tool.setuptools.package-data]` `agctl = ["*.sample.toml"]`) and re-copy the guide's step to
+read them via `importlib.resources`, or drop the locator sentence and state that adoption starts
+from a checkout. Either way `CONSUMERS.md` and the shipped wheel agree. `pyproject.toml` is
+outside P01's file list, which is why this is filed rather than fixed here.
+
 ## AGC-4 — the machine plan source and a real gate-to-package join
 
 **State:** open · **Severity:** medium · **Owner:** platform · **Links:** reopens AGC-1, docs/design/agctl/DESIGN.md sections 3 and 4a, agctl/src/agctl/runs.py, agctl/src/agctl/sources.py
