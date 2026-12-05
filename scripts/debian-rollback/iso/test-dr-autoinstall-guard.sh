@@ -220,7 +220,9 @@ fi
 # `refuse` replaced by a recorder. Nothing of the real runner executes and nothing touches a disk.
 # shellcheck disable=SC2016  # the single-quoted sed range is a literal source line, never an expansion
 sed -n '/^# BEGIN installer arguments/,/^# END installer arguments/p' "$HERE/dr-autoinstall" >"$WORK/installer-args.sh"
-if [ ! -s "$WORK/installer-args.sh" ] || ! grep -Fq 'installer_args() {' "$WORK/installer-args.sh"; then
+sed -n '/^secure_boot_from_dir() {/,/^}/p' "$HERE/dr-autoinstall" >"$WORK/secure-boot-helper.sh"
+if [ ! -s "$WORK/installer-args.sh" ] || ! grep -Fq 'installer_args() {' "$WORK/installer-args.sh" \
+  || [ ! -s "$WORK/secure-boot-helper.sh" ]; then
   echo "FAIL installer-argv: the argument assembly block is gone from dr-autoinstall"; fail=1
 else
   PAYLOAD=$WORK/payload
@@ -228,33 +230,43 @@ else
   printf 'ssh-ed25519 AAAAbakedKeyOne root@a\nssh-rsa AAAAbakedKeyTwo root@b\n' >"$PAYLOAD/root-authorized-keys"
   # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
   printf '%s\n' '$6$isosalt$isoHashValue' >"$PAYLOAD/root-password-hash"
-  # The driver takes MODE, SETTINGS (one KEY=VALUE per line) and NOPW=empty|broken. `broken` replaces password_args
-  # with a helper that prints no option, the shape a removed or broken helper would have.
+  # The driver reads the marker in this payload directory, then takes MODE, SETTINGS (one KEY=VALUE per line) and
+  # NOPW=empty|broken. `broken` replaces password_args with a helper that prints no option, the shape a removed or
+  # broken helper would have.
   cat >"$WORK/argv-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
 set -uo pipefail
-HERE=$1; PW=$2; IA=$3; MODE=$4; SETTINGS=$5; BROKEN=${6:-} CHAIN=${7:-os}
+HERE=$1; PW=$2; IA=$3; SB=$4; MODE=$5; SETTINGS=$6; BROKEN=${7:-}
 target=/dev/vda
 TARGET_BOOTLOADER=grub
-TARGET_BOOT_CHAIN=$CHAIN
 ROOT_PASSWORD_MODE=$MODE
 declare -A S=()
 while IFS= read -r line; do
   [ -z "$line" ] || S[${line%%=*}]=${line#*=}
 done <<<"$SETTINGS"
 refuse() { printf 'REFUSED %s\n' "$*"; exit 1; }
-# shellcheck disable=SC1090  # both paths are given by the test
+# shellcheck disable=SC1090  # all sourced paths are given by the test
+. "$SB"
 . "$PW"
 . "$IA"
 if [ "$BROKEN" = broken ]; then password_args() { return 0; }; fi
+TARGET_BOOT_CHAIN=os
+if tbc=$(secure_boot_from_dir "$HERE"); then
+  [ -z "$tbc" ] || TARGET_BOOT_CHAIN=signed-shim
+else
+  refuse "invalid ISO secure-boot marker"
+fi
 installer_args
 printf 'joined:%s\n' "${args[*]}"
 DRIVER
-  # run_argv MODE SETTINGS [broken] -> $WORK/argv.out; sets ARGV_RC
-  run_argv() { # run_argv MODE SETTINGS [broken] [boot-chain]
+  # run_argv MODE SETTINGS [broken] [marker-content] -> $WORK/argv.out; sets ARGV_RC
+  run_argv() { # run_argv MODE SETTINGS [broken] [marker-content]
+    local marker=${4-__absent__}
+    rm -f "$PAYLOAD/secure-boot"
+    [ "$marker" = __absent__ ] || printf '%s' "$marker" >"$PAYLOAD/secure-boot"
     ARGV_RC=0
     bash "$WORK/argv-driver.sh" "$PAYLOAD" "$WORK/pw-helpers.sh" "$WORK/installer-args.sh" \
-      "$1" "$2" "${3:-}" "${4:-os}" >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
+      "$WORK/secure-boot-helper.sh" "$1" "$2" "${3:-}" >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
   }
   joined() { sed -n 's/^joined://p' "$WORK/argv.out"; }
   argv_is() { # argv_is LABEL MODE SETTINGS EXPECT_JOINED
@@ -297,7 +309,7 @@ MIRROR=https://mirror.example/debian
 SECURITY_MIRROR=https://mirror.example/debian-security" \
     "--device /dev/vda --yes --bootloader grub --hostname h1 --suite trixie --mirror https://mirror.example/debian --security-mirror https://mirror.example/debian-security $BAKED_ARGS --root-password-first-boot"
   # 6b. the signed chain: the marker's decision reaches the installer as --secure-boot, right after the bootloader
-  argv_chain_is() { # argv_chain_is LABEL CHAIN MODE SETTINGS EXPECT_JOINED
+  argv_chain_is() { # argv_chain_is LABEL MARKER_CONTENT MODE SETTINGS EXPECT_JOINED
     run_argv "$3" "$4" "" "$2"
     if [ "$ARGV_RC" != 0 ]; then
       echo "FAIL installer-argv-$1: refused (rc=$ARGV_RC): $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1
@@ -306,11 +318,11 @@ SECURITY_MIRROR=https://mirror.example/debian-security" \
     [ "$(joined)" = "$5" ] \
       || { echo "FAIL installer-argv-$1: got '$(joined)', want '$5'"; fail=1; }
   }
-  argv_chain_is secure-boot signed-shim first-boot '' \
+  argv_chain_is secure-boot $'yes\n' first-boot '' \
     "--device /dev/vda --yes --bootloader grub --secure-boot $BAKED_ARGS --root-password-first-boot"
   # and the unsigned chain passes NO such option: an installed system must never be moved onto the signed chain by a
   # flag this build did not set
-  argv_chain_is unsigned-chain-omits-flag os first-boot '' \
+  argv_chain_is unsigned-chain-omits-flag __absent__ first-boot '' \
     "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-first-boot"
   # 7. a first-boot install for another suite is REFUSED by name, before the installer (the only disk writer) runs
   run_argv first-boot 'SUITE=bookworm'
