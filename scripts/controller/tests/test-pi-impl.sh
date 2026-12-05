@@ -3017,8 +3017,13 @@ check_yield_block_prompt() {
   PI_LIVE=0 wait_launch_sequence yield-block-first deepseek-pi-volker pi-success
   argv_elements
   assert_yield_block yield-block-first "${ARGV[${#ARGV[@]}-1]}"
+  # The announced thresholds are the SHIPPED ones, so this reads them from the
+  # policy rather than pinning a number that moves with the policy.
+  local policy_soft policy_hard
+  policy_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  policy_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
   contains "$ROOT/yield-block-first.launch.log" \
-    'carries the E-021 yield block for yield-block-first (soft 120000, hard 250000)' \
+    "carries the E-021 yield block for yield-block-first (soft $policy_soft, hard $policy_hard)" \
     'the launch announces the block it appended and its two thresholds'
   # The EMPTY-COMPLETION continuation is a launch too, so it carries the block.
   clean_worktree
@@ -3153,11 +3158,15 @@ check_yield_block_own_run_dedupe() {
   # The hand-rendered block must name the paths the WRAPPER would render, or the
   # dedupe would (correctly) see a different run's block.
   runs=$(resolved_runs)
+  # The shipped thresholds, not literals: the wrapper renders the block from
+  # context-policy.json, so a hand-rendered copy must use the same numbers.
+  hand_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  hand_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
   while IFS= read -r line; do
     line=${line//@E021_RUN@/yield-block-hand}
     line=${line//@E021_PRIME@/"$runs/yield-block-hand.prime.md"}
-    line=${line//@E021_SOFT@/120000}
-    line=${line//@E021_HARD@/250000}
+    line=${line//@E021_SOFT@/$hand_soft}
+    line=${line//@E021_HARD@/$hand_hard}
     rendered+=$line$'\n'
   done < "$YIELD_BLOCK"
   { printf 'hand-rendered brief\n\n'; printf '%s' "$rendered"; } > "$hand"
