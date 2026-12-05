@@ -681,3 +681,17 @@ def test_the_link_checker_reports_a_target_that_does_not_exist():
     text = "see [`docs/GONE.md`](docs/GONE.md) and [`absent.md`](absent.md)\n"
 
     assert _relative_links(text) == ["docs/GONE.md", "absent.md"]
+
+
+def test_the_selector_refusal_reaches_the_caller_as_exit_2_through_the_real_parser(
+    tmp_path, monkeypatch, capsys
+):
+    # The handler raises CliFailure(exit_code=2); this proves the CLI's own dispatch turns it
+    # into a 2 for a real invocation, not only in a direct handler call.
+    _home(tmp_path)
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path / "home"))
+
+    assert agcli.build_cli(_ident()).run(argv=["routes", "--route", "nope"]) == 2
+    err = capsys.readouterr().err
+    assert "nope" in err
+    assert "impl-github2-luna" in err
