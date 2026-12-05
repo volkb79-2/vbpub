@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launch one Codex implementation or review job and persist its run stream locally.
-# Usage: codex-impl.sh <worktree> <prompt-file> <run-name> [resume <session-id>]
+# Usage: codex-impl.sh <worktree> <prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]
 #
 # A run NAME is owned by one live wrapper: the invocation takes an exclusive
 # flock on <runs-dir>/<name>.lock (lib.sh controller_run_claim) before it writes
@@ -16,30 +16,111 @@
 # that close a SIGKILLed wrapper strands its run name while the child lives -
 # job-check then says DIED and advises a relaunch that refuses with exit 2.
 #
+# Prompt scaffolding (CTL-102, 2026-12-05): the prompt file is the BRIEF and is
+# never rewritten. Like pi-impl.sh this wrapper appends, in this order, the
+# run mode's fixed rule paragraph (`implementer-prompt-rules.md`, or
+# `review-prompt-rules.md` when CODEX_RUN_MODE=review) and — implementer mode
+# only — the rendered E-021 voluntary-yield block naming this run's own
+# priming-brief path, so a Codex implementer yields with a brief a successor can
+# be primed from instead of stopping silently. A missing rule file or yield
+# block is a refusal BEFORE the run name is claimed, never a launch without them.
+#
 # Every exit path writes <run>.done as `EXIT=<n> OUTCOME=<class>
-# AUTORESUME=<k> EFFORT=<value>` (the historical first-line shape, additive).
-# The class is `CODE-EXIT`: the Codex stream carries no pi stop reason, so the
-# one fact this wrapper can state is the child's own exit status. A resume that
-# is killed before it reaches the marker leaves no `.done`, and `job-check.sh`
-# reports that from the owner record as `DIED`, never as `RUNNING`.
+# AUTORESUME=<k> EFFORT=<value>`. The class is `CODE-EXIT` (the Codex stream
+# carries no pi stop reason, so the one fact this wrapper can state is the
+# child's own exit status), except `NO-REPORT` when a `--report` path was given
+# and the child exited 0 without writing it. A resume that is killed before it
+# reaches the marker leaves no `.done`, and `job-check.sh` reports that from the
+# owner record as `DIED`, never as `RUNNING`.
+#
+# Not carried, deliberately: the `.live` progress sidecar and steering. pi's
+# sidecar parses pi's event stream; steering needs pi's RPC input channel, which
+# `codex exec` has no equivalent of. CTL-102 records both as open.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
 controller_init
 
-usage() { echo "usage: $0 <worktree> <prompt-file> <run-name> [resume <session-id>]" >&2; exit 2; }
-[[ $# -ge 3 && $# -le 5 ]] || usage
-worktree=$(realpath -e -- "$1") || usage
-prompt=$(realpath -e -- "$2") || usage
-name=$3
+usage() { echo "usage: $0 <worktree> <prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]" >&2; exit 2; }
+report_path=''
+positional=()
+while (( $# > 0 )); do
+  case $1 in
+    --report)
+      (( $# >= 2 )) || usage
+      report_path=$2
+      shift 2
+      ;;
+    --report=*)
+      report_path=${1#--report=}
+      shift
+      ;;
+    *)
+      positional+=("$1")
+      shift
+      ;;
+  esac
+done
+[[ -z ${CODEX_REPORT-} ]] || report_path=${report_path:-$CODEX_REPORT}
+(( ${#positional[@]} >= 3 && ${#positional[@]} <= 5 )) || usage
+worktree=$(realpath -e -- "${positional[0]}") || usage
+prompt=$(realpath -e -- "${positional[1]}") || usage
+name=${positional[2]}
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || { echo "invalid run name: $name" >&2; exit 2; }
-mode=${4:-new}
-session_id=${5:-}
+mode=${positional[3]:-new}
+session_id=${positional[4]:-}
 if [[ $mode == resume ]]; then [[ -n $session_id ]] || usage
-elif [[ $mode != new || $# -gt 4 ]]; then usage
+elif [[ $mode != new || ${#positional[@]} -gt 4 ]]; then usage
+fi
+if [[ -n $report_path ]]; then
+  [[ $report_path == /* ]] || { echo 'report path must be absolute' >&2; exit 2; }
 fi
 out=$CONTROLLER_RUNS_DIR
+
+# The prompt scaffolding (CTL-102), resolved and validated BEFORE the run name is
+# claimed: a launch that cannot carry the mode's rule paragraph (or, for an
+# implementer, the rendered yield block) is refused here rather than started
+# without the contract it promises. The BRIEF file itself is never rewritten;
+# only the text sent to the child carries the appended paragraphs.
+run_mode=${CODEX_RUN_MODE:-implementer}
+case $run_mode in
+  implementer|review) ;;
+  *) echo "CODEX_RUN_MODE must be implementer or review (got '$run_mode')" >&2; exit 2 ;;
+esac
+rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
+[[ $run_mode != review ]] || rule_file=$SCRIPT_DIR/review-prompt-rules.md
+if [[ ! -r $rule_file ]]; then
+  echo "codex $run_mode prompt rule file is missing or unreadable: $rule_file" >&2
+  echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
+  exit 2
+fi
+yield_block_file=''
+e021_soft=''
+e021_hard=''
+if [[ $run_mode == implementer ]]; then
+  yield_block_file=$SCRIPT_DIR/implementer-yield-block.md
+  if [[ ! -r $yield_block_file ]]; then
+    echo "codex implementer yield block is missing or unreadable: $yield_block_file" >&2
+    echo '  an implementer prompt without it yields with no priming brief; refuse rather than launch' >&2
+    exit 2
+  fi
+  # The thresholds the block renders. Same default shape as pi-impl.sh's policy
+  # source, stated here so both routes yield at the same context sizes.
+  e021_soft=${E021_SOFT:-120000}
+  e021_hard=${E021_HARD:-250000}
+  for e021_threshold in "$e021_soft" "$e021_hard"; do
+    if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then
+      echo "E021_SOFT and E021_HARD must be positive integers of at most 9 digits (got soft '$e021_soft', hard '$e021_hard')" >&2
+      exit 2
+    fi
+  done
+  unset e021_threshold
+  if (( 10#$e021_soft > 10#$e021_hard )); then
+    echo "E021_SOFT must not exceed E021_HARD (got soft '$e021_soft', hard '$e021_hard')" >&2
+    exit 2
+  fi
+fi
 # Ownership first: nothing below may write a name-owned record until this
 # invocation holds the name.
 controller_run_claim "$name" || exit 2
@@ -98,6 +179,17 @@ except BaseException:
     raise
 PY
 }
+# The outcome class both .done writers use (CTL-102). NO-REPORT matches pi's
+# contract: a run that exited 0 but left no file at the --report path has not
+# finished its package, whatever its exit status says. The class is derived
+# here, once, so the normal path and the EXIT-trap path cannot disagree.
+codex_outcome() { # codex_outcome <exit-status>
+  if [[ $1 == 0 && -n $report_path && ! -f $report_path ]]; then
+    printf 'NO-REPORT'
+  else
+    printf 'CODE-EXIT'
+  fi
+}
 # shellcheck disable=SC2329 # installed as the EXIT trap below
 codex_finish() {
   # Every exit path (normal, child failure, bookkeeping failure, an error path
@@ -112,8 +204,8 @@ codex_finish() {
   if (( codex_launched == 1 )); then
     codex_extract_last_text "$out/$name.jsonl" "$out/$name.last.txt"
     if [[ ! -e $out/$name.done ]]; then
-      printf 'EXIT=%s OUTCOME=CODE-EXIT AUTORESUME=%s EFFORT=%s\n' \
-        "$status" "$auto_count" "$effort" > "$out/$name.done"
+      printf 'EXIT=%s OUTCOME=%s AUTORESUME=%s EFFORT=%s\n' \
+        "$status" "$(codex_outcome "$status")" "$auto_count" "$effort" > "$out/$name.done"
     fi
   fi
   controller_run_release
@@ -281,6 +373,39 @@ controller_run_record_owner
 printf '%s\n' "$worktree" > "$out/$name.wt"
 printf '%s\n' "$route_record" > "$out/$name.route"
 
+# The composed prompt (CTL-102): the caller's brief, then the mode's rule
+# paragraph, then — implementer mode only — the rendered yield block LAST, so
+# the agent ends its reading at the instructions for stopping. A caller that
+# already rendered this run's block by hand (the E-021 chain does that) is not
+# given a second copy: the duplicate guard reads the rendered first line, the
+# same test pi-impl.sh applies.
+prompt_text=''
+IFS= read -r -d '' prompt_text < "$prompt" || :
+rules_text=''
+IFS= read -r -d '' rules_text < "$rule_file" || :
+printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
+if [[ $run_mode == implementer ]]; then
+  if [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then
+    printf 'codex-impl: the caller prompt already carries this run %s E-021 yield block; not appending a second copy\n' \
+      "$name" >&2
+  else
+    yield_block_text=''
+    IFS= read -r -d '' yield_block_text < "$yield_block_file" || :
+    # QUOTED substitutions: bash 5.2 expands an unquoted `&` to the matched text,
+    # and a run name or runs directory may contain one.
+    yield_block_text=${yield_block_text//@E021_RUN@/"$name"}
+    yield_block_text=${yield_block_text//@E021_PRIME@/"$out/$name.prime.md"}
+    yield_block_text=${yield_block_text//@E021_SOFT@/"$e021_soft"}
+    yield_block_text=${yield_block_text//@E021_HARD@/"$e021_hard"}
+    printf -v prompt_text '%s\n%s' "$prompt_text" "$yield_block_text"
+    printf 'codex-impl: implementer prompt carries the E-021 yield block for %s (soft %s, hard %s)\n' \
+      "$name" "$e021_soft" "$e021_hard" >&2
+  fi
+fi
+# The continuation prompt carries the same rule paragraph (it is a launch too).
+continue_prompt_text='You stopped after thinking without acting: continue the task from where you are now, call tools for real'
+printf -v continue_prompt_text '%s\n%s' "$continue_prompt_text" "$rules_text"
+
 if [[ $mode == resume ]]; then
   # A resume of a name that already completed must not leave the PREVIOUS
   # run's `.done` or `.last.txt` readable while this child works: both are this
@@ -294,7 +419,7 @@ if [[ $mode == resume ]]; then
   # ('owned by pid <dead>' forever, and later resumes refused with exit 2).
   if (cd -- "$worktree" && controller_close_ownership_fds && \
     nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
-    --skip-git-repo-check --json "$session_id" - < "$prompt" > "$out/$name.jsonl" 2> "$out/$name.err"); then
+    --skip-git-repo-check --json "$session_id" - <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
     rc=$?
@@ -308,7 +433,7 @@ else
   if (controller_close_ownership_fds && \
     nice codex exec -C "$worktree" -m "$model" -c "model_reasoning_effort=\"$effort\"" \
     -s danger-full-access --skip-git-repo-check --json - \
-    < "$prompt" > "$out/$name.jsonl" 2> "$out/$name.err"); then
+    <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
     rc=$?
@@ -371,7 +496,6 @@ if [[ -n $od_account && -n $thread_id ]]; then
   fi
 fi
 
-continue_prompt='You stopped after thinking without acting: continue the task from where you are now, call tools for real'
 auto_log=$out/$name.autoresume.log
 printf 'ROUTE=%s LIMIT=%s\n' "$route_record" "$auto_limit" > "$auto_log"
 while (( auto_count < auto_limit )) && reasoning_end "$out/$name.jsonl"; do
@@ -383,7 +507,7 @@ while (( auto_count < auto_limit )) && reasoning_end "$out/$name.jsonl"; do
   attempt_stream=$(mktemp "$out/.${name}.autoresume.XXXXXX") || { echo 'could not create auto-resume stream' >&2; rc=1; break; }
   if (cd -- "$worktree" && controller_close_ownership_fds && \
     nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
-    --skip-git-repo-check --json "$thread_id" - <<< "$continue_prompt" > "$attempt_stream" 2>> "$out/$name.err"); then
+    --skip-git-repo-check --json "$thread_id" - <<< "$continue_prompt_text" > "$attempt_stream" 2>> "$out/$name.err"); then
     attempt_rc=0
   else
     attempt_rc=$?
@@ -407,6 +531,6 @@ if [[ -n $od_account ]]; then
       "$name" "$bookkeeping_rc" "$rc" >&2
   fi
 fi
-printf 'EXIT=%s OUTCOME=CODE-EXIT AUTORESUME=%s EFFORT=%s\n' \
-  "$rc" "$auto_count" "$effort" > "$out/$name.done"
+printf 'EXIT=%s OUTCOME=%s AUTORESUME=%s EFFORT=%s\n' \
+  "$rc" "$(codex_outcome "$rc")" "$auto_count" "$effort" > "$out/$name.done"
 exit "$rc"
