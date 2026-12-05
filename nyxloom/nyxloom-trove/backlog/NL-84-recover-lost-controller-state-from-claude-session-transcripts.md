@@ -84,3 +84,24 @@ CONCLUSION for the tool design: `search` alone is not recovery. Recovery needs (
 candidate sessions, then (b) `extract` those sessions and (c) a pairing-aware scan for text that actually
 came from the target file, then (d) a coverage report that STATES the gap. Step (c) is what stops the
 collision from being reported as success.
+
+**2026-12-05** — DATED UPDATE 2026-12-05T10:00Z — SEARCH-ONLY RECOVERY IS A FALSE POSITIVE; measured twice.
+
+Attempt 1 (67 harness invocations, one per block, PID 3924515): every block number 26..92 returned the IDENTICAL
+20-session list. `nyxloom-harness search --fast` is approximate raw-token matching, so 'resume', 'here' and any
+number token match every transcript containing the controller wrapper template. It reported 67/67 found and every
+hit was wrong.
+
+Attempt 2 (trustworthy tie): accept block text ONLY when the same jsonl record also names
+/workspaces/vbpub/.controller-state/HANDOFF.md. Result: 0 of 67 recovered. Paired tool_use/tool_result scanning
+gives a ceiling of 5 of 67 fragments (#26, #65, #67, #70, #71).
+
+Plain `grep -l 'RESUME HERE #<n>\\b' *.jsonl` DOES discriminate (different session sets per block) and is a
+good CANDIDATE FINDER — but bodies found there mostly belong to assay/HANDOFF.md, platform/HANDOFF.md and
+core/STATE.md, which carry the same block numbers.
+
+DESIGN CONSEQUENCE for the proposed command: --fast/token search must NOT be the recovery primitive. A recovery
+tool needs literal whole-header matching for candidate finding, then extraction, then a PATH-TIE requirement (the
+record must name the target file), then a stated coverage gap. Without the path tie the tool will confidently
+report success on a total loss. Add that as an acceptance test: a fixture where the block exists only under a
+DIFFERENT file's numbering must be reported MISSING, not recovered.
