@@ -38,6 +38,10 @@ _PACKAGE_RE = re.compile(
     r"^(apt|base-files|dpkg|libc6|systemd|systemd-sysv|systemd-boot|"
     r"systemd-boot-efi|linux-image)"
 )
+_ESP_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 # The boot chain a target carries, recorded by ``install-btrfs.sh`` in
 # ``/etc/dr-boot-chain``. ``signed-shim`` is Debian's signed first stage (shim) plus
@@ -1391,8 +1395,10 @@ def _install_signed_chain(context: Context) -> None:
         atomic_write(destination, payload, mode=0o644)
     # EFI/debian/grub.cfg is the file the signed GRUB reads (its embedded prefix is
     # /EFI/debian), and it only hands over to the menu dr-state owns. The ESP is
-    # looked up by the UUID its fstab line records, so a second disk carrying the
-    # installer's ESP label can never be chosen instead.
+    # looked up by the UUID its fstab line records, so a second disk with the
+    # installer's ESP label but a different UUID cannot be chosen instead. The
+    # exact-match guard proves what dr-state wrote, not what GRUB resolves on a
+    # host with a duplicate ESP UUID.
     esp_uuid = _esp_uuid(context.paths)
     delegator = (
         f"search --no-floppy --fs-uuid --set=root {esp_uuid}\n"
@@ -1408,13 +1414,34 @@ def _esp_uuid(paths: Paths) -> str:
         lines = paths.fstab.read_text(encoding="utf-8").splitlines()
     except (FileNotFoundError, OSError, UnicodeError) as error:
         raise Refused(f"cannot read {paths.fstab}: {error}") from error
-    for raw_line in lines:
+    for line_number, raw_line in enumerate(lines, start=1):
         fields = raw_line.split()
-        if len(fields) < 3 or fields[1] != "/boot/efi" or fields[2] != "vfat":
+        esp_pair_at = next(
+            (
+                index
+                for index in range(1, len(fields) - 1)
+                if fields[index] == "/boot/efi" and fields[index + 1] == "vfat"
+            ),
+            None,
+        )
+        if esp_pair_at is None:
             continue
         source = fields[0]
-        if source.startswith("UUID=") and len(source) > 5:
-            return source.removeprefix("UUID=")
+        if esp_pair_at != 1:
+            if source.startswith("UUID="):
+                raise Refused(
+                    f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
+                    "expected UUID=<8-4-4-4-12 hex digits>"
+                )
+            continue
+        if source.startswith("UUID="):
+            uuid = source.removeprefix("UUID=")
+            if not _ESP_UUID_RE.fullmatch(uuid):
+                raise Refused(
+                    f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
+                    "expected UUID=<8-4-4-4-12 hex digits>"
+                )
+            return uuid
     raise Refused(
         f"{paths.fstab} has no ESP UUID line; the signed chain cannot address the "
         "ESP it must hand over to, and guessing a device is not an option"

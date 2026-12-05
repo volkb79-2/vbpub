@@ -192,10 +192,11 @@ build time**, not at install time:
   time, and by `dr-state install-grub` (`_install_signed_chain`) from the
   recorded `/etc/dr-boot-chain`, so an installed signed system can restore the
   whole chain without the installer. Selecting the ESP by UUID and never by
-  label or partition number is what keeps a second disk carrying the
-  installer's ESP label from being chosen instead. `/EFI/dr/grub.cfg` — the
+  label or partition number keeps a second disk with the installer's ESP label
+  but a different UUID from being chosen instead. `/EFI/dr/grub.cfg` — the
   menu `dr-state` owns and regenerates — then loads the signed kernel of the
   state it selects.
+  Known limitation: if another attached ESP has the same UUID, `search --fs-uuid` may resolve the wrong ESP; the offline exact-match check proves what dr-state wrote, not what GRUB resolves at boot.
   What is **not** signed: the `EFI/debian/grub.cfg` delegator, `/EFI/dr/grub.cfg`,
   the kernel command line, and every state. Nothing we build needs a signature
   for that to work: shim's signature covers shim, GRUB's covers GRUB and Linux's
