@@ -9,6 +9,7 @@ registry survives a refusal.
 from __future__ import annotations
 
 import pathlib
+import tomllib
 
 import pytest
 
@@ -17,32 +18,38 @@ from agctl import providers as ag_providers
 from agctl import routes as ag_routes
 
 PROVIDERS = """
-schema_version = 1
+schema_version = 2
 
-[provider."openai-codex"]
+[[provider]]
+id = "openai-codex"
 kind = "openai-subscription"
 api_dialect = "openai-codex"
 default_effort = "max"
 
-[provider."openai-codex".account."volker"]
+[[provider.account]]
+id = "volker"
 auth_home = "~/.pi-codex-volker"
 
-[provider."openai-codex".account."github2"]
+[[provider.account]]
+id = "github2"
 auth_home = "~/.pi-codex-github2"
 
-[provider."opendesign"]
+[[provider]]
+id = "opendesign"
 kind = "openai-compatible"
 api_dialect = "openai-compatible"
 
-[provider."opendesign".account."volker"]
+[[provider.account]]
+id = "volker"
 key_var = "OPENDESIGN_API_KEY_VOLKER"
 env_file = "secrets.env"
 """
 
 VALID_ROUTES = """
-schema_version = 1
+schema_version = 2
 
-[route."impl-github2-luna"]
+[[route]]
+id = "impl-github2-luna"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6-luna"
@@ -89,9 +96,10 @@ def test_a_route_states_its_own_effort_and_never_inherits_the_provider_default(t
 def test_a_route_omitting_effort_is_refused_naming_the_route_and_the_field(tmp_path):
     # O1's negative half: no route may omit `effort`, and no provider default may stand in.
     text = """
-schema_version = 1
+schema_version = 2
 
-[route."x"]
+[[route]]
+id = "x"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6-luna"
@@ -111,9 +119,10 @@ def test_an_account_is_resolved_within_its_provider_not_globally(tmp_path):
     # resolved accounts in ONE global namespace would accept `(opendesign, github2)` — an
     # account that exists only under `openai-codex`. The refusal must name the provider.
     text = """
-schema_version = 1
+schema_version = 2
 
-[route."z"]
+[[route]]
+id = "z"
 provider = "opendesign"
 account = "github2"
 model = "deepseek-v4.1-flash-eco"
@@ -131,9 +140,10 @@ harnesses = ["pi"]
 
 def test_the_same_account_id_under_its_own_provider_is_accepted(tmp_path):
     text = """
-schema_version = 1
+schema_version = 2
 
-[route."ok"]
+[[route]]
+id = "ok"
 provider = "opendesign"
 account = "volker"
 model = "deepseek-v4.1-flash-eco"
@@ -145,93 +155,94 @@ harnesses = ["pi"]
     assert registry.routes["ok"].account == "volker"
 
 
+R = (
+    'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+    'account = "github2"\n'
+)
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
         # The file must exist and parse; a parse failure names the file and the reason.
-        ("schema_version = 1\n[route\n", "cannot be read as TOML"),
-        ("schema_version = 2\n", "must be 1"),
+        ("schema_version = 2\n[route\n", "cannot be read as TOML"),
+        # The one legal version is 2; version 1 has its own actionable refusal below.
+        ("schema_version = 3\n", "must be 2"),
         ("", "schema_version"),
-        ("schema_version = true\n", "must be 1"),
+        ("schema_version = true\n", "must be 2"),
         # Only the two top-level names may appear.
-        ("schema_version = 1\n[model]\n", "unknown key"),
-        # `[route]` must be a table.
-        ("schema_version = 1\nroute = 3\n", r"\[route\] must be a table"),
-        # A route entry must be a table.
-        ('schema_version = 1\n[route]\nx = 3\n', r'\[route\."x"\] must be a table'),
+        ("schema_version = 2\n[model]\n", "unknown key"),
+        # `route` must be an array of tables.
+        ("schema_version = 2\nroute = 3\n", "must be an array of tables"),
+        # A route ELEMENT must be a table: `[route]` is the schema 1 root table.
+        ("schema_version = 2\n[route]\nid = \"r\"\n", "schema 1 shape"),
+        # Schema 2 names every element with `id`, so an element without one is not addressable.
+        ("schema_version = 2\n\n[[route]]\nmodel = \"m\"\n", "missing the key 'id'"),
         # No unknown key in a route.
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi"]\nmodel_alias = "x"\n',
+            R + 'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi"]\nmodel_alias = "x"\n',
             "unknown key",
         ),
         # The provider must exist in the provider registry.
         (
-            'schema_version = 1\n[route."y"]\nprovider = "nope"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi"]\n',
+            R.replace('provider = "openai-codex"', 'provider = "nope"')
+            + 'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi"]\n',
             "nope",
         ),
         # Every required key is required, and the refusal names the field.
         (
-            'schema_version = 1\n[route."r"]\naccount = "github2"\nmodel = "gpt-6-luna"\n'
-            'effort = "high"\nharnesses = ["pi"]\n',
+            'schema_version = 2\n\n[[route]]\nid = "r"\naccount = "github2"\n'
+            'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi"]\n',
             "missing the required key 'provider'",
         ),
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\nmodel = "gpt-6-luna"\n'
-            'effort = "high"\nharnesses = ["pi"]\n',
+            'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+            'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi"]\n',
             "missing the required key 'account'",
         ),
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'effort = "high"\nharnesses = ["pi"]\n',
+            'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+            'account = "github2"\neffort = "high"\nharnesses = ["pi"]\n',
             "missing the required key 'model'",
         ),
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\nharnesses = ["pi"]\n',
+            'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+            'account = "github2"\nmodel = "gpt-6-luna"\nharnesses = ["pi"]\n',
             "missing the required key 'effort'",
         ),
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\neffort = "high"\n',
+            'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+            'account = "github2"\nmodel = "gpt-6-luna"\neffort = "high"\n',
             "missing the required key 'harnesses'",
         ),
         # An empty scalar is not a declared value.
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = ""\neffort = "high"\nharnesses = ["pi"]\n',
+            R + 'model = ""\neffort = "high"\nharnesses = ["pi"]\n',
             "non-empty string",
         ),
         # `harnesses` is a non-empty list of strings, checked one by one.
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\neffort = "high"\nharnesses = "pi"\n',
+            R + 'model = "gpt-6-luna"\neffort = "high"\nharnesses = "pi"\n',
             "non-empty list of harness names",
         ),
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\neffort = "high"\nharnesses = []\n',
+            R + 'model = "gpt-6-luna"\neffort = "high"\nharnesses = []\n',
             "non-empty list of harness names",
         ),
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi", 3]\n',
+            R + 'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["pi", 3]\n',
             "non-empty list of harness names",
-        ),
-        # A duplicate route id is tomllib's own refusal, named with the file.
-        (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "a"\neffort = "high"\nharnesses = ["pi"]\n'
-            '[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "b"\neffort = "high"\nharnesses = ["pi"]\n',
-            "TOML",
         ),
         # The effort vocabulary is closed.
         (
-            'schema_version = 1\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
-            'model = "gpt-6-luna"\neffort = "maximum"\nharnesses = ["pi"]\n',
+            R + 'model = "gpt-6-luna"\neffort = "maximum"\nharnesses = ["pi"]\n',
             "maximum",
+        ),
+        # A repeated KEY is still tomllib's own refusal, named with the file; a repeated
+        # `id` VALUE is the loader's own check, proved separately below.
+        (
+            R + 'model = "a"\neffort = "high"\nharnesses = ["pi"]\nmodel = "b"\n',
+            "TOML",
         ),
     ],
 )
@@ -256,7 +267,7 @@ def test_an_absent_route_registry_refuses_naming_the_path(tmp_path):
 
 def test_an_unreadable_route_registry_refuses_rather_than_reporting_no_routes(tmp_path):
     path = tmp_path / "routes.toml"
-    path.write_bytes(b"schema_version = 1\n\xff\xfe[route]\n")
+    path.write_bytes(b"schema_version = 2\n\xff\xfe[route]\n")
 
     with pytest.raises(ag_config.ConfigError, match="cannot be read"):
         ag_routes.load(path, _providers(tmp_path))
@@ -274,7 +285,8 @@ def test_an_unreadable_route_registry_refuses_rather_than_reporting_no_routes(tm
 )
 def test_an_impossible_harness_dialect_pair_is_refused_at_load(tmp_path, harness, expected):
     text = (
-        'schema_version = 1\n\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
+        'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+        'account = "github2"\n'
         f'model = "gpt-6-luna"\neffort = "high"\nharnesses = ["{harness}"]\n'
     )
 
@@ -290,9 +302,10 @@ def test_every_harness_of_a_route_is_checked_against_the_provider_dialect(tmp_pa
     # The first harness is valid and the second is not: checking only the first would load a
     # route a launch could never satisfy.
     text = """
-schema_version = 1
+schema_version = 2
 
-[route."r"]
+[[route]]
+id = "r"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6-luna"
@@ -305,9 +318,10 @@ harnesses = ["pi", "codex"]
 
 def test_a_route_over_openai_compatible_is_checked_against_that_dialect(tmp_path):
     text = """
-schema_version = 1
+schema_version = 2
 
-[route."od"]
+[[route]]
+id = "od"
 provider = "opendesign"
 account = "volker"
 model = "deepseek-v4.1-flash-eco"
@@ -320,23 +334,25 @@ harnesses = ["pi"]
 
 
 def test_a_document_declaring_no_route_is_an_empty_registry(tmp_path):
-    registry = ag_routes.load(_routes(tmp_path, "schema_version = 1\n"), _providers(tmp_path))
+    registry = ag_routes.load(_routes(tmp_path, "schema_version = 2\n"), _providers(tmp_path))
 
     assert registry.routes == {}
 
 
 def test_one_invalid_route_refuses_the_whole_document(tmp_path):
     text = """
-schema_version = 1
+schema_version = 2
 
-[route."good"]
+[[route]]
+id = "good"
 provider = "openai-codex"
 account = "github2"
 model = "gpt-6-luna"
 effort = "high"
 harnesses = ["pi"]
 
-[route."bad"]
+[[route]]
+id = "bad"
 provider = "nope"
 account = "github2"
 model = "gpt-6-luna"
@@ -369,3 +385,146 @@ def test_the_committed_route_sample_loads_against_the_committed_provider_sample(
     )
     assert registry.routes["od-eco"].account == "volker"
     assert all(route.harnesses == ("pi",) for route in registry.routes.values())
+
+
+# ----------------------------------------------------- schema 2: arrays of tables
+#
+# A route is a `[[route]]` element naming itself with `id = "..."`, so a route id with a dot
+# in it is a value and needs no quoting. Two `[[route]]` entries with the same id are two
+# array elements TOML accepts, so the duplicate check is the loader's own.
+
+V2_PROVIDERS = """
+schema_version = 2
+
+[[provider]]
+id = "openai-codex"
+kind = "openai-subscription"
+api_dialect = "openai-codex"
+
+[[provider.account]]
+id = "github2"
+auth_home = "~/.pi-codex-github2"
+"""
+
+V2_ROUTES = """
+schema_version = 2
+
+[[route]]
+id = "impl-github2-luna"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "high"
+harnesses = ["pi"]
+"""
+
+
+def test_a_schema_2_route_document_loads(tmp_path):
+    registry = ag_routes.load(_routes(tmp_path, V2_ROUTES), _providers(tmp_path, V2_PROVIDERS))
+
+    route = registry.routes["impl-github2-luna"]
+    assert (route.provider, route.account) == ("openai-codex", "github2")
+    assert (route.model, route.effort) == ("gpt-6-luna", "high")
+    assert route.harnesses == ("pi",)
+
+
+def test_a_route_id_containing_a_dot_is_a_plain_value_and_needs_no_quoting(tmp_path):
+    text = (
+        'schema_version = 2\n\n[[route]]\nid = "impl.gpt-6.2"\nprovider = "openai-codex"\n'
+        'account = "github2"\nmodel = "gpt-6.2-sol"\neffort = "medium"\nharnesses = ["pi"]\n'
+    )
+
+    registry = ag_routes.load(_routes(tmp_path, text), _providers(tmp_path, V2_PROVIDERS))
+
+    assert list(registry.routes) == ["impl.gpt-6.2"]
+    assert registry.routes["impl.gpt-6.2"].model == "gpt-6.2-sol"
+
+
+def test_a_schema_1_route_document_is_refused_naming_the_version_and_the_new_shape(tmp_path):
+    path = _routes(
+        tmp_path,
+        'schema_version = 1\n\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
+        'model = "m"\neffort = "high"\nharnesses = ["pi"]\n',
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_routes.load(path, _providers(tmp_path, V2_PROVIDERS))
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "must be 2" in message
+    assert "found 1" in message
+    # This file is told about ROUTES: the shape string is per registry, so a routes document is
+    # never handed a provider's arrays.
+    assert 'one [[route]] element per assignment (id = "<id>")' in message
+    assert "provider" not in message
+    assert "unknown" not in message.lower()
+    assert raised.value.exit_code == 2
+
+
+def test_a_duplicate_route_id_is_refused(tmp_path):
+    text = (
+        'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+        'account = "github2"\nmodel = "a"\neffort = "high"\nharnesses = ["pi"]\n\n'
+        '[[route]]\nid = "r"\nprovider = "openai-codex"\naccount = "github2"\n'
+        'model = "b"\neffort = "high"\nharnesses = ["pi"]\n'
+    )
+
+    assert [entry["id"] for entry in tomllib.loads(text)["route"]] == ["r", "r"]
+
+    with pytest.raises(ag_config.ConfigError, match="route id 'r' is declared twice") as raised:
+        ag_routes.load(_routes(tmp_path, text), _providers(tmp_path, V2_PROVIDERS))
+
+    assert str(tmp_path / "routes.toml") in str(raised.value)
+
+
+# A route element with the required `id` and `provider`, so each case below can add the one
+# field it is about.
+ELEMENT = 'schema_version = 2\n\n[[route]]\nid = "r"\nprovider = "openai-codex"\n'
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A route ELEMENT must be a table: `route = [3]` parses as a list of integers.
+        ("schema_version = 2\nroute = [3]\n", "must be a table"),
+        # Schema 2 names every element, and an `id` must be a usable string.
+        (
+            'schema_version = 2\n\n[[route]]\nid = 3\nprovider = "openai-codex"\n',
+            "non-empty string",
+        ),
+        (
+            'schema_version = 2\n\n[[route]]\nid = ""\nprovider = "openai-codex"\n',
+            "non-empty string",
+        ),
+        # An empty value is not a declared field, whichever field it is.
+        (
+            ELEMENT + 'account = ""\nmodel = "m"\neffort = "high"\nharnesses = ["pi"]\n',
+            "non-empty string",
+        ),
+    ],
+)
+def test_a_schema_2_route_element_that_is_malformed_is_refused(tmp_path, text, expected):
+    path = _routes(tmp_path, text)
+
+    with pytest.raises(ag_config.ConfigError, match=expected) as raised:
+        ag_routes.load(path, _providers(tmp_path, V2_PROVIDERS))
+
+    assert str(path) in str(raised.value)
+
+
+def test_the_old_root_table_route_shape_is_refused_as_the_schema_1_shape(tmp_path):
+    text = (
+        'schema_version = 2\n\n[route."r"]\nprovider = "openai-codex"\naccount = "github2"\n'
+        'model = "m"\neffort = "high"\nharnesses = ["pi"]\n'
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_routes.load(_routes(tmp_path, text), _providers(tmp_path, V2_PROVIDERS))
+
+    message = str(raised.value)
+    assert str(tmp_path / "routes.toml") in message
+    assert "schema 1 shape" in message
+    assert 'one [[route]] element per assignment (id = "<id>")' in message
+    assert "must be quoted" not in message
+    assert "provider" not in message

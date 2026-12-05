@@ -12,7 +12,8 @@ All notable changes to `agctl` are recorded here.
     paths resolved once at load). An unknown key, a bad dialect, a duplicate identity, an
     invalid effort or a bad `schema_version` refuses the whole file with exit 2 naming the
     file, table and field; an absent file refuses naming the path instead of reporting "no
-    providers".
+    providers". (Since the schema 2 conversion below, the duplicate identity is the loader's
+    own check rather than `tomllib`'s repeated-key refusal.)
   - `agctl/src/agctl/routes.py` loads `routes.toml` against that registry: `provider`, `account`,
     `model`, **`effort`** and `harnesses` are all required, the account is resolved inside the
     named provider (never a global account namespace), and every listed harness is checked
@@ -69,6 +70,21 @@ All notable changes to `agctl` are recorded here.
   (`last.txt` position, `lane.log` verdict, `HANDOFF.md` merge queue), never by a tail window.
 
 ### Changed
+- **The provider and route registries are `schema_version = 2`: arrays of tables, not root
+  tables.** Every entry is now a `[[provider]]`, `[[provider.account]]` or `[[route]]` element
+  naming itself with `id = "..."`, so an id is a *value* and TOML's dotted-key splitting has
+  nothing to split — the rule that a dotted id had to be quoted (`[provider."gpt-6.2-sol"]`,
+  because `[provider.gpt-6.2-sol]` splits into `provider.gpt-6` + `.2-sol`) is gone, with the
+  guard that enforced it. A `schema_version = 1` document, or one still written as root
+  tables, is **refused** with the file, the version found and the arrays to write instead; it
+  is never translated or auto-migrated. Because `tomllib` accepts two `[[provider]]` elements
+  with one `id`, the loaders now own the duplicate-id checks they used to borrow from the
+  parser: a duplicate provider id, a duplicate account id within one provider and a duplicate
+  route id are refused, the same account id under two different providers stays legal, and an
+  orphaned `[[provider.account]]` is refused by name. `providers.sample.toml`,
+  `routes.sample.toml`, `README.md`, `docs/DESIGN-GUIDE.md` and `docs/CONSUMERS.md` show the
+  new shape; the consumer guide's stale "quoting is mandatory for a dotted id" sentence is
+  replaced, and a lane test loads every TOML block the guide and the README print.
 - `docs/design/agctl/DESIGN.md` is amended from rev 4 to **rev 5** for AGC-6. It records the operator's provider/account/model/effort tuple, split provider and route registries, Pi-first capability matrix, provider/account availability view, effort override, and strict cached-resume / explicit cold-fallback contract. This is a docs-only design gate; no runtime behavior has changed. AGC-6 ownership moves from `platform` to `vbpub-agctl`.
 - **Rev-5 round-1 review applied (2026-12-05), docs only.** One contract changed: `effort` is now a **required** field of every `[route.<id>]` and a provider's `default_effort` is documentation that no launch reads (DESIGN §5.1/§5.4), matching the operator's "Every route fully explicit" answer. Three review questions became recorded decisions with measured sources: OpenDesign usage/reset stays a stated `unknown` for milestone 1 with three delivered facts (credential readiness, per-model effort set, provider-stated resets) and one named phase-1b usage reader; the Codex **adapter** order after Claude Code is deliberate while Codex wrapper parity already stands on `main` (CTL-102 `48a33b676`); and the initial-facts table now names the literal agent directories (`~/.pi-codex-volker`, `~/.pi-codex-github2`) and declares the effort-supported source (pi's own RPC `get_available_thinking_levels`, which was measured to disagree with a `thinkingLevelMap` and therefore outranks it). No code, no test change.
 - **The row key is the whole slug after the stamp** (`core-ciu-r2fix`, `edge-relgate`,

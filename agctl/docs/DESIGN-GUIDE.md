@@ -35,6 +35,55 @@ The rejected alternative was one flat `[route.*]` table carrying `harness`, `key
 express "the same assignment is valid for pi now and Claude Code later", and duplicates the
 service facts once per route.
 
+## The registries are arrays of tables, so an id is never a key (`schema_version = 2`)
+
+Every entry in both files is an **array-of-tables element** — `[[provider]]`,
+`[[provider.account]]`, `[[route]]` — naming itself with `id = "..."`.
+
+The reason is a measured TOML asymmetry. `tomllib` splits an unquoted table header on dots, and
+the two id shapes do not behave the same way:
+
+| header | parses to |
+|---|---|
+| `[provider.openai-codex]` | one provider key: a hyphen does not split |
+| `[provider.gpt-6.2-sol]` | `provider.gpt-6` → `.2-sol`: two levels, no service fact |
+| `[provider."gpt-6.2-sol"]` | one provider key |
+
+So the rule "quote every dotted id" was written from one shape of id and was false for another;
+it cost four commits in P01 and left a human remembering when quoting is mandatory. The rule was
+correct, and it was still the wrong place to put the burden.
+
+With arrays of tables the id is a **value** (`id = "gpt-6.2-sol"`), and a value has no
+key-splitting rule. There is nothing to quote and nothing to get wrong, for any id, for any
+future id — including model names, which appear as `model = "gpt-6.2-sol"` where they were always
+a value.
+
+The quoted-key guard is **deleted**, not kept as a belt: it can no longer fire, and a check whose
+message states more than its predicate is worse than no check at all (the "a check is only as
+strong as what it actually compares" rule). The old root-table shape (`[provider."a"]`) is not
+silently accepted either — it is refused as the *schema 1 shape*, with the arrays to write
+instead.
+
+**What the grammar takes away, and how it is paid for.** `tomllib` refuses a repeated *key*
+(`[provider."a"]` written twice), but two `[[provider]]` elements carrying `id = "a"` are two
+distinct array elements and both parse. The loader's docstring used to describe the *parser's*
+guarantee; under this grammar the module must own the check, so a duplicate provider id, a
+duplicate account id *within one provider* and a duplicate route id are refused by predicates
+this package writes and tests. The same account id under two different providers stays legal —
+two services really do have an account called `volker` — because a check that refused both
+directions would refuse a legitimate document to protect nothing. An orphaned
+`[[provider.account]]` (written before any `[[provider]]`, which TOML attaches to nothing) is
+refused by its own **name**, never by array index: an index is not something a reader can act
+on, and the neighbouring failure mode — an account silently joining the *previous* provider — is
+exactly what naming it prevents.
+
+Rejected alternatives: **YAML** (PyYAML is a third-party dependency in a stdlib-only package,
+and YAML adds implicit-typing hazards of its own for no gain); **auto-migrating schema 1 to
+schema 2** (it turns a deliberate operator decision into an invisible rewrite, so the file is
+refused with the version found and the shape to write); **keeping quoted root tables** (the rule
+they impose is the defect this grammar removes). The measurement table and the operator's
+decision are recorded in `.controller-state/agctl/DECISION-rev6-array-of-tables.md`.
+
 ## `effort` is required on every route, and `default_effort` is documentation (DESIGN §5.4)
 
 The operator chose **"Every route fully explicit"** (2026-12-05 06:22Z). The earlier rev-5
