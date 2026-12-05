@@ -964,6 +964,8 @@ def _docker_hub_manifest_mirror_url(url: str) -> str | None:
             parts.scheme.lower() != "https"
             or parts.hostname is None
             or parts.hostname.lower() != "registry-1.docker.io"
+            or parts.port is not None
+            or parts.netloc.endswith(":")
             or "/manifests/" not in parts.path
         ):
             return None
