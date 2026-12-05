@@ -86,6 +86,21 @@ live file is a refusal naming the path. Substituting a sample would launch a run
 placeholder account and look like it worked — the "silent-invention default" anti-pattern
 where a consumer invents on absence.
 
+## Two flat verbs, not a `providers show` hierarchy
+
+This package registers `agctl providers` and `agctl routes` as two flat read-only verbs,
+deliberately not `agctl providers show` / `agctl routes show` sub-commands. The approved design
+names `agctl status providers` and `agctl limits` as the *later* availability surface
+(DESIGN §5.3), and a nested `show` verb now would either pre-empt that vocabulary or force a
+rename later. A flat verb that prints the loaded registry is the smallest surface that lets an
+adopter check their two files, and it keeps the JSON schema ids aligned with the ones the
+package already uses (`agctl-estate/1`, `agctl-run/1`, so `agctl-providers/1` and
+`agctl-routes/1`).
+
+Rejected alternative: one `config` verb with `--providers/--routes` switches. It hides two
+documents with different lifetimes behind one name, and makes an unknown-selector refusal
+ambiguous.
+
 ## Availability is read-only and never gates a launch (DESIGN §5.3)
 
 The operator needs to choose efficiently several times a day, which makes a status view

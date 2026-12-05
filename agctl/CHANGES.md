@@ -5,6 +5,43 @@ All notable changes to `agctl` are recorded here.
 ## [Unreleased]
 
 ### Added
+- The two launch registries of DESIGN §5 and their read-only views:
+  - `agctl/src/agctl/providers.py` loads `$CONTROLLER_HOME/providers.toml` strictly: services
+    and their accounts (`kind`, `api_dialect`, `base_url`, the documentation-only
+    `default_effort`, and per-account `auth_home`/`key_var`/`env_file`, with `~` and relative
+    paths resolved once at load). An unknown key, a bad dialect, a duplicate identity, an
+    invalid effort or a bad `schema_version` refuses the whole file with exit 2 naming the
+    file, table and field; an absent file refuses naming the path instead of reporting "no
+    providers".
+  - `agctl/src/agctl/routes.py` loads `routes.toml` against that registry: `provider`, `account`,
+    `model`, **`effort`** and `harnesses` are all required, the account is resolved inside the
+    named provider (never a global account namespace), and every listed harness is checked
+    against the provider's dialect. A route's effort is its own stated value; a provider's
+    `default_effort` is documentation and is never inherited (DESIGN §5.4).
+  - `agctl/src/agctl/capability.py` owns the one enabled `(harness, api_dialect)` pair set for
+    this milestone (`pi` with `openai-codex` and `openai-compatible`), the seven-value effort
+    vocabulary (`off, minimal, low, medium, high, xhigh, max`) with `check_effort`, and a
+    refusal that lists the valid pairs.
+  - `agctl/src/agctl/creds.py` resolves one credential value: the inherited environment first,
+    the declared `env_file` only when the name is absent there (an empty value counts as
+    absent), and absence is a refusal naming the variable and the file, never an empty string.
+    The env file is parsed as data (`export KEY=VALUE`, comments, blank lines), never sourced,
+    and a malformed line is refused by its line number, never its content.
+  - `agctl providers` and `agctl routes` print the loaded registries and exit 0, with
+    `--registry PATH` and the built-in `--json` (`agctl-providers/1` / `agctl-routes/1`).
+    `agctl providers` labels each account's credential readiness in its own field
+    (`ready` / `not_ready:<reason>`) and never merges it into a model-availability claim;
+    `agctl routes` marks each effort as the route's own stated choice. An unknown
+    `--provider`/`--route` selector exits 2 naming it and the declared ids. Both verbs are
+    read-only: no file is written, no lock is taken, no host or network is reached and no
+    subprocess runs.
+  - `providers.sample.toml` and `routes.sample.toml` beside the modules are the DESIGN §5.5
+    starter facts (the two subscription agent directories, the two OpenDesign key variables
+    read from `~/.env.ai`, `impl-github2-luna` at `xhigh`, `review-sol` at `medium`, `od-eco`
+    at `high`). They are data, never a default: nothing falls back to them and a missing live
+    file is a refusal naming its path. `README.md`, `docs/DESIGN-GUIDE.md` and
+    `docs/CONSUMERS.md` document them, and a lane test loads every TOML block and every
+    `agctl` command the consumer guide prints, so doc rot is a red lane.
 - New project `agctl` at the repository root (`src/agctl/`): the agent-control package of
   `docs/design/agctl/DESIGN.md` section 2 (controller state, the run registry, the estate
   view). Registered in `cmru.orchestration.toml` at L1 (its wheel requires `cli-extended`),
