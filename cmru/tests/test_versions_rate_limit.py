@@ -188,6 +188,30 @@ def test_docker_hub_first_authenticated_manifest_429_body_falls_back(monkeypatch
     assert "registry-1.docker.io" in warnings[0] and "3600" in warnings[0]
 
 
+def test_docker_hub_auth_token_429_does_not_fall_back_to_manifest_mirror(monkeypatch):
+    calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        calls.append(request.full_url)
+        if "registry-1.docker.io" in request.full_url:
+            raise _http_error(
+                401, url=request.full_url,
+                www_authenticate='Bearer realm="https://auth.docker.io/token", service="registry.docker.io"',
+            )
+        assert "auth.docker.io/token" in request.full_url
+        raise _http_error(429, url=request.full_url, ratelimit_remaining="0;w=3600")
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    with pytest.raises(registry.RegistryRateLimitedError) as info:
+        registry._OCIClient(
+            "https://registry-1.docker.io", "library/alpine", {},
+        ).tag_evidence("latest")
+
+    assert info.value.url is not None and "auth.docker.io/token" in info.value.url
+    assert len(calls) == 2
+    assert "registry-1.docker.io" in calls[0] and "auth.docker.io/token" in calls[1]
+
+
 def test_docker_hub_manifest_unreachable_falls_back_to_mirror(monkeypatch, capsys):
     calls: list[str] = []
 
