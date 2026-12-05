@@ -32,6 +32,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
+- fix(cmru): Docker Hub OCI manifest reads fall back to `mirror.gcr.io` after an
+  anonymous 429 or unreachable response, with one stderr warning per failure
+  reason; tag listings never use the incomplete mirror, and authenticated
+  `token_env` sources keep their selected registry route.
 - feat(cmru): resolve each version target under its own supply-chain age window, filter
   OCI tag pages against the target template instead of accumulating every raw tag,
   and make every age-window refusal say how to proceed. A target may now declare
