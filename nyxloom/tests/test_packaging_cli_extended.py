@@ -139,9 +139,26 @@ def test_no_gate_config_puts_cli_extended_source_on_a_path(relative):
 
 
 def test_every_gate_pythonpath_is_the_project_source_only():
+    """CX-D1/D3 still holds: `src` plus ONE named sibling, never a cli_extended root.
+
+    `tests/test_versions_image_pins.py` reads the OCI tag matcher
+    (`_oci_tag_matcher`, KI-123) that the pins were RESOLVED with, and that
+    matcher is newer than the cmru release the lane image installs (7.5.0; the
+    image predates `bb38ecaeb`). Reading the image's wheel instead of the
+    checkout would judge a different library from the one the record was
+    produced by, so the resolver's own source is on the lane path -- the same
+    `../cmru/src` ciu/assay.toml:52 carries for the same reason. It is the
+    RESOLVER only; nyxloom's own code still comes first, and cli_extended stays
+    off every path (the guard above). The narrow `session-extract` lane runs no
+    test that reads cmru, so it keeps the plain `src` -- the assertion admits
+    exactly these two spellings and nothing else.
+    """
     found = re.findall(r"PYTHONPATH\s*=\s*\"?([^\s\"',}]+)", _code_lines(PROJECT / "assay.toml"))
     assert found
-    assert set(found) == {"src"}, found
+    assert set(found) == {"src", "src:../cmru/src"}, found
+    # Order is the contract: a name present in both trees must still resolve to
+    # the checkout's own package, so `src` is the FIRST entry of every value.
+    assert all(value.split(":")[0] == "src" for value in found), found
 
 
 # --- the wheel-content oracle itself ----------------------------------------

@@ -37,7 +37,15 @@ scope = "S1"
 rigor = ["R0", "R1"]
 enforcement = "gate"
 argv = ["/opt/tester-venv/bin/python", "-m", "pytest", "tests", "-n", "auto", "-q", "-rs", "--cov=src/nyxloom", "--cov-branch", "--cov-report=json:coverage.json"]
-env = { PYTHONPATH = "src", PYTHONDONTWRITEBYTECODE = "1" }  # cli_extended: the tester-unified image's released wheel (CX-D1), never a source root
+# KI-123: the tag matcher `_oci_tag_matcher` is NEWER than cmru 7.5.0 -- the
+# release the tester-unified image installs -- so `tests/test_versions_image_pins.py`
+# would read the installed wheel and fail with AttributeError instead of judging
+# the matcher the pins were RESOLVED with (a lane whose path is `src` alone
+# silently imports the image's cmru, exactly like the estate's other siblings;
+# ciu/assay.toml:52 carries the same `../cmru/src` for the same reason). `cmru/src`
+# is the only sibling allowed here: it is the resolver of these pins, not a
+# second source root for nyxloom's own code.
+env = { PYTHONPATH = "src:../cmru/src", PYTHONDONTWRITEBYTECODE = "1" }  # cli_extended: the image's released wheel (CX-D1), never a source root
 # PATH: xdist worker spawn (subprocess). HOME: config/cache dirs some tests
 # touch. TERM/LANG: parity with ciu's lane. No CGROUP_PARENT_DEV_BACKGROUND
 # passthrough -- nyxloom's suite (unlike ciu's cgroup-governance tests) never
