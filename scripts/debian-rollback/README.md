@@ -27,8 +27,8 @@ unsigned one: shim (`BOOTX64.EFI`), verified by the firmware against the
 Microsoft CA, hands over to the signed GRUB, which chainloads the signed
 kernel. On a host whose firmware has Secure Boot ON, nothing has to be
 enrolled for that chain to boot; add a MOK only if the host keeps its own
-keys. `--secure-boot` requires `--bootloader grub` (systemd-boot has no signed
-second stage here) and the build refuses the pair. Without the option the
+keys. `--secure-boot` requires `--bootloader grub` (this installer builds no
+signed systemd-boot chain) and the build refuses the pair. Without it the
 image installs the unsigned chain, which a Secure Boot ON firmware refuses
 (DR-186 records that the signed chain itself has not yet been booted here).
 - `build-iso.sh --root-ssh-keys FILE` bakes root SSH keys in (or none);
