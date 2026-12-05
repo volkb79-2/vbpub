@@ -2654,21 +2654,13 @@ def _resolve_all_targets(
     project_results: dict[str, dict[str, TargetResult]] = {}
     declarations: dict[str, dict[str, dict[str, object]]] = {}
     for name in projects:
-        try:
-            declarations[name] = _target_declarations_for_project(forge, name)
-            local_targets = _local_target_overlays(forge, name)
-            versions = _versions_for_project(forge, name)
-        except VersionsPrerequisiteError:
-            # A prerequisite error is a `VersionsError` subclass but must never be
-            # collected as a per-project blocker: the rate-limit answer has to
-            # reach `_resolve_all_for_command` unchanged (KI-121).
-            raise
-        except VersionsError as exc:
-            failures.append((name, None, exc))
-            continue
-        # Called outside the try above on purpose: `_resolve_targets` raises a
-        # prerequisite/operation error itself, and a collected blocker is already
-        # in `failures`, so either way nothing here may intercept it.
+        declarations[name] = _target_declarations_for_project(forge, name)
+        local_targets = _local_target_overlays(forge, name)
+        versions = _versions_for_project(forge, name)
+        # `_resolve_targets` raises a prerequisite/operation error itself and puts
+        # a collected per-target blocker in `failures`, so nothing here may
+        # intercept either: a broken project declaration is not a per-target
+        # blocker, and it keeps aborting the sweep as before.
         project_results[name] = _resolve_targets(
             local_targets,
             age_window_days=_age_window(versions),

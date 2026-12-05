@@ -5126,14 +5126,17 @@ def test_one_sweep_reports_every_too_young_target_and_writes_nothing(monkeypatch
         versions.exit_codes.REFUSED
     ) == 4
     error = capsys.readouterr().err
-    # Both blockers, each with the per-target reason it was refused for.
+    # Both blockers, each with the per-target reason it was refused for. The
+    # report is read line by line: the remedy list of one refusal also mentions
+    # the cutoff, so a bare substring count over the whole text would not prove
+    # that each target got its own reason.
     assert "2 version target(s) refused by the age window" in error
-    for target_id in ("pypi.first", "pypi.second"):
-        assert f"- root/{target_id}: " in error
-        assert f"target '{target_id}' source pypi has no age-eligible version" in error
-    assert error.count("has no age-eligible version") == 2
-    assert error.count("newer than the cutoff") == 2
-    assert f"eligible from {versions._timestamp(now - timedelta(days=1) + timedelta(days=14))}" in error
+    refusal_lines = [line for line in error.splitlines() if line.startswith("- root/pypi.")]
+    assert [line.split(":")[0] for line in refusal_lines] == ["- root/pypi.first", "- root/pypi.second"]
+    for line, target_id in zip(refusal_lines, ("pypi.first", "pypi.second"), strict=True):
+        assert f"target '{target_id}' source pypi has no age-eligible version" in line
+        assert "newer than the cutoff" in line
+        assert f"eligible from {versions._timestamp(now - timedelta(days=1) + timedelta(days=14))}" in line
     # A refused sweep still writes nothing (the `_run_resolve` invariant).
     assert (project_root / "cmru.toml").read_bytes() == before
 

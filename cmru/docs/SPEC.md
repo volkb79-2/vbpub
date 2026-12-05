@@ -2335,7 +2335,7 @@ a partial record. (Once the compatibility check passes, the npm lockfile step do
 `resolve` and `check` do not stop at their first blocker either: a sweep over the selected
 projects keeps resolving after a target could not be resolved, and reports every blocker it
 collected in one run, in declaration order, as `<owner>/<target>` (or `<owner>` when the blocker
-is the project's own declaration) followed by that target's own reason. A single blocker is
+covers the whole project, as a manifest contradiction does) followed by that reason. A single blocker is
 printed unwrapped — the same message it would print alone. A prerequisite or registry failure
 (the source could not be read, or a registry rate limit) is not collected: it stops the sweep
 and keeps its own exit code, because a partial report must not displace the retry answer. The
