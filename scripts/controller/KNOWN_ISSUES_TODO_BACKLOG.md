@@ -2747,3 +2747,25 @@ role-appropriate command instead of a fixed one. The budget machinery (`fit_caps
 already supports an arbitrary slice set; only the role table is fixed. Workaround landed 2026-12-05: the
 project session reads `PRIME.md`, `HANDOFF.md` and the latest `STATE.md` blocks directly, by absolute path
 because its cwd is a worktree (`README.md`, "Restart read").
+
+## CTL-106 — an explicit-empty `PI_EXTRA_ARGS` is honoured but nothing scores it
+
+**State:** OPEN 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl`, sweeping the class after the
+`pi-mode-local-env-flip` mutant survived in the `suite` lane
+
+**Problem.** `pi-impl.sh:275` re-applies a caller's `PI_EXTRA_ARGS` after `controller_load_config`, exactly
+as `:281` does for `PI_RUN_MODE`. The loader preserves a **non-empty** caller value itself, so only the
+**explicitly empty** case depends on that line: with it, `PI_EXTRA_ARGS=` stays empty; without it, a host
+file's `PI_EXTRA_ARGS="--verbose"` leaks in (measured both ways, 2026-12-05). For a **review** launch that
+is a widening — the thing the review seam exists to forbid — and it arrives from a file the caller never
+consulted.
+
+The behaviour is correct today, so this is not a shipped defect. The defect is that nothing can notice a
+regression: no mutant targets `caller_pi_extra_args` (`grep` finds none), and no test pairs an explicit-empty
+`PI_EXTRA_ARGS` with a `controller.local.env` that names one. The `PI_RUN_MODE` twin was in exactly this
+state and a mutant survived it until a witness was added (`68713d1ce`).
+
+**Wanted.** A focused case that sets `PI_EXTRA_ARGS=''` with a `CONTROLLER_HOME` whose `controller.local.env`
+names `--verbose`, requiring the launch to refuse or to carry no extra args; plus a mutant on `:275` so the
+check is scored. Same shape for any future `if (( caller_*_set == 1 ))` restore line: each needs a witness
+that pairs the empty caller value with a host file, because the non-empty case passes without it.
