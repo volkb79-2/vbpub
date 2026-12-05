@@ -20,7 +20,12 @@ counts.
   metadata live outside the OS-state subvolumes.
 - The NoCloud seed is required only by the cloud-image builder recipe. It is
   optional for the M2 product install.
-- ZFS: see [TODO.md](../TODO.md) and D28.
+- The shared `dr-state` core now includes a ZFS storage backend
+  (`storage/zfs.py`) and a ZFSBootMenu backend (`boot/zbm.py`): snapshots are
+  checkpoints, clone/promote creates a boot environment, and ZBM's `bootfs`
+  property selects the persistent default. The ZFS ISO has not been built from
+  this candidate and guest acceptance remains open (DR-189, DR-96, P-44); see
+  [TODO.md](../TODO.md) and [the ZFS PoC plan](ZFS-POC-PLAN.md).
 
 ## The layers
 
