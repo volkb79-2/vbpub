@@ -198,20 +198,18 @@ def test_read_env_file_ignores_comments_and_blank_lines_and_never_expands(tmp_pa
 
 
 @pytest.mark.parametrize(
-    ("line", "number"),
+    ("text", "number"),
     [
         # A bare word, a JSON-ish line and a line with no value position are each neither
         # KEY=VALUE nor a comment, whatever line they land on.
-        ("not-a-pair", 3),
-        ('{"a": 1}', 4),
-        ("# comment\nA=v\nbroken", 5),
+        ("A=v1\nB=v2\nnot-a-pair\n", 3),
+        ('A=v1\nB=v2\n{"a": 1}\n', 3),
+        ("# comment\nA=v\nbroken\n", 3),
     ],
 )
 def test_a_line_that_is_neither_comment_nor_key_value_refuses_by_line_number(
-    tmp_path, line, number
+    tmp_path, text, number
 ):
-    text = "A=v1\nB=v2\n" + line + "\n"
-
     with pytest.raises(ag_config.ConfigError) as raised:
         ag_creds.read_env_file(_env_file(tmp_path, text))
 
