@@ -4814,9 +4814,9 @@ observed in one run; both are shipped.
    target and print no report, so the operator learned about one blocker per run. Reproduced
    2026-12-04: with `oci.node-agent` blocking, `oci.mdt-base` (also too young) was invisible until
    a second run. `_resolve_targets` now collects a per-target blocker instead of raising it,
-   `_resolve_all_targets` sweeps every selected project (a project-level declaration failure is
-   collected too, with the project as its owner), and `_report_sweep_failures` raises one report
-   naming every blocker in declaration order with that target's own reason. A single blocker is
+   `_resolve_all_targets` sweeps every selected project (a manifest contradiction is collected too,
+   with the project as its owner), and `_report_sweep_failures` raises one report naming every
+   blocker in declaration order with that target's own reason. A single blocker is
    re-raised unchanged. A prerequisite or registry failure is never collected: a 429 or an
    unreadable source still stops the sweep with its own code (3/5). A multi-blocker report exits
    `4` only when every blocker is an age-window refusal and `2` as soon as one is a declaration
