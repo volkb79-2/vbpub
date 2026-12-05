@@ -351,6 +351,25 @@ class SignedChainTest(_support.TemporaryRootTest):
             "a missing record must not replace the signed stages with an unsigned image",
         )
 
+    def test_missing_record_refusal_names_partial_signed_esp_evidence(self) -> None:
+        self.paths.esp_debian_shim.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.esp_debian_shim.write_bytes(SHIM)
+
+        with self.assertRaises(Refused) as refused:
+            self.install()
+
+        message = str(refused.exception)
+        self.assertIn(f"esp_debian_shim={self.paths.esp_debian_shim}", message)
+        self.assertFalse(
+            self.paths.boot_chain_record.exists(),
+            "incomplete evidence must not be used to guess and restore the chain record",
+        )
+        self.assertEqual(
+            self.grub_mkimage_calls(),
+            [],
+            "partial signed evidence must not select the unsigned chain",
+        )
+
     def test_an_os_record_stays_unsigned_after_signed_sources_appear(self) -> None:
         self.record_chain("os")
         self.add_signed_source_files()
