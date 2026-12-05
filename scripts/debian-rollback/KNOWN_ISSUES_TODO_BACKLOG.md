@@ -714,6 +714,6 @@ include a post-fix Secure Boot VM boot.
 
 **State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-84, P-rollback-42, P-rollback-43, P-rollback-44, scripts/debian-rollback/docs/ZFS-POC-PLAN.md, DR-96
 
-**Problem.** The artifact-tooling half is built: `iso/build-zfs-iso.sh`, `iso/dr-zfs-autoinstall.sh`, `iso/zfs-config-hook.sh`, `iso/fetch-zbm-efi.sh`, and `poc/install-zfs.sh` now build and install the separate ZFS artifact on the merged runtime. The registered `offline` lane passes at `3390190bd`. Its synthetic-base test verifies the staged `files/` payload and excludes the dropped `dr-zfs-state`. No ISO was built from a real Debian base, and guest acceptance P-44 has NOT run.
+**Problem.** Artifact tooling is built: `iso/build-zfs-iso.sh`, `iso/dr-zfs-autoinstall.sh`, `iso/zfs-config-hook.sh`, `iso/fetch-zbm-efi.sh` and `poc/install-zfs.sh` build and install the separate ZFS artifact on the merged runtime. The registered `offline` lane independently verified on the final head `e81d5c600` — 19 shell tests, 240 unittest cases, `test-dr-serial: OK` — and the synthetic-base test shows the staged `/dr` tree carries the `files/` payload and no `dr-zfs-state`. No ISO was built from a real Debian base and guest acceptance P-44 has NOT run.
 **Wanted.** Build an ISO from a verified Debian Live base, install it on the target box, then run P-44 and record the boot, rollback, and no-swap observations. This is the acceptance half of DR-96, kept as its own row because it is the next ladder step and needs its own guest run.
 
