@@ -141,7 +141,7 @@ rm -f -- "$HOME_ROOT/runs/pi-review-flagged."* "$HOME_ROOT/runs/pi-review-clean.
 CTL_LIB=$SCRIPT_DIR/../lib.sh
 [[ -r $CTL_LIB ]] || fail 'lib.sh is missing; cannot check the liveness helper'
 (
-  # shellcheck source=../lib.sh
+  # shellcheck source=/dev/null
   . "$CTL_LIB" || exit 1
   seam=$ROOT/proc-seam
   mkdir -p "$seam"

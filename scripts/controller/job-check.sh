@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Mechanical run/worktree evidence check. Read-only; exits nonzero on red flags.
 #
 # Completed pi runs carry their terminal class in `.done` and in the stream. Three

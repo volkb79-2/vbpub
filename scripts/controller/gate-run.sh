@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Run a gate in one of the configured local controller slots (CONTROLLER_GATE_SLOTS, 1..8, default 2).
 # Usage: gate-run.sh <run-gate arguments...> (run from the project directory)
 #   slot 1 = CONTROLLER_GATE_LOCK, slot 2 = CONTROLLER_GATE2_LOCK, slot N >= 3 = <dir>/gate<N>.lock where <dir> is

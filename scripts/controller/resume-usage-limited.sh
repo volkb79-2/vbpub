@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Resume recently finished Codex runs stopped by a usage limit.
 # Usage: resume-usage-limited.sh [--dry-run] [--runs-dir DIR] [--skip RUN]...
 set -uo pipefail
