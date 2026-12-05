@@ -2237,7 +2237,7 @@ below its own release, so `<X` also matches `X.0.0-alpha...` (and, with a `{vers
 `tag` template, every hyphenated registry variant such as `-windowsservercore-ltsc2025`); an
 upper bound that excludes the prereleases and variants OF THE VERSION IT NAMES MUST be written
 `<X.0.0-0`, as `docs/CONSUMERS.md` states with the measured case. That spelling does NOT
-filter a prerelease of an intermediate version inside the range (`26.15.0-rc.1` satisfies
+filter a prerelease or variant of an intermediate version inside the range (`26.15.0-rc.1` satisfies
 `>=26.0.0,<27.0.0-0`), so no constraint expresses "stable only" across a range; P4's planned
 `allow = stable|rc|any` release-kind filter is required for that policy. A lower bound `>=X`
 needs no such spelling because it already excludes the prereleases below `X`.
