@@ -4,11 +4,13 @@
 #   build-iso.sh --base BASE.iso --out OUT.iso --bootloader grub|systemd-boot
 #                [--config dr-install.conf] [--root-ssh-keys FILE]
 #                [--root-password first-boot|fixed] [--scratch PARENT_DIR] [--allow-unverified]
+#                [--secure-boot]
 #
 # No squashfs or initrd is rebuilt. The overlay is plain files added to the ISO9660 tree:
 #   /dr/*                          the installer payload (dr-autoinstall, dr-plan, dr-pick-disk, install-btrfs.sh)
 #   /dr/files/                     the complete target-image payload copied with modes
 #   /dr/target-bootloader         immutable target choice selected at ISO build time
+#   /dr/secure-boot               `yes` when --secure-boot was given (the signed shim/GRUB chain); ABSENT otherwise
 #   /dr/root-authorized-keys       the root SSH keys baked into this image (--root-ssh-keys; absent when none)
 #   /dr/root-password-mode         first-boot|fixed: where the root password of the installed system comes from
 #   /dr/root-password-hash         the baked crypt(3) hash (--root-password fixed); the plaintext is in the document
@@ -53,7 +55,7 @@
 # different --out). Operator decision 2026-11-30, D40.
 set -euo pipefail
 
-BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0
+BASE="" OUT="" CONF="" SCRATCH="" SCRATCH_PARENT="" BOOTLOADER="" ALLOW_UNVERIFIED=0 SECURE_BOOT=0
 ROOT_SSH_KEYS="" ROOT_PASSWORD_MODE="" ROOT_PASSWORD_EXPLICIT=0 CRED_TMP=""
 # Every path the EXIT trap removes is initialised here, before the trap is armed: a value inherited from the caller's
 # environment (an exported ISO_STAGE or CRED_TMP) must never name something this run did not create.
@@ -69,6 +71,7 @@ while [ $# -gt 0 ]; do
     --base) BASE=${2:?}; shift 2 ;;
     --out) OUT=${2:?}; shift 2 ;;
     --bootloader) BOOTLOADER=${2:?}; shift 2 ;;
+    --secure-boot) SECURE_BOOT=1; shift ;;   # the signed shim/GRUB chain instead of the unsigned grub-mkimage image
     --config) CONF=${2:?}; shift 2 ;;
     --root-ssh-keys) ROOT_SSH_KEYS=${2:?}; shift 2 ;;   # authorised_keys style: blank and '#' lines skipped, every other line a key
     --root-password) ROOT_PASSWORD_MODE=${2:?}; ROOT_PASSWORD_EXPLICIT=1; shift 2 ;;   # first-boot|fixed
@@ -81,6 +84,12 @@ done
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$BOOTLOADER" ] || die "--bootloader is required; build a separate ISO for each target bootloader"
 case "$BOOTLOADER" in grub|systemd-boot) ;; *) die "--bootloader must be grub or systemd-boot" ;; esac
+# Secure Boot needs a signed second stage, and the only one Debian publishes for this chain is GRUB's. Refused HERE,
+# before anything is written, so the choice stays a decision the caller makes and never a fallback this script picks
+# (the same rule install-btrfs.sh applies to its own --secure-boot, in the same words).
+[ "$SECURE_BOOT" = 0 ] \
+  || [ "$BOOTLOADER" = grub ] \
+  || die "--secure-boot needs --bootloader grub; systemd-boot has no signed chain here, so --secure-boot and --bootloader systemd-boot cannot both be honoured"
 case "$OUT" in /dev/*) die "refusing to write to a device path: $OUT" ;; esac
 [ ! -e "$OUT" ] || [ -f "$OUT" ] || die "$OUT exists and is not a regular file"
 [ -z "$CONF" ] || [ -f "$CONF" ] || die "--config file not found"
@@ -162,6 +171,10 @@ trap 'if [ -n "${ISO_STAGE:-}" ]; then rm -rf -- "$ISO_STAGE"; fi; rm -rf -- "${
 STAGE=$SCRATCH/stage
 mkdir -p "$STAGE/dr/files" "$STAGE/hooks"
 printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
+# The boot CHAIN, fixed at build time like the bootloader: dr-autoinstall reads the member's PRESENCE, so an image built
+# without --secure-boot carries NO /dr/secure-boot at all (never one holding "no"). Absence keeps meaning what it meant
+# for every image built before this option existed: the unsigned chain.
+if [ "$SECURE_BOOT" = 1 ]; then printf 'yes\n' >"$STAGE/dr/secure-boot"; fi
 
 # --- what makes this ISO a credential (ONE decision, driving both the file mode and the document's claim) ---------
 # A build embeds a secret when the root password is fixed (the hash is staged) or when any --config is given: the
@@ -169,6 +182,10 @@ printf '%s\n' "$BOOTLOADER" >"$STAGE/dr/target-bootloader"
 # key is a public key and is not a secret. Any later secret payload (the API key option of DR-148, when it exists) must
 # add its reason HERE, so that the mode and the credentials document cannot disagree with what the image carries.
 ROOT_PASSWORD_MODE=${ROOT_PASSWORD_MODE:-first-boot}
+# The boot CHAIN this image installs, stated once here and used by both the staged marker and the credentials document
+# (they cannot disagree, the way the password claim and the staged hash cannot). `signed-shim` and `os` are dr-state's
+# own BOOT_CHAIN_* values (core.py:31-32), so an installed system reads back exactly what this build decided.
+if [ "$SECURE_BOOT" = 1 ]; then TARGET_BOOT_CHAIN=signed-shim; else TARGET_BOOT_CHAIN=os; fi
 ISO_SECRET_REASONS=""
 if [ "$ROOT_PASSWORD_MODE" = fixed ]; then ISO_SECRET_REASONS="root password hash"; fi
 if [ -n "$CONF" ]; then ISO_SECRET_REASONS="${ISO_SECRET_REASONS:+$ISO_SECRET_REASONS, }embedded install config"; fi
@@ -238,6 +255,8 @@ grep -q '^# Live boot' "$SCRATCH/grub.base" || die "base grub.cfg has no '# Live
   awk -v k="$kernel" -v i="$initrd" '
     /^# Live boot/ && !done {
       print "# debian-rollback entries (added by build-iso.sh)"
+      print "# Secure-Boot-ON firmware: after the install, the firmware reaches the system through the Microsoft CA"
+      print "# (shim) when this ISO was built with --secure-boot; an unsigned chain needs Secure Boot OFF in the firmware."
       print "menuentry \"debian-rollback: UNATTENDED install to the disk named by the config (UEFI)\" {"
       print "\tlinux\t" k " boot=live components noeject live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall dr.mode=auto console=tty0 console=ttyS0,115200n8"
       print "\tinitrd\t" i
@@ -316,6 +335,17 @@ chmod 600 "$CRED_TMP" || { rm -f "$CRED_TMP"; die "cannot set 0600 on the creden
   fi
   echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "Target bootloader: $BOOTLOADER"
+  echo "Target boot chain: $TARGET_BOOT_CHAIN"
+  echo
+  echo "## Boot chain the installed system uses"
+  if [ "$SECURE_BOOT" = 1 ]; then
+    echo "SIGNED: shim (BOOTX64.EFI) verifies EFI/BOOT/grubx64.efi against the Microsoft CA, and GRUB chainloads the"
+    echo "signed kernel. On a host whose firmware has Secure Boot ON there is nothing to enrol or accept: the firmware"
+    echo "already trusts that CA chain. Add a MOK only if this host has its OWN keys enrolled and ours is not among them."
+  else
+    echo "UNSIGNED: a grub-mkimage EFI image built here. A host with Secure Boot ON refuses to boot it: turn Secure Off in"
+    echo "the firmware, or build the image with --secure-boot for the signed chain."
+  fi
   echo
   echo "## Root password of the installed system"
   if [ -n "$CONF_PW_KEY" ]; then
@@ -386,5 +416,10 @@ mv "$CRED_TMP" "$CRED" || { rm -f "$OUT"; die "cannot move the credentials docum
 # the private build directory is gone as soon as it is empty; the EXIT trap removes it on every other path
 rm -rf -- "$ISO_STAGE"; ISO_STAGE=""
 CRED_TMP=""
-echo "$OUT $(stat -c %s "$OUT") bytes (target bootloader: $BOOTLOADER)"
+echo "$OUT $(stat -c %s "$OUT") bytes (target bootloader: $BOOTLOADER; target boot chain: $TARGET_BOOT_CHAIN)"
+if [ "$SECURE_BOOT" = 1 ]; then
+  echo "Secure Boot: this ISO installs the SIGNED chain (shim + signed GRUB + signed kernel); on a host with Secure Boot ON nothing has to be enrolled"
+else
+  echo "Secure Boot: this ISO installs the UNSIGNED chain; a host with Secure Boot ON refuses it, and --secure-boot builds the signed chain"
+fi
 echo "credentials: $CRED"

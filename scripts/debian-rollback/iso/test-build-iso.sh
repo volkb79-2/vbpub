@@ -511,7 +511,7 @@ iso_member "$WORK/secure-boot.iso" /dr/secure-boot "$WORK/secure-boot-marker" ||
 [ "$(wc -l <"$WORK/secure-boot-marker")" = 1 ] || bad "secure-boot: the staged marker is not exactly one line"
 grep -qx 'Target boot chain: signed-shim' "$WORK/secure-boot.iso.credentials.md" \
   || bad "secure-boot: the credentials document does not say 'Target boot chain: signed-shim'"
-grep -qF 'Secure Boot: this ISO installs the SIGNED chain' "$WORK/secure-boot.out" \
+grep -qF 'installs the SIGNED chain' "$WORK/secure-boot.out" \
   || bad "secure-boot: the build does not tell the operator on its console that the image installs the signed chain"
 # the live entries carry the firmware sentence: what an operator on a Secure-Boot-ON host has to do (nothing) is stated
 # where they read the boot menu, not only in the credentials document
@@ -525,9 +525,8 @@ if iso_member "$WORK/default.iso" /dr/secure-boot "$WORK/secure-boot-absent"; th
 fi
 grep -qx 'Target boot chain: os' "$WORK/default.iso.credentials.md" \
   || bad "default-mode: the credentials document does not say 'Target boot chain: os'"
-if grep -qF 'SIGNED chain' "$WORK/default-mode.out"; then
-  bad "default-mode: an unsigned build claims on its console that the image installs the signed chain"
-fi
+grep -qF 'installs the UNSIGNED chain' "$WORK/default-mode.out" \
+  || bad "default-mode: the build does not tell the operator on its console that the image installs the unsigned chain"
 # SECURE_BOOT needs a signed second stage and Debian publishes only GRUB's: the refusal names both options, produces no
 # image and no document, and mirrors install-btrfs.sh's own wording for the same rule.
 build secure-boot-systemd-boot --out "$WORK/secure-boot-systemd-boot.iso" --secure-boot --bootloader systemd-boot

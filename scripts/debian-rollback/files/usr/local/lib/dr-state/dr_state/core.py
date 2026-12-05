@@ -1244,7 +1244,7 @@ def _install_signed_chain(context: Context) -> None:
 
 
 def _esp_uuid(paths: Paths) -> str:
-    """The UUID install-btrfs.sh wrote for the ESP's own fstab line."""
+    """The ESP's UUID as recorded in the `fstab` this reads; refuses when there is no `/boot/efi` vfat line."""
 
     try:
         lines = paths.fstab.read_text(encoding="utf-8").splitlines()
