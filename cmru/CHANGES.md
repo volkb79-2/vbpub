@@ -43,6 +43,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   reason, including a body-bearing 429 on the first bearer-authenticated read;
   tag listings never use the incomplete mirror, and authenticated `token_env`
   sources keep their selected registry route.
+- fix(cmru): a mirrored OCI manifest is accepted only when its `sha256` digest
+  header is valid and matches the raw response body.
 - feat(cmru): resolve each version target under its own supply-chain age window, filter
   OCI tag pages against the target template instead of accumulating every raw tag,
   and make every age-window refusal say how to proceed. A target may now declare

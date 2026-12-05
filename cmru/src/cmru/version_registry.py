@@ -7,6 +7,7 @@ missing evidence into "nothing newer exists".
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -675,6 +676,20 @@ class _OCIClient:
             raise RegistryError(
                 f"mirror.gcr.io failed for Docker Hub manifest {parsed.path}: {mirror_error}"
             ) from primary_error
+
+        manifest_body, manifest_headers = response
+        mirror_digest = manifest_headers.get("docker-content-digest", "")
+        if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", mirror_digest):
+            raise RegistryError(
+                "mirror.gcr.io returned a manifest without a valid sha256 "
+                "docker-content-digest header"
+            )
+        measured_digest = f"sha256:{hashlib.sha256(manifest_body).hexdigest()}"
+        if mirror_digest.casefold() != measured_digest:
+            raise RegistryError(
+                "mirror.gcr.io returned a manifest whose body does not match "
+                f"its docker-content-digest header ({mirror_digest})"
+            )
 
         _warn_manifest_mirror_fallback(self.registry, self.repository, reason, primary_error)
         return response
