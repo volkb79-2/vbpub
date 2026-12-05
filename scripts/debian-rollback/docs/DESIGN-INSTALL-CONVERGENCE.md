@@ -49,7 +49,7 @@ cannot prevent: its marker (`:99`) is in `/var/lib`, inside the state.
 | Item | btrfs (now) | ZFS (P-43, guests) |
 |---|---|---|
 | Table | GPT p1 ESP vfat 512 MiB, p2 the one filesystem (Q8; Q-A) (`install-btrfs.sh:79-84`) | p1 ESP, p2 `rpool` (`ZFS-POC-PLAN.md:182-189`) |
-| ESP | p1: GRUB image hard-codes `(,gpt1)/EFI/dr` (`dr/files/usr/local/lib/dr-state/dr_state/core.py:1118`) | p1 |
+| ESP | p1: the unsigned GRUB image uses the prefix `/EFI/dr` (`files/usr/local/lib/dr-state/dr_state/core.py`, unsigned branch of `cmd_install_grub`) | p1 |
 | States | top-level `@os-*`, default subvolume 5 (`install-btrfs.sh:88-92`; `py/storage/btrfs.py:47-48`, `:60-80`) | `rpool/ROOT/os-*` (`ZFS-POC-PLAN.md:37-43`) |
 | Kernels | in each state's `/boot`, no `/boot` partition | in each BE |
 | Excluded | D18 + `@usr-local`, NOCOW on docker, containers, postgresql, mysql (`install-btrfs.sh:75-77`), plus C14 | `rpool/DATA/*` |
@@ -74,7 +74,7 @@ Hibernation is not supported. ZFS has no swap: a zvol can deadlock (`DESIGN-GUID
 (`install-btrfs.sh:172-190`), from P-27a `dr-state enroll --sysroot` (C12). Off: the same layout with stock boot,
 enrollable later. Per boot path:
 - **btrfs + GRUB, off:** stock GRUB via `grub-install --removable --no-nvram`; the firmware path
-  `EFI/BOOT/BOOTX64.EFI` is what `install-grub` replaces on enrollment (`files/usr/local/lib/dr-state/dr_state/core.py:1103-1120`). The flags are not
+  `EFI/BOOT/BOOTX64.EFI` is what `install-grub` replaces on enrollment (`files/usr/local/lib/dr-state/dr_state/core.py`, unsigned branch of `cmd_install_grub`). The flags are not
   remembered: a `grub-efi-amd64` upgrade re-runs `grub-install` (U2), writing `EFI/debian/grubx64.efi` and an NVRAM
   entry, possibly in v2 stage one's upgrade (`installer.py:1545`), and that entry ignores dr's default. So off
   installs preset debconf `grub2/force_efi_extra_removable=true` and `grub2/update_nvram=false`; enrollment
@@ -136,10 +136,11 @@ of the fresh case (`py/core.py:959-975`).
 - Debian 13 or later, `python3` >= 3.13 with full stdlib (core D1, D2), UEFI, Secure Boot off (`mokutil
   --sb-state`; dr's GRUB image is unsigned, D27).
 - Root on btrfs or ZFS, one device, not on LUKS, LVM or md (Q10).
-- ESP vfat, GPT partition 1 of the boot disk (`files/usr/local/lib/dr-state/dr_state/core.py:1118`); >= 512 MiB free for systemd-boot (ready layouts only).
+- ESP vfat; signed GRUB uses the `/EFI/debian` prefix and its delegator addresses the ESP by the UUID in fstab, while
+  the unsigned image prefix is `/EFI/dr` (neither chain names a GPT partition number); >= 512 MiB free for systemd-boot
+  (ready layouts only).
 - Kernel and initramfs in the root's `/boot`; a separate `/boot` partition is folded into the new state and left
-  unused. For an ext `/boot`, which the source's entry still reads, `install-grub` adds `ext2` in the GRUB
-  image module list (`files/usr/local/lib/dr-state/dr_state/core.py:1118-1134`), else the case is refused.
+  unused. The current unsigned GRUB image does not include the `ext2` module, so an ext `/boot` is unsupported.
 - btrfs free space: estimated free >= max(2 GiB, 5 %) plus every path copied into a NOCOW subvolume, since btrfs
   refuses clones between COW and NOCOW files (proposal, U9). ZFS: the size of every copied path (U10).
 - No `@os-*` except a ready layout's one state; `/.top`, if mounted, is `subvolid=5`; no active swapfile in the

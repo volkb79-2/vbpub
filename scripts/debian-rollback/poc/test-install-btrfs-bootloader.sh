@@ -23,6 +23,14 @@ run_dry() { # run_dry LABEL ARGS...
   [ "$rc" = 0 ] || bad "$label: expected exit 0, got $rc"
 }
 
+run_dry_trace() { # run_dry_trace LABEL ARGS...; retain stdout/stderr ordering in one trace
+  local label=$1; shift
+  cases=$((cases + 1))
+  "$INSTALL" --dry-run --yes --device /dev/dr-not-used "$@" >"$WORK/$label.trace" 2>&1
+  local rc=$?
+  [ "$rc" = 0 ] || bad "$label: expected exit 0, got $rc"
+}
+
 contains() { # contains LABEL FILE NEEDLE
   cases=$((cases + 1))
   grep -Fq -- "$3" "$2" || bad "$1: '$2' lacks '$3'"
@@ -31,6 +39,11 @@ contains() { # contains LABEL FILE NEEDLE
 absent() {
   cases=$((cases + 1))
   if grep -Fq -- "$3" "$2"; then bad "$1: '$2' unexpectedly contains '$3'"; fi
+}
+
+has_line() { # has_line LABEL FILE TEXT: TEXT must be a WHOLE line, so a short value cannot match inside another
+  cases=$((cases + 1))
+  grep -Fxq -- "$3" "$2" || bad "$1: '$2' has no line '$3'"
 }
 
 assert_include() { # assert_include LABEL FILE PACKAGE_LIST
@@ -65,6 +78,25 @@ assert_payload_order() { # assert_payload_order LABEL DRY_TRACE
     :
   else
     bad "$label usr payload or post-gen-menu hook activation order is wrong"
+  fi
+}
+
+assert_signed_delegator_order() { # assert_signed_delegator_order LABEL MERGED_TRACE
+  local label=$1 file=$2 delegator install initialize menu
+  delegator=$(grep -nFx 'configfile /EFI/dr/grub.cfg' "$file" | cut -d: -f1 || true)
+  install=$(grep -nF 'chroot /mnt/drtarget /usr/local/sbin/dr-state install-grub' "$file" | cut -d: -f1 || true)
+  initialize=$(grep -nF 'chroot /mnt/drtarget /usr/local/sbin/dr-state initialize-state' "$file" | cut -d: -f1 || true)
+  menu=$(grep -nF 'chroot /mnt/drtarget /usr/local/sbin/dr-state gen-menu --default @os-000001-' "$file" | cut -d: -f1 || true)
+  cases=$((cases + 1))
+  if [ -z "$delegator" ] || [ -z "$install" ] || [ -z "$initialize" ] || [ -z "$menu" ]; then
+    bad "$label delegator or dr-state install sequence is missing from the trace"
+    return
+  fi
+  cases=$((cases + 1))
+  if [ "$delegator" -lt "$install" ] && [ "$install" -lt "$initialize" ] && [ "$initialize" -lt "$menu" ]; then
+    :
+  else
+    bad "$label delegator write and dr-state install sequence are out of order"
   fi
 }
 
@@ -377,9 +409,15 @@ sed -n '/^# BEGIN target tool helpers$/,/^# END target tool helpers$/p' \
 # shellcheck disable=SC1091  # extracted from the installer under test
 source "$WORK/target-helpers.sh"
 cases=$((cases + 1))
-[ "$(target_tools_for grub)" = "grub-mkimage grub-editenv" ] || bad "grub target tools are not derived"
+[ "$(target_tools_for grub 0)" = "grub-mkimage grub-editenv" ] \
+  || bad "grub target tools are not derived"
+# The signed chain copies Debian's two signed stages instead of building an image, so grub-mkimage is not a target
+# tool there: requiring it would refuse an install that never runs it.
 cases=$((cases + 1))
-[ "$(target_tools_for systemd-boot)" = "bootctl" ] || bad "systemd-boot target tools are not derived"
+[ "$(target_tools_for grub 1)" = "grub-editenv" ] \
+  || bad "signed grub target tools still require grub-mkimage"
+cases=$((cases + 1))
+[ "$(target_tools_for systemd-boot 0)" = "bootctl" ] || bad "systemd-boot target tools are not derived"
 T=$WORK/target-root
 mkdir -p "$T/usr/bin" "$T/usr/sbin"
 touch "$T/usr/bin/bootctl" "$T/usr/sbin/grub-mkimage"
@@ -421,6 +459,50 @@ gm=$(grep -nF 'gen-menu --default @os-000001-' "$WORK/sdboot.err" | cut -d: -f1)
   || bad "sdboot BLS override must precede debootstrap, and bootloader setup/state capture must precede gen-menu"
 assert_payload_order sdboot "$WORK/sdboot.err"
 assert_payload_order grub "$WORK/grub-default.err"
+
+# --- --secure-boot: the signed chain (shim + signed GRUB) replaces the unsigned GRUB image ------------------
+# The unsigned image is built by grub-mkimage inside the chroot: a Secure Boot firmware will not start it. With
+# --secure-boot the same install instead writes Debian's shim (first stage) and its signed GRUB second stage. The
+# unsigned package list above stays exactly as it is: this is a SECOND list for a second chain.
+run_dry grub-secure --secure-boot --bootloader grub
+assert_include secure-boot "$WORK/grub-secure.err" \
+  linux-image-amd64,grub-efi-amd64-signed,shim-signed,btrfs-progs,initramfs-tools,systemd-sysv,dbus,dbus-user-session,libpam-systemd,python3,openssh-server,cloud-init,sudo,locales,ifupdown,isc-dhcp-client,dosfstools,ca-certificates
+contains secure-boot-install-grub "$WORK/grub-secure.err" \
+  'chroot /mnt/drtarget /usr/local/sbin/dr-state install-grub'
+# The installed target records which chain it boots (signed-shim, or os for the unsigned image). The record is
+# written in both modes, so a reader never has to infer the chain from what happens to be in /usr/lib. The value is
+# the only content that write_file emits in a dry run, and the chmod trace names the file it lands in.
+has_line secure-boot-chain-value "$WORK/grub-secure.out" 'signed-shim'
+has_line unsigned-chain-value "$WORK/grub-default.out" 'os'
+# The chain record is written in BOTH modes (D-E), so its absence is a defect in the unsigned path too; reading
+# it must not be the way a reader guesses which chain was installed.
+for f in grub-secure grub-default; do
+  contains "chain-path-$f" "$WORK/$f.err" '+ chmod 644 /mnt/drtarget/etc/dr-boot-chain'
+done
+# The signed GRUB's embedded prefix is /EFI/debian, so that stub is the file the firmware chain reads; it
+# delegates to the menu dr-state owns and regenerates. Nothing else may live in EFI/debian/grub.cfg.
+contains secure-boot-delegator-uuid "$WORK/grub-secure.out" 'search --no-floppy --fs-uuid --set=root ESP-UUID'
+contains secure-boot-delegator-target "$WORK/grub-secure.out" 'configfile /EFI/dr/grub.cfg'
+contains secure-boot-delegator-dir "$WORK/grub-secure.err" '+ mkdir -p /mnt/drtarget/boot/efi/EFI/debian'
+absent unsigned-no-delegator "$WORK/grub-default.out" 'configfile /EFI/dr/grub.cfg'
+absent unsigned-no-signed-packages "$WORK/grub-default.err" 'shim-signed'
+# Capture both streams together so the printed delegator payload can be ordered against the later chroot commands.
+run_dry_trace grub-secure-order --secure-boot --bootloader grub
+assert_signed_delegator_order grub-secure-order "$WORK/grub-secure-order.trace"
+# Secure Boot has no systemd-boot second stage in this installer. Refuse by name, naming both choices, before
+# anything (the zap included) has been written: the refusal is a policy decision about this install, not a failure
+# discovered later on a disk that is already being rewritten.
+cases=$((cases + 1))
+if "$INSTALL" --dry-run --yes --device /dev/dr-not-used --secure-boot --bootloader systemd-boot \
+    >"$WORK/secure-sdboot.out" 2>"$WORK/secure-sdboot.err"; then
+  bad "--secure-boot was accepted together with --bootloader systemd-boot"
+fi
+refusal=$(grep -F 'install-btrfs: ' "$WORK/secure-sdboot.err" | head -n1 || true)
+cases=$((cases + 1))
+case "$refusal" in *grub*) ;; *) bad "--secure-boot + systemd-boot refusal does not name --bootloader grub: '$refusal'" ;; esac
+cases=$((cases + 1))
+case "$refusal" in *systemd-boot*) ;; *) bad "--secure-boot + systemd-boot refusal does not name systemd-boot: '$refusal'" ;; esac
+absent secure-sdboot-not-zapped "$WORK/secure-sdboot.err" '+ sgdisk --zap-all'
 
 cases=$((cases + 1))
 if "$INSTALL" --dry-run --yes --device /dev/dr-not-used --bootloader grub2 >/dev/null 2>&1; then

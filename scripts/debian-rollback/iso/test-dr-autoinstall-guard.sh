@@ -41,6 +41,65 @@ for bad_marker in missing malformed multiple; do
   [ "$rc" != 0 ] || { echo "FAIL target-bootloader-$bad_marker-REFUSES"; fail=1; }
 done
 
+# The ISO secure-boot marker, read from the payload DIRECTORY (`dr-autoinstall _secure-boot DIR`): a `yes` marker
+# selects the signed shim/GRUB chain, an ABSENT marker selects the unsigned chain (every image built before this option
+# existed carries none), and any other content is refused by name - never read as the unsigned chain, because that would
+# install an unsigned system on a Secure-Boot-ON host while the operator asked for the signed one.
+secure_case() { # secure_case LABEL WANT_RC [CONTENT]  (CONTENT __absent__ = no marker file at all)
+  local label=$1 want_rc=$2 content=${3-__absent__} dir=$WORK/secure-$1 rc
+  rm -rf "$dir"; mkdir -p "$dir"
+  [ "$content" = __absent__ ] || printf '%s' "$content" >"$dir/secure-boot"
+  "$HERE/dr-autoinstall" _secure-boot "$dir" >"$WORK/$label.out" 2>"$WORK/$label.err"; rc=$?
+  [ "$rc" = "$want_rc" ] || { echo "FAIL secure-boot-$label: want rc $want_rc, got $rc ($(cat "$WORK/$label.err"))"; fail=1; }
+}
+secure_case yes 0 $'yes\n'
+secure_case yes-crlf 0 $'yes\r\n'
+secure_case absent 0
+secure_case no 1 $'no\n'
+secure_case true 1 $'true\n'
+secure_case blank 1 $'\n'
+secure_case empty 1 ''
+secure_case double 1 $'yes\nyes\n'
+secure_case yes-double-newline 1 $'yes\n\n'
+secure_case yes-space 1 $'yes \n'
+secure_case yesY 1 'yesY'
+secure_case uppercase 1 'YEs'
+secure_case_symlink() { # a marker symlink is present but is not a regular marker file
+  local dir=$WORK/secure-symlink rc
+  mkdir -p "$dir"
+  printf 'yes\n' >"$dir/target"
+  ln -s target "$dir/secure-boot"
+  "$HERE/dr-autoinstall" _secure-boot "$dir" >"$WORK/symlink.out" 2>"$WORK/symlink.err"; rc=$?
+  [ "$rc" = 1 ] || { echo "FAIL secure-boot-symlink: want rc 1, got $rc ($(cat "$WORK/symlink.err"))"; fail=1; }
+}
+secure_case_symlink
+secure_case_dangling_symlink() { # a dangling marker symlink is present, not an absent unsigned marker
+  local dir=$WORK/secure-dangling-symlink rc
+  mkdir -p "$dir"
+  ln -s missing-target "$dir/secure-boot"
+  "$HERE/dr-autoinstall" _secure-boot "$dir" >"$WORK/dangling-symlink.out" 2>"$WORK/dangling-symlink.err"; rc=$?
+  [ "$rc" = 1 ] || { echo "FAIL secure-boot-dangling-symlink: want rc 1, got $rc ($(cat "$WORK/dangling-symlink.err"))"; fail=1; }
+}
+secure_case_dangling_symlink
+[ "$(cat "$WORK/yes.out")" = yes ] || { echo "FAIL secure-boot-yes: it did not print 'yes'"; fail=1; }
+[ "$(cat "$WORK/yes-crlf.out")" = yes ] || { echo "FAIL secure-boot-yes-crlf: it did not print 'yes'"; fail=1; }
+[ ! -s "$WORK/absent.out" ] || { echo "FAIL secure-boot-absent: an absent marker printed '$(cat "$WORK/absent.out")', want nothing"; fail=1; }
+for n in no true blank empty double yes-double-newline yes-space yesY uppercase symlink dangling-symlink; do
+  grep -q 'secure-boot marker' "$WORK/$n.err" \
+    || { echo "FAIL secure-boot-$n: the refusal does not name the marker: $(cat "$WORK/$n.err")"; fail=1; }
+done
+# The marker the runner reads must come from the ISO payload directory and reach the installer's argv, and the run must
+# say which chain it installs. Each is a source line grep (the value only exists at run time on the live medium).
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'secure_boot_from_dir "$HERE"' "$HERE/dr-autoinstall" \
+  || { echo "FAIL secure-boot-read: dr-autoinstall does not read the marker from its payload directory"; fail=1; }
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'args+=(--secure-boot)' "$HERE/dr-autoinstall" \
+  || { echo "FAIL secure-boot-argv: dr-autoinstall does not pass --secure-boot to install-btrfs.sh"; fail=1; }
+# shellcheck disable=SC2016  # the searched text is the script's literal source line
+grep -Fq 'marker "BOOT-CHAIN chain=$TARGET_BOOT_CHAIN"' "$HERE/dr-autoinstall" \
+  || { echo "FAIL secure-boot-marker: dr-autoinstall prints no BOOT-CHAIN marker"; fail=1; }
+
 printf '\n\nEFI\ndrroot\n' >"$WORK/labels";   check "drroot-on-a-partition-is-detected" 0
 # lsblk itself failing must NOT read as "clean": the guard fails closed (rc 0 = holds a system = the runner refuses)
 cat >"$WORK/bin/lsblk-fail" <<'EOF'
@@ -178,7 +237,14 @@ fi
 # `refuse` replaced by a recorder. Nothing of the real runner executes and nothing touches a disk.
 # shellcheck disable=SC2016  # the single-quoted sed range is a literal source line, never an expansion
 sed -n '/^# BEGIN installer arguments/,/^# END installer arguments/p' "$HERE/dr-autoinstall" >"$WORK/installer-args.sh"
-if [ ! -s "$WORK/installer-args.sh" ] || ! grep -Fq 'installer_args() {' "$WORK/installer-args.sh"; then
+sed -n '/^secure_boot_from_dir() {/,/^}/p' "$HERE/dr-autoinstall" >"$WORK/secure-boot-helper.sh"
+sed -n '/^TARGET_BOOT_CHAIN=os$/,/^marker "BOOT-CHAIN chain=/p' "$HERE/dr-autoinstall" \
+  >"$WORK/secure-boot-selection.sh"
+# shellcheck disable=SC2016  # searched strings are literal production source, not expansions
+if [ ! -s "$WORK/installer-args.sh" ] || ! grep -Fq 'installer_args() {' "$WORK/installer-args.sh" \
+  || [ ! -s "$WORK/secure-boot-helper.sh" ] \
+  || ! grep -Fq 'secure_boot_from_dir "$HERE"' "$WORK/secure-boot-selection.sh" \
+  || ! grep -Fq 'TARGET_BOOT_CHAIN=signed-shim' "$WORK/secure-boot-selection.sh"; then
   echo "FAIL installer-argv: the argument assembly block is gone from dr-autoinstall"; fail=1
 else
   PAYLOAD=$WORK/payload
@@ -186,12 +252,13 @@ else
   printf 'ssh-ed25519 AAAAbakedKeyOne root@a\nssh-rsa AAAAbakedKeyTwo root@b\n' >"$PAYLOAD/root-authorized-keys"
   # shellcheck disable=SC2016  # a literal crypt-shaped string, never an expansion
   printf '%s\n' '$6$isosalt$isoHashValue' >"$PAYLOAD/root-password-hash"
-  # The driver takes MODE, SETTINGS (one KEY=VALUE per line) and NOPW=empty|broken. `broken` replaces password_args
-  # with a helper that prints no option, the shape a removed or broken helper would have.
+  # The driver reads the marker in this payload directory, then takes MODE, SETTINGS (one KEY=VALUE per line) and
+  # NOPW=empty|broken. `broken` replaces password_args with a helper that prints no option, the shape a removed or
+  # broken helper would have.
   cat >"$WORK/argv-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
 set -uo pipefail
-HERE=$1; PW=$2; IA=$3; MODE=$4; SETTINGS=$5; BROKEN=${6:-}
+HERE=$1; PW=$2; IA=$3; SB=$4; CHAIN=$5; MODE=$6; SETTINGS=$7; BROKEN=${8:-}
 target=/dev/vda
 TARGET_BOOTLOADER=grub
 ROOT_PASSWORD_MODE=$MODE
@@ -200,18 +267,25 @@ while IFS= read -r line; do
   [ -z "$line" ] || S[${line%%=*}]=${line#*=}
 done <<<"$SETTINGS"
 refuse() { printf 'REFUSED %s\n' "$*"; exit 1; }
-# shellcheck disable=SC1090  # both paths are given by the test
+marker() { :; }
+# shellcheck disable=SC1090  # all sourced paths are given by the test
+. "$SB"
 . "$PW"
 . "$IA"
+. "$CHAIN"
 if [ "$BROKEN" = broken ]; then password_args() { return 0; }; fi
 installer_args
 printf 'joined:%s\n' "${args[*]}"
 DRIVER
-  # run_argv MODE SETTINGS [broken] -> $WORK/argv.out; sets ARGV_RC
-  run_argv() {
+  # run_argv MODE SETTINGS [broken] [marker-content] -> $WORK/argv.out; sets ARGV_RC
+  run_argv() { # run_argv MODE SETTINGS [broken] [marker-content]
+    local marker=${4-__absent__}
+    rm -f "$PAYLOAD/secure-boot"
+    [ "$marker" = __absent__ ] || printf '%s' "$marker" >"$PAYLOAD/secure-boot"
     ARGV_RC=0
     bash "$WORK/argv-driver.sh" "$PAYLOAD" "$WORK/pw-helpers.sh" "$WORK/installer-args.sh" \
-      "$1" "$2" "${3:-}" >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
+      "$WORK/secure-boot-helper.sh" "$WORK/secure-boot-selection.sh" "$1" "$2" "${3:-}" \
+      >"$WORK/argv.out" 2>"$WORK/argv.err" || ARGV_RC=$?
   }
   joined() { sed -n 's/^joined://p' "$WORK/argv.out"; }
   argv_is() { # argv_is LABEL MODE SETTINGS EXPECT_JOINED
@@ -253,6 +327,22 @@ SUITE=trixie
 MIRROR=https://mirror.example/debian
 SECURITY_MIRROR=https://mirror.example/debian-security" \
     "--device /dev/vda --yes --bootloader grub --hostname h1 --suite trixie --mirror https://mirror.example/debian --security-mirror https://mirror.example/debian-security $BAKED_ARGS --root-password-first-boot"
+  # 6b. the signed chain: the marker's decision reaches the installer as --secure-boot, right after the bootloader
+  argv_chain_is() { # argv_chain_is LABEL MARKER_CONTENT MODE SETTINGS EXPECT_JOINED
+    run_argv "$3" "$4" "" "$2"
+    if [ "$ARGV_RC" != 0 ]; then
+      echo "FAIL installer-argv-$1: refused (rc=$ARGV_RC): $(tr '\n' ' ' <"$WORK/argv.out")"; fail=1
+      return
+    fi
+    [ "$(joined)" = "$5" ] \
+      || { echo "FAIL installer-argv-$1: got '$(joined)', want '$5'"; fail=1; }
+  }
+  argv_chain_is secure-boot $'yes\n' first-boot '' \
+    "--device /dev/vda --yes --bootloader grub --secure-boot $BAKED_ARGS --root-password-first-boot"
+  # and the unsigned chain passes NO such option: an installed system must never be moved onto the signed chain by a
+  # flag this build did not set
+  argv_chain_is unsigned-chain-omits-flag __absent__ first-boot '' \
+    "--device /dev/vda --yes --bootloader grub $BAKED_ARGS --root-password-first-boot"
   # 7. a first-boot install for another suite is REFUSED by name, before the installer (the only disk writer) runs
   run_argv first-boot 'SUITE=bookworm'
   if [ "$ARGV_RC" = 0 ] || ! grep -q '^REFUSED ' "$WORK/argv.out"; then
