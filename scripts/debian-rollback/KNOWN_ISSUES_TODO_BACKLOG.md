@@ -746,3 +746,31 @@ This row should be closed only when a boot with **no** DHCP server still reaches
 
 **Note on ordering.** DR-193 (deterministic guest network) is not a prerequisite for this row and should not gate it; this row *removes* the installer's dependence on the network that DR-193 is about.
 
+## DR-195 — `dr-cloud-init-seed-report.service` is in an ordering cycle and is SKIPPED on every boot
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`:869-870`, `:882`), DR-193
+
+**Problem (measured 2026-12-05 on the btrfs acceptance boot).** systemd logs, at every boot:
+`cloud-final.service: Found ordering cycle on multi-user.target/start` → `dependency on
+dr-cloud-init-seed-report.service/start` → `dependency on cloud-final.service/start` → **`Job
+dr-cloud-init-seed-report.service/start deleted to break ordering cycle`** → `[SKIP] Ordering cycle found,
+skipping dr-cloud-init-seed-report.service`.
+
+**Cause.** The unit is written with `Wants=cloud-final.service` + `After=cloud-final.service`
+(`install-btrfs.sh:869-870`) and `WantedBy=multi-user.target`. cloud-final is itself pulled into `multi-user`,
+so ordering this unit *after* cloud-final while pulling it *from* multi-user closes the loop, and systemd
+resolves it by deleting the unit's start job. **Net effect: the unit never runs, so the one-line console report
+it exists to produce never appears on any installed system.** Nobody has ever seen its output.
+
+**Wanted.** Break the cycle without losing the ordering intent — the unit must run after cloud-final *when
+cloud-final is in this transaction*, so it should be pulled by something other than `multi-user`
+(`WantedBy=cloud-final.service` would be circular too, so a `multi-user.target.wants`-free pull such as
+`WantedBy=cloud-config.service` would still be wrong if cloud-config also orders on it). The correct shape needs
+a decision, not a guess, and the red test should assert that systemd no longer logs an ordering cycle for this
+unit and that its `ExecStart` actually runs.
+
+**Why this matters for the console question.** It is the only unit in the boot designed to *report* on the
+console when cloud-init cannot find a seed. That is precisely the situation DR-189 and DR-193 leave an operator
+in — a boot that says nothing on the console about why it stopped — and the reporting unit is silently skipped
+by a cycle of our own making.
+
