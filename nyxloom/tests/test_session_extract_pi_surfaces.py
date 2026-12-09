@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -508,6 +509,35 @@ def test_pi_session_listing_skips_child_directory_that_disappears_before_visit(
     assert disappearing_stat_calls == 1
     assert [node.id for node in nodes] == [SESSION_ID]
     assert nodes[0].path == str(survivor)
+
+
+def test_pi_directory_walk_skips_a_disappeared_pending_directory(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    disappearing = root / "vanished-after-enumeration"
+    from nyxloom.session_extract import locate
+
+    monkeypatch.setattr(
+        locate, "_entry_mode_if_present", lambda _path: stat.S_IFDIR,
+    )
+    monkeypatch.setattr(
+        sessions, "_scan_directory",
+        lambda path: [disappearing] if path == root else [],
+    )
+    original_stat = Path.stat
+    stat_calls = 0
+
+    def disappear(candidate, *args, **kwargs):
+        nonlocal stat_calls
+        if candidate == disappearing:
+            stat_calls += 1
+            raise FileNotFoundError("fixture disappeared before visit")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", disappear)
+
+    assert sessions._list_pi_directory(root, recurse=True) == []
+    assert stat_calls == 1
 
 
 def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_reads(
