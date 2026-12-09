@@ -3996,8 +3996,6 @@ impl<B: Backend + QueryBackend> Server<B> {
         d.settle_all();
         assert_clean(&d, "after the run");
     }
-}
-
 
     fn end_next(frame: &[u8]) -> Option<String> {
         let body = frame_payload(frame);
@@ -5783,3 +5781,4 @@ impl<B: Backend + QueryBackend> Server<B> {
         assert_series_release_count(&d, series_view, 1);
         assert_clean(&d, "fatal close");
     }
+}
