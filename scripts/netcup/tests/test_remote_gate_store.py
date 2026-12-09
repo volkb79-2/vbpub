@@ -9,8 +9,10 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -29,9 +31,9 @@ exit "${FAKE_RC:-0}"
 '''
 
 
-def run_job(sb, stores, setup="", max_mib=512, rc=0, seeds=()):
-    """Render the real job for these (raw, unnormalised) store paths and run it in bash; returns the CompletedProcess."""
-    _exe(sb.rgbin, STORE_RUN_GATE)
+def render_job_file(sb, stores, setup="", max_mib=512, rc=0, seeds=(), cap=None, rg_script=STORE_RUN_GATE):
+    """Render the real job into sb.tmp/job.sh, with the sandbox's own pressure files and pid path, and return its path."""
+    _exe(sb.rgbin, rg_script)
     sb.env["FAKE_STORE_SETUP"] = setup
     sb.env["FAKE_RC"] = str(rc)
     sb.env["FAKE_VERDICT"] = "PASS" if rc == 0 else "FAIL"
@@ -41,11 +43,21 @@ def run_job(sb, stores, setup="", max_mib=512, rc=0, seeds=()):
     host.repos = {"vbpub": {"run_gate_bins": [str(sb.rgbin)]}}
     text = rg.render_job(host, "j1", {"sha": sha, "base": None, "tags": []}, "docs", ".", "", 0, [], "vbpub",
                          collect_stores=stores, store_max_mib=max_mib, seed_stores=seeds)
+    if cap is not None:
+        # the rendered job's own cancel window, made short enough for a test to watch it expire (it is a constant, not a knob)
+        text, n = re.subn(r"^STORE_CANCEL_CAP_S=\d+\n", f"STORE_CANCEL_CAP_S={int(cap)}\n", text, flags=re.M)
+        assert n == 1, "the rendered job carries no STORE_CANCEL_CAP_S line for a test to bound"
     (sb.tmp / "mem").write_text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
     (sb.tmp / "io").write_text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
     text = text.replace("/proc/pressure/memory /proc/pressure/io", f"{sb.tmp}/mem {sb.tmp}/io").replace("/tmp/rg-j1.pid", str(sb.tmp / "rg-j1.pid"))
     path = sb.tmp / "job.sh"
     path.write_text(text)
+    return path
+
+
+def run_job(sb, stores, setup="", max_mib=512, rc=0, seeds=()):
+    """Render the real job for these (raw, unnormalised) store paths and run it in bash; returns the CompletedProcess."""
+    path = render_job_file(sb, stores, setup, max_mib, rc, seeds)
     return subprocess.run(["bash", str(path)], env=sb.env, capture_output=True, text=True, timeout=120)
 
 
@@ -191,9 +203,221 @@ def test_the_job_with_stores_is_valid_bash(tmp_path):
     host = hosts()["r1002"]
     text = rg.render_job(host, "t", {"sha": SHA, "base": None, "tags": []}, "docs", ".", "", 0, [], "vbpub", collect_stores=["a/b", "c"], store_max_mib=7)
     assert "STORES=(a/b c)\n" in text and f"STORE_MAX_BYTES={7 * 1024 * 1024}\n" in text and "@@" not in text
+    assert f"STORE_CANCEL_CAP_S={rg.STORE_CANCEL_CAP_S}\n" in text  # the rendered cancel window is the script's own constant
     p = tmp_path / "j.sh"
     p.write_text(text)
     subprocess.run(["bash", "-n", str(p)], check=True)
+
+
+# ---- cancel (TERM/INT): a cancelled run's store outlives its throwaway checkout ----
+
+LANE_UNTIL_CANCELLED = r'''#!/usr/bin/env bash
+ck=$(ls -d "$ASSAY_GATE_HOST_REPO_ROOT"/.worktrees/rg-*)
+cd "$ck" && eval "${FAKE_STORE_SETUP:-:}"
+: > "$FAKE_LANE_READY"
+while [[ ! -e $FAKE_LANE_GO ]]; do sleep 0.05; done
+echo "run-gate: lane '$1' verdict ${FAKE_VERDICT:-PASS}; exit_code ${FAKE_RC:-0}; log /tmp/run-gate/lanes/none.log"
+exit "${FAKE_RC:-0}"
+'''
+
+FAKE_TAR_BLOCKING = """#!/usr/bin/env bash
+# the archive pack waits for the test's own go file: a deterministic "this pack is running" point, no sleep decides a verdict
+case "$*" in *assay-store.tgz.part*) : > "$FAKE_PACK_READY"; while [[ ! -e $FAKE_PACK_GO ]]; do sleep 0.05; done;; esac
+exec /usr/bin/tar "$@"
+"""
+
+FAKE_TAR_STUCK = """#!/usr/bin/env bash
+# the archive pack never returns: only the job's cancel window can end it (the test never writes the go file)
+case "$*" in *assay-store.tgz.part*) : > "$FAKE_PACK_READY"; while :; do sleep 0.05; done;; esac
+exec /usr/bin/tar "$@"
+"""
+
+LANE_IGNORING_TERM = r'''#!/usr/bin/env bash
+# a lane that does not die on TERM: only the job's cancel window ends the wait for it
+trap '' TERM INT
+ck=$(ls -d "$ASSAY_GATE_HOST_REPO_ROOT"/.worktrees/rg-*)
+cd "$ck" && eval "${FAKE_STORE_SETUP:-:}"
+: > "$FAKE_LANE_READY"
+while [[ ! -e $FAKE_LANE_GO ]]; do sleep 0.05; done
+'''
+
+
+def flag(sb, name, filename):
+    """A path the job's own step creates and the test waits for; its env name carries it into the fake step."""
+    p = sb.tmp / filename
+    sb.env[name] = str(p)
+    return p
+
+
+def start(sb, stores, setup="", **kw):
+    """Start the real job in bash and keep its output for the assertions after it has been signalled."""
+    path = render_job_file(sb, stores, setup, **kw)
+    return subprocess.Popen(["bash", str(path)], env=sb.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def wait_for(path, proc, timeout=120):
+    """Wait for the flag a job step creates; a job that ended first, or a flag that never appears, is a named failure."""
+    limit = time.monotonic() + timeout
+    while not Path(path).exists():
+        assert proc.poll() is None, f"the job ended (rc {proc.returncode}) before {Path(path).name} appeared"
+        assert time.monotonic() < limit, f"{Path(path).name} did not appear within {timeout}s"
+        time.sleep(0.02)
+
+
+def finish(proc, timeout=180):
+    out = proc.communicate(timeout=timeout)[0]
+    return proc.returncode, out
+
+
+def stop(proc):
+    """A job that never got its signal is killed here, so a failing assertion cannot leave a bash job behind."""
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait(timeout=30)
+
+
+def store_archive_sums(sandbox):
+    tgz = rgd(sandbox) / "assay-store.tgz"
+    sums = (rgd(sandbox) / "assay-store.tgz.sha256").read_text().split()
+    assert sums == [hashlib.sha256(tgz.read_bytes()).hexdigest(), "assay-store.tgz"]
+    return tgz
+
+
+def test_a_cancel_with_collect_store_packs_the_store_then_exits_143(sandbox):
+    lane_ready, lane_go = flag(sandbox, "FAKE_LANE_READY", "lane-ready"), flag(sandbox, "FAKE_LANE_GO", "lane-go")
+    proc = start(sandbox, [STORE], tree_setup(), rg_script=LANE_UNTIL_CANCELLED)
+    try:
+        wait_for(lane_ready, proc)
+        proc.send_signal(signal.SIGTERM)
+        lane_go.touch()  # release the fake lane even if the job's own SIGTERM to it arrives late
+        rc, out = finish(proc)
+    finally:
+        stop(proc)
+    assert rc == 143, out
+    assert (rgd(sandbox) / "rc").read_text().strip() == "143"
+    assert f"STORE-COLLECTED {STORE}" in out and "STORE-COLLECT-CUT-SHORT" not in out
+    tgz = store_archive_sums(sandbox)
+    assert not (rgd(sandbox) / "assay-store.tgz.part").exists() and not (rgd(sandbox) / "assay-store.err").exists()
+    assert [n for n, _ in listing(tgz)] == sorted([STORE, f"{STORE}/a.json", f"{STORE}/empty", f"{STORE}/sub", f"{STORE}/sub/b.json", f"{STORE}/sub/blob.bin"])
+    lines = out.splitlines()
+    assert next(i for i, x in enumerate(lines) if "STORE-COLLECTED" in x) < next(i for i, x in enumerate(lines) if "removed checkout" in x)
+    assert not list((sandbox.home / "checkouts" / "vbpub" / ".worktrees").glob("rg-*"))
+
+
+def test_a_signal_during_the_runs_own_collection_leaves_the_archive_intact_and_exits_143(sandbox):
+    pack_ready, pack_go = flag(sandbox, "FAKE_PACK_READY", "pack-ready"), flag(sandbox, "FAKE_PACK_GO", "pack-go")
+    _exe(sandbox.tmp / "bin" / "tar", FAKE_TAR_BLOCKING)
+    proc = start(sandbox, [STORE], tree_setup())
+    try:
+        wait_for(pack_ready, proc)  # the run's own collection is inside its pack
+        proc.send_signal(signal.SIGTERM)
+        pack_go.touch()  # the pack itself must not be interrupted, so it is allowed to finish
+        rc, out = finish(proc)
+    finally:
+        stop(proc)
+    assert rc == 143, out
+    assert (rgd(sandbox) / "rc").read_text().strip() == "143"
+    assert out.count("terminated by cancel") == 1 and "a store collection is already running" in out
+    assert f"STORE-COLLECTED {STORE}" in out and "CUT-SHORT" not in out
+    store_archive_sums(sandbox)
+    assert not (rgd(sandbox) / "assay-store.tgz.part").exists()
+
+
+def test_the_cancel_window_bounds_the_pack_and_names_the_window_not_the_tree(sandbox):
+    lane_ready, lane_go = flag(sandbox, "FAKE_LANE_READY", "lane-ready"), flag(sandbox, "FAKE_LANE_GO", "lane-go")
+    pack_ready = flag(sandbox, "FAKE_PACK_READY", "pack-ready")
+    _exe(sandbox.tmp / "bin" / "tar", FAKE_TAR_STUCK)
+    proc = start(sandbox, [STORE], tree_setup(), rg_script=LANE_UNTIL_CANCELLED, cap=10)
+    try:
+        wait_for(lane_ready, proc)
+        proc.send_signal(signal.SIGTERM)
+        lane_go.touch()
+        wait_for(pack_ready, proc)  # the handler's own pack is inside its window
+        proc.send_signal(signal.SIGTERM)  # a second one: ignored, never re-entered
+        rc, out = finish(proc)
+    finally:
+        stop(proc)
+    assert rc == 143, out
+    assert f"STORE-COLLECT-CUT-SHORT {STORE} cancel-window" in out  # the window stopped it, not the tree
+    assert "STORE-COLLECT-FAILED" not in out and "STORE-COLLECTED" not in out
+    assert not list(rgd(sandbox).glob("assay-store*"))  # no archive, no .part, no .sha256, no .err
+    assert "done rc=143" in out and (rgd(sandbox) / "rc").read_text().strip() == "143"
+
+
+def test_a_lane_that_ignores_the_cancel_cannot_hold_the_job_past_the_window(sandbox):
+    lane_ready, lane_go = flag(sandbox, "FAKE_LANE_READY", "lane-ready"), flag(sandbox, "FAKE_LANE_GO", "lane-go")
+    proc = start(sandbox, [STORE], tree_setup(), rg_script=LANE_IGNORING_TERM, cap=5)
+    try:
+        wait_for(lane_ready, proc)
+        proc.send_signal(signal.SIGTERM)
+        rc, out = finish(proc)
+    finally:
+        lane_go.touch()  # release the fake lane the job leaves behind: it ignores TERM by design
+        stop(proc)
+    assert rc == 143, out
+    assert "the lane did not stop within 5s; packing the store as it stands" in out
+    assert "STORE-COLLECT-CUT-SHORT" in out and "STORE-COLLECTED" not in out
+    assert not list(rgd(sandbox).glob("assay-store*"))
+
+
+def test_a_pack_that_fails_on_its_own_is_still_collect_failed_inside_the_cancel_window(sandbox):
+    lane_ready, lane_go = flag(sandbox, "FAKE_LANE_READY", "lane-ready"), flag(sandbox, "FAKE_LANE_GO", "lane-go")
+    _exe(sandbox.tmp / "bin" / "tar", FAKE_TAR)
+    proc = start(sandbox, [STORE], tree_setup(), rg_script=LANE_UNTIL_CANCELLED)
+    try:
+        wait_for(lane_ready, proc)
+        proc.send_signal(signal.SIGTERM)
+        lane_go.touch()
+        rc, out = finish(proc)
+    finally:
+        stop(proc)
+    assert rc == 143, out
+    assert f"STORE-COLLECT-FAILED {STORE} pack-failed tar: write error: No space left on device" in out
+    assert "STORE-COLLECT-CUT-SHORT" not in out  # a tree failure is never blamed on the window
+    assert not list(rgd(sandbox).glob("assay-store*"))
+
+
+def blocking_docker(sandbox, ready, go):
+    """A fake docker that blocks the job's pre-lane cockpit probe (`exec ... true`) on flag files: the deterministic cancel point
+    before any checkout exists. Every other call goes to the sandbox's own fake docker."""
+    real = sandbox.tmp / "bin" / "docker-orig"
+    (sandbox.tmp / "bin" / "docker").rename(real)
+    _exe(sandbox.tmp / "bin" / "docker", f'''#!/usr/bin/env bash
+if [[ $1 == exec && ${{!#}} == true ]]; then : > {str(ready)!r}; while [[ ! -e {str(go)!r} ]]; do sleep 0.05; done; fi
+exec {str(real)!r} "$@"
+''')
+
+
+def test_a_cancel_before_the_checkout_exists_says_the_store_was_skipped(sandbox):
+    ready, go = flag(sandbox, "FAKE_DOCKER_READY", "docker-ready"), flag(sandbox, "FAKE_DOCKER_GO", "docker-go")
+    blocking_docker(sandbox, ready, go)
+    proc = start(sandbox, [STORE], tree_setup())
+    try:
+        wait_for(ready, proc)
+        proc.send_signal(signal.SIGTERM)
+        go.touch()
+        rc, out = finish(proc)
+    finally:
+        stop(proc)
+    assert rc == 143, out
+    assert (rgd(sandbox) / "rc").read_text().strip() == "143"
+    assert "STORE-COLLECT-SKIPPED no-checkout" in out and "STORE-COLLECTED" not in out
+    assert not list(rgd(sandbox).glob("assay-store*"))
+
+
+def test_a_cancel_of_a_run_without_collect_store_logs_no_store_line(sandbox):
+    lane_ready, lane_go = flag(sandbox, "FAKE_LANE_READY", "lane-ready"), flag(sandbox, "FAKE_LANE_GO", "lane-go")
+    proc = start(sandbox, [], rg_script=LANE_UNTIL_CANCELLED)
+    try:
+        wait_for(lane_ready, proc)
+        proc.send_signal(signal.SIGTERM)
+        lane_go.touch()
+        rc, out = finish(proc)
+    finally:
+        stop(proc)
+    assert rc == 143, out
+    assert (rgd(sandbox) / "rc").read_text().strip() == "143"
+    assert out.count("terminated by cancel") == 1 and "STORE-" not in out  # exactly what a cancel logged before this change
 
 
 # ---- local side: refusal before anything is sent ----
@@ -292,6 +516,18 @@ def test_a_run_whose_job_packed_nothing_collects_no_store_and_surfaces_the_store
     _, out, rc, run_dir = collected(tmp_path, "", job_log=log)
     assert rc == 0 and "STORE-ABSENT x/y" in out
     assert not (run_dir / "assay-store.tgz").exists() and not (run_dir / "assay-store.tgz.sha256").exists()
+
+
+def test_collect_reports_a_cancelled_runs_cut_short_store_and_keeps_the_cancel_rc(tmp_path):
+    log = ("2026-11-25T10:00:00Z terminated by cancel\n"
+           "2026-11-25T10:00:01Z STORE-COLLECT-CUT-SHORT x/y cancel-window\n"
+           "2026-11-25T10:00:02Z done rc=143\n")
+    _, out, rc, run_dir = collected(tmp_path, "", job_log=log, rc="143")
+    assert rc == 143 and rc != rg.STORE_RC  # the cancel's own code, never the checksum failure of a run that ended 0
+    assert "STORE-COLLECT-CUT-SHORT x/y cancel-window" in out
+    assert not any("STORE-CHECKSUM-MISMATCH" in x for x in out)
+    assert not (run_dir / "assay-store.tgz").exists()
+    assert json.loads((run_dir / "result.json").read_text()) == {"lane": "suite", "verdict": "CANCELLED", "exit_code": 143}
 
 
 def test_a_run_started_without_collect_store_asks_the_host_for_no_store(tmp_path):
