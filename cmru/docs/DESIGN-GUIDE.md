@@ -12,9 +12,10 @@ loadable pair in [CONSUMERS.md](CONSUMERS.md#1-the-two-files).
 
 Version selection is an explicit data refresh. Builds and releases consume committed native
 artifacts, so an upstream publication cannot silently change the dependency graph during a
-release. `cmru versions check` performs a read-only registry query; `cmru versions resolve`
-records the decision and writes the language-native outputs. There is no build, release, gate,
-or scheduled refresh hook.
+release. `cmru versions preview` performs a read-only registry query and explains candidates
+declined by the age cutoff; `cmru versions resolve` records the decision and writes the language-native
+outputs. Builds, gates, and scheduling do not refresh versions implicitly; a release can refresh
+them only with the explicit `--resolve-versions` option.
 
 The 14-day default is a policy window, not a claim that age alone proves safety. A `single`
 target chooses the newest eligible release from one source. An `aligned` target chooses the
@@ -23,8 +24,8 @@ grammar is a SemVer-compatible subset so one target means the same version acros
 Go, and SemVer OCI tags. OCI `selection = "semver"` is the default; `selection = "rolling"`
 accepts a literal non-SemVer tag. Rolling selection is limited to one OCI source with
 `constraint = "*"`, cannot be aligned with package versions, and requires a registry manifest
-digest. The recorded digest makes a moved tag visible to `check` even when its name remains the
-same. A release timestamp exactly at the age cutoff is eligible for both SemVer and rolling OCI
+digest. `preview` makes a moved tag visible even when its name remains the same. A release timestamp
+exactly at the age cutoff is eligible for both SemVer and rolling OCI
 selection; only timestamps later than the cutoff are rejected. An exact override requires a
 reason; when its source timestamp is newer than the cutoff, it also requires a future expiry date.
 An age-window refusal is one message that names the cutoff, when the rejected candidate becomes

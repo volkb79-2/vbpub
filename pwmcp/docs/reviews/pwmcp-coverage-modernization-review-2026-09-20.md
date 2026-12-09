@@ -343,7 +343,7 @@ The alternatives were considered as follows:
 
 ## Consumer-facing generation model
 
-CMRU should minimize project-specific code. `cmru versions init` should offer
+CMRU should minimize project-specific code. `cmru versions adopt` should offer
 project-type templates and inspect known manifests where a fact can be derived:
 
 - Python: read `pyproject.toml` or `requirements.in`, resolve through the
@@ -356,7 +356,7 @@ project-type templates and inspect known manifests where a fact can be derived:
   JSON, HCL, and Jinja-backed output templates.
 
 A Python project should not need to write its own resolver. It should be able
-to run `cmru versions init`, review the generated inputs, and then use
+to run `cmru versions adopt`, review the generated inputs, and then use
 `cmru versions resolve`. CMRU creates the version files the project consumes;
 the project keeps its semantic dependency declarations and gates consume the
 committed generated artifact.

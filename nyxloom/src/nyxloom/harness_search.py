@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import multiprocessing
 import os
 import re
 import select
@@ -15,10 +16,13 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from threading import Lock
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures import (
+    FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait,
+)
 from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
@@ -39,6 +43,7 @@ CLIENTS = ("codex", "claude", "opencode")
 SORT_ORDERS = ("best", "date")
 WORD_MATCHES = ("any", "all")
 TERM_MATCHES = ("exact", "prefix")
+SEARCH_PARTIAL_EXIT = 3
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _NONASCII_BYTES = re.compile(rb"[\x80-\xff]")
 _JSONL_CHUNK_SIZE = 8 * 1024 * 1024
@@ -47,6 +52,17 @@ _PROGRESS_FILE_THRESHOLD = 64 * 1024 * 1024
 _PROGRESS_BYTE_STEP = 16 * 1024 * 1024
 _RG_ARGV_PATH_BUDGET = 128 * 1024
 _TERM_FREQUENCY_CAP = 64
+_RECORD_FREQUENCY_CAP = 2_000
+_BM25_K1 = 1.2
+_BM25_B = 0.75
+_CURRENT_SESSION_ENV = (
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_SESSION_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "OPENCODE_SESSION_ID",
+)
+_CURRENT_SESSION_HEURISTIC_SECONDS = 300
 _RIPGREP_PARALLEL_AFTER_CANDIDATES = 512
 _RIPGREP_MAX_WORKERS = 4
 _RIPGREP_MAX_PENDING_PER_WORKER = 2
@@ -118,12 +134,47 @@ class SearchResult:
 
 
 @dataclass(frozen=True)
+class SkippedStore:
+    client: str
+    reason: str
+
+
+class SearchResults(list[SearchResult]):
+    """List-compatible search hits plus stores that could not be searched."""
+
+    def __init__(
+        self,
+        results: Sequence[SearchResult] = (),
+        *,
+        skipped: Sequence[SkippedStore] = (),
+        searched_clients: Sequence[str] = (),
+        current_session_ambiguity: int = 0,
+    ) -> None:
+        super().__init__(results)
+        self.skipped = tuple(skipped)
+        self.searched_clients = tuple(searched_clients)
+        self.current_session_ambiguity = current_session_ambiguity
+
+
+@dataclass(frozen=True)
 class _Document:
     client: str
     session_id: str
     source: str
     last_activity: str | None
     term_counts: Counter[str]
+    record_count: int = 1
+    current_search_invocation: bool = False
+    modified_epoch: float | None = None
+
+
+@dataclass
+class _SearchRecordFilter:
+    """Record-level state for removing this search call and its result."""
+
+    query_terms: tuple[str, ...]
+    tool_call_ids: set[str]
+    current_invocation_seen: bool = False
 
 
 @dataclass(frozen=True)
@@ -139,6 +190,119 @@ def _terms(text: str) -> tuple[str, ...]:
     if not terms:
         raise SearchError("search query must contain at least one word")
     return terms
+
+
+def _current_session_ids() -> frozenset[str]:
+    return frozenset(
+        value.casefold()
+        for name in _CURRENT_SESSION_ENV
+        if (value := os.environ.get(name, "").strip())
+    )
+
+
+def _walk_mappings(value: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _walk_mappings(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_mappings(child)
+
+
+def _command_values(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                nested = json.loads(value)
+            except json.JSONDecodeError:
+                return
+            yield from _command_values(nested)
+        return
+    if isinstance(value, list):
+        for child in value:
+            if isinstance(child, str):
+                yield child
+            else:
+                yield from _command_values(child)
+        return
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key.casefold() in {"command", "cmd", "script", "argv"}:
+                if isinstance(child, list):
+                    yield " ".join(str(part) for part in child)
+                elif isinstance(child, str):
+                    yield child
+            elif key.casefold() in {"input", "arguments", "args", "state"}:
+                yield from _command_values(child)
+
+
+def _search_record_is_self(
+    record: Any,
+    state: _SearchRecordFilter,
+) -> bool:
+    """Exclude the nyxloom-harness search tool call and its paired result."""
+    if not isinstance(record, dict):
+        return False
+    call_ids: set[str] = set()
+    result_ids: set[str] = set()
+    is_search_call = False
+    current_invocation = False
+    for item in _walk_mappings(record):
+        item_type = item.get("type")
+        if item_type in {"tool_use", "function_call", "tool_call", "tool"}:
+            commands = tuple(_command_values(item))
+            matching_commands = tuple(
+                command for command in commands
+                if re.search(r"nyxloom-harness\s+search\b", command, re.IGNORECASE)
+            )
+            if matching_commands:
+                is_search_call = True
+                identifier = item.get("id") or item.get("call_id") or item.get("callID")
+                if isinstance(identifier, str) and identifier:
+                    call_ids.add(identifier)
+                for command in matching_commands:
+                    command_terms = {
+                        token.casefold() for token in _WORD.findall(command)
+                    }
+                    if all(term in command_terms for term in state.query_terms):
+                        current_invocation = True
+        elif item_type in {"tool_result", "function_call_output", "tool_output"}:
+            identifier = (
+                item.get("tool_use_id") or item.get("call_id")
+                or item.get("callID") or item.get("id")
+            )
+            if isinstance(identifier, str) and identifier:
+                result_ids.add(identifier)
+
+    if call_ids:
+        state.tool_call_ids.update(call_ids)
+    if current_invocation:
+        state.current_invocation_seen = True
+    if is_search_call or (result_ids & state.tool_call_ids):
+        return True
+    return False
+
+
+def _add_record_text(
+    counts: Counter[str],
+    value: Any,
+    terms: tuple[str, ...],
+    term_match: str,
+) -> None:
+    """Add at most one hit per query term for this source record."""
+    within_record: Counter[str] = Counter()
+    _add_text(
+        within_record,
+        value,
+        terms,
+        term_match,
+        term_frequency_cap=_TERM_FREQUENCY_CAP,
+    )
+    for term in terms:
+        if within_record.get(term, 0) and counts[term] < _RECORD_FREQUENCY_CAP:
+            counts[term] += 1
 
 
 Progress = Callable[[str, int | None, int | None], None]
@@ -167,6 +331,8 @@ def _path_modified_utc(path: Path) -> str:
     """Return filesystem mtime for fast-mode date ranking, labeled as a proxy."""
     try:
         modified = path.stat().st_mtime
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(
             f"session search is indeterminate; could not read file metadata for {path}: "
@@ -178,6 +344,16 @@ def _path_modified_utc(path: Path) -> str:
         raise SearchError(
             f"session search is indeterminate; invalid file modification time for {path}: {exc}"
         ) from exc
+
+
+def _path_modified_epoch(path: Path) -> float | None:
+    """Return mtime for the current-session heuristic when metadata is readable."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        # Mtime is only a best-effort fallback when a client exposes no session
+        # ID. A metadata race must not make transcript search fail.
+        return None
 
 
 def _dedupe_paths(paths: Sequence[Path]) -> tuple[Path, ...]:
@@ -274,6 +450,123 @@ def _opencode_stores(source_roots: tuple[Path, ...] | None) -> tuple[Path, ...]:
             elif stat.S_ISDIR(mode):
                 candidates.append(root / "opencode.db")
     return _dedupe_paths(candidates)
+
+
+def _probe_store(
+    client: str,
+    source_roots: tuple[Path, ...] | None,
+    *,
+    require_compatible_roots: bool,
+) -> tuple[bool, list[_DiscoveredSession] | None]:
+    """Check that a selected store exists and is cheaply searchable.
+
+    This runs for every selected client before transcript ranking begins.
+    Directory roots get a shallow readability check. OpenCode's adapter does
+    its schema-checking list query here, and those discovered sessions are
+    returned for reuse so the database is not opened twice.
+    """
+
+    def explicit_directories() -> tuple[Path, ...]:
+        assert source_roots is not None
+        directories: list[Path] = []
+        for root in source_roots:
+            try:
+                mode = root.stat().st_mode
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise SearchError(
+                    f"could not inspect explicit source root {root}: {exc}"
+                ) from exc
+            if stat.S_ISDIR(mode):
+                directories.append(root)
+        return tuple(directories)
+
+    if client == "claude":
+        if source_roots is None:
+            candidates = (_claude_projects_root(),)
+        else:
+            candidates = explicit_directories()
+            if not candidates and require_compatible_roots:
+                raise SearchError("claude requires at least one directory --source-root")
+    elif client == "codex":
+        if source_roots is None:
+            try:
+                candidates = tuple(_codex_sessions_roots())
+            except LocateError as exc:
+                raise SearchError(str(exc)) from exc
+        else:
+            candidates = explicit_directories()
+            if not candidates and require_compatible_roots:
+                raise SearchError("codex requires at least one directory --source-root")
+    else:
+        candidates = _opencode_stores(source_roots)
+        if source_roots is not None and not candidates and require_compatible_roots:
+            raise SearchError(
+                "no OpenCode database found at an explicit --source-root; pass an "
+                "opencode.db file or a directory containing opencode.db"
+            )
+
+    present = False
+    opencode_sessions: list[_DiscoveredSession] | None = None
+    for candidate in candidates:
+        try:
+            mode = candidate.stat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise SearchError(
+                f"session search is indeterminate; could not inspect {candidate}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+
+        if client != "opencode":
+            if not stat.S_ISDIR(mode):
+                if source_roots is None:
+                    raise SearchError(f"session store root is not a directory: {candidate}")
+                continue
+            try:
+                _scan_directory(candidate)
+            except LocateError as exc:
+                raise SearchError(str(exc)) from exc
+            present = True
+            continue
+
+        database = opencode._db_path(candidate)
+        if database is None:
+            raise SearchError(f"could not search OpenCode store {candidate}: not a database file")
+        try:
+            resolved = database.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        except (OSError, RuntimeError) as exc:
+            raise SearchError(
+                f"session search is indeterminate; could not inspect {database}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        try:
+            nodes = opencode.list_agents(resolved)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            raise SearchError(f"could not search OpenCode store {resolved}: {exc}") from exc
+        discovered = [
+            _DiscoveredSession("opencode", node.id, node.path, node.last_ts)
+            for node in nodes
+        ]
+        present = True
+        if opencode_sessions is None:
+            opencode_sessions = []
+        opencode_sessions.extend(discovered)
+    if (
+        client == "opencode"
+        and source_roots is not None
+        and require_compatible_roots
+        and not present
+    ):
+        raise SearchError(
+            "no OpenCode database found at an explicit --source-root; pass an "
+            "opencode.db file or a directory containing opencode.db"
+        )
+    return present, opencode_sessions
 
 
 def _store_sessions(
@@ -381,6 +674,9 @@ def _walk_files(root: Path, *, progress: Progress | None = None) -> Iterator[Pat
                 _report(progress, f"Walking {root}: {entries_seen:,} entries")
             try:
                 mode = path.lstat().st_mode
+            except FileNotFoundError:
+                # A candidate may disappear after its directory was scanned.
+                continue
             except OSError as exc:
                 raise SearchError(
                     f"session search is indeterminate; could not inspect {path}: "
@@ -457,13 +753,18 @@ def _claude_sessions(
     for path in _walk_files(root, progress=progress):
         if path.suffix != ".jsonl":
             continue
-        is_transcript, transcript_session_id = _claude_transcript_metadata(path)
+        try:
+            is_transcript, transcript_session_id = _claude_transcript_metadata(path)
+        except FileNotFoundError:
+            continue
         if not is_transcript:
             continue
         try:
             # Report the target's real filename and ID when discovery first
             # encounters a symlink alias (including a symlinked parent root).
             source = path.resolve(strict=True)
+        except FileNotFoundError:
+            continue
         except (OSError, RuntimeError) as exc:
             raise SearchError(
                 f"session search is indeterminate; could not resolve Claude Code "
@@ -502,6 +803,8 @@ def _claude_transcript_metadata(path: Path) -> tuple[bool, str | None]:
                 ):
                     session_id = record["sessionId"]
                     return True, session_id if isinstance(session_id, str) else None
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not inspect Claude Code session {path}: {exc}") from exc
     return False, None
@@ -547,9 +850,12 @@ def _codex_sessions(
             file_identity = _path_identity(path)
             if file_identity is not None and file_identity in seen_files:
                 continue
+            try:
+                metadata = _codex_metadata(path)
+            except FileNotFoundError:
+                continue
             if file_identity is not None:
                 seen_files.add(file_identity)
-            metadata = _codex_metadata(path)
             if metadata is None or not isinstance(metadata.get("session_id"), str):
                 continue
             session_id = metadata.get("id") or str(path)
@@ -583,6 +889,8 @@ def _codex_metadata(path: Path) -> dict[str, Any] | None:
                     supported = True
                 if seen_session_meta and supported:
                     break
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not inspect Codex session {path}: {exc}") from exc
     return first_payload if supported else None
@@ -688,6 +996,7 @@ def _filtered_jsonl_counts(
     client: str | None = None,
     index: int | None = None,
     total: int | None = None,
+    search_filter: _SearchRecordFilter | None = None,
 ) -> Counter[str] | None:
     """Parse only matching or Unicode/escaped records from a JSONL file.
 
@@ -700,6 +1009,7 @@ def _filtered_jsonl_counts(
     if pattern is None:
         return None
     counts: Counter[str] = Counter()
+    search_filter = search_filter or _SearchRecordFilter(terms, set())
 
     def report_candidate_progress() -> None:
         if progress is not None and matched_lines % 4096 == 0:
@@ -718,24 +1028,29 @@ def _filtered_jsonl_counts(
         if pattern.search(buffer, start, end) is None:
             return
         matched_lines += 1
+        raw_line = bytes(buffer[start:end])
+        inspect_for_self = b"nyxloom-harness" in raw_line.lower()
         active_terms = _active_query_terms(
-            counts, terms, _TERM_FREQUENCY_CAP,
+            counts, terms, _RECORD_FREQUENCY_CAP,
         )
-        if not active_terms:
+        if not active_terms and not inspect_for_self:
             report_candidate_progress()
             return
-        if len(active_terms) != len(terms):
+        if active_terms and len(active_terms) != len(terms):
             active_pattern = _candidate_bytes_pattern(active_terms, term_match)
             if active_pattern is None or active_pattern.search(buffer, start, end) is None:
                 report_candidate_progress()
                 return
-        raw_line = bytes(buffer[start:end])
         try:
             record = json.loads(raw_line.decode("utf-8", errors="replace"))
         except json.JSONDecodeError:
             report_candidate_progress()
             return
-        _add_text(counts, record, terms, term_match)
+        if _search_record_is_self(record, search_filter):
+            report_candidate_progress()
+            return
+        if active_terms:
+            _add_record_text(counts, record, active_terms, term_match)
         report_candidate_progress()
 
     try:
@@ -786,6 +1101,8 @@ def _filtered_jsonl_counts(
                     if pending:
                         count_record(pending, 0, len(pending))
                     break
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not scan session transcript {path}: {exc}") from exc
     return counts
@@ -943,8 +1260,9 @@ def _ripgrep_raw_counts(
     *,
     client: str,
     progress: Progress | None = None,
+    search_filters: dict[str, _SearchRecordFilter] | None = None,
 ) -> dict[str, Counter[str]]:
-    """Count rg-emitted serialized-text tokens without parsing transcript JSON."""
+    """Count matching records from raw serialized-text tokens."""
     binary = shutil.which("rg")
     if binary is None:
         raise SearchError("--fast requires ripgrep (rg), but it is not installed")
@@ -953,8 +1271,8 @@ def _ripgrep_raw_counts(
         raise SearchError("--fast currently supports ASCII query words only")
 
     counts: dict[str, Counter[str]] = {}
-    frequency_cap = _TERM_FREQUENCY_CAP
-    matches_seen = 0
+    frequency_cap = _RECORD_FREQUENCY_CAP
+    records_seen = 0
     for batch in _ripgrep_path_batches(paths):
         _report(
             progress,
@@ -973,7 +1291,6 @@ def _ripgrep_raw_counts(
                         "--with-filename",
                         "--no-heading",
                         "--no-line-number",
-                        "--only-matching",
                         "--regexp",
                         pattern,
                         "--",
@@ -993,21 +1310,49 @@ def _ripgrep_raw_counts(
                     process.stdout, progress=progress, client=client,
                 ):
                     path_text = os.fsdecode(raw_path)
-                    matches_seen += 1
-                    if progress is not None and matches_seen % 4096 == 0:
+                    records_seen += 1
+                    if progress is not None and records_seen % 4096 == 0:
                         _report(
                             progress,
-                            f"Counting {client} fast matches: {matches_seen:,} tokens",
-                            matches_seen,
+                            f"Counting {client} fast matches: {records_seen:,} records",
+                            records_seen,
                             None,
                         )
-                    token = raw_token.decode("utf-8", errors="replace").casefold()
                     session_counts = counts.setdefault(path_text, Counter())
+                    search_filter = (
+                        search_filters.get(path_text)
+                        if search_filters is not None
+                        else None
+                    )
+                    inspect_for_self = b"nyxloom-harness" in raw_token.lower()
+                    inspect_for_result = bool(
+                        search_filter is not None
+                        and search_filter.tool_call_ids
+                        and any(
+                            marker in raw_token
+                            for marker in (b"tool_result", b"function_call_output", b"tool_output")
+                        )
+                    )
+                    if search_filter is not None and (inspect_for_self or inspect_for_result):
+                        try:
+                            record = json.loads(raw_token.decode("utf-8", errors="replace"))
+                        except json.JSONDecodeError:
+                            record = None
+                        if record is not None and _search_record_is_self(record, search_filter):
+                            continue
+                    tokens = {
+                        token.casefold()
+                        for token in _WORD.findall(
+                            raw_token.decode("utf-8", errors="replace")
+                        )
+                    }
                     for term in terms:
                         if session_counts[term] >= frequency_cap:
                             continue
-                        if token == term or (
-                            term_match == "prefix" and token.startswith(term)
+                        if any(
+                            token == term
+                            or (term_match == "prefix" and token.startswith(term))
+                            for token in tokens
                         ):
                             session_counts[term] += 1
                 process_completed = True
@@ -1145,13 +1490,17 @@ def _count_ripgrep_batch(
             record = json.loads(raw_record.decode("utf-8", errors="replace"))
         except json.JSONDecodeError:
             continue
+        record_counts: Counter[str] = Counter()
         _add_text(
-            path_counts,
+            record_counts,
             record,
             active_terms,
             term_match,
-            term_frequency_cap=cap,
+            term_frequency_cap=_TERM_FREQUENCY_CAP,
         )
+        for term in active_terms:
+            if record_counts.get(term, 0):
+                path_counts[term] += 1
 
     increments: dict[str, Counter[str]] = {}
     for path, final_counts in counts.items():
@@ -1224,6 +1573,7 @@ def _ripgrep_jsonl_counts(
     *,
     client: str,
     progress: Progress | None = None,
+    search_filters: dict[str, _SearchRecordFilter] | None = None,
 ) -> dict[str, Counter[str]] | None:
     """Stream query candidate records from ripgrep when it is available.
 
@@ -1238,7 +1588,7 @@ def _ripgrep_jsonl_counts(
         return None
     counts: dict[str, Counter[str]] = {}
     candidates_seen = 0
-    frequency_cap = _TERM_FREQUENCY_CAP
+    frequency_cap = _RECORD_FREQUENCY_CAP
     parallel_workers = _search_process_worker_count()
     executor: ProcessPoolExecutor | None = None
     pending: set[Future] = set()
@@ -1283,6 +1633,11 @@ def _ripgrep_jsonl_counts(
                         process.stdout, progress=progress, client=client,
                     ):
                         path_text = os.fsdecode(raw_path)
+                        search_filter = (
+                            search_filters.get(path_text)
+                            if search_filters is not None
+                            else None
+                        )
                         candidates_seen += 1
                         if progress is not None and candidates_seen % 4096 == 0:
                             _report(
@@ -1291,6 +1646,22 @@ def _ripgrep_jsonl_counts(
                                 candidates_seen,
                                 None,
                             )
+                        inspect_for_self = b"nyxloom-harness" in raw_record.lower()
+                        inspect_for_result = bool(
+                            search_filter is not None
+                            and search_filter.tool_call_ids
+                            and any(
+                                marker in raw_record
+                                for marker in (b"tool_result", b"function_call_output", b"tool_output")
+                            )
+                        )
+                        if search_filter is not None and (inspect_for_self or inspect_for_result):
+                            try:
+                                record = json.loads(raw_record.decode("utf-8", errors="replace"))
+                            except json.JSONDecodeError:
+                                record = None
+                            if record is not None and _search_record_is_self(record, search_filter):
+                                continue
                         session_counts = counts.get(path_text, Counter())
                         active_terms = _active_query_terms(
                             session_counts, terms, frequency_cap,
@@ -1324,7 +1695,10 @@ def _ripgrep_jsonl_counts(
                             )
                             continue
                         if executor is None:
-                            executor = ProcessPoolExecutor(max_workers=parallel_workers)
+                            executor = ProcessPoolExecutor(
+                                max_workers=parallel_workers,
+                                mp_context=multiprocessing.get_context("spawn"),
+                            )
                             _report(
                                 progress,
                                 f"Counting {client} candidates with {parallel_workers} workers",
@@ -1498,9 +1872,12 @@ def _jsonl_content(
     client: str | None = None,
     index: int | None = None,
     total: int | None = None,
+    search_filter: _SearchRecordFilter | None = None,
 ) -> tuple[Counter[str], str | None]:
     counts: Counter[str] = Counter()
     last_activity: str | None = None
+    if terms is not None and search_filter is None:
+        search_filter = _SearchRecordFilter(terms, set())
     if terms is not None:
         filtered_counts = _filtered_jsonl_counts(
             path,
@@ -1510,6 +1887,7 @@ def _jsonl_content(
             client=client,
             index=index,
             total=total,
+            search_filter=search_filter,
         )
         if filtered_counts is not None:
             last_activity = (
@@ -1527,14 +1905,16 @@ def _jsonl_content(
     try:
         with path.open("rb") as source:
             for line_number, raw_line in enumerate(source, 1):
+                inspect_for_self = b"nyxloom-harness" in raw_line.lower()
                 if (
                     terms is None
                     or (
-                        (active_terms := _active_query_terms(
-                            counts, terms, _TERM_FREQUENCY_CAP,
-                        ))
+                            (active_terms := _active_query_terms(
+                                counts, terms, _RECORD_FREQUENCY_CAP,
+                            ))
                         and _raw_bytes_may_match(raw_line, active_terms, term_match)
                     )
+                    or inspect_for_self
                 ):
                     line = raw_line.decode("utf-8", errors="replace")
                     try:
@@ -1542,7 +1922,10 @@ def _jsonl_content(
                     except json.JSONDecodeError:
                         record = None
                     if record is not None:
-                        _add_text(counts, record, terms, term_match)
+                        if terms is None:
+                            _add_text(counts, record)
+                        elif not _search_record_is_self(record, search_filter):
+                            _add_record_text(counts, record, terms, term_match)
                         if (
                             isinstance(record, dict)
                             and isinstance(record.get("timestamp"), str)
@@ -1556,6 +1939,8 @@ def _jsonl_content(
                         index,
                         total,
                     )
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not read session transcript {path}: {exc}") from exc
     if terms is not None and counts:
@@ -1636,6 +2021,8 @@ def _jsonl_last_activity(
                         return None
                     if isinstance(record, dict) and isinstance(record.get("timestamp"), str):
                         return record["timestamp"]
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not read session activity from {path}: {exc}") from exc
     return None
@@ -1647,6 +2034,8 @@ def _opencode_term_counts(
     *,
     term_match: str = "exact",
     progress: Progress | None = None,
+    search_filters: dict[str, _SearchRecordFilter] | None = None,
+    record_counts: dict[str, int] | None = None,
 ) -> dict[str, Counter[str]]:
     database = opencode._db_path(store)
     if database is None:
@@ -1656,50 +2045,203 @@ def _opencode_term_counts(
     try:
         connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
         with closing(connection):
-            rows = connection.execute(
-                "SELECT session_id, data FROM message "
-                "UNION ALL "
-                "SELECT m.session_id, p.data FROM part AS p "
-                "JOIN message AS m ON m.id = p.message_id "
+            query = (
+                "SELECT m.id, m.session_id, m.data, p.data "
+                "FROM message AS m LEFT JOIN part AS p ON p.message_id = m.id "
+                "ORDER BY m.session_id, m.id, p.id"
             )
-            for row_index, (session_id, raw_data) in enumerate(rows, 1):
-                if progress is not None and row_index == 1:
-                    _report(progress, f"Searching OpenCode messages and parts in {store}")
-                if progress is not None and row_index % 5000 == 0:
-                    _report(progress, f"Searching OpenCode messages and parts: {row_index:,} records")
-                raw_text = raw_data if isinstance(raw_data, str) else ""
-                session_counts = counts_by_session.get(session_id, Counter())
+            if search_filters:
+                # SQLite does not promise a useful order for this UNION. Find
+                # search-call IDs before counting so a result row returned
+                # before its call is filtered just like one returned after it.
+                call_query = (
+                    "SELECT session_id, data FROM message "
+                    "WHERE instr(lower(CAST(data AS TEXT)), 'nyxloom-harness') > 0 "
+                    "UNION ALL "
+                    "SELECT m.session_id, p.data FROM part AS p "
+                    "JOIN message AS m ON m.id = p.message_id "
+                    "WHERE instr(lower(CAST(p.data AS TEXT)), 'nyxloom-harness') > 0 "
+                )
+                for session_id, raw_data in connection.execute(call_query):
+                    search_filter = search_filters.get(session_id)
+                    if search_filter is None:
+                        continue
+                    try:
+                        record = json.loads(raw_data)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    _search_record_is_self(record, search_filter)
+
+            rows = connection.execute(query)
+            current_key: tuple[str, str] | None = None
+            current_records: list[Any] = []
+            current_session = ""
+            message_count = 0
+
+            def count_message() -> None:
+                nonlocal message_count
+                if current_key is None:
+                    return
+                message_count += 1
+                if record_counts is not None:
+                    record_counts[current_session] = (
+                        record_counts.get(current_session, 0) + 1
+                    )
+                if progress is not None and message_count == 1:
+                    _report(progress, f"Searching OpenCode messages in {store}")
+                if progress is not None and message_count % 5000 == 0:
+                    _report(
+                        progress,
+                        f"Searching OpenCode messages: {message_count:,} records",
+                    )
+
+                search_filter = (
+                    search_filters.get(current_session)
+                    if search_filters is not None
+                    else None
+                )
+                session_counts = counts_by_session.get(current_session, Counter())
                 active_terms = (
                     _active_query_terms(
-                        session_counts, terms, _TERM_FREQUENCY_CAP,
+                        session_counts, terms, _RECORD_FREQUENCY_CAP,
                     )
                     if terms is not None
                     else None
                 )
                 if terms is not None and not active_terms:
-                    continue
-                if (
-                    terms is not None
-                    and active_terms is not None
-                    and raw_text
-                    and not _raw_may_match(raw_text, active_terms, term_match)
-                ):
-                    continue
-                try:
-                    record = json.loads(raw_data)
-                except (TypeError, json.JSONDecodeError):
-                    continue
-                _add_text(
-                    session_counts,
-                    record,
-                    active_terms,
-                    term_match,
-                )
+                    return
+                records: list[Any] = []
+                for raw_data in current_records:
+                    if (
+                        terms is not None
+                        and active_terms is not None
+                        and isinstance(raw_data, str)
+                        and raw_data
+                        and not _raw_may_match(raw_data, active_terms, term_match)
+                    ):
+                        continue
+                    try:
+                        record = json.loads(raw_data)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    if search_filter is not None and _search_record_is_self(
+                        record, search_filter,
+                    ):
+                        continue
+                    records.append(record)
+
+                if terms is None:
+                    for record in records:
+                        _add_text(session_counts, record)
+                else:
+                    message_hits: Counter[str] = Counter()
+                    assert active_terms is not None
+                    _add_record_text(
+                        message_hits, records, active_terms, term_match,
+                    )
+                    for term in active_terms:
+                        if (
+                            message_hits.get(term, 0)
+                            and session_counts[term] < _RECORD_FREQUENCY_CAP
+                        ):
+                            session_counts[term] += 1
                 if session_counts:
-                    counts_by_session[session_id] = session_counts
+                    counts_by_session[current_session] = session_counts
+
+            for message_id, session_id, message_data, part_data in rows:
+                key = (session_id, message_id)
+                if current_key is not None and key != current_key:
+                    count_message()
+                if key != current_key:
+                    current_key = key
+                    current_session = session_id
+                    current_records = [message_data]
+                if part_data is not None:
+                    current_records.append(part_data)
+            count_message()
     except sqlite3.Error as exc:
         raise SearchError(f"could not search OpenCode store {store}: {exc}") from exc
     return counts_by_session
+
+
+def _ripgrep_record_counts(
+    paths: Sequence[Path],
+    *,
+    client: str,
+    progress: Progress | None = None,
+) -> dict[str, int]:
+    """Count JSONL records without using token frequency as a rank input."""
+    record_counts = {str(path): 0 for path in paths}
+    if not paths:
+        return record_counts
+    binary = shutil.which("rg")
+    if binary is None:
+        for path in paths:
+            try:
+                with path.open("rb") as source:
+                    record_counts[str(path)] = sum(1 for _line in source)
+            except OSError as exc:
+                raise SearchError(f"could not count transcript records in {path}: {exc}") from exc
+        return record_counts
+
+    for batch in _ripgrep_path_batches(paths):
+        _report(progress, f"Counting {client} transcript records ({len(batch):,} files)")
+        with tempfile.TemporaryFile() as stderr_file:
+            try:
+                process = subprocess.Popen(
+                    [
+                        binary,
+                        "--no-config",
+                        "--no-ignore",
+                        "--hidden",
+                        "--text",
+                        "--null",
+                        "--with-filename",
+                        "--no-heading",
+                        "--no-line-number",
+                        "--count",
+                        "--regexp",
+                        "^",
+                        "--",
+                        *(str(path) for path in batch),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=stderr_file,
+                )
+            except OSError as exc:
+                raise SearchError(f"could not start ripgrep to count {client} records: {exc}") from exc
+            assert process.stdout is not None
+            process_completed = False
+            try:
+                for raw_path, raw_count in _ripgrep_records(
+                    process.stdout, progress=progress, client=client,
+                ):
+                    path_text = os.fsdecode(raw_path)
+                    if path_text not in record_counts:
+                        raise SearchError(
+                            f"ripgrep returned an unexpected {client} transcript count: {path_text}"
+                        )
+                    try:
+                        record_counts[path_text] = int(raw_count)
+                    except (KeyError, ValueError) as exc:
+                        raise SearchError(
+                            f"ripgrep returned an invalid {client} record count for {path_text}"
+                        ) from exc
+                process_completed = True
+            finally:
+                process.stdout.close()
+                if not process_completed and process.poll() is None:
+                    process.terminate()
+                return_code = process.wait()
+            if return_code not in (0, 1):
+                stderr_file.seek(0)
+                details = stderr_file.read().decode("utf-8", errors="replace").strip()
+                detail_text = f": {details}" if details else ""
+                raise SearchError(
+                    f"ripgrep could not count {client} transcript records "
+                    f"(exit {return_code}){detail_text}"
+                )
+    return record_counts
 
 
 def _documents(
@@ -1711,23 +2253,30 @@ def _documents(
     progress: Progress | None = None,
     require_compatible_roots: bool = False,
     fast: bool = False,
+    track_modified_epoch: bool = True,
+    discovered_sessions: Sequence[_DiscoveredSession] | None = None,
 ) -> list[_Document]:
     if fast and client == "opencode":
         raise SearchError(
             "--fast supports Codex and Claude JSONL stores only; select them with "
             "--client codex and/or --client claude"
         )
-    found = _store_sessions(
-        client,
-        source_roots=source_roots,
-        progress=progress,
-        require_compatible_roots=require_compatible_roots,
+    found = (
+        list(discovered_sessions)
+        if discovered_sessions is not None
+        else _store_sessions(
+            client,
+            source_roots=source_roots,
+            progress=progress,
+            require_compatible_roots=require_compatible_roots,
+        )
     )
     docs: list[_Document] = []
     seen: set[tuple[str, tuple[int, int] | str]] = set()
     unique_sessions: list[tuple[_DiscoveredSession, tuple[int, int] | str]] = []
     files_by_identity: dict[tuple[int, int] | str, Path] = {}
     path_identities: dict[str, tuple[int, int] | str] = {}
+    search_filters_by_path: dict[str, _SearchRecordFilter] = {}
     for session in found:
         source = Path(session.source)
         identity = _path_identity(source) if client != "opencode" else None
@@ -1742,32 +2291,119 @@ def _documents(
         if client != "opencode":
             files_by_identity.setdefault(file_identity, source)
             path_identities[str(source)] = file_identity
+            if terms is not None:
+                search_filters_by_path.setdefault(
+                    str(source), _SearchRecordFilter(terms, set()),
+                )
 
     opencode_counts: dict[str, dict[str, Counter[str]]] = {}
+    opencode_record_counts: dict[str, dict[str, int]] = {}
+    opencode_search_filters: dict[str, dict[str, _SearchRecordFilter]] = {}
     if client == "opencode":
         for store in sorted({session.source for session in found}):
-            opencode_counts[store] = _opencode_term_counts(
-                Path(store), terms, term_match=term_match, progress=progress,
+            store_sessions = [
+                session for session in unique_sessions
+                if session[0].source == store
+            ]
+            filters = (
+                {
+                    session.session_id: _SearchRecordFilter(terms, set())
+                    for session, _identity in store_sessions
+                }
+                if terms is not None
+                else {}
             )
+            record_counts: dict[str, int] = {}
+            opencode_counts[store] = _opencode_term_counts(
+                Path(store),
+                terms,
+                term_match=term_match,
+                progress=progress,
+                search_filters=filters,
+                record_counts=record_counts,
+            )
+            opencode_record_counts[store] = record_counts
+            opencode_search_filters[store] = filters
     rg_counts: dict[str, Counter[str]] | None = None
     counts_by_identity: dict[tuple[int, int] | str, Counter[str]] = {}
-    if client != "opencode" and terms is not None:
-        count_candidates = (
-            _ripgrep_raw_counts if fast else _ripgrep_jsonl_counts
-        )
-        rg_counts = count_candidates(
-            tuple(files_by_identity.values()), terms, term_match,
-            client=client, progress=progress,
-        )
+    record_counts_by_identity: dict[tuple[int, int] | str, int] = {}
+    modified_by_identity: dict[tuple[int, int] | str, float] = {}
+    if client != "opencode":
+        scan_progress = progress
+        if progress is not None:
+            progress_lock = Lock()
+
+            def scan_progress(message: str, current=None, total=None) -> None:
+                with progress_lock:
+                    progress(message, current, total)
+
+        paths = tuple(files_by_identity.values())
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="nyxloom-search-scan") as scans:
+            record_future = scans.submit(
+                _ripgrep_record_counts,
+                paths,
+                client=client,
+                progress=scan_progress,
+            )
+            count_error: SearchError | None = None
+            if terms is not None:
+                count_candidates = (
+                    _ripgrep_raw_counts if fast else _ripgrep_jsonl_counts
+                )
+                try:
+                    # The JSONL counter may create a process pool after its
+                    # candidate threshold. Run it on this calling thread so
+                    # worker processes are never forked from a thread pool.
+                    rg_counts = count_candidates(
+                        paths,
+                        terms,
+                        term_match,
+                        client=client,
+                        progress=scan_progress,
+                        search_filters=search_filters_by_path,
+                    )
+                except SearchError as exc:
+                    count_error = exc
+            try:
+                path_record_counts = record_future.result()
+            except SearchError as record_error:
+                surviving_paths = tuple(path for path in paths if _path_identity(path) is not None)
+                if len(surviving_paths) == len(paths):
+                    raise record_error
+                path_record_counts = _ripgrep_record_counts(
+                    surviving_paths, client=client, progress=scan_progress,
+                )
+            if count_error is not None:
+                surviving_paths = tuple(path for path in paths if _path_identity(path) is not None)
+                if len(surviving_paths) == len(paths):
+                    raise count_error
+                count_candidates = _ripgrep_raw_counts if fast else _ripgrep_jsonl_counts
+                rg_counts = count_candidates(
+                    surviving_paths,
+                    terms,
+                    term_match,
+                    client=client,
+                    progress=scan_progress,
+                    search_filters=search_filters_by_path,
+                )
+        for path_text, record_count in path_record_counts.items():
+            file_identity = path_identities.get(path_text)
+            if file_identity is None:
+                identity = _path_identity(Path(path_text))
+                if identity is None:
+                    continue
+                file_identity = identity
+            record_counts_by_identity[file_identity] = record_count
+        for file_identity, source in files_by_identity.items():
+            if track_modified_epoch:
+                modified_by_identity[file_identity] = _path_modified_epoch(source)
         if rg_counts is not None:
             for path_text, counts in rg_counts.items():
                 file_identity = path_identities.get(path_text)
                 if file_identity is None:
                     identity = _path_identity(Path(path_text))
                     if identity is None:
-                        raise SearchError(
-                            f"ripgrep returned a transcript that disappeared during search: {path_text}"
-                        )
+                        continue
                     file_identity = identity
                 if file_identity not in files_by_identity:
                     raise SearchError(
@@ -1778,6 +2414,8 @@ def _documents(
     activity_by_identity: dict[tuple[int, int] | str, str | None] = {}
     for index, (session, file_identity) in enumerate(unique_sessions, 1):
         source = Path(session.source)
+        if client != "opencode" and _path_identity(source) is None:
+            continue
         if progress is not None and (index == 1 or index % 25 == 0):
             _report(
                 progress,
@@ -1792,38 +2430,69 @@ def _documents(
         if client == "opencode":
             counts = opencode_counts[session.source].get(session.session_id, Counter())
             last_activity = session.last_activity
+            record_count = opencode_record_counts[session.source].get(session.session_id, 0)
+            search_filter = opencode_search_filters[session.source].get(session.session_id)
+            current_invocation = bool(
+                search_filter and search_filter.current_invocation_seen
+            )
+            modified_epoch = None
         elif rg_counts is not None:
             counts = counts_by_identity.get(file_identity, Counter())
             if file_identity not in activity_by_identity:
                 if not counts:
                     activity_by_identity[file_identity] = None
                 elif fast:
-                    activity_by_identity[file_identity] = _path_modified_utc(source)
+                    try:
+                        activity_by_identity[file_identity] = _path_modified_utc(source)
+                    except FileNotFoundError:
+                        continue
                 else:
-                    activity_by_identity[file_identity] = _jsonl_last_activity(
-                        source,
-                        progress=progress,
-                        client=client,
-                        index=index,
-                        total=len(unique_sessions),
-                    )
+                    try:
+                        activity_by_identity[file_identity] = _jsonl_last_activity(
+                            source,
+                            progress=progress,
+                            client=client,
+                            index=index,
+                            total=len(unique_sessions),
+                        )
+                    except FileNotFoundError:
+                        continue
             last_activity = activity_by_identity[file_identity]
-        else:
-            counts, last_activity = _jsonl_content(
-                source,
-                terms,
-                term_match=term_match,
-                progress=progress,
-                client=client,
-                index=index,
-                total=len(found),
+            record_count = record_counts_by_identity.get(file_identity, 0)
+            search_filter = search_filters_by_path.get(str(source))
+            current_invocation = bool(
+                search_filter and search_filter.current_invocation_seen
             )
+            modified_epoch = modified_by_identity.get(file_identity)
+        else:
+            try:
+                counts, last_activity = _jsonl_content(
+                    source,
+                    terms,
+                    term_match=term_match,
+                    progress=progress,
+                    client=client,
+                    index=index,
+                    total=len(found),
+                    search_filter=search_filters_by_path.get(str(source)),
+                )
+            except FileNotFoundError:
+                continue
+            record_count = record_counts_by_identity.get(file_identity, 0)
+            search_filter = search_filters_by_path.get(str(source))
+            current_invocation = bool(
+                search_filter and search_filter.current_invocation_seen
+            )
+            modified_epoch = modified_by_identity.get(file_identity)
         docs.append(_Document(
             client=client,
             session_id=session.session_id,
             source=session.source,
             last_activity=last_activity,
             term_counts=counts,
+            record_count=record_count,
+            current_search_invocation=current_invocation,
+            modified_epoch=modified_epoch,
         ))
     return docs
 
@@ -1837,18 +2506,29 @@ def search_sessions(
     word_match: str = "any",
     term_match: str = "exact",
     fast: bool = False,
+    include_current: bool = False,
     progress: Progress | None = None,
-) -> list[SearchResult]:
+) -> SearchResults:
     """Find sessions containing the requested query words and rank matches.
 
     Word matching is case-insensitive and punctuation-delimited. Best order
-    first favors the number of distinct query words found, then a TF-IDF-like
-    score that gives more weight to rarer words and modestly rewards repeats.
-    Date order sorts by recorded last activity, newest first, with relevance
-    and stable identifiers breaking ties. ``word_match`` selects any/all query
-    words, and ``term_match`` selects exact word matches or token prefixes.
-    ``fast`` opts into raw ripgrep token matching for ASCII Codex/Claude queries;
-    it skips transcript JSON parsing and uses file mtime as an activity proxy.
+    uses distinct matching records per term with a BM25 score normalized by
+    transcript record count. Date order sorts by recorded last activity,
+    newest first, with relevance breaking ties. ``word_match`` selects any/all
+    query words, and ``term_match`` selects exact word matches or token prefixes.
+    ``fast`` decodes and tokenizes candidate serialized record lines emitted by
+    ripgrep for ASCII Codex/Claude queries. It JSON-parses candidates only to
+    filter search call/result pairs and makes a separate record-count pass for
+    ranking; it does not read matched-file activity tails.
+    The returned list also reports default-client stores that were skipped;
+    explicit client selections still raise on an unusable store.
+
+    The invoking session is excluded unless ``include_current`` is true. An
+    exported session ID is authoritative. When none is available, a five-minute
+    modification-time fallback looks for transcripts containing this search
+    command. It excludes a transcript only when exactly one qualifies; when
+    several qualify, none are excluded and
+    ``SearchResults.current_session_ambiguity`` reports the count.
     """
     terms = _terms(query)
     if fast and not all(token.isascii() for token in _WORD.findall(query)):
@@ -1882,20 +2562,124 @@ def search_sessions(
             f"unknown term match mode {term_match!r}; expected one of: {', '.join(TERM_MATCHES)}"
         )
     roots = _source_roots(source_roots)
+    current_ids = _current_session_ids()
+    track_modified_epoch = not include_current and not current_ids
 
-    documents = [
-        doc
-        for name in selected
-        for doc in _documents(
-            name,
-            terms,
-            term_match=term_match,
-            source_roots=roots,
-            progress=progress,
-            require_compatible_roots=client is not None,
-            fast=fast,
-        )
-    ]
+    # Probe every selected store before starting the longer transcript pass.
+    # Default discovery is resilient: an unavailable client is retained as a
+    # partial-search diagnostic while other clients continue. Explicit client
+    # selection remains strict because the caller named the store they expect.
+    probe_passed: list[str] = []
+    present_clients: set[str] = set()
+    skipped: list[SkippedStore] = []
+    discovered: dict[str, list[_DiscoveredSession]] = {}
+    for name in selected:
+        try:
+            present, preflighted_sessions = _probe_store(
+                name,
+                roots,
+                require_compatible_roots=client is not None,
+            )
+        except SearchError as exc:
+            if client is not None:
+                raise
+            skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
+            continue
+        probe_passed.append(name)
+        if present:
+            present_clients.add(name)
+        if preflighted_sessions is not None:
+            discovered[name] = preflighted_sessions
+
+    discovery_failed: set[str] = set()
+    for name in selected:
+        if name not in present_clients or name in discovered:
+            continue
+        try:
+            discovered[name] = _store_sessions(
+                name,
+                source_roots=roots,
+                progress=progress,
+                require_compatible_roots=client is not None,
+            )
+        except SearchError as exc:
+            if client is not None:
+                raise
+            skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
+            discovery_failed.add(name)
+            continue
+        if not discovered[name]:
+            try:
+                still_present, _ = _probe_store(
+                    name,
+                    roots,
+                    require_compatible_roots=client is not None,
+                )
+            except SearchError as exc:
+                if client is not None:
+                    raise
+                skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
+                discovery_failed.add(name)
+                continue
+            if not still_present:
+                reason = "session store disappeared during discovery"
+                if client is not None:
+                    raise SearchError(f"{name} {reason}")
+                skipped.append(SkippedStore(name, reason))
+                discovery_failed.add(name)
+                continue
+
+    documents: list[_Document] = []
+    searchable_clients: list[str] = []
+    for name in probe_passed:
+        if name in discovery_failed:
+            continue
+        try:
+            documents.extend(_documents(
+                name,
+                terms,
+                term_match=term_match,
+                source_roots=roots,
+                progress=progress,
+                require_compatible_roots=client is not None,
+                fast=fast,
+                track_modified_epoch=track_modified_epoch,
+                discovered_sessions=discovered.get(name, ()),
+            ))
+        except SearchError as exc:
+            if client is not None:
+                raise
+            skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
+            continue
+        if name in present_clients:
+            searchable_clients.append(name)
+
+    current_session_ambiguity = 0
+    if not include_current:
+        if current_ids:
+            documents = [
+                document for document in documents
+                if document.session_id.casefold() not in current_ids
+            ]
+        else:
+            now = time.time()
+            recent_invocations = [
+                document for document in documents
+                if document.current_search_invocation
+                and document.modified_epoch is not None
+                and 0 <= now - document.modified_epoch <= _CURRENT_SESSION_HEURISTIC_SECONDS
+            ]
+            if len(recent_invocations) == 1:
+                current_document = recent_invocations[0]
+                documents = [
+                    document for document in documents
+                    if document is not current_document
+                ]
+            elif len(recent_invocations) > 1:
+                # Do not silently hide one of several plausible current
+                # sessions: any choice can create a false negative.
+                current_session_ambiguity = len(recent_invocations)
+
     document_frequency = Counter(
         term
         for doc in documents
@@ -1903,6 +2687,11 @@ def search_sessions(
         if doc.term_counts.get(term, 0) > 0
     )
     total_documents = len(documents)
+    average_length = (
+        sum(max(document.record_count, 1) for document in documents) / total_documents
+        if total_documents
+        else 1.0
+    )
     results: list[SearchResult] = []
     for doc in documents:
         matched = tuple(term for term in terms if doc.term_counts.get(term, 0) > 0)
@@ -1914,7 +2703,14 @@ def search_sessions(
             inverse_frequency = math.log(
                 1.0 + (total_documents - doc_freq + 0.5) / (doc_freq + 0.5)
             )
-            score += inverse_frequency * (1.0 + math.log(doc.term_counts[term]))
+            term_frequency = doc.term_counts[term]
+            length_norm = _BM25_K1 * (
+                1.0 - _BM25_B
+                + _BM25_B * max(doc.record_count, 1) / average_length
+            )
+            score += inverse_frequency * (
+                term_frequency / (term_frequency + length_norm)
+            )
         results.append(SearchResult(
             client=doc.client,
             session_id=doc.session_id,
@@ -1926,10 +2722,15 @@ def search_sessions(
 
     results.sort(key=lambda result: (result.client, result.session_id, result.source))
     if sort_by == "date":
-        results.sort(key=lambda result: result.score, reverse=True)
+        results.sort(key=lambda result: (round(result.score, 3), len(result.matched_terms)), reverse=True)
         results.sort(key=lambda result: result.last_activity or "", reverse=True)
     else:
         results.sort(key=lambda result: result.last_activity or "", reverse=True)
-        results.sort(key=lambda result: result.score, reverse=True)
         results.sort(key=lambda result: len(result.matched_terms), reverse=True)
-    return results
+        results.sort(key=lambda result: round(result.score, 3), reverse=True)
+    return SearchResults(
+        results,
+        skipped=skipped,
+        searched_clients=searchable_clients,
+        current_session_ambiguity=current_session_ambiguity,
+    )

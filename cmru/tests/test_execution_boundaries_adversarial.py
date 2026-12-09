@@ -151,7 +151,7 @@ class TestOutputContract:
         monkeypatch.delenv(output._TIME_ENV, raising=False)
         monkeypatch.setattr(output, "configure", lambda value: setattr(output, "_seen", value))
         delegated = cli._build_cli().delegates["versions"]
-        args = delegated.parser.parse_args(["check", "--log-prefix-time-short"])
+        args = delegated.parser.parse_args(["preview", "--log-prefix-time-short"])
 
         assert args.log_prefix_time_short is True
         assert os.environ[output._TIME_ENV] == "1" and output._seen

@@ -12,6 +12,8 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler resource observer"
 priority: 1
 filed_date: "2026-11-03"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (2d1f0a6cf, merged to main; delta review fixes in fix-cgp-20261104c). Pre-release delta review: a child forked between the round's process scan and the `cgroup.procs` read no longer counts as foreign (live parent-chain …"
 ---
 
 ## Problem

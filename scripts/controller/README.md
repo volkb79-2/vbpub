@@ -1031,6 +1031,19 @@ pi by hand without the pane descriptor is refused. `--print-command` shows the
 lock path and flock requirement without starting a process. The gate suite
 checks that tester-unified provides `flock`.
 
+That lock is also the launcher's liveness test, and the tmux session is not: a
+session outlives the pi that ran in one of its windows, so a session that
+already exists (the operator's own windows, a pane that ran and exited, a stale
+client) is reused rather than refused. The launcher refuses only a live lock,
+creates the session when there is none, and otherwise adds a DETACHED new
+window and waits for readiness in that window. It prints
+`added-window-to-existing-session` or `created-session` on stderr; a pane that
+times out is reported as `did not signal ... within N seconds` and a pane that
+exited is `exited before signalling extension session_start`, and neither
+touches the saved session id. Restart recipe: `docs/CONSUMERS.md` "Restart a pi
+sub-controller whose tmux session already exists"; rationale:
+`docs/DESIGN-GUIDE.md` "Why the tmux session is not a liveness fact".
+
 Use the pi-ctl `start_job` tool to launch `codex-impl.sh`, `pi-impl.sh`, or
 `pi-review.sh` in a worktree under the repository's `.worktrees/` directory.
 Codex implementation jobs run inside `pi-pidns-bash`; pi launchers start

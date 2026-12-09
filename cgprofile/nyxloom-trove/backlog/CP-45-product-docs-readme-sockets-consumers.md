@@ -12,6 +12,7 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler docs"
 priority: 3
 filed_date: "2026-11-04"
+closed_reason: "FIXED in cgp2 package 5 (branch feat-cgp2-pkg5-20261104): the README 'Product overview' has the seven parts, each linking its normative document. `tests/test_docs_sync.py` compares the README verb tables with the `cgpctl` and `cgpd` …"
 ---
 
 ## Problem

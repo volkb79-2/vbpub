@@ -68,7 +68,7 @@ def fixture_repo(tmp_path, monkeypatch):
     (repo / "alpha").mkdir(parents=True)
     (repo / "beta" / "vendor").mkdir(parents=True)
     # A NON-EMPTY config: ``beta`` vendors a tool dependency on ``alpha`` (so ``tool-deps`` really
-    # verifies something) and the root declares a version target (so ``versions check`` does too).
+    # verifies something) and the root declares a version target (so ``versions preview`` does too).
     orchestration = MINIMAL_S2.replace(
         'project_order = ["alpha"]', 'project_order = ["alpha", "beta"]',
     ) + (
@@ -139,7 +139,7 @@ EXPLORATION_VERBS = [
     ("worktrees", ["worktrees"]),
     ("status", ["status"]),
     ("resolve", ["resolve"]),
-    ("versions-check", ["versions", "check"]),
+    ("versions-preview", ["versions", "preview"]),
     ("doctor", ["doctor"]),
     ("skills-list", ["skills", "list"]),
     ("skills-check", ["skills", "check"]),
@@ -162,8 +162,8 @@ MUST_PRINT = {
     # offline: integrity is local and really verified; the network checks are unresolved
     "tool-deps-no-refresh": "integrity    PASS",
 }
-# ... and on stderr: offline, `versions check` reaches the declared pypi target and refuses there.
-MUST_REPORT = {"versions-check": "pypi.org/pypi/requests/json"}
+# ... and on stderr: offline, `versions preview` reaches the declared pypi target and refuses there.
+MUST_REPORT = {"versions-preview": "pypi.org/pypi/requests/json"}
 # `standards` reaches its policy verdict on the fixture (template revision 2 is stale: exit 4).
 MUST_REACH_VERDICT = {"standards-no-update": {0, 4}}
 

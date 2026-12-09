@@ -1209,7 +1209,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
     registry.register(_leaf(
         "nyxloom-harness",
         "search",
-        "Search Claude Code, Codex, and OpenCode session transcripts. Prints matching session ids and metadata, never transcript text.",
+        "Search Claude Code, Codex, and OpenCode transcripts; exclude the invoking session by default and print ranked session ids, match totals, and store status, never transcript text.",
         cli.cmd_search,
         arguments=(
             _arg(
@@ -1221,7 +1221,8 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--sort-by", "Result order", group="RESULT ORDER", choices=("best", "date"), default="best"),
             _opt("--word-match", "Require any or all query words", group="WORD MATCH", choices=("any", "all"), default="any"),
             _opt("--term-match", "Match exact words or words beginning with each query word", group="WORD MATCH", choices=("exact", "prefix"), default="exact"),
-            _opt("--fast", "Use approximate raw ripgrep tokens; requires ASCII queries and explicit Codex/Claude selection", group="SEARCH MODE", action="store_true"),
+            _opt("--fast", "Decode and tokenize candidate serialized records; metadata can match. Requires ASCII queries and explicit Codex/Claude selection.", group="SEARCH MODE", action="store_true"),
+            _opt("--include-current", "Include the session running this search", group="SESSION SOURCE", action="store_true"),
             _opt("--client", "Limit search to a harness client; repeat to select several", group="SESSION SOURCE", choices=("codex", "claude", "opencode"), action="append", default=None),
             _opt("--source-root", "Search this harness data directory or OpenCode database; repeat to add roots", group="SESSION SOURCE", metavar="PATH", action="append", default=None),
         ),
@@ -1235,14 +1236,14 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
     ))
     lossless_options = (
         _opt("--opencode-session", "Select an OpenCode session id", default=None),
-        _opt("--format", "Session source format", choices=("claude-code", "codex", "opencode", "reasonix"), default=None),
+        _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode", "reasonix"), default=None),
         _opt("--since", "Start after this source marker", default=None),
         _opt("--since-file", "Read the last marker from a prior extract", default=None),
         _opt("--until", "Stop at this source marker", default=None),
         _opt("--highlight", "Highlight terminal output", action="store_true"),
         *common_follow,
     )
-    registry.register(_leaf("nyxloom-harness", "extract-lossless", """Print recovered source prose and available thinking without selection or windowing. Output remains verbatim; --redact-pattern is not accepted.
+    registry.register(_leaf("nyxloom-harness", "extract-lossless", """Print recovered source prose and available thinking without selection or windowing. Output remains verbatim; --redact-pattern is not accepted. Pi emits only source-backed text/thinking and stored summaries, never tool calls or bookkeeping as prose.
 
 With --follow, Nyxloom prints a one-shot prefix and then reads only appended payload plus bounded prefix/tail fingerprints for rewrite detection. Unchanged polls read no content; there is no whole-file rescan. Follow-only controls require --follow, and fixed-span controls cannot be combined with it.""", cli.cmd_extract_lossless,
         arguments=(extraction_path,), options=lossless_options, fields={"cmd": "extract-lossless"}, validate=_extract_guard))
@@ -1277,17 +1278,17 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--redact-pattern", "Additional redaction regular expression; repeatable", action="append", default=None),
             _opt("--ledger", "Include source event ledger", action="store_true"),
         ), validate=_extract_guard))
-    registry.register(_leaf("nyxloom-harness", "extract-report", "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. --detailed remains an alias for --type csv.", cli.cmd_extract_report,
+    registry.register(_leaf("nyxloom-harness", "extract-report", "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. --detailed remains an alias for --type csv.", cli.cmd_extract_report,
         arguments=(extraction_path,), fields={"cmd": "extract-report"}, options=(
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
-            _opt("--format", "Session source format", choices=("claude-code", "codex", "opencode"), default=None),
+            _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
             _opt("--type", "Report format", dest="report_type", choices=("report-sheet", "report-detailed", "csv"), default=None),
             _opt("--detailed", "Include detailed report fields", action="store_true"),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         ), validate=_extract_report_guard))
-    registry.register(_leaf("nyxloom-harness", "extract-sessions", "Discover session families in a harness store or directory.", cli.cmd_extract_sessions,
+    registry.register(_leaf("nyxloom-harness", "extract-sessions", "Discover sessions and available lineage; Pi can list session files from a store or match a project's recorded cwd, but its results are flat because it records no parent/child agent relationships.", cli.cmd_extract_sessions,
         arguments=(_arg("path", "Harness name or session path", metavar="TOOL_OR_SESSIONS_PATH"),), fields={"cmd": "extract-sessions"}, options=(
-            _opt("--format", "Session source format", choices=("claude-code", "codex", "opencode"), default=None),
+            _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
             _opt("--recurse", "Recurse into nested session folders; an omitted value means true", nargs="?", const="true", choices=("true", "false"), default="true"),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         )))

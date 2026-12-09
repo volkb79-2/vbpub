@@ -1150,7 +1150,7 @@ record offline and refuses to stage when it is missing, unresolved or older than
 
 ```bash
 cd mdt-cockpit
-cmru versions check        # is a newer eligible version available? (queries every target)
+cmru versions preview     # compare fresh registry state and explain age-cutoff declines
 cmru versions resolve      # refresh the record, then commit cmru.toml, package-lock.json, constraints/, versions/
 ```
 

@@ -671,13 +671,21 @@ installer. Use it from a checkout (`PYTHONPATH=hostobs/python`; the units in `ho
 are installed by hand).
 
 **Available:** the observe and operator sockets; observer `hello` and `annotate`; the observe and
-operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events` and `spans`; fixed-width BLOCK
+operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `snapshot_at`,
+`series_batch`, `events`, `spans` and `procs` (that is the order of the server's verb table in
+[`crates/serve/src/verbs.rs`](../crates/serve/src/verbs.rs), which is what `hello.verbs` reports);
+fixed-width BLOCK
 frames with a quality byte per value; the Rust client (`hostobs/crates/client`) and the stdlib-only
 Python `hostobs_client`; the `cgroup_id` selector and the `limit.cpu.max.*` metrics (wire minor 2).
 `deploy/` installs the observer socket.
 
-`hostobs-operator` is reserved for reads with command-line details (`procs`, not served yet);
-today it returns the same data as `hostobs-observe`.
+`snapshot_at`, `series_batch` and `procs` are served at observe and operator, but the live probe has
+no production source behind them yet: no history store, `/proc` reader, cgroup-membership or
+provenance reader exists (P5c, `HOB-62`), so on a live probe they answer `budget`
+(`{"pool":"rows"}` for `snapshot_at` and `series_batch`, `{"pool":"procs"}` for `procs`), not data.
+`procs` accepts the field `cmdline` only at operator; observe refuses it as `forbidden`.
+`hostobs-operator` is the level that serves `procs` with `cmdline`; until P5c lands it returns
+the same data as `hostobs-observe`.
 
 **Not available yet:** the control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
 packages are in.

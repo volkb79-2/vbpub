@@ -18,7 +18,7 @@
 //! 10. a one-block verb (`current`, `snapshot_at`) while the connection's Query pool holds
 //!     unwritten blocks: `too-many-requests` (other verbs are never refused by it);
 //! 11. the argument schema (`hello`, `status`, `current`, `subscribe`, `unsubscribe`, `annotate`,
-//!     `events`, `spans`):
+//!     `events`, `spans`, `snapshot_at`, `series_batch`, `procs`):
 //!     `bad-request` with the schema path, or, for a JSON-mode `hello` with a `proto.major`
 //!     other than 1, `unsupported-version` (fatal, R8); a binary `hello.proto` must equal the
 //!     client's own prefix (R7).
@@ -77,7 +77,7 @@ pub struct Prefix {
 }
 
 /// The connection facts that join the pure precedence after the verb table.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnFacts {
     /// The binary frame `corr` is a live subscription.
     pub corr_in_use: bool,
@@ -85,6 +85,25 @@ pub struct ConnFacts {
     pub query_occupied: bool,
     /// The intervals accepted by the connection's level.
     pub interval: IntervalRule,
+    /// The negotiated protocol minor (the history subject-section bound).
+    pub minor: u16,
+    /// The configured per-page block bound.
+    pub max_page_blocks: u32,
+    /// Whether this connection serves the operator level (the `cmdline` gate).
+    pub operator: bool,
+}
+
+impl Default for ConnFacts {
+    fn default() -> Self {
+        ConnFacts {
+            corr_in_use: false,
+            query_occupied: false,
+            interval: IntervalRule::default(),
+            minor: 0,
+            max_page_blocks: 64,
+            operator: false,
+        }
+    }
 }
 
 /// One request to classify.
@@ -125,6 +144,12 @@ pub enum Call {
     Events(EventsArgs),
     /// `spans` with its checked page request.
     Spans(SpansArgs),
+    /// `snapshot_at` with its checked typed request.
+    Snapshot(crate::query::SnapshotArgs),
+    /// `series_batch` with its checked page arguments.
+    Series(crate::query::SeriesArgs),
+    /// `procs` with its checked page arguments.
+    Procs(crate::query::ProcsArgs),
 }
 
 /// A request that passed every check.
@@ -331,6 +356,26 @@ fn call_of(
             Ok(args) => Ok(Call::Spans(args)),
             Err(error) => Err(bad_args(corr, &error)),
         },
+        "snapshot_at" => match crate::query::parse_snapshot(text) {
+            Ok(snapshot) => Ok(Call::Snapshot(snapshot)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "series_batch" => match crate::query::parse_series(text, facts.max_page_blocks) {
+            Ok(_series) if facts.minor == 0 => Err(Refusal {
+                code: Code::UnsupportedFeature,
+                corr,
+                detail: Detail::Feature("subject"),
+            }),
+            Ok(series) => Ok(Call::Series(series)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "procs" => match crate::query::parse_procs(text, facts.operator) {
+            Ok(procs) => Ok(Call::Procs(procs)),
+            Err(crate::query::ProcsArgError::Bad(error)) => Err(bad_args(corr, &error)),
+            Err(crate::query::ProcsArgError::ForbiddenCmdline) => {
+                Err(refuse(Code::Forbidden, corr))
+            }
+        },
         // Unreachable while `verb_gate` passes only served verbs with a schema here: a served
         // verb without one is a server defect, never the client's `unknown-verb`.
         _ => Err(refuse(Code::Internal, corr)),
@@ -410,8 +455,8 @@ pub fn classify_with(query: &Query<'_>, facts: &ConnFacts) -> Result<Dispatch, R
 #[cfg(test)]
 mod tests {
     use super::{
-        call_after_served, call_of, classify, classify_with, Call, ConnFacts, Dispatch, EventsArgs,
-        Mode, Phase, Prefix, Query, Refusal, SpansArgs, HELLO_CORR, SERVER_MAJOR,
+        call_after_served, call_of, classify, classify_with, one_block, Call, ConnFacts, Dispatch,
+        EventsArgs, Mode, Phase, Prefix, Query, Refusal, SpansArgs, HELLO_CORR, SERVER_MAJOR,
     };
     use crate::args::HelloArgs;
     use crate::codes::{Code, Detail};
@@ -916,10 +961,9 @@ mod tests {
 
     #[test]
     fn step_9_a_known_verb_that_is_not_served_is_unknown_verb() {
-        for verb in ["procs", "snapshot_at", "series_batch"] {
-            let text = req(verb, "{}");
-            assert_plain(&binary(text.as_bytes()), Code::UnknownVerb, 5);
-        }
+        // The P5b-3 query verbs are served by this build (verbs.rs rows), so the known-but-not
+        // -served case is `events`/`spans` at `control`, where their level mask admits them and
+        // their served mask does not. Their shape assertions live in the next test.
         {
             let text = line("spans", "{}", 5);
             let query = Query {
@@ -969,13 +1013,20 @@ mod tests {
 
     #[test]
     fn step_9_beats_step_10() {
-        let text = req("series_batch", "{\"a\":1,\"a\":2}");
-        assert_plain(&binary(text.as_bytes()), Code::UnknownVerb, 5);
-        for verb in ["snapshot_at", "series_batch"] {
-            let text = req(verb, "{}");
-            let query = binary(text.as_bytes());
-            let refusal = classify_with(&query, &full_facts()).expect_err("served check wins");
-            assert_eq!((refusal.code, refusal.corr), (Code::UnknownVerb, 5));
+        // A verb that this build does not serve at the querying level is `unknown-verb` (step 9)
+        // before any argument schema is read (step 11), even when the arguments are malformed.
+        for verb in ["events", "spans"] {
+            let text = req(verb, "{\"a\":1,\"a\":2}");
+            let query = Query {
+                level: Level::Control,
+                ..binary(text.as_bytes())
+            };
+            let refusal = classify_with(&query, &full_facts()).expect_err("step 9 wins");
+            assert_eq!(
+                (refusal.code, refusal.corr, refusal.detail),
+                (Code::UnknownVerb, 5, Detail::Empty),
+                "{verb}"
+            );
         }
         let text = req("events", "{}");
         let refusal = classify_with(&binary(text.as_bytes()), &full_facts())
@@ -983,6 +1034,31 @@ mod tests {
         assert_eq!(
             (refusal.code, refusal.corr, refusal.detail),
             (Code::BadRequest, 5, key("from_real_ns"))
+        );
+    }
+
+    #[test]
+    fn p5b3_served_verbs_reach_their_shape_gates() {
+        let text = req("procs", "{}");
+        assert_refusal(
+            &binary(text.as_bytes()),
+            Code::BadRequest,
+            5,
+            &key("subject"),
+        );
+        let text = req("snapshot_at", "{}");
+        assert_refusal(
+            &binary(text.as_bytes()),
+            Code::BadRequest,
+            5,
+            &key("selection"),
+        );
+        let text = req("series_batch", "{}");
+        assert_refusal(
+            &binary(text.as_bytes()),
+            Code::BadRequest,
+            5,
+            &key("selection"),
         );
     }
 
@@ -1250,6 +1326,9 @@ mod tests {
                 min_ms: 1_000,
                 tick_ms: 1_000,
             },
+            minor: crate::conn::SERVER_MINOR,
+            max_page_blocks: 64,
+            operator: true,
         }
     }
 
@@ -1312,7 +1391,29 @@ mod tests {
         );
         let unknown = req("nope", "{}");
         assert_plain(&binary(unknown.as_bytes()), Code::UnknownVerb, 5);
+        // `snapshot_at` is one block too: the occupied Query pool refuses it before its schema.
+        let snapshot = req("snapshot_at", "{\"selection\":1}");
+        let refusal = classify_with(&binary(snapshot.as_bytes()), &full_facts())
+            .expect_err("the occupied Query pool wins");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::TooManyRequests, 5, Detail::Empty)
+        );
+        // A `series_batch` request plans its own blocks per page, so the one-block rule never
+        // refuses it: its malformed arguments are judged by the schema.
+        let series = req("series_batch", "{\"selection\":1}");
+        let refusal = classify_with(&binary(series.as_bytes()), &full_facts())
+            .expect_err("the series schema");
+        assert_eq!(refusal.code, Code::BadRequest, "{refusal:?}");
+        let current = find(b"current").expect("current row");
+        let snapshot = find(b"snapshot_at").expect("snapshot row");
+        let series = find(b"series_batch").expect("series row");
         assert_eq!(current.shape, Shape::Block);
+        assert_eq!(snapshot.shape, Shape::Block);
+        assert_eq!(series.shape, Shape::Block);
+        assert!(one_block(current));
+        assert!(one_block(snapshot));
+        assert!(!one_block(series));
     }
 
     #[test]
@@ -1418,7 +1519,9 @@ mod tests {
             "{\"client\":1,\"proto\":{\"major\":2,\"minor\":2}}",
             2,
         );
-        let unserved_text = req("procs", "{}");
+        // main serves `events` at the telemetry levels, so the step-9 row asks for it at Control
+        // (known there, served only at telemetry) with `{}` args, proving step 9 beats the schema.
+        let unserved_text = req("events", "{}");
         let events_text = req(
             "events",
             r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
@@ -1485,7 +1588,10 @@ mod tests {
             phase: Phase::BeforeHello,
             ..json(bad_hello_text.as_bytes())
         };
-        let unserved = binary(unserved_text.as_bytes());
+        let unserved = Query {
+            level: Level::Control,
+            ..binary(unserved_text.as_bytes())
+        };
         let events = binary(events_text.as_bytes());
         let spans = binary(spans_text.as_bytes());
         let mismatched_hello = before_hello(mismatched_hello_text.as_bytes());
