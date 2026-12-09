@@ -62,6 +62,12 @@ from cmru.version_registry import (
 
 
 DEFAULT_AGE_WINDOW_DAYS = 14
+# KI-233: a committed record has no expiry of its own, so a consumer that checks
+# a pin against the record's `resolved_at` passes forever -- both values are
+# historical. mdt-cockpit's staging already carried this limit itself
+# (`RECORD_MAX_AGE_DAYS = 28`); here it is one constant driven by the estate's
+# window (2 x the 14-day default) rather than a second hand-kept number.
+RECORD_MAX_AGE_DAYS = 2 * DEFAULT_AGE_WINDOW_DAYS
 _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 _REQUIREMENT = re.compile(
     r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]+\])?\s*"
@@ -1537,9 +1543,53 @@ def _merged_outputs(forge: ForgeConfig, name: str) -> dict[str, dict[str, str]]:
     return merged
 
 
-def _report_record(result: TargetResult, declaration: Mapping[str, object], current: object = None) -> dict:
+def _record_age(
+    record: object, now: datetime,
+) -> tuple[datetime, bool] | None:
+    """The record's own ``resolved_at`` and whether it is past :data:`RECORD_MAX_AGE_DAYS`.
+
+    KI-233: a committed record carries no expiry, and a consumer that checks a
+    pin against the record's own ``resolved_at`` compares two historical values,
+    so it passes forever (``tester-base/tests/test_pins.py`` does exactly that,
+    and the estate's only staleness check was mdt-cockpit's private
+    ``RECORD_MAX_AGE_DAYS``). The record's own ``resolved_at`` is the measurement:
+    that is when the pin was last verified, and only a refresh moves it.
+
+    ``None`` when there is no record or its ``resolved_at`` is unreadable. An
+    unreadable stamp is the config grammar's business -- it already refuses one
+    with exit 2 -- so this returns no verdict rather than a second opinion.
+    """
+    if not isinstance(record, dict):
+        return None
+    resolved_at = record.get("resolved_at")
+    if not isinstance(resolved_at, str):
+        return None
+    try:
+        stamp = _parse_timestamp(resolved_at)
+    except ValueError:
+        return None
+    return stamp, now - stamp > timedelta(days=RECORD_MAX_AGE_DAYS)
+
+
+def _record_refresh_command(config_path: Path, target_id: str) -> str:
+    """The exact command that refreshes one record, for the stale verdict."""
+    return f"cmru versions resolve --config {config_path} --target {target_id}"
+
+
+def _report_record(
+    result: TargetResult, declaration: Mapping[str, object], current: object = None,
+    *, now: datetime | None = None, refresh_command: str | None = None,
+) -> dict:
     recorded_version = current.get("version") if isinstance(current, dict) else current
     recorded_sources = current.get("sources", {}) if isinstance(current, dict) else {}
+    # KI-233: the record-age verdict. `REFRESH RECORD` is printed for a stale
+    # record even when the version still matches, because a consumer checking
+    # a pin against the record's `resolved_at` cannot see the difference.
+    record_age = _record_age(current, now) if now is not None else None
+    record_stale = bool(record_age and record_age[1])
+    stale_record = (
+        refresh_command if record_stale and refresh_command is not None else None
+    )
     matches = recorded_version == result.version
     if matches and result.record_digest is not None:
         matches = (
@@ -1583,6 +1633,12 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
             }
             for source_type, candidate in sorted(result.sources.items())
         },
+        # KI-233: the record's own age and the command that refreshes it. Both are
+        # present only when there IS a record to age; a stale record is a policy
+        # fact a consumer acts on, so it keeps its own key instead of hiding in
+        # the status word (whose values are a published contract).
+        **({"recorded_at": _timestamp(record_age[0])} if record_age is not None else {}),
+        **({"stale_record": True, "refresh_record": stale_record} if record_stale else {}),
         "status": (
             "override" if result.override else
             "matches" if matches else
@@ -1644,7 +1700,17 @@ def _recorded_versions(
     root_results: Mapping[str, TargetResult],
     project_results: Mapping[str, Mapping[str, TargetResult]],
     declarations: Mapping[str, Mapping[str, Mapping[str, object]]],
+    *,
+    now: datetime | None = None,
+    report_config: Path | None = None,
 ) -> list[dict]:
+    """The preview/report rows, with each record aged against ONE instant.
+
+    ``now`` and ``report_config`` are the preview's: the record-age verdict needs
+    a clock and the file whose ``resolved`` table holds the record (KI-233). The
+    resolve path passes neither, so a resolve's own report keeps judging only
+    what it is about to write and never prints a refresh command for it.
+    """
     records: list[dict] = []
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
@@ -1655,16 +1721,38 @@ def _recorded_versions(
             result,
             declaration if isinstance(declaration, dict) else {},
             _read_recorded(declaration) if isinstance(declaration, dict) else None,
+            now=now,
+            refresh_command=(
+                _record_refresh_command(
+                    report_config if report_config is not None
+                    else getattr(forge, "repo_root", Path(".")), target_id,
+                ) if report_config is not None else None
+            ),
         ))
     for name, project_targets in project_results.items():
         raw_local = forge.projects[name].versions.get("targets", {})
         if not isinstance(raw_local, dict):
             raw_local = {}
+        # The record a project target writes lives in that project's own config,
+        # not in the orchestration file the preview was invoked with.
+        orchestration = getattr(forge, "orchestration", None)
+        project_config = (
+            orchestration.project_configs.get(name)
+            if orchestration is not None
+            else report_config
+        )
         for target_id, result in project_targets.items():
             declaration = declarations[name].get(target_id, {})
             local = raw_local.get(target_id, {})
             recorded = _read_recorded(local) if isinstance(local, dict) else None
-            records.append(_report_record(result, declaration, recorded))
+            records.append(_report_record(
+                result, declaration, recorded,
+                now=now,
+                refresh_command=(
+                    _record_refresh_command(project_config, target_id)
+                    if project_config is not None else None
+                ),
+            ))
     return records
 
 
@@ -2138,6 +2226,11 @@ def _render_report(records: list[dict]) -> str:
     headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE WINDOW", "AGE SOURCE")
     if has_digest_policy:
         headers += ("RECORD DIGEST", "DIGEST REASON")
+    # KI-233: only a preview ages a record, so the column exists only when a
+    # verdict is actually present; a resolve's own report has no age to show.
+    has_record_age = any(record.get("recorded_at") is not None for record in records)
+    if has_record_age:
+        headers += ("RECORDED AT", "RECORD AGE")
     rows = []
     for record in records:
         age_sources = ",".join(sorted({source["age_source"] for source in record["sources"].values()}))
@@ -2153,11 +2246,27 @@ def _render_report(records: list[dict]) -> str:
                 "—" if record.get("record_digest") is None else "yes" if record["record_digest"] else "no",
                 str(record.get("digest_reason") or "—"),
             )
+        if has_record_age:
+            row += (
+                str(record.get("recorded_at") or "—"),
+                "STALE" if record.get("stale_record") else "fresh" if record.get("recorded_at") else "—",
+            )
         rows.append(row)
     widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
     lines = ["  ".join(headers[i].ljust(widths[i]) for i in range(len(headers)))]
     lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
     lines.extend("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows)
+    refresh = [
+        f"{record['owner']}/{record['target']}: {record.get('refresh_record')}"
+        for record in records if record.get("stale_record")
+    ]
+    if refresh:
+        lines.append("")
+        lines.append(
+            f"Records older than {RECORD_MAX_AGE_DAYS} days are stale: a consumer comparing a pin "
+            "against the record's own `resolved_at` cannot see that, so refresh with:"
+        )
+        lines.extend(f"  {line}" for line in refresh)
     return "\n".join(lines)
 
 
@@ -3551,7 +3660,10 @@ def _dispatch_versions(args) -> int | None:
                     print(_render_declined_report(declined))
             raise
         _emit_age_evidence_warnings(root_results, project_results)
-        records = _recorded_versions(forge, root_results, project_results, declarations)
+        records = _recorded_versions(
+            forge, root_results, project_results, declarations,
+            now=now, report_config=context.config_path,
+        )
         declined = _result_declines(root_results, project_results)
         if args.json:
             # Deliberately not ``runtime.output.primary``: the report keeps its
@@ -3563,6 +3675,21 @@ def _dispatch_versions(args) -> int | None:
             report = _render_report(records)
             declined_report = _render_declined_report(declined)
             print(f"{report}\n\n{declined_report}" if declined_report else report)
+        # KI-233: a stale record is the verdict this verb exists to give, so it
+        # exits ``REFUSED`` (4) -- not 2: nothing in the declaration is invalid,
+        # and one `resolve --target` clears it, which is what tells a consumer to
+        # refresh rather than to fix a config.
+        stale = [record for record in records if record.get("stale_record")]
+        if stale:
+            raise CliFailure(
+                f"CMRU versions: {len(stale)} committed record(s) are older than "
+                f"{RECORD_MAX_AGE_DAYS} days and must be refreshed: "
+                + "; ".join(
+                    f"{record['owner']}/{record['target']}: {record.get('refresh_record')}"
+                    for record in stale
+                ),
+                exit_code=exit_codes.REFUSED,
+            )
         return None
     target_ids = _selected_version_target_ids(forge, projects, getattr(args, "target_ids", None))
     for line in _run_resolve(
