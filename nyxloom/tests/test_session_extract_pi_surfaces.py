@@ -525,6 +525,36 @@ def test_pi_session_listing_skips_entries_that_disappear_before_resolution(
     assert sessions._list_pi_directory(root, recurse=True) == []
 
 
+@pytest.mark.parametrize("reader", ["sniff", "records"])
+def test_pi_session_listing_skips_candidates_that_disappear_during_read(
+    tmp_path, monkeypatch, reader,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    candidate = _write(root / "candidate.jsonl", _header())
+    survivor = _write(root / "survivor.jsonl", _header())
+    original_sniff = pi.sniff
+    original_records = pi.records
+
+    if reader == "sniff":
+        def sniff(path, **kwargs):
+            if path == candidate:
+                raise FileNotFoundError("fixture disappeared during sniff")
+            return original_sniff(path, **kwargs)
+
+        monkeypatch.setattr(pi, "sniff", sniff)
+    else:
+        def records(path):
+            if path == candidate:
+                raise FileNotFoundError("fixture disappeared during records")
+            return original_records(path)
+
+        monkeypatch.setattr(pi, "records", records)
+
+    nodes = sessions._list_pi_directory(root, recurse=True)
+    assert [node.path for node in nodes] == [str(survivor)]
+
+
 def test_pi_session_listing_skips_child_directory_that_disappears_before_visit(
     tmp_path, monkeypatch,
 ):

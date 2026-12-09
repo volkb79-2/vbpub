@@ -444,6 +444,24 @@ def test_walk_files_refuses_unreadable_entries_and_symlink_targets(tmp_path, mon
         list(search._walk_files(root))
 
 
+def test_walk_files_skips_entries_that_disappear_after_scan(tmp_path, monkeypatch):
+    root = tmp_path / "tree"
+    root.mkdir()
+    vanished = root / "vanished.jsonl"
+    survivor = root / "survivor.jsonl"
+    vanished.write_text("{}\n", encoding="utf-8")
+    survivor.write_text("{}\n", encoding="utf-8")
+    original_lstat = Path.lstat
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared after scan")
+        return original_lstat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", disappear)
+    assert list(search._walk_files(root)) == [survivor]
+
+
 def test_walk_files_translates_directory_scan_errors(tmp_path, monkeypatch):
     root = tmp_path / "tree"
     root.mkdir()
@@ -686,6 +704,58 @@ def test_store_sessions_uses_the_configured_claude_projects_root(tmp_path, monke
     ]
 
 
+def test_claude_discovery_skips_transcripts_that_disappear_during_metadata_read(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "projects"
+    vanished = _write_jsonl(
+        root / "project" / "vanished.jsonl",
+        {"sessionId": "vanished", "parentUuid": None},
+    )
+    survivor = _write_jsonl(
+        root / "project" / "survivor.jsonl",
+        {"sessionId": "survivor", "parentUuid": None},
+    )
+    original_open = Path.open
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared during Claude metadata read")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    found = search._claude_sessions(root)
+    assert [(row.session_id, row.source) for row in found] == [
+        ("survivor", str(survivor)),
+    ]
+
+
+def test_claude_discovery_skips_transcripts_that_disappear_before_resolution(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "projects"
+    vanished = _write_jsonl(
+        root / "project" / "vanished.jsonl",
+        {"sessionId": "vanished", "parentUuid": None},
+    )
+    survivor = _write_jsonl(
+        root / "project" / "survivor.jsonl",
+        {"sessionId": "survivor", "parentUuid": None},
+    )
+    original_resolve = Path.resolve
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared before Claude resolution")
+        return original_resolve(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", disappear)
+    found = search._claude_sessions(root)
+    assert [(row.session_id, row.source) for row in found] == [
+        ("survivor", str(survivor)),
+    ]
+
+
 def test_claude_search_deduplicates_transcript_aliases_across_source_roots(tmp_path):
     first_root = tmp_path / "first-projects"
     second_root = tmp_path / "second-projects"
@@ -722,6 +792,36 @@ def test_codex_discovery_scans_each_existing_root_once_and_requires_metadata(tmp
     found = search._codex_sessions((root, root, tmp_path / "missing"))
     assert found == [search._DiscoveredSession("codex", "session-id", str(supported))]
     assert search._codex_metadata(unsupported) is None
+
+
+def test_codex_discovery_skips_rollouts_that_disappear_during_metadata_read(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex-sessions"
+    vanished = _write_jsonl(
+        root / "rollout-vanished.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "vanished", "session_id": "vanished-thread", "cli_version": "1",
+        }},
+    )
+    survivor = _write_jsonl(
+        root / "rollout-survivor.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "survivor", "session_id": "survivor-thread", "cli_version": "1",
+        }},
+    )
+    original_open = Path.open
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared during Codex metadata read")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    found = search._codex_sessions((root,))
+    assert [(row.session_id, row.source) for row in found] == [
+        ("survivor", str(survivor)),
+    ]
 
 
 def test_store_sessions_dispatches_to_successful_codex_discovery(tmp_path, monkeypatch):
