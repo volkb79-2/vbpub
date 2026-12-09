@@ -228,11 +228,12 @@ module command is not the service interface.
 
 ## 5. Session-log extraction
 
-The `nyxloom-harness extract-*` family reads Claude Code, Codex, OpenCode, or
-Reasonix session data. Use a path or a bare session ID when the adapter can
+The `nyxloom-harness extract-*` family reads Claude Code, Codex, Pi, OpenCode,
+or Reasonix session data. Use a path or a bare session ID when the adapter can
 resolve exactly one match; pass `--opencode-session ID` when a SQLite store
-contains several. Extraction does not need Nyxloom project registration or a
-running daemon.
+contains several. `extract-sessions pi` lists flat one-file-per-session records
+because Pi does not record parent/child agent lineage. Extraction does not need
+Nyxloom project registration or a running daemon.
 
 To locate sessions by remembered content, search the local stores. The best
 matches are listed first, and only identifiers and metadata are printed:
@@ -248,12 +249,30 @@ See the [search design](DESIGN-GUIDE.md#local-session-search) for matching
 and ranking behavior and [the consumer recipe](CONSUMERS.md#search-local-session-history)
 for source selection and progress controls. Exact word matching and any query
 word are the defaults; `prefix` matches `qcow` in `qcow2`, and `all` requires
-every query word. Relevance scores reward up to 64 occurrences of each query
-word per session; more repeats no longer raise that word's score.
+every query word. Best order uses length-normalized BM25 over distinct matching
+records, with at most 2,000 distinct records per term contributing to each
+session's score. This limits ranking contribution, but selected stores are
+still scanned. The current
+session is excluded when a selected client provides its ID through a
+recognized environment variable. Without an ID, the five-minute
+modification-time fallback applies to Claude Code and Codex JSONL transcripts.
+OpenCode rows have no per-session file mtime; without an ID, search may still
+return other matching records from that session. Recognized search-call/result
+pairs are filtered in every session when their records match Nyxloom's search
+signature, including historical invocations. The JSONL fallback excludes a
+transcript only when exactly one recent transcript contains the search
+invocation; if several qualify, it excludes none and reports the ambiguity. A
+single historical invocation can still be mistaken for the current session,
+so an exported ID is the reliable choice. `--include-current` disables session
+exclusion but keeps the call/result-pair filter. Only
+`CLAUDE_CODE_SESSION_ID` is confirmed by the controller integration; secondary
+Claude/Codex names and the OpenCode name still need validation (NL-88 and
+NL-86).
 For approximate raw matching, `--fast` requires ripgrep, ASCII query words, and
-explicit Codex and/or Claude selection. It scans serialized JSON tokens (so
-metadata can match), skips candidate-record parsing for matching and activity-
-tail reads, and sorts by filesystem mtime as a labeled proxy. See the
+explicit Codex and/or Claude selection. It counts tokens from matching
+serialized records (so metadata can match), parses candidates only to filter
+the search call/result pair, makes a record-count pass for ranking, skips
+activity-tail reads, and sorts by filesystem mtime as a labeled proxy. See the
 [search design](DESIGN-GUIDE.md#local-session-search) and
 [consumer recipe](CONSUMERS.md#search-local-session-history) for its scope.
 

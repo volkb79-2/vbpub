@@ -377,7 +377,10 @@ catalog for the installed version.
 | `nyxloom backlog new --context-estimate` | `small`, `medium`, `large` |
 | `nyxloom backlog set-status STATUS` | `open`, `carved`, `fixed`, `withdrawn`, `obsolete` (`merged` is written only by merge auto-tick) |
 | `nyxloom backlog list --status` | `open`, `carved`, `merged`, `fixed`, `withdrawn`, `obsolete` |
-| `nyxloom-harness extract* --format` | `claude-code`, `codex`, `opencode`, `reasonix`; `extract-report` supports `claude-code`, `codex`, `opencode` |
+| `nyxloom-harness extract --format` | `claude-code`, `codex`, `codex-exec`, `pi`, `opencode`, `reasonix` |
+| `nyxloom-harness extract-lossless --format` | `claude-code`, `codex`, `pi`, `opencode`, `reasonix` |
+| `nyxloom-harness extract-debug --format` | `claude-code`, `codex`, `opencode`, `reasonix` |
+| `nyxloom-harness extract-report` / `extract-sessions --format` | `claude-code`, `codex`, `pi`, `opencode`; Pi session listings are flat |
 | `nyxloom-harness extract* --profile` | `all`, `operator-review` (`extract` and `extract-debug`) |
 | `nyxloom-harness extract* --gap-marker` | `full`, `inline`, `inline2`, `inline-short`, `none` |
 | `nyxloom-harness extract* --show-timestamps` | `pre`, `post`, `both`, `none` |
@@ -464,8 +467,10 @@ backlog-entry lint rule stays silent.
 ## Extract a session log
 
 `nyxloom-harness extract` and `extract-lossless` consume session logs from Claude Code, Codex,
-Reasonix, opencode, and pi. `extract-sessions` discovers Claude Code, Codex, and
-opencode families; `extract-report` supports those same three formats. These
+Pi, Reasonix, and opencode. `extract-sessions` discovers Claude Code, Codex,
+opencode, and Pi sessions; Pi's one-file-per-session store has no recorded
+parent/child agent lineage. `extract-report` supports Claude Code, Codex, Pi,
+and opencode. These
 verbs are separate from nyxloom's registered-project commands:
 `SESSION_LOG` means a session file/store or bare session ID, not a registered
 project ID. These commands do not require project registration or daemon
@@ -524,10 +529,12 @@ nyxloom-harness search 'cli-extended gate backlog' --sort-by date --client codex
 nyxloom-harness search debian iso cloud qcow --fast --client codex --source-root ~/.codex/sessions
 ```
 
-`--sort-by best` is the default and puts sessions matching more distinct
-query words first; `date` puts the newest recorded activity first.
-Relevance scores reward repeats up to 64 occurrences of each query word in a
-session; repetitions beyond that do not change its score.
+`--sort-by best` is the default and uses length-normalized BM25 over distinct
+matching transcript records; matched-word count and activity break ties.
+Each query term contributes at most 2,000 distinct matching records per
+session to its score. This caps ranking contribution; selected stores are
+still scanned. OpenCode counts one message and its parts as one record.
+`date` puts the newest recorded activity first.
 Repeat `--client` to select a list of harnesses. Repeat `--source-root` to
 limit the scan to listed locations; each selected client looks for its own
 format in each root. Claude Code and Codex use directory roots. OpenCode
@@ -536,8 +543,25 @@ an incompatible path type are ignored when `--client` is omitted; if clients
 are explicitly selected, provide a compatible root for each one. Without
 `--source-root`, configured/default harness stores are used. `--word-match all`
 requires every query word, and `--term-match prefix` lets `qcow` match `qcow2`;
-defaults are `any` and `exact`. Search words are case-insensitive and
-punctuation-delimited, so a hyphenated term contributes each component word.
+defaults are `any` and `exact`. Nyxloom recognizes current-session IDs from
+`CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`,
+`CODEX_THREAD_ID`, and `OPENCODE_SESSION_ID`; only
+`CLAUDE_CODE_SESSION_ID` is confirmed by the repository's controller
+integration. The other names still need validation (Claude/Codex: NL-88;
+OpenCode: NL-86). Without an ID, a five-minute modification-time
+fallback checks Claude Code and Codex JSONL transcripts. It excludes a
+transcript only when exactly one recent transcript contains this search
+invocation; if several qualify, it excludes none and reports the ambiguity. A
+single historical invocation in the window can still be mistaken for the
+current session, so an exported ID is the reliable choice. OpenCode rows have
+no per-session file mtime; without an ID, search may still return other
+matching records from that session. Recognized search-call/result pairs are
+filtered in every session when their records match Nyxloom's search signature,
+including historical invocations. `--include-current` disables session
+exclusion but keeps the call/result-pair filter. Search exits 1 if no stores
+are searchable and 3 if it can search only some selected stores. Search words are
+case-insensitive and punctuation-delimited, so a hyphenated term contributes
+each component word.
 Search reports progress on stderr and creates no index; when ripgrep is
 installed, it uses ripgrep to stream candidate records, and otherwise uses a
 bounded-memory Python scan. `--progress quiet` suppresses progress. Pass a
@@ -547,13 +571,14 @@ if same-ID results need disambiguation.
 `--fast` is an approximate raw-text mode for ASCII queries against Codex or
 Claude JSONL. It requires ripgrep and an explicit `--client codex` and/or
 `--client claude`; it refuses OpenCode and the default all-client selection.
-It counts whole tokens emitted by ripgrep without parsing candidate transcript
-records for matching or reading matched-file tails. Since it scans serialized
-JSON, keys and metadata can match, while JSON-escaped query letters or Unicode
-case-fold equivalents can be missed. Its date column is `FILE MTIME (UTC)`, a
-filesystem proxy.
-Session discovery still reads identifying metadata. Use the default mode when
-matching only the usual text-bearing fields matters.
+It decodes and tokenizes candidate serialized record lines emitted by ripgrep.
+It JSON-parses candidate records only when filtering the search call/result
+pair and makes a separate record-count pass for ranking; it does not read
+matched-file activity tails. Since it scans serialized JSON, keys and metadata can match,
+while JSON-escaped query letters or Unicode case-fold equivalents can be
+missed. Its date column is `FILE MTIME (UTC)`, a filesystem proxy. Session
+discovery still reads identifying metadata. Use the default mode when matching
+only the usual text-bearing fields matters.
 
 Start with a normal compact brief:
 
@@ -890,7 +915,11 @@ nyxloom-harness extract-debug /path/to/session.jsonl --profile all --no-color | 
 `extract-report` has three text shapes: `report-sheet` (default) is the
 compact overview, `report-detailed` is a readable one-row-per-call table, and
 `csv` is for spreadsheet/script ingestion. JSON is available for the two
-report shapes. The old `--detailed` spelling selects CSV.
+report shapes. The old `--detailed` spelling selects CSV. Pi output retains
+known finite numeric usage and cost dimensions; missing values stay unknown,
+unknown fields are omitted, and its cost values are not labeled USD because
+the source schema does not establish their currency. CSV leaves unavailable
+values blank.
 
 ```bash
 nyxloom-harness extract-report /path/to/session.jsonl --type report-detailed

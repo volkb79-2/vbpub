@@ -3,11 +3,13 @@ kind: backlog-entry
 schema_version: 1
 id: NL-79
 title: "nyxloom-harness search aborts the whole query when one store is unusable, discarding finished Codex/Claude hits"
-status: open
+status: fixed
 type: "bugfix"
 severity: "high"
 provenance: "vbpub session a8193e5d, 2026-11-17: finding the debian-rollback session"
 filed_date: "2026-11-17"
+closed_date: "2026-12-09"
+closed_reason: "Default search now preflights stores, retains usable-client hits, reports skipped stores with status 3, fails with status 1 when no store can be searched, and keeps explicit client selection strict."
 ---
 
 ## Observed mechanism and reproduction
