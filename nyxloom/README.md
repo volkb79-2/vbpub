@@ -161,17 +161,20 @@ never transcript text. It uses ripgrep when available and keeps no index.
 Clients and source roots can be limited; any/all query words and exact/prefix
 matching are selectable. Best order scores distinct matching records with
 length-normalized BM25; the 2,000-record per-term ceiling bounds scan work.
-The current session is excluded when a selected client provides its ID through
-a recognized environment variable. Without an ID, the five-minute
-modification-time fallback applies to Claude Code and Codex JSONL transcripts.
-OpenCode rows have no per-session file mtime, so without an ID search may
-return other matching records from that session. Recognized search-call/result
-pairs are filtered separately. The JSONL fallback can exclude a neighboring
-transcript when several recent sessions contain the same command; pass
-`--include-current` to include all sessions.
+Nyxloom reads current-session IDs from `CLAUDE_CODE_SESSION_ID`,
+`CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`, and
+`OPENCODE_SESSION_ID`; the repository's controller integration confirms the
+first name, while callers must export the others themselves. Without an ID, a
+five-minute modification-time fallback checks Claude Code and Codex JSONL
+transcripts. It excludes a transcript only when exactly one recent transcript
+contains this search invocation; if several qualify, it excludes none and
+reports the ambiguity. OpenCode rows have no per-session file mtime, so
+without an ID search may return other matching records from that session.
+Recognized search-call/result pairs are filtered separately. Pass
+`--include-current` to disable current-session exclusion.
 For a quicker approximate search of Codex or Claude JSONL stores, `--fast`
-counts raw tokens in matching serialized records emitted by ripgrep. It parses
-candidate records only to filter the search call/result pair, and makes a
+decodes and tokenizes candidate serialized record lines emitted by ripgrep. It
+JSON-parses candidates only to filter the search call/result pair, and makes a
 separate record-count pass for ranking; it does not read activity tails. It
 requires ASCII query words and an explicit `--client` selection that excludes
 OpenCode; its date column is filesystem modification time, and serialized

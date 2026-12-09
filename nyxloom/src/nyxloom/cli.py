@@ -2033,10 +2033,21 @@ def cmd_search(args) -> int:
         print(f"skipped {skipped.client}: {skipped.reason}", file=sys.stderr)
     searched = tuple(searched_clients or ())
     skipped_clients = tuple(skipped.client for skipped in skipped_stores)
-    print(
-        f"{len(results)} sessions matched; subagent rollup: not implemented (NL-48); "
+    session_count = len(results)
+    session_label = "session" if session_count == 1 else "sessions"
+    summary = (
+        f"{session_count} {session_label} matched; "
         f"searched stores: {', '.join(searched) if searched else 'none'}; "
         f"skipped stores: {', '.join(skipped_clients) if skipped_clients else 'none'}"
+    )
+    current_session_ambiguity = getattr(results, "current_session_ambiguity", 0)
+    if current_session_ambiguity:
+        summary += (
+            "; current-session exclusion was ambiguous across "
+            f"{current_session_ambiguity} recent transcripts, so none were excluded"
+        )
+    print(
+        summary
     )
     if not searched_clients and (skipped_stores or searched_clients is not None):
         print("error: no session stores could be searched", file=sys.stderr)

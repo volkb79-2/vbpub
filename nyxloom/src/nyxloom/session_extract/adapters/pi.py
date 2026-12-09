@@ -636,11 +636,10 @@ def message_events(
 ) -> list[NormalizedEvent]:
     """The events one conversation message yields, in content order.
 
-    `report` is REQUIRED, not optional-with-a-default: this adapter's whole
-    contract is that a skipped record is counted somewhere a reader can see,
-    and a caller that passes no report would be the one caller able to
-    silently drop things. `parse_with_stats` is the only caller, and it always
-    has a report.
+    `report` is REQUIRED, not optional-with-a-default: a skipped record must
+    be counted. `parse_record` and `parse_with_stats` supply the report;
+    one-shot extraction renders the summary, while follow tracks counts
+    without rendering that summary during the live stream.
     """
     role = message.get("role")
     ts = record_timestamp(rec, message)
