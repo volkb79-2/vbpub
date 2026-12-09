@@ -9,7 +9,7 @@ The remaining files are copy-in snippets; pick what you want.
 | `terminal-keys-terminal-first.settings.jsonc` | settings (container or user) | Sends most keys to the terminal while it has focus. |
 | `terminal-keys-balanced.settings.jsonc` | settings (container or user) | Keeps most VS Code shortcuts; releases a listed set (Ctrl+J, Ctrl+P/E, F1, F2, Ctrl+F, F3-F11 family) to the terminal. The file lists what each removal costs. |
 | `terminal-tmux.settings.jsonc` | settings (container or user) | Defines the template's default tmux terminal profile, with a unique session per terminal. |
-| `keybindings.client.jsonc` | **client** `keybindings.json` | Shift+Backspace as delete-word, an editor-focus key, optional Shift+Enter. |
+| `keybindings.client.jsonc` | **client** `keybindings.json` | Shift+Backspace as delete-word, an editor-focus key, tmux window navigation, optional Shift+Enter. |
 | `multi-root.code-workspace.example` | a **`.code-workspace`** file | Multi-root workspace with the file-watcher exclusions and Git detection settings that keep a large estate under the inotify limit (section "File watcher exhaustion"). |
 
 Use ONE of the two key profiles, not both.
@@ -30,6 +30,12 @@ setting is read from the layer that owns it:
 - Keybindings and fonts are client-side: `keybindings.json`, and `terminal.integrated.fontFamily` (the
   font must be installed on Windows; for an icon-heavy prompt use a Nerd Font family name exactly as
   Windows lists it).
+
+The tmux window bindings need both halves: `customization/tmux.conf` binds Ctrl+Shift+PageUp and
+Ctrl+Shift+PageDown (also Ctrl+Shift+[ and Ctrl+Shift+]) to previous/next tmux window; this client
+snippet uses `workbench.action.terminal.sendSequence` to route those chords into the focused terminal.
+Merge `keybindings.client.jsonc` into the Windows VS Code user's `keybindings.json`. The bracket
+chords use CSI-u because their legacy terminal encodings are indistinguishable from Escape and Ctrl+].
 
 ## Template settings and the persisted home
 
@@ -139,7 +145,8 @@ whether the `sendSequence` keybindings still fire with `sendKeybindingsToShell` 
 2. For a key VS Code still handles, run `Developer: Toggle Keyboard Shortcuts Troubleshooting`, press
    the key once in the terminal, and read the command and `when` clause it reports.
 3. Test: F1-F10 in `mc`, Alt+letter, Ctrl+arrows, Backspace, Alt+Backspace, Shift+Backspace, Shift+Enter
-   in your agent CLI, and Ctrl+Space in tmux.
+   in your agent CLI, Ctrl+Space in tmux, and the Ctrl+Shift window-navigation chords with the
+   terminal focused.
 
 Windows reports AltGr as Ctrl+Alt. No file here binds a Ctrl+Alt combination, for that reason.
 

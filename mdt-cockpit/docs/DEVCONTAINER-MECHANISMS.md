@@ -341,6 +341,7 @@ is a less standard language; scripts should stay bash or POSIX sh.
 - `mdt-tmux` lists every VS Code terminal's tmux session with what it holds (an agent, a foreground
   job, a shell plus a background job, an empty shell), never offers the terminal's own session, and
   cleans up the rest; `mdt-tmux go` switches a terminal to a session after a reconnect, and the
+  `mdt-tmux gather` command moves windows from detached sessions into one destination session; the
   client-attach hook that `mdt-tmux init` installs runs `mdt-tmux prune`, which ends an empty tab
   session only when the attach/detach record shows no terminal on it. The rules are in the script's
   `help`; see [Persistent VS Code terminals](CONSUMERS.md#persistent-vs-code-terminals).
