@@ -1428,6 +1428,7 @@ impl<B: Backend + QueryBackend> Server<B> {
 }
 
 #[cfg(test)]
+mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
