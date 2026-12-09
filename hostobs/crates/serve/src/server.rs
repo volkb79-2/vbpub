@@ -6313,6 +6313,7 @@ mod tests {
             d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Series(SeriesViewId(11))]
         );
+        d.server.finish(id);
         assert_clean(&d, "series block contradiction");
     }
 
