@@ -258,6 +258,14 @@ if (( ! ready )); then
   fi
   exit 2
 fi
+# Readiness is a signal, not a life: a pane that wrote its token and then exited
+# would otherwise be announced as `Started` for a controller that is not running,
+# and a conclusion ("Started") may never claim more than the comparison behind it.
+if ! tmux list-panes -t "$pane_window" >/dev/null 2>&1; then
+  printf 'ERROR: pi for role %s (window %s of tmux session %s) signalled extension session_start but its pane is no longer running; saved session id was not changed\n' \
+    "$role" "$pane_window" "$session_name" >&2
+  exit 2
+fi
 
 session_tmp=$session_file.tmp.$BASHPID
 printf '%s\n' "$session_id" > "$session_tmp"
