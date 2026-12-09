@@ -101,7 +101,7 @@ together.
 | CTL-106 | an explicit-empty `PI_EXTRA_ARGS` was honoured but unscored: no mutant targeted `pi-impl.sh:275` and no test paired an empty caller value with a `controller.local.env` naming a flag | Minor | FIXED 2026-12-05 |
 | CTL-107 | RETRACTED: `check_retry_streams_into_run` is not red. I "reproduced" it in a bwrap pid namespace where `$$`=2 while /proc is the host's, so `readlink /proc/$$/fd/1` cannot resolve for ANY code; the gate host runs the unmutated file and passes | -- | RETRACTED 2026-12-05 |
 | CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
-| CTL-109 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
+| CTL-109 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
 
 ---
 
@@ -2890,7 +2890,7 @@ invisible at the same uid and appears only where the tree is copied and re-creat
   The same file in the shared main checkout is `0644`.
 - **The `mdt-cockpit` build, already paying for it.** `mdt-cockpit/Dockerfile:37-39` says "Release worktrees
   may be checked out under umask 077 … hence the chmod here" and `:48` pays with
-  `RUN chmod -R a+rX /inputs`; `mdt-cockpit/scripts/local_dev.py:203-215` sets `destination.chmod(0o644)` with
+  `RUN chmod -R a+rX /inputs`; `mdt-cockpit/scripts/local_dev.py:205-207` (docstring) and `:216` (`destination.chmod(0o644)`) with
   "an umask-077 checkout would leave the copy unreadable to the unprivileged build user" (witness:
   `mdt-cockpit/scripts/test_local_dev.py:227`).
 - **Not broken:** a registered gate lane arrives through a bundle and is checked out on the host under `umask 022`
@@ -2926,7 +2926,7 @@ any current reader.
    real command printing `umask` and stat-ing a file it created: it must report `0644` **while** the private
    scratch dir is `0700`. Revert the fix and it reads `0600`, so the assertion witnesses the scope and not
    merely the existence of a umask. Add the matching mutant in `scripts/controller/tests/mutate-sources.py`
-   next to the existing `pi-pidns-*` block (lines 1205-1232), e.g. `pi-pidns-wide-umask-leaks` restoring no
+   next to the existing `pi-pidns-*` block (lines 1205-1257), e.g. `pi-pidns-wide-umask-leaks` restoring no
    `umask 022` after the scoped scratch.
 3. Land the doc line in `scripts/controller/README.md` "The namespace does not confine file writes" paragraph
    (`:570-573`), which today names what the wrapper hides but not the mode it imposes.
