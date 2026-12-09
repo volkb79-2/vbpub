@@ -727,6 +727,9 @@ mdt-tmux prune --dry-run      # the orphaned tab sessions the attach hook would 
 mdt-tmux help                 # the classification rules and the Ctrl+Space keys
 ```
 
+For scripts and extensions, `mdt-tmux list --json` returns a JSON array; it
+returns `[]` when the tmux server has no sessions.
+
 `gather [TARGET]` moves each source session's tmux windows into the current session, or into
 `TARGET` by name or id, then switches or attaches this terminal to an explicit target. Panes, layouts,
 and running processes stay intact. Attached source sessions are skipped unless `--include-attached`
@@ -736,7 +739,8 @@ in `tmux-keep` are always skipped.
 `clean` never offers the session this terminal is on, an attached one, or one named in
 `~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line). REVIEW
 (an empty shell that still holds a background job, typically a stopped `claude -p`) is offered only
-with `clean --all`. `go` takes a session name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
+with `clean --all`. It returns non-zero if a selected session could not be ended. `go` takes a session
+name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
 of the session name, or an agent label. `mdt-tmux init` records client attach/detach events so
 `list` can tell a reattached tab from a live session after a reconnect, and the same attach hook runs
 `mdt-tmux prune`: it ends only an empty tab session (`vscode-<UTC>-<pid>`) that the record proves no

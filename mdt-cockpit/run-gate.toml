@@ -14,6 +14,22 @@
 # =============================================================================
 schema_version = 1
 
+# The VS Code companion is a workspace extension. Compile, exercise its pure
+# action/session logic, and build the local VSIX inside the existing tester-
+# unified image, which supplies the pinned Node/npm toolchain. npm lifecycle
+# scripts stay disabled: packaging does not use the optional platform signer.
+[lanes.vsc-extension]
+kind = "command"
+environment = "tester-unified"
+argv = ["bash", "-lc", "cd {worktree}/mdt-cockpit/vsc-extension && npm ci --no-audit --no-fund --no-progress --ignore-scripts && npm run verify && cd .. && /opt/tester-venv/bin/pytest -p no:cacheprovider scripts/test_mdt_tmux.py -q && test -s vsc-extension/mdt-cockpit-companion-0.1.0.vsix && echo 'VSIX artifact: present'"]
+artifacts = ["vsc-extension/mdt-cockpit-companion-0.1.0.vsix"]
+budget = "15m"
+stall_timeout = "15m"
+
+[lanes.vsc-extension.resources]
+memory = "1g"
+memory_swap = "2g"
+
 # The bake-file evaluation test and the whole OCI-layout push module need `docker buildx`, `crane` and
 # `regctl`, which tester-unified (built on tester-base) deliberately does not carry. They are
 # DESELECTED here, explicitly, so no skip hides them; their only coverage is the `oci-push` lane below,
