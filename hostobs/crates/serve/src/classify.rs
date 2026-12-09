@@ -1519,7 +1519,9 @@ mod tests {
             "{\"client\":1,\"proto\":{\"major\":2,\"minor\":2}}",
             2,
         );
-        let unserved_text = req("procs", "{}");
+        // main serves `events` at the telemetry levels, so the step-9 row asks for it at Control
+        // (known there, served only at telemetry) with `{}` args, proving step 9 beats the schema.
+        let unserved_text = req("events", "{}");
         let events_text = req(
             "events",
             r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
@@ -1586,7 +1588,10 @@ mod tests {
             phase: Phase::BeforeHello,
             ..json(bad_hello_text.as_bytes())
         };
-        let unserved = binary(unserved_text.as_bytes());
+        let unserved = Query {
+            level: Level::Control,
+            ..binary(unserved_text.as_bytes())
+        };
         let events = binary(events_text.as_bytes());
         let spans = binary(spans_text.as_bytes());
         let mismatched_hello = before_hello(mismatched_hello_text.as_bytes());
