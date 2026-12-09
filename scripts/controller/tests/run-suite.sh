@@ -46,7 +46,10 @@ files=(
   "$SCRIPT_DIR/../skills-sync.sh"
   "$SCRIPT_DIR/../clear-resume.sh"
   "$SCRIPT_DIR/../compact-resume.sh"
+  "$SCRIPT_DIR/../pi-compact-resume.sh"
+  "$SCRIPT_DIR/../pi-new-resume.sh"
   "$SCRIPT_DIR/../resume-lib.sh"
+  "$SCRIPT_DIR/../pi-resume-lib.sh"
   "$SCRIPT_DIR/../resume-read.sh"
   "$SCRIPT_DIR/../ctl-keepalive.sh"
   "$SCRIPT_DIR/pane-frame-lib.sh"
@@ -77,6 +80,7 @@ files=(
   "$SCRIPT_DIR/test-ctl-state-backup.sh"
   "$SCRIPT_DIR/test-clear-resume.sh"
   "$SCRIPT_DIR/test-compact-resume.sh"
+  "$SCRIPT_DIR/test-pi-resume-helpers.sh"
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
   "$SCRIPT_DIR/run-suite.sh"
@@ -123,6 +127,7 @@ bash "$SCRIPT_DIR/test-entrypoints.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-state-backup.sh" || exit $?
 bash "$SCRIPT_DIR/test-clear-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-compact-resume.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-resume-helpers.sh" || exit $?
 bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
 bash "$SCRIPT_DIR/test-mutation-runner.sh" || exit $?
