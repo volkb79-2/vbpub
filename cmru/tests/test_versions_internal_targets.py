@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+OWN_IMAGE_PREFIX = "ghcr.io/volkb79-2/"
 sys.path.insert(0, str(REPO_ROOT / "libraries" / "worktree" / "src"))
 
 import cmru.version_config as version_config  # noqa: E402
@@ -28,18 +29,24 @@ INTERNAL_TARGETS = {
 }
 
 
-def _declared_targets():
-    """Yield (config_path, target_id, target_table) for every checked-in cmru.toml."""
-    for config_path in sorted(REPO_ROOT.glob("*/cmru.toml")):
-        text = config_path.read_text(encoding="utf-8")
-        if "internal = true" not in text:
-            continue
-        targets = _versions_targets(text, config_path)
-        parsed = version_config.parse_versions_section({"targets": targets}, str(config_path))
-        for target_id, table in parsed["targets"].items():
-            oci = table.get("oci")
-            if isinstance(oci, dict) and oci.get("internal", False):
-                yield config_path, target_id, table
+def _own_image_targets(targets: dict, where: str) -> dict[str, dict]:
+    """Return every parsed OCI target whose image belongs to this estate."""
+    parsed = version_config.parse_versions_section({"targets": targets}, where)
+    return {
+        target_id: table
+        for target_id, table in parsed["targets"].items()
+        if isinstance(table.get("oci"), dict)
+        and table["oci"].get("image", "").startswith(OWN_IMAGE_PREFIX)
+    }
+
+
+def _own_image_internal_offenders(targets: dict, where: str) -> list[str]:
+    own_targets = _own_image_targets(targets, where)
+    return [
+        f"{where}:{target_id}"
+        for target_id, table in own_targets.items()
+        if table["oci"].get("internal") is not True
+    ]
 
 
 def _versions_targets(text: str, config_path: Path) -> dict:
@@ -57,15 +64,36 @@ def _versions_targets(text: str, config_path: Path) -> dict:
 
 
 def test_three_migrated_own_targets_declare_internal_on_the_oci_source():
-    declared = {
-        (path.relative_to(REPO_ROOT).as_posix(), target_id): table
-        for path, target_id, table in _declared_targets()
-    }
+    declared = {}
+    offenders = []
+    for config_path in sorted(REPO_ROOT.glob("*/cmru.toml")):
+        config_name = config_path.relative_to(REPO_ROOT).as_posix()
+        targets = _versions_targets(config_path.read_text(encoding="utf-8"), config_path)
+        own_targets = _own_image_targets(targets, config_name)
+        declared.update({(config_name, target_id): table for target_id, table in own_targets.items()})
+        offenders.extend(_own_image_internal_offenders(targets, config_name))
+
+    assert offenders == [], f"own OCI targets missing internal = true: {offenders}"
     assert set(declared) == INTERNAL_TARGETS
     for key in INTERNAL_TARGETS:
         table = declared[key]
         assert table.get("age_window_days") is None, key
         assert table["oci"].get("internal") is True, key
+
+
+def test_own_image_guard_names_a_new_target_missing_its_internal_declaration():
+    """A newly added own image without the declaration is named, not prefiltered out."""
+    synthetic_targets = {"oci.new-tool": {
+        "mode": "single", "constraint": "*",
+        "oci": {
+            "image": "ghcr.io/volkb79-2/new-tool",
+            "tag": "v{version}",
+        },
+    }}
+
+    offenders = _own_image_internal_offenders(synthetic_targets, "fixture/cmru.toml")
+
+    assert offenders == ["fixture/cmru.toml:oci.new-tool"]
 
 
 def test_internal_oci_defaults_to_zero_and_records_the_effective_policy(monkeypatch):
