@@ -3835,6 +3835,47 @@ mod tests {
         assert_eq!(d.server.hub().queued(id).query, 0);
         d.server.finish(id);
         assert_clean(&d, "too many requests");
+
+        let mut batch = snapshot_query_driver();
+        let id = batch.open(Level::Observe, 1);
+        batch.ready(id);
+        let mut input = request(2, "snapshot_at", &snapshot_args(false));
+        input.extend_from_slice(&request(3, "snapshot_at", &snapshot_args(false)));
+        batch.send(id, &input);
+        batch.pump(id, usize::MAX);
+        let raw = raw_frames(&batch.take_out(id));
+        let first = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 2)
+            .expect("first snapshot REP");
+        assert!(check_rep(frame_payload(&first.2), false)
+            .expect("first snapshot REP")
+            .ok);
+        let second = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("second snapshot REP");
+        assert!(is_error(&second.2, Code::TooManyRequests));
+        assert_eq!(raw.len(), 4, "one snapshot stream and one refusal");
+        batch.server.finish(id);
+        assert_clean(&batch, "same-read snapshot occupancy");
+    }
+
+    #[test]
+    fn conn_repeated_query_corr_in_same_read_is_bad_frame() {
+        let mut d = snapshot_query_driver();
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        let mut input = request(2, "snapshot_at", &snapshot_args(false));
+        input.extend_from_slice(&request(2, "snapshot_at", &snapshot_args(false)));
+        d.send(id, &input);
+        assert_eq!(d.close_code(id), Some(Code::BadFrame));
+        d.close_out(id);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 0));
+        assert!(is_error(&raw[0].2, Code::BadFrame));
+        assert_clean(&d, "same-read repeated query corr");
     }
 
     #[test]
@@ -4685,6 +4726,35 @@ mod tests {
         SnapshotData {
             tick: data,
             provenance: None,
+        }
+    }
+
+    fn snapshot_query_driver() -> Driver {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let meta = snapshot_meta();
+        let view = SnapshotView {
+            id: SnapshotViewId(41),
+            meta: meta.clone(),
+        };
+        backend
+            .snapshot_open
+            .insert(snapshot_request(), Ok(view.clone()));
+        backend
+            .snapshot_read
+            .insert(view.id, Ok(snapshot_candidate(&meta)));
+        Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
         }
     }
 
