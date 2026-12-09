@@ -190,6 +190,20 @@ unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 
 [[ -r $prime && -f $prime && ! -L $prime ]] || {
   printf 'ERROR: role rules file is missing or not a regular file: %s\n' "$prime" >&2
+  case $role in
+    vbpub-*) printf "ERROR: '%s' is the tmux session name; the launcher prefixes it, so the ROLE is '%s'\n" "$role" "${role#vbpub-}" >&2 ;;
+  esac
+  prime_dir=${prime%/*}
+  roles=()
+  for f in "$prime_dir"/PRIME-*.md; do
+    [[ -f $f ]] || continue
+    name=${f##*/}
+    roles+=("${name#PRIME-}")
+  done
+  if (( ${#roles[@]} )); then
+    printf 'ERROR: roles with a default rules file in %s: %s\n' "$prime_dir" "${roles[*]}" >&2
+  fi
+  printf 'ERROR: to start a new role, name its rules file explicitly: PI_CTL_PRIME=/abs/path/PRIME-<role>.md %s --fresh <role>\n' "${0##*/}" >&2
   exit 2
 }
 command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; exit 2; }
