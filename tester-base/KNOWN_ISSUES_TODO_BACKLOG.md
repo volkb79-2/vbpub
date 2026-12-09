@@ -305,3 +305,62 @@ CMRU OCI target cannot record a digest at all (`oci_candidates()` never sets `Ca
 so pinning a semver-selected base to a CMRU record needs that gap closed first. Until then a
 hand-resolved digest in a comment is the only option, which is what most of the list above
 would need.
+
+## TB-19 - v1001 and r1002 lost `tester-unified:local` with no rebuild trigger
+
+**Status:** OPEN (filed 2026-12-09 by the cmru sub-controller, found when a cmru gate died in 4 s;
+cause identified the same day — see "CAUSE FOUND" below).
+
+**Problem.** On 2026-12-09 `v1001` held 2 images, neither a tester: a cmru `assay-r0-r1` gate
+returned `Error response from daemon: No such image: tester-unified:local` (run-gate rc=2, no
+code judged). The last PASSING gate was 2026-12-05T19:10Z (`agctl tests`) on
+`tester-unified:local` (id `sha256:0cbdc247...`, built 2026-11-27), and the last cmru gate to
+judge code (`rgw-assay-r0-r1-20261205T174556-v1001`) used it at 17:46Z. `r1002` has no tester
+image either. `docker events` history does not reach back far enough to name the untag/prune,
+and the docker journal shows no prune; nothing in the estate records WHO removed it or WHY.
+
+**Consequence.** Every gate in the estate is unusable on both gate workers and fails with a
+message that names an image rather than the condition: a rebuild trigger is missing, so a host
+cleanup, restart or disk-pressure prune silently disarms the whole gate estate. The failure is
+4 seconds long and looks like a lane error in the log tail.
+
+**CAUSE FOUND (2026-12-09, measured — it was intended, not sabotage).** `v1001` runs
+`vbpub-docker-cleanup.timer` (installed by `scripts/debian-install-v2`; the unit text is not
+carried in the repo, see DIV2-BL-14 there). Its ExecStart legs are
+`docker container prune -f --filter until=240h`, `docker image prune -af --filter until=240h`
+and `docker builder prune -af --filter until=240h`. It last ran **2026-12-07 00:11:08 CET**;
+`systemctl status` shows the **image-prune leg exited 0** (success) and the builder leg exited
+2 (the documented mdt buildx shim failure). The lost image was built 2026-11-27T00:09:37 CET —
+exactly 10 days (`240h`) old at the 12-07 run, so the weekly prune removed it by design. A
+freshly built image survives a prune for 10 days, which is why this is a latent trap that only
+fires on a gate image nobody rebuilt in that window. **The estate's docs disagree on whether
+that is acceptable**: `mdt-cockpit/docs/RELEASE-PLAN-2026-11-03.md:230-245` says `tester-unified:local`
+is "Leave untouched throughout … **No:** … `docker image prune`", while
+`mdt-cockpit/docs/BUILD-ARCHITECTURE.md:429` calls `docker image prune` the space lever. That
+contradiction is the actual defect: an image the gate estate depends on cannot be both
+protected and prunable.
+
+**Second host confirms the same cause.** `r1002` runs the same unit and its copy last ran
+**2026-12-07 00:17:07 CET**; `tester-base:local` and `tester-unified:local` are both absent there
+today. Two hosts, two independent runs of the same weekly job, same result — this is the job,
+not an accident on one box.
+
+**Repaired 2026-12-09 by hand** (cmru sub-controller, to unblock a gate): imported `main`
+(`4096f179e`) to v1001 with `~/bin/sync-from-devcontainer`, built `tester-base:local` =
+`a34d73a39b05` (`BUILDX_BUILDER=default` + `TESTER_BASE_SOURCE_HASH`), then
+`tester-unified:local` from it with `--run-gate-published latest --no-cache` and
+`CGROUP_PARENT_DEV_GATES=dev-gates.slice` (the builder refuses an ungoverned build; a
+`--wheel-dir` developer image is refused by cmru's own release gate). r1002 still owed.
+
+**Wanted.** (a) a gate preflight that FAILS LOUDLY before checkout when the declared lane image
+is absent, naming the exact rebuild command for that host; (b) a rebuild trigger on the host so
+that after `vbpub-docker-cleanup` (whose `until=240h` window is shorter than the rebuild cadence
+of some gate images) the image is restored without a human — either a post-cleanup
+`build-tester-unified.sh` leg on the host or an `[images]` keep-list in the cleanup unit; (c) settle
+the RELEASE-PLAN "do not image-prune `tester-unified:local`" vs BUILD-ARCHITECTURE "image prune
+is the space lever" contradiction in one canonical place; (d) estate state records the image
+identity (`0cbdc247...`) so a re-appearance/absence is detectable in a diff rather than by
+memory.
+
+**Close when.** A gate on a host with no tester image refuses with the rebuild instruction in
+under 5 s, and the estate can show the image restored after a prune without a human.

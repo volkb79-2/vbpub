@@ -671,6 +671,30 @@ console is usable.
 without a lease, or confirm the intended behaviour explicitly. This overlaps DR-176/DR-180 (console
 access) and blocks the in-guest half of DR-186 (a console login is needed for `mokutil`/`dr-state`).
 
+**Resolved mechanism, measured 2026-12-09 (vbpub-rollback) — the DHCP wait is HALF the problem.** Four boots
+of the same preserved installed disk show the ~7 min block is not `networking.service` alone:
+`networking.service`'s DHCP wait does FAIL and `network.target` IS reached (bounded, as written above), but
+the boot still does not reach `multi-user`: **cloud-init waits on it**, twice, and nothing times cloud-init out.
+Read from cloud-init **25.1.4**'s own systemd templates (`.tmpl`, rendered per distro — the raw sources are
+templates, so a packaged file is what matters):
+- `cloud-init-generator.tmpl` symlinks `cloud-init.target` into **`multi-user.target.wants/`**;
+- `cloud-config.service`: `Wants=/After=network-online.target cloud-config.target`, **`TimeoutSec=0`**;
+- for the **debian** variant, `cloud-init-network.service` is **`After=networking.service`** *and*
+  `After=systemd-networkd-wait-online.service`.
+So with plain `ifupdown` (no `network-online` provider) plus a failing/slow `networking.service`, the config
+stage is unboundedly ordered behind the network. A boot with `cloud-init=disabled` on the kernel line — which
+every one of those units conditions on — reaches **`multi-user.target` + a login prompt at guest 24 s** (proven
+on a copy of the disk, artifact untouched). The installer's own comment (`poc/install-btrfs.sh:781-782`,
+`:814`) states the `cloud-config.service` ordering correctly; it understates that cloud-init-network also
+orders on `networking.service`.
+
+**Consequence.** Bounding `ifupdown`'s DHCP wait shortens the delay but does NOT by itself deliver a console, so
+DR-189's acceptance needs BOTH: a bounded DHCP wait AND the config stage no longer ordered behind a network the
+installed system does not need — its `datasource_list` is `[ NoCloud, None ]`, a LOCAL medium. A
+`cloud-config.service.d` drop-in with an empty `Wants=` is the candidate fix (do not disable cloud-init:
+`debian-install-v2`'s first-boot seed is NoCloud). Filed alongside DR-195, whose ordering cycle is independent
+and only suppresses the report unit.
+
 ## DR-190 — Under the signed chain `load_env`/`save_env` read and write `/EFI/debian/grubenv`, but dr-state only ever creates `/EFI/dr/grubenv`
 
 **State:** closed · **Severity:** high · **Owner:** rollback · **Links:** files/usr/local/lib/dr-state/dr_state/boot/grub.py (`_menu_text`, `default`, `one_shot`), files/usr/local/lib/dr-state/dr_state/paths.py (`esp_grubenv`), files/usr/local/lib/dr-state/dr_state/core.py (`cmd_install_grub`), poc/install-btrfs.sh, DR-186, DR-187
@@ -768,6 +792,22 @@ cloud-final is in this transaction*, so it should be pulled by something other t
 `WantedBy=cloud-config.service` would still be wrong if cloud-config also orders on it). The correct shape needs
 a decision, not a guess, and the red test should assert that systemd no longer logs an ordering cycle for this
 unit and that its `ExecStart` actually runs.
+
+**Addendum 2026-12-09 (vbpub-rollback), measured — and it changes what "the cycle" means.** The cycle is
+**`multi-user.target → dr-cloud-init-seed-report.service → cloud-final.service → multi-user.target`**, and
+`cloud-final.service` (read from cloud-init 25.1.4's templates) really is `After=multi-user.target` *and*
+pulled by `cloud-init.target`, which the generator symlinks into `multi-user.target.wants/`. So the third edge
+of the loop is legitimate upstream behaviour; **our unit is the one that closes it**, by ordering itself after
+cloud-final while being pulled from multi-user. Two facts that bound the fix:
+- The cycle was logged **even with `cloud-init=disabled`** on the kernel line, so DR-195 is independent of
+  cloud-init and must be fixed on its own terms.
+- Because cloud-final is `After=multi-user.target`, a once-oneshot ordered after cloud-final can only run
+  *after* multi-user has been reached. That is compatible with the 2026-12-04 decision's intent (one console
+  line telling an operator cloud-init found no seed) **only if the unit is pulled by cloud-final itself**
+  (`WantedBy=cloud-init.target` / `PartOf=` + an explicit `After=cloud-final.service`), never by
+  `multi-user.target` — otherwise the loop reappears or the unit waits for an edge that will not exist.
+  Prefer a shape that also prints the line when cloud-init never runs at all (the `cloud-init=disabled` and
+  no-datasource cases), so an operator is never left with silence.
 
 **Why this matters for the console question.** It is the only unit in the boot designed to *report* on the
 console when cloud-init cannot find a seed. That is precisely the situation DR-189 and DR-193 leave an operator

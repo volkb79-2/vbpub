@@ -2802,6 +2802,460 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
             assert "CMRU versions: " + str(error) in output.err
 
 
+def _root_pypi_targets(*target_ids: str) -> str:
+    tables = ["[versions]\nage_window_days = 14"]
+    for target_id in target_ids:
+        package = target_id.rsplit(".", 1)[-1]
+        tables.append(
+            f'[versions.targets."{target_id}"]\nmode = "single"\nconstraint = "*"\n'
+            f'[versions.targets."{target_id}".pypi]\nname = "{package}"\nregistry = "https://pypi.org"'
+        )
+    return "\n\n".join(tables) + "\n"
+
+
+def _target_result_at(target_id: str, owner: str, resolved_at: datetime) -> versions.TargetResult:
+    candidate = _candidate("1.2.3", resolved_at - timedelta(days=40))
+    return versions.TargetResult(
+        target_id=target_id, version=candidate.version, resolved_at=resolved_at,
+        age_cutoff=resolved_at - timedelta(days=14), sources={"pypi": candidate},
+        override=False, reason=None, expires=None, owner=owner, age_window_days=14,
+    )
+
+
+def test_versions_resolve_target_option_selects_only_named_target(monkeypatch, tmp_path, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    calls: list[str] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        calls.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.alpha",
+    ]) == 0
+
+    written = tomllib.loads(root_config.read_text(encoding="utf-8"))["versions"]["targets"]
+    assert calls == ["pypi.alpha"]
+    assert "resolved" in written["pypi.alpha"]
+    assert "resolved" not in written["pypi.beta"] and "resolved" not in written["pypi.gamma"]
+    assert versions.main(["resolve", "--help"]) == 0
+    help_text = capsys.readouterr()
+    assert "TARGET ID to resolve (not a project" in help_text.out + help_text.err
+
+
+def test_versions_resolve_repeated_target_options_select_the_union(monkeypatch, tmp_path):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    calls: list[str] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        calls.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config),
+        "--target", "pypi.alpha", "--target", "pypi.beta",
+    ]) == 0
+
+    written = tomllib.loads(root_config.read_text(encoding="utf-8"))["versions"]["targets"]
+    assert calls == ["pypi.alpha", "pypi.beta"]
+    assert "resolved" in written["pypi.alpha"] and "resolved" in written["pypi.beta"]
+    assert "resolved" not in written["pypi.gamma"]
+
+
+def test_narrow_python_constraints_refuse_unselected_pypi_targets(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    project_config = project_root / "cmru.toml"
+    before = project_config.read_bytes()
+    resolved: list[str] = []
+    compile_calls: list[tuple[object, object]] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        resolved.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    def compile_one(*args, **kwargs):
+        compile_calls.append((args, kwargs))
+        return types.SimpleNamespace(returncode=0, stdout="alpha==1.2.3\n", stderr="")
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    monkeypatch.setattr(versions, "run_process", compile_one)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.alpha",
+    ]) == versions.exit_codes.CONFIG_ERROR == 2
+    error = capsys.readouterr().err
+    assert "cannot regenerate Python constraints for a narrowed --target selection" in error
+    assert "unselected PyPI target(s): pypi.beta" in error
+    assert resolved == ["pypi.alpha"]
+    assert compile_calls == []
+    assert project_config.read_bytes() == before
+    assert not (project_root / "constraints" / "constraints.txt").exists()
+
+
+def test_narrow_python_constraints_allow_selection_covering_every_pypi_target(
+    monkeypatch, tmp_path,
+):
+    # Complement of the refusal above: a narrowed --target selection that still names
+    # EVERY PyPI target must proceed (the guard exists to stop a partial constraints
+    # file, not to block narrowing). This covers the non-refusal side of the check.
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    resolved: list[str] = []
+    compile_calls: list[tuple[object, object]] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        resolved.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    def compile_one(*args, **kwargs):
+        compile_calls.append((args, kwargs))
+        return types.SimpleNamespace(returncode=0, stdout="alpha==1.2.3\nbeta==1.2.3\n", stderr="")
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    monkeypatch.setattr(versions, "run_process", compile_one)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config),
+        "--target", "pypi.alpha", "--target", "pypi.beta",
+    ]) == 0
+    assert resolved == ["pypi.alpha", "pypi.beta"]
+    assert len(compile_calls) == 1
+    assert (project_root / "constraints" / "constraints.txt").exists()
+
+
+def test_full_resolve_removes_deleted_oci_target_but_narrow_resolve_preserves_it(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "_resolve_target", lambda target_id, _target, **_kwargs: _result(
+        target_id, "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0",
+    ))
+    project_versions = '''[versions]
+age_window_days = 14
+
+[versions.targets."oci.x"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.x".oci]
+image = "ghcr.io/acme/x"
+tag = "v{version}"
+'''
+    previous_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0", "tag": "v1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"},
+    }
+    for narrowed in (False, True):
+        root_config, project_root = _estate(
+            tmp_path / ("narrow" if narrowed else "full"), project_versions=project_versions,
+        )
+        versions_dir = project_root / "versions"
+        versions_dir.mkdir()
+        for name in ("oci-images.json", "oci-images-20260924.json"):
+            (versions_dir / name).write_text(json.dumps({
+                "generated_by": "cmru versions resolve", "targets": previous_targets,
+            }), encoding="utf-8")
+
+        args = ["resolve", "all", "--config", str(root_config)]
+        if narrowed:
+            args.extend(("--target", "oci.x"))
+        assert versions.main(args) == 0
+        expected = {"oci.x", "oci.y"} if narrowed else {"oci.x"}
+        for name in ("oci-images.json", "oci-images-20260924.json"):
+            payload = json.loads((versions_dir / name).read_text(encoding="utf-8"))
+            assert set(payload["targets"]) == expected
+            assert payload["targets"]["oci.x"]["version"] == "1.2.0"
+
+
+def test_full_resolve_clears_last_oci_target_records_and_narrow_preserves(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(
+        versions, "_resolve_target",
+        lambda target_id, _target, *, resolved_at, owner, **_kwargs:
+            _target_result_at(target_id, owner, resolved_at),
+    )
+    root_versions = _root_pypi_targets("pypi.alpha")
+    dated_name = "oci-images-20260924.json"
+    stable_name = "oci-images.json"
+    old_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0"},
+    }
+    old_payload = {
+        "schema_version": 1,
+        "generated_by": "cmru versions resolve",
+        "resolved_at": "2026-09-01T00:00:00Z",
+        "targets": old_targets,
+    }
+
+    seeded_root, seeded_project = _estate(
+        tmp_path / "seeded", root_versions=root_versions,
+    )
+    seeded_versions = seeded_project / "versions"
+    seeded_versions.mkdir()
+    for name in (dated_name, stable_name):
+        (seeded_versions / name).write_text(json.dumps(old_payload), encoding="utf-8")
+
+    assert versions.main(["resolve", "all", "--config", str(seeded_root)]) == 0
+    for name in (dated_name, stable_name):
+        payload = json.loads((seeded_versions / name).read_text(encoding="utf-8"))
+        assert payload["targets"] == {}
+        assert payload["schema_version"] == 1
+        assert payload["generated_by"] == "cmru versions resolve"
+        assert payload["resolved_at"] == "2026-09-24T00:00:00Z"
+
+    empty_root, empty_project = _estate(
+        tmp_path / "empty", root_versions=root_versions,
+    )
+    assert versions.main(["resolve", "all", "--config", str(empty_root)]) == 0
+    assert not (empty_project / "versions" / stable_name).exists()
+    assert not (empty_project / "versions" / dated_name).exists()
+
+    narrow_root, narrow_project = _estate(
+        tmp_path / "narrow", root_versions=root_versions,
+    )
+    narrow_versions = narrow_project / "versions"
+    narrow_versions.mkdir()
+    original = json.dumps(old_payload)
+    for name in (dated_name, stable_name):
+        (narrow_versions / name).write_text(original, encoding="utf-8")
+
+    assert versions.main([
+        "resolve", "all", "--config", str(narrow_root), "--target", "pypi.alpha",
+    ]) == 0
+    for name in (dated_name, stable_name):
+        payload = json.loads((narrow_versions / name).read_text(encoding="utf-8"))
+        assert payload["targets"] == old_targets
+
+
+def test_full_resolve_template_context_excludes_deleted_dated_oci_target(
+    monkeypatch, tmp_path,
+):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+    rendered_contexts: list[dict[str, object]] = []
+
+    class Rendered:
+        def render(self, **context):
+            rendered_contexts.append(context)
+            return "rendered"
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, source):
+            assert source == "{{ targets['oci.y'].version }}"
+            return Rendered()
+
+    monkeypatch.setitem(
+        sys.modules, "jinja2",
+        types.SimpleNamespace(Environment=Environment, StrictUndefined=object()),
+    )
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    resolved_x = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    versions_dir = tmp_path / "versions"
+    versions_dir.mkdir()
+    (versions_dir / "oci-images-20260924.json").write_text(json.dumps({
+        "generated_by": "cmru versions resolve",
+        "targets": {
+            "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+            "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0"},
+        },
+    }), encoding="utf-8")
+
+    versions._native_output_files(
+        tmp_path, {"oci.x": resolved_x},
+        {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+        now=now,
+        outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }},
+        oci_results={"oci.x": resolved_x},
+    )
+
+    assert rendered_contexts
+    assert all("oci.y" not in context["targets"] for context in rendered_contexts)
+
+
+def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(versions, "_resolve_target", lambda *args, **_kwargs: calls.append(args[0]))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.missing",
+    ]) == versions.exit_codes.CONFIG_ERROR == 2
+    error = capsys.readouterr().err
+    assert "unknown --target ID" in error
+    assert "pypi.alpha" in error and "pypi.beta" in error
+    assert calls == []
+
+
+def test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    class Response:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit=-1):
+            return json.dumps({
+                "releases": {"1.2.3": [{"upload_time_iso_8601": "2026-01-01T00:00:00Z"}]},
+            }).encode("utf-8")
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    network_calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        network_calls.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    args = ["resolve", "all", "--config", str(root_config), "--request-budget", "2"]
+    assert versions.main(args) == versions.exit_codes.RATE_LIMITED == 5
+    error = capsys.readouterr().err
+    resume_path = versions._resume_path(root_config)
+    assert "request budget 2" in error and str(resume_path) in error
+    assert f"resume data for 2 target(s) is available at {resume_path}" in error
+    assert "target root:pypi.alpha: 1 registry request(s) so far; freshly resolved" in error
+    assert "target root:pypi.beta: 2 registry request(s) so far; freshly resolved" in error
+    assert "target root:pypi.gamma: 2 registry request(s) so far; fresh resolution stopped by request budget" in error
+    assert len(network_calls) == 2
+    assert resume_path.is_file()
+    saved = json.loads(resume_path.read_text(encoding="utf-8"))["entries"]
+    assert set(saved) == {"root\0pypi.alpha", "root\0pypi.beta"}
+    assert not registry.request_budget_enabled()
+
+    assert versions.main(args) == 0
+    resumed_progress = capsys.readouterr().err
+    assert len(network_calls) == 3
+    assert "target root:pypi.alpha: 0 registry request(s) so far; reused" in resumed_progress
+    assert "target root:pypi.beta: 0 registry request(s) so far; reused" in resumed_progress
+    assert "target root:pypi.gamma: 1 registry request(s) so far; freshly resolved" in resumed_progress
+    assert not resume_path.exists()
+
+
+def test_versions_request_budget_reports_resume_write_failure(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    cache_home = tmp_path / "cache"
+    cache_home.mkdir()
+    (cache_home / "cmru").write_text("not a directory", encoding="utf-8")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        if target_id == "pypi.beta":
+            raise registry.RegistryRequestBudgetExceeded(1, 1)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--request-budget", "1",
+    ]) == versions.exit_codes.RATE_LIMITED == 5
+    error = capsys.readouterr().err
+    resume_path = versions._resume_path(root_config)
+    assert "registry request budget 1 reached after 1 registry request(s)" in error
+    assert f"could not write resume data for 1 target(s) to {resume_path}" in error
+    assert "rerun the same command to continue" in error
+
+
+def test_versions_request_budget_reports_progress_for_each_target_started(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(
+        versions, "_resolve_target",
+        lambda target_id, _target, *, resolved_at, owner, **_kwargs:
+            _target_result_at(target_id, owner, resolved_at),
+    )
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--request-budget", "3",
+    ]) == 0
+    progress = capsys.readouterr().err
+    assert "target root:pypi.alpha: 0 registry request(s) so far; freshly resolved" in progress
+    assert "target root:pypi.beta: 0 registry request(s) so far; freshly resolved" in progress
+
+
+def test_versions_request_budget_requires_positive_n_and_rejects_dry_run(capsys):
+    assert versions.main(["resolve", "all", "--request-budget", "0"]) == 2
+    assert "--request-budget must be a positive integer" in capsys.readouterr().err
+    assert versions.main([
+        "resolve", "all", "--request-budget", "1", "--dry-run",
+    ]) == 2
+    assert "cannot be combined with --dry-run" in capsys.readouterr().err
+
+
 def test_resolve_native_writer_guards_and_transaction_rollback(tmp_path, monkeypatch):
     root_config, project_root = _estate(tmp_path)
     package = project_root / "package.json"
@@ -4334,6 +4788,328 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
         versions._native_output_files(
             tmp_path, {"oci.app": result}, declaration, now=result.resolved_at,
             outputs={}, oci_results={"oci.app": result},
+        )
+
+
+def test_narrow_resolve_merges_existing_oci_record_and_preserves_unselected_entries(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    previous_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0", "tag": "v1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0", "reason": "keep y"},
+        "oci.z": {"image": "ghcr.io/acme/z", "version": "3.0.0", "tag": "v3.0.0", "digest": "sha256:z"},
+    }
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "schema_version": 1, "generated_by": "cmru versions resolve",
+        "resolved_at": "2026-09-01T00:00:00Z", "targets": previous_targets,
+    }), encoding="utf-8")
+    dated = tmp_path / "versions" / "oci-images-20260924.json"
+    dated.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {},
+    }), encoding="utf-8")
+    declarations = {
+        target_id: {"oci": {"image": f"ghcr.io/acme/{target_id[-1]}"}}
+        for target_id in previous_targets
+    }
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, declarations, now=now, outputs={},
+        oci_results={"oci.x": selected}, target_ids={"oci.x"},
+    )
+
+    payloads = {path.name: json.loads(content) for path, content in files}
+    assert set(payloads) == {"oci-images-20260924.json", "oci-images.json"}
+    for payload in payloads.values():
+        assert set(payload["targets"]) == {"oci.x", "oci.y", "oci.z"}
+        assert payload["targets"]["oci.x"]["version"] == "1.2.0"
+        assert payload["targets"]["oci.y"] == previous_targets["oci.y"]
+        assert payload["targets"]["oci.z"] == previous_targets["oci.z"]
+        assert payload["resolved_at"] == "2026-09-24T00:00:00Z"
+
+
+def test_narrow_resolve_preserves_dated_oci_targets_without_stable_targets(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    old_y = {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"}
+    for stable_targets in (None, {}):
+        project_root = tmp_path / ("absent" if stable_targets is None else "empty")
+        versions_dir = project_root / "versions"
+        versions_dir.mkdir(parents=True)
+        dated = versions_dir / "oci-images-20260924.json"
+        dated.write_text(json.dumps({
+            "generated_by": "cmru versions resolve", "targets": {
+                "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+                "oci.y": old_y,
+            },
+        }), encoding="utf-8")
+        if stable_targets is not None:
+            (versions_dir / "oci-images.json").write_text(json.dumps({
+                "generated_by": "cmru versions resolve", "targets": stable_targets,
+            }), encoding="utf-8")
+
+        files = versions._native_output_files(
+            project_root, {"oci.x": selected},
+            {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+        for path, content in files:
+            path.write_text(content, encoding="utf-8")
+        assert json.loads(dated.read_text(encoding="utf-8"))["targets"]["oci.y"] == old_y
+
+
+def test_narrow_resolve_keeps_old_entry_for_selected_target_without_result(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    old_y = {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"}
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {"oci.y": old_y},
+    }), encoding="utf-8")
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, {
+            "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+            "oci.y": {"oci": {"image": "ghcr.io/acme/y"}},
+        }, now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x", "oci.y"},
+    )
+
+    payload = json.loads(next(content for path, content in files if path.name == "oci-images.json"))
+    assert payload["targets"]["oci.y"] == old_y
+
+
+def test_narrow_resolve_template_context_includes_unselected_oci_record(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.y"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "resolved_at": "2026-09-01T00:00:00Z",
+        "targets": {"oci.y": {
+            "image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0",
+            "released_at": "2026-08-01T00:00:00Z", "age_source": "registry",
+        }},
+    }), encoding="utf-8")
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected},
+        {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}, "oci.y": {"oci": {"image": "ghcr.io/acme/y"}}},
+        now=now, outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+    )
+
+    assert (tmp_path / "out/stable.txt", "2.0.0") in files
+
+
+def test_narrow_resolve_template_context_includes_unselected_resolved_state(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            assert context["targets"]["oci.y"]["version"] == "2.1.0"
+            assert context["targets"]["oci.stale"]["version"] == "3.0.0"
+            assert "oci.opaque" not in context["targets"]
+            return context["targets"]["oci.y"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {
+            "oci.y": {"version": "1.9.0"},
+            "oci.stale": {"version": "3.0.0", "released_at": "2026-08-01T00:00:00Z"},
+            "oci.opaque": "preserve this legacy entry",
+        },
+    }), encoding="utf-8")
+    declarations = {
+        "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+        "oci.y": {
+            "oci": {"image": "ghcr.io/acme/y"},
+            "resolved": {
+                "version": "2.1.0", "age_cutoff": "2026-09-10T00:00:00Z",
+                "sources": {"oci": {
+                    "version": "2.1.0", "released_at": "2026-08-01T00:00:00Z",
+                    "age_source": "registry", "tag": "v2.1.0",
+                }},
+            },
+        },
+        "oci.stale": None,
+    }
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, declarations, now=now,
+        outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        target_owners={"oci.x": "demo", "oci.y": "demo"},
+    )
+
+    assert (tmp_path / "out/stable.txt", "2.1.0") in files
+
+
+def test_narrow_resolve_template_missing_target_names_id_and_selection(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.missing'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.missing"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+@pytest.mark.parametrize("default", (False, True))
+def test_narrow_resolve_template_get_refuses_missing_target_even_with_default(
+    monkeypatch, tmp_path, default,
+):
+    expression = "targets.get('oci.missing', 'x')" if default else "targets.get('oci.missing')"
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ " + expression + " }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            if default:
+                return context["targets"].get("oci.missing", "x")
+            return context["targets"].get("oci.missing")
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, source):
+            assert source == "{{ " + expression + " }}"
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+def test_template_targets_get_returns_value_when_not_refused():
+    stored = {"version": "1.0.0"}
+    narrowed = versions._TemplateTargets({"oci.x": stored}, {"oci.x"})
+    assert narrowed.get("oci.x") is stored
+
+    full = versions._TemplateTargets({"oci.x": stored}, None)
+    assert full.get("oci.x") is stored
+    assert full.get("oci.missing", "default") == "default"
+    assert full.get("oci.missing") is None
+
+
+def test_template_target_projection_handles_malformed_saved_shapes():
+    assert versions._template_target_from_state({"version": 2.0}, {}, None) is None
+    no_source_map = versions._template_target_from_state(
+        {"version": "2.0", "sources": []}, {}, None,
+    )
+    assert no_source_map is not None and no_source_map["sources"] == {}
+    invalid_source = versions._template_target_from_state(
+        {"version": "2.0", "sources": {"oci": None}}, {}, None,
+    )
+    assert invalid_source is not None and invalid_source["sources"] == {}
+    assert versions._template_target_from_oci_record({"version": None}, {}, None) is None
+
+
+def test_narrow_template_refuses_target_without_valid_state_or_record(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.missing'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.missing"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {
+            "oci.missing": {"version": None},
+        },
+    }), encoding="utf-8")
+
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {
+                "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+                "oci.missing": {"resolved": {"version": None}},
+            }, now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+def test_native_output_refuses_oci_record_with_non_mapping_targets(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": ["not", "a", "mapping"],
+    }), encoding="utf-8")
+
+    with pytest.raises(versions.VersionsError, match="unrecognized OCI output"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
         )
 
 

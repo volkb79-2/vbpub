@@ -799,6 +799,8 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
 | argument:route:entrypoint:cmru/versions/resolve/target | argument | target | project target; omitted: the current project, or every orchestrated project at the estate root | {"metavar": "[all\|PROJECT[,PROJECT...]]", "minimum_values": 0, "nargs": "?"} | {"action": "argparse._StoreAction", "const": null, "type": {"all_token": "all", "callable": "cli_extended.SelectorList", "choices": null, "separator": ","}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "scope": "positional"} | {"help_group": "positional arguments", "hidden": false} |
 | option:route:entrypoint:cmru/versions/resolve/--config | option | --config | path to cmru.toml or cmru.orchestration.toml | {"metavar": "FILE", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/versions/resolve/--target | option | --target | TARGET ID to resolve (not a project; projects are selected positionally); repeat to select the union | {"metavar": "ID", "minimum_values": 1} | {"action": "argparse._AppendAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/versions/resolve/--request-budget | option | --request-budget | cap registry requests at N; if the cap interrupts resolution, keep resume data and exit 5 | {"metavar": "N", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": {"callable": "builtins.int"}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/worktrees/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["worktrees"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
 
 ### Library common controls
@@ -1281,6 +1283,8 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | versions resolve --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
 | case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dry-run/--dry-run | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--dry-run"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--dry-run", "spelling": "--dry-run"}} | ACCEPT | versions resolve --dry-run | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); with a config no file is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--dry-run/--dry-run] | --dry-run performs the read/derivation path and suppresses every declared file write. |
 | case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | versions resolve --log-prefix-time-short | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Presentation only; stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--log-prefix-time-short/--log-prefix-time-short] | Consumer-global presentation option; output only. |
+| case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--request-budget/--request-budget | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--request-budget"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--request-budget", "spelling": "--request-budget"}} | ACCEPT | versions resolve all --request-budget 1 | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2) before registry requests or writes; the budget is not consumed. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--request-budget/--request-budget] | --request-budget N caps registry requests for this resolution run; when the cap interrupts resolution, CMRU preserves resume data and exits 5. |
+| case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--target/--target | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--target"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--target", "spelling": "--target"}} | ACCEPT | versions resolve all --target pypi.alpha | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2) before target selection or writes. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--target/--target] | --target ID filters version targets within the projects selected positionally; repeating it selects the union of those IDs. |
 | case:route:entrypoint:cmru/worktrees/minimum | minimum | {"members": ["option:route:entrypoint:cmru/worktrees/--log-prefix-time-short"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/worktrees/--log-prefix-time-short"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | worktrees | {"status": 2, "stderr contains": "must run inside the repository", "stdout contains": ""} | Outside a git repository it refuses (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[worktrees/minimum] | No positional target; read-only listing of retained build/release worktrees. It must run inside the repository whose worktrees are inspected. |
 | case:route:entrypoint:cmru/worktrees/option-spelling/option:route:entrypoint:cmru/worktrees/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/worktrees/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/worktrees/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | worktrees --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then refuses outside a repository (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[worktrees/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
 | case:route:entrypoint:cmru/worktrees/option-spelling/option:route:entrypoint:cmru/worktrees/--json/--json | option-spelling | {"members": ["option:route:entrypoint:cmru/worktrees/--json"], "shape": {"option_id": "option:route:entrypoint:cmru/worktrees/--json", "spelling": "--json"}} | ACCEPT | worktrees --json | {"status": 2, "stderr contains": "must run inside the repository", "stdout contains": ""} | Outside a git repository it refuses (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[worktrees/option-spelling/--json/--json] | --json emits machine-readable retained worktree records (a genuine output mode, not a mutation selector). |
@@ -2227,9 +2231,9 @@ project- or root-level `0` is rejected (exit 2), because it would exempt every e
 of that scope at once. A TARGET may additionally declare its own `age_window_days`, an integer
 `>= 0` where `age_window_days = 0` means "no minimum age: record the digest and report normally".
 Booleans, negatives and non-integers are rejected (exit 2) at both levels. This per-target key is
-the only way to express the supply-chain rule that own tools and own releases are supposed to be
-the latest: an own artifact opts out with an explicit `0`, while external targets keep the
-inherited window (see `docs/DESIGN-GUIDE.md`). Unknown keys and source
+an escape for an own artifact that cannot wait for a regime run; the primary mechanism for
+own-vs-external supply-chain policy is the build/release regime model in S-VER.7 (see
+`docs/DESIGN-GUIDE.md`). Unknown keys and source
 families are rejected (exit 2). Target source tables use the closed values `.pypi`, `.npm`,
 `.go`, and `.oci`; `mode` is exactly `single` or `aligned`. Constraints use the documented
 common SemVer-compatible subset. That subset has NO prerelease exclusion: a prerelease sorts
@@ -2261,6 +2265,15 @@ complete `username_env`/`password_env` pair) for credentials; it MUST NOT contai
 values or embedded-credential URLs. Missing referenced credentials are unavailable prerequisites
 (exit 3). CMRU MUST NOT forward credentials to an OCI bearer-token realm outside the configured
 registry origin, except Docker Hub's documented `auth.docker.io` token host.
+
+An OCI manifest read from canonical Docker Hub MAY fall back to `mirror.gcr.io` after a terminal
+429 or an unreachable primary. The fallback MUST be limited to manifest reads from sources without
+configured credentials; tag listings, non-Hub registries, and sources declaring `token_env` or
+`username_env`/`password_env` MUST NOT use it. CMRU MUST remove `Authorization` from the mirror
+request and MUST accept the mirror response only when it has a valid `sha256:<64 hex>`
+`docker-content-digest` whose digest matches the raw manifest body. A missing or invalid header,
+a mismatched body, or any mirror request failure MUST fail the resolve. After a successful verified
+fallback CMRU MUST warn once per registry and failure reason.
 
 A target's exact `version` override MUST carry a non-empty `reason`. If its version is newer
 than the age cutoff in any configured source, it MUST carry a future ISO-date `expires`; CMRU
@@ -2304,6 +2317,40 @@ window. A project target declaration or overlay is project-local: it uses that p
 effective age window and stores `resolved` in that project's `cmru.toml`. A project age-window
 setting alone MUST NOT alter a root target. Deep table values merge recursively; scalars and
 arrays replace.
+
+**S-VER.7 — Build and release are different regimes, and internal targets resolve differently in
+each.** The age-window and registry-lookup rules above describe the **released** regime. A
+**dev-build** regime exists alongside it, and which one a command uses is part of that command's
+contract, not a target's property.
+
+| | `build` (regime `dev-build`) | `release` (regime `released`) |
+|---|---|---|
+| Source tree | anything, including a dirty tree; the contents are taken as they are | branches off a commit and commits before building |
+| Version of an internal target | a dev build; the latest local code | the released artifact it consumes |
+| Version of an external target | latest local / unrestricted | resolved under the age window |
+| Registry lookup for version selection | none for internal targets | required, per the rules above |
+| History artifact | none | the commit it built from |
+| A dev version may ship | n/a | only behind an explicit override |
+
+Consequences this fixes, each of which the older per-target `age_window_days = 0` convention
+addressed only by hand:
+
+1. **Self-consumption.** A project that consumes an image we publish ourselves (nyxloom consumes
+   `ghcr.io/volkb79-2/pwmcp`) must not see a 14-day delay on its own release. `release` consuming
+   the *released* artifact, rather than a recently published one, is what makes the pair
+   reproducible; the window is not the mechanism.
+2. **Reproducibility.** A release MUST record which released version of each internal dependency it
+   consumed, so two releases of the same commit cannot silently consume different internal builds.
+3. **Override.** A version produced by a dev build with no matching commit (an upstream build, or a
+   tree never committed) MUST NOT be released without an explicit operator override. The record
+   itself stays clean; the exception is the human's, and it is auditable by being explicit.
+4. **No implicit resolution.** S-CLI.6 still holds: neither `build` nor `release` may invoke
+   `cmru versions resolve` implicitly. The regime selects which *record* a command reads, never
+   whether a refresh happens.
+
+`release --no-resolve` skips registry lookups and uses the recorded versions; its treatment of an
+internal target with no record is an operator decision recorded in
+`KNOWN_ISSUES_TODO_BACKLOG.md`.
 
 `[versions.discovery]` MAY set `scope` to `shipped` or `all`. Omitted `scope` means `shipped`.
 The orchestration root MAY set the shared scope default; `pypi_extras` and `requirements_files`
@@ -2379,6 +2426,14 @@ and `dated_path` (with `{date}`), all project-relative. It renders with Jinja2 `
 and is an optional feature requiring the `versions-templates` extra. The context contains
 `resolved_at` and `targets`, whose entries contain `version`, `override`, `reason`, `expires`,
 `owner`, `age_cutoff`, and per-source `version`, `released_at`, `age_source`, and optional `tag`.
+With `versions resolve --target`, an existing OCI record MUST retain every unselected entry and
+retain an old selected entry if the new results omit it; the file-wide `resolved_at` is updated.
+Templates receive unselected targets from their existing `resolved` state or the prior OCI record.
+A template lookup absent from both MUST refuse with the missing target ID and narrowed `--target`
+selection in the diagnostic.
+If a narrowed selection would pass a strict subset of the PyPI targets applicable to a project's
+shared constraints compiler, CMRU MUST refuse before updating project files and name every omitted
+target ID because constraints artifacts are generated as one project-wide set.
 
 ---
 

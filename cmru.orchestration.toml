@@ -40,6 +40,7 @@ registry = ["ghcr.io"]
 #   iogovmon <- none  (declared release order)
 #   mdt-cockpit <- cli-extended, ciu, cmru, pwmcp, topos, nyxloom, run-gate-project, cgprofile, augeaswrap  (declared release order)
 #     consumes first-party wheels: cli-extended, ciu, cmru, topos, run-gate-project, cgprofile, augeaswrap, nyxloom
+#   mdt-vsc-companion <- mdt-cockpit  (declared release order)
 #   tester-base <- none  (declared release order)
 #   hostobs <- none  (declared release order)
 #
@@ -50,6 +51,7 @@ registry = ["ghcr.io"]
 #   L3: run-gate-project
 #   L4: cmru
 #   L5: mdt-cockpit
+#   L6: mdt-vsc-companion
 #
 # PREFLIGHT: PASS
 # END CMRU GENERATED DEPENDENCY GRAPH
@@ -59,7 +61,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "tester-base", "hostobs"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "hostobs"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -231,6 +233,12 @@ depends_on = ["cli-extended"]
 config = "mdt-cockpit/cmru.toml"
 # The fork uses the same first-party CIU and CLI tooling in its image.
 depends_on = ["cli-extended", "ciu", "cmru", "pwmcp", "topos", "nyxloom", "run-gate-project", "cgprofile", "augeaswrap"]
+
+# The VS Code Companion is a separately versioned VSIX release. It consumes
+# mdt-tmux from the cockpit and is released after that project.
+[orchestration.project.mdt-vsc-companion]
+config = "mdt-vsc-companion/cmru.toml"
+depends_on = ["mdt-cockpit"]
 
 # Leaf image project (python:3.14-trixie digest + docker client + minisign + shellcheck): no
 # first-party dependency. cmru is its release tooling, an installed tool and not a build edge
