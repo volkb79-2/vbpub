@@ -1251,6 +1251,25 @@ def test_extract_sessions_pi_accepts_a_single_session_file(tmp_path, capsys):
     assert "flat session listing" in output.err
 
 
+@pytest.mark.parametrize("configured_by_env", [True, False], ids=["opencode-db", "xdg-data-home"])
+def test_extract_sessions_opencode_infers_database_location(
+    tmp_path, capsys, monkeypatch, configured_by_env,
+):
+    if configured_by_env:
+        database = _write_opencode_fixture(tmp_path)
+        monkeypatch.setenv("OPENCODE_DB", str(database))
+    else:
+        data_home = tmp_path / "xdg-data"
+        opencode_home = data_home / "opencode"
+        opencode_home.mkdir(parents=True)
+        database = _write_opencode_fixture(opencode_home)
+        monkeypatch.delenv("OPENCODE_DB", raising=False)
+        monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+
+    assert harness_main(["extract-sessions", "opencode"]) == 0
+    assert "s0" in capsys.readouterr().out
+
+
 def test_session_discovery_rejects_an_unsupported_directory_format(tmp_path):
     from nyxloom.session_extract import sessions
 
