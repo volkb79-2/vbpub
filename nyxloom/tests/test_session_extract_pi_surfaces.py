@@ -7,11 +7,14 @@ import io
 import json
 from pathlib import Path
 
+import pytest
+
 from nyxloom.session_extract import ExtractConfig
 from nyxloom.session_extract import lossless, sessions, stats
 from nyxloom.session_extract.adapters import pi
 from nyxloom.session_extract.events import EventKind
 from nyxloom.session_extract.follow import JsonlSource
+from nyxloom.session_extract.locate import LocateError
 
 
 SESSION_ID = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
@@ -148,6 +151,41 @@ def test_pi_sessions_are_flat_and_can_be_selected_by_recorded_project(tmp_path, 
     assert session_file.exists()
 
 
+def test_pi_sessions_skip_dangling_aliases_and_refuse_incomplete_directory_scans(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "pi-sessions"
+    _write(root / "valid.jsonl", _header())
+    (root / "dangling.jsonl").symlink_to(root / "missing.jsonl")
+
+    nodes = sessions.list_agents(root, fmt="pi")
+    assert [node.id for node in nodes] == [SESSION_ID]
+
+    def failed_scan(directory, **_kwargs):
+        raise LocateError(f"could not scan {directory}")
+
+    monkeypatch.setattr("nyxloom.session_extract.locate._scan_directory", failed_scan)
+    try:
+        sessions.list_agents(root, fmt="pi")
+    except ValueError as exc:
+        assert "could not scan" in str(exc)
+    else:
+        raise AssertionError("an incomplete Pi directory scan must be reported")
+
+
+def test_pi_sessions_report_unreadable_session_files(tmp_path, monkeypatch):
+    root = tmp_path / "pi-sessions"
+    _write(root / "candidate.jsonl", _header())
+
+    def unreadable(_path, *, strict=False):
+        assert strict
+        raise PermissionError("fixture denied read")
+
+    monkeypatch.setattr(pi, "sniff", unreadable)
+    with pytest.raises(ValueError, match="could not read candidate.jsonl.*fixture denied read"):
+        sessions.list_agents(root, fmt="pi")
+
+
 def test_pi_report_preserves_source_dimensions_and_unknown_values(tmp_path):
     path = _write(
         tmp_path / "session.jsonl",
@@ -183,3 +221,7 @@ def test_pi_report_preserves_source_dimensions_and_unknown_values(tmp_path):
     csv_by_marker = {row["marker"]: row for row in csv_rows}
     assert csv_by_marker[zero_cost.marker]["pi_usage_output"] == "0"
     assert csv_by_marker[missing_cost.marker]["pi_cost_total"] == ""
+
+
+def test_pi_cost_overflow_is_reported_as_unknown():
+    assert stats._pi_cost_value({"total": 10 ** 10000}, "total") is None

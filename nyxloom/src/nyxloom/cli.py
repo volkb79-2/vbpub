@@ -830,7 +830,7 @@ def cmd_extract(args) -> int:
     Mechanical (no LLM roundtrip) session-log extraction -- see
     session_extract/__init__.py's module docstring for the full contract.
     Auto-detects the source CLI's format from the path (a Claude Code, Codex,
-    or Reasonix JSONL file, or an opencode SQLite store); --format overrides
+    Pi, or Reasonix JSONL file, or an opencode SQLite store); --format overrides
     when detection is ambiguous or wrong. Prints the resumable brief to
     stdout: delimited text by default, or --json for a second-stage tool.
     For a raw, unclassified verbatim dump instead of this command's
@@ -1279,13 +1279,13 @@ def cmd_extract_lossless(args) -> int:
     [--since MARKER | --since-file PATH] [--until MARKER]
 
     A "dumb", independent lossless-prose dump -- deliberately NOT `extract`'s
-    classification/windowing path. Keeps every text/thinking content block
-    verbatim, dropping only tool_use/tool_result blocks and harness
+    classification/windowing path. Keeps every source-backed text/thinking
+    block verbatim, dropping tool calls/results and harness
     bookkeeping records -- see session_extract/lossless.py's module
     docstring for the two use cases this exists for (a ground-truth
     superset for judging what `extract` selects, and raw material for a
-    future hybrid condensation design). Supports Claude Code, Codex, Reasonix,
-    and opencode (an opencode store holding more than one session needs
+    future hybrid condensation design). Supports Claude Code, Codex, Pi,
+    Reasonix, and opencode (an opencode store holding more than one session needs
     --opencode-session). --since/--since-file/--until work exactly as they do for
     `extract` (same opaque per-adapter marker, same cross-check against
     --format).
@@ -1346,6 +1346,11 @@ def cmd_extract_lossless(args) -> int:
         ))
     elif fmt == "reasonix":
         _emit(lossless.dump_reasonix(
+            path, since_marker=since_marker, until_marker=args.until,
+            block_render=block_render,
+        ))
+    elif fmt == "pi":
+        _emit(lossless.dump_pi(
             path, since_marker=since_marker, until_marker=args.until,
             block_render=block_render,
         ))
@@ -1483,7 +1488,7 @@ def cmd_extract_report(args) -> int:
     Cost/timeline analysis on top of session_extract -- V9 in
     nyxloom/docs/design-context-lifecycle-experiments.md. Renamed from
     `session-stats` 2026-09-11 (operator direction -- consistent extract-*
-    verb family); behavior is unchanged. Supports Claude Code, Codex, and
+    verb family); behavior is unchanged. Supports Claude Code, Codex, Pi, and
     opencode today (see session_extract/stats.py's module docstring for the
     real per-format usage-ledger shape each reads, and its honest gaps).
     --opencode-session disambiguates an opencode store holding more than one
@@ -1493,9 +1498,11 @@ def cmd_extract_report(args) -> int:
     a session you've already identified). report-sheet is the condensed
     operator overview. report-detailed shows one human-readable row per API
     call. csv writes the detailed per-call data for spreadsheet/import use.
-    --json emits the selected report shape as JSON.
+    --json emits the selected report shape as JSON; Pi's report-sheet JSON
+    includes both blocks and its exact per-call usage/cost ledger.
     """
     from .session_extract import stats
+    from .session_extract.adapters import detect
 
     resolved = _resolve_session_log(args)
     if resolved is None:
@@ -1503,7 +1510,8 @@ def cmd_extract_report(args) -> int:
     path, session_id = resolved
 
     try:
-        rows = stats.build_call_rows(path, fmt=args.format, session_id=session_id)
+        resolved_format = args.format or detect(path).name
+        rows = stats.build_call_rows(path, fmt=resolved_format, session_id=session_id)
     except (NotImplementedError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1511,13 +1519,24 @@ def cmd_extract_report(args) -> int:
     report_type = args.report_type or ("csv" if args.detailed else "report-sheet")
     if report_type == "report-sheet":
         blocks = stats.build_blocks(rows)
+        is_pi = resolved_format == "pi" or any(
+            isinstance(row, stats.PiCallRow) for row in rows
+        )
         if args.json:
             import dataclasses
             import json as jsonlib
 
-            print(jsonlib.dumps([dataclasses.asdict(b) for b in blocks], indent=2))
+            payload = [dataclasses.asdict(b) for b in blocks]
+            if is_pi:
+                payload = {
+                    "blocks": payload,
+                    "pi_call_ledger": stats.pi_call_ledger(rows),
+                }
+            print(jsonlib.dumps(payload, indent=2))
         else:
             print(stats.render_condensed(blocks), end="")
+            if is_pi:
+                print(stats.render_pi_call_ledger(rows), end="")
         return 0
     if args.json:
         import dataclasses
@@ -1884,52 +1903,69 @@ def cmd_usage_calibrate(args) -> int:
 
 
 def cmd_extract_sessions(args) -> int:
-    """extract-sessions <claude|codex|opencode|path> [--recurse [true|false]] [--json]
+    """extract-sessions <claude|codex|opencode|pi|path> [--recurse [true|false]] [--json]
 
     Discovery, not reporting: lists which sessions/sub-agents EXIST and how
     they relate (parent, depth, a human label), for when you don't yet know
     what to point `extract`/`extract-lossless`/`extract-report` at -- see
     session_extract/sessions.py's module docstring. The gap this closes was
     found while redesigning Claude Code sub-agent targeting (E-015 in
-    nyxloom/docs/design-context-lifecycle-experiments.md); it turned out
-    identical in shape across all three adapters once checked against real
-    data. path may be a top-level session file OR one specific sub-agent's
+    nyxloom/docs/design-context-lifecycle-experiments.md); it is a shared
+    discovery need across the family-capable adapters. path may be a
+    top-level session file OR one specific sub-agent's
     own file for Claude Code/Codex (the whole family is shown either way,
     rooted at the top-level session); for opencode it's the whole SQLite
     store (every root session and its descendants -- there's no single-
-    file scoping concept there). --json dumps the flat node list instead
-    of the indented tree.
+    file scoping concept there). Pi stores one file per session and records
+    no parent/child agent lineage; ``pi`` lists configured Pi sessions and
+    ``--format pi`` accepts a Pi store or project directory. --json dumps
+    the flat node list instead of the indented tree.
     """
     from .session_extract import sessions
 
     hint = args.path.lower()
-    inferred = {"claude": "claude-code", "codex": "codex", "opencode": "opencode"}.get(hint)
+    inferred = {"claude": "claude-code", "codex": "codex", "opencode": "opencode",
+                "pi": "pi"}.get(hint)
+    pi_roots = None
     if inferred is not None:
         if args.format is not None and args.format != inferred:
             print(f"error: {args.path!r} selects {inferred!r}, conflicting with --format={args.format!r}",
                   file=sys.stderr)
             return 1
         args.format = inferred
-        if inferred == "claude-code":
+        if inferred == "pi":
+            from .session_extract.locate import _pi_sessions_roots
+
+            pi_roots = _pi_sessions_roots()
+        elif inferred == "claude-code":
             root = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))).expanduser()
             path = root / "projects"
         elif inferred == "codex":
             root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
             path = root / "sessions"
-        else:
+        elif inferred == "opencode":
             if os.environ.get("OPENCODE_DB"):
                 path = Path(os.environ["OPENCODE_DB"]).expanduser()
             else:
                 data_home = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))).expanduser()
                 path = data_home / "opencode" / "opencode.db"
     else:
-        resolved = _resolve_session_log(args)
-        if resolved is None:
-            return 1
-        path, _session_id = resolved
+        candidate = Path(args.path).expanduser()
+        if args.format == "pi" and candidate.is_dir():
+            path = candidate
+        else:
+            resolved = _resolve_session_log(args)
+            if resolved is None:
+                return 1
+            path, _session_id = resolved
 
     try:
-        nodes = sessions.list_agents(path, fmt=args.format, recurse=args.recurse == "true")
+        if pi_roots is not None:
+            nodes = sessions.list_pi_sessions_from_roots(
+                pi_roots, recurse=args.recurse == "true",
+            )
+        else:
+            nodes = sessions.list_agents(path, fmt=args.format, recurse=args.recurse == "true")
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -1941,16 +1977,23 @@ def cmd_extract_sessions(args) -> int:
         print(jsonlib.dumps([dataclasses.asdict(n) for n in nodes], indent=2))
     else:
         print(sessions.render_tree(nodes), end="")
+    if args.format == "pi":
+        print(
+            "Pi stores one file per session and records no parent/child agent lineage; "
+            "this is a flat session listing.",
+            file=sys.stderr,
+        )
     return 0
 
 
 def cmd_search(args) -> int:
-    """Search discovered harness transcripts and print ranked session ids."""
-    from .harness_search import search_sessions
+    """Search transcripts; return 3 when some stores had to be skipped."""
+    from .harness_search import SEARCH_PARTIAL_EXIT, search_sessions
 
     query = " ".join(args.words)
     runtime = getattr(args, "runtime", None)
     fast = getattr(args, "fast", False)
+    include_current = getattr(args, "include_current", False)
     progress = runtime.progress() if runtime is not None else None
     if progress is None:
         results = search_sessions(
@@ -1961,6 +2004,7 @@ def cmd_search(args) -> int:
             word_match=args.word_match,
             term_match=args.term_match,
             fast=fast,
+            include_current=include_current,
         )
     else:
         with progress:
@@ -1973,14 +2017,33 @@ def cmd_search(args) -> int:
                 word_match=args.word_match,
                 term_match=args.term_match,
                 fast=fast,
+                include_current=include_current,
                 progress=lambda message, current, total: progress.update(
                     message, current=current, total=total,
                 ),
             )
-            progress.finish("Session search complete")
+            progress.finish(
+                "Session search complete with skipped stores"
+                if getattr(results, "skipped", ())
+                else "Session search complete"
+            )
+    skipped_stores = getattr(results, "skipped", ())
+    searched_clients = getattr(results, "searched_clients", None)
+    for skipped in skipped_stores:
+        print(f"skipped {skipped.client}: {skipped.reason}", file=sys.stderr)
+    searched = tuple(searched_clients or ())
+    skipped_clients = tuple(skipped.client for skipped in skipped_stores)
+    hidden_subagents = getattr(results, "hidden_subagents", 0)
+    print(
+        f"{len(results)} sessions matched; {hidden_subagents} subagent rows hidden; "
+        f"searched stores: {', '.join(searched) if searched else 'none'}; "
+        f"skipped stores: {', '.join(skipped_clients) if skipped_clients else 'none'}"
+    )
+    if not searched_clients and (skipped_stores or searched_clients is not None):
+        print("error: no session stores could be searched", file=sys.stderr)
+        return 1
     if not results:
-        print("No matching sessions.")
-        return 0
+        return SEARCH_PARTIAL_EXIT if skipped_stores else 0
 
     rows = [
         {
@@ -2001,7 +2064,7 @@ def cmd_search(args) -> int:
             "MATCHED WORDS", "SOURCE",
         ],
     ))
-    return 0
+    return SEARCH_PARTIAL_EXIT if skipped_stores else 0
 
 
 def cmd_migrate_store(args) -> int:

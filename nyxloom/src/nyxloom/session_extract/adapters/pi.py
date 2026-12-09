@@ -322,6 +322,14 @@ class PiSkipReport:
         return out
 
 
+@dataclass
+class PiStreamState:
+    """Cross-record state needed while parsing a live Pi JSONL stream."""
+
+    calls: dict[str, str] = field(default_factory=dict)
+    report: PiSkipReport = field(default_factory=PiSkipReport)
+
+
 def _counts(values: dict[str, int]) -> str:
     return " ".join(f"{key}={values[key]}" for key in sorted(values)) or "none"
 
@@ -342,7 +350,7 @@ def block_text(blocks_: list[dict[str, Any]], kind: str, key: str) -> str:
     )
 
 
-def sniff(path: Path) -> bool:
+def sniff(path: Path, *, strict: bool = False) -> bool:
     """Recognize pi's ``session`` header by its own content.
 
     Both shapes start with ``{"type": "session", "version": <int>, "id":
@@ -370,6 +378,8 @@ def sniff(path: Path) -> bool:
                 if isinstance(rec.get("id"), str) and isinstance(rec.get("cwd"), str):
                     return True
     except OSError:
+        if strict:
+            raise
         return False
     return False
 
@@ -721,6 +731,79 @@ def message_events(
     return events
 
 
+def parse_record(
+    rec: dict[str, Any], seq: int, marker: str, config: ExtractConfig,
+    state: PiStreamState | None = None,
+) -> list[NormalizedEvent]:
+    """Parse one stored-session or completed run-stream record.
+
+    The state keeps tool-call ids available to later failed tool results, so
+    ``follow.py`` applies the same per-record parser as a complete parse.
+    ``message_start``/``message_update`` and all other deliberate skips are
+    counted in the private report just as they are for a whole-file read.
+    """
+    state = state or PiStreamState()
+    return _record_events(rec, seq, marker, config, state.calls, state.report)
+
+
+def prime_stream_state(
+    path: Path, state: PiStreamState, upto_bytes: int, config: ExtractConfig,
+) -> None:
+    """Rebuild cross-record state from the complete prefix before a follow anchor."""
+    consumed = 0
+    with Path(path).open("rb") as handle:
+        for raw_line in handle:
+            next_consumed = consumed + len(raw_line)
+            if next_consumed > upto_bytes:
+                break
+            consumed = next_consumed
+            try:
+                rec = json.loads(raw_line.decode("utf-8", "replace"))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(rec, dict):
+                # Events and skip counts from phase one were already printed.
+                # Only this parser's call-id map is needed for a later failed
+                # toolResult, but parse_record reconstructs that state using
+                # the same schema rules as the live path.
+                parse_record(rec, 0, f"prime{consumed}", config, state)
+
+
+def _record_events(
+    rec: dict[str, Any], seq: int, marker: str, config: ExtractConfig,
+    calls: dict[str, str], report: PiSkipReport,
+) -> list[NormalizedEvent]:
+    rtype = record_type(rec)
+    message = message_of(rec)
+    if message is not None:
+        return message_events(rec, message, marker, config, calls, seq, report)
+    if rtype in COMPACTION_RECORD_TYPES:
+        return compaction_events(rec, seq, marker, record_timestamp(rec, {}), config)
+    if rtype == "branch_summary":
+        return [summary_marker(
+            BRANCH_LABEL, BRANCH_SUMMARY_LABEL, rec.get("summary"),
+            "branch_summary", seq, marker, record_timestamp(rec, {}), config,
+        )]
+    if rtype == "custom_message":
+        text = custom_message_text(rec.get("content"))
+        source = rec.get("customType")
+        if text:
+            return [custom_message_event(
+                text, source if isinstance(source, str) and source else "unknown",
+                seq, marker, record_timestamp(rec, {}),
+            )]
+        report.bump(report.blocks, "custom_message (no text)")
+        return []
+    if rtype == "context_edit":
+        report.context_edits += 1
+        if rec.get("replacement") is None and "replacement" in rec:
+            report.context_edits_masked += 1
+        return [context_edit_event(rec, seq, marker, record_timestamp(rec, {}))]
+    bucket = report.records if rtype in DELIBERATE_SKIP_RECORDS else report.unknown_records
+    report.bump(bucket, rtype or "missing type")
+    return []
+
+
 def records(path: Path) -> list[tuple[int, dict[str, Any]]]:
     """(absolute line index, record) for every parseable record.
 
@@ -822,9 +905,9 @@ def parse_with_stats(
     # this run shows, so the tree is counted before any window slice.
     tree_breaks = count_tree_breaks(records_)
 
-    calls: dict[str, str] = {}
     events: list[NormalizedEvent] = []
     report = PiSkipReport(unparseable_lines=unparseable, tree_breaks=tree_breaks)
+    state = PiStreamState(report=report)
     for index, rec in records_:
         if since_line is not None and index <= since_line:
             continue
@@ -835,43 +918,5 @@ def parse_with_stats(
         # marker minted by one --since hop resolves to the same physical
         # record on the next one.
         marker = f"line{index}"
-        rtype = record_type(rec)
-        message = message_of(rec)
-        if message is not None:
-            events.extend(
-                message_events(rec, message, marker, config, calls, index, report)
-            )
-        elif rtype in COMPACTION_RECORD_TYPES:
-            events.extend(
-                compaction_events(rec, index, marker, record_timestamp(rec, {}), config)
-            )
-        elif rtype == "branch_summary":
-            events.append(summary_marker(
-                BRANCH_LABEL, BRANCH_SUMMARY_LABEL, rec.get("summary"),
-                "branch_summary", index, marker, record_timestamp(rec, {}), config,
-            ))
-        elif rtype == "custom_message":
-            text = custom_message_text(rec.get("content"))
-            source = rec.get("customType")
-            if text:
-                events.append(custom_message_event(
-                    text, source if isinstance(source, str) and source else "unknown",
-                    index, marker, record_timestamp(rec, {}),
-                ))
-            else:
-                # No renderable text (an image-only extension message):
-                # deliberate, because a text extract cannot carry it, but
-                # counted like every other skip.
-                report.bump(report.blocks, "custom_message (no text)")
-        elif rtype == "context_edit":
-            report.context_edits += 1
-            if rec.get("replacement") is None and "replacement" in rec:
-                report.context_edits_masked += 1
-            events.append(context_edit_event(
-                rec, index, marker, record_timestamp(rec, {}),
-            ))
-        else:
-            bucket = report.records if rtype in DELIBERATE_SKIP_RECORDS \
-                else report.unknown_records
-            report.bump(bucket, rtype or "missing type")
+        events.extend(_record_events(rec, index, marker, config, state.calls, report))
     return agentcomms.dedupe_events(events), report

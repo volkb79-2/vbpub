@@ -606,6 +606,18 @@ def test_extract_report_json_output(tmp_path, capsys):
     assert parsed  # at least one block
 
 
+def test_empty_pi_report_keeps_the_pi_json_shape_when_format_is_detected(tmp_path, capsys):
+    fp = tmp_path / "empty-pi.jsonl"
+    fp.write_text(json.dumps({
+        "type": "session", "version": 3, "id": "pi-empty",
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": str(tmp_path),
+    }) + "\n", encoding="utf-8")
+
+    assert harness_main(["extract-report", str(fp), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"blocks": [], "pi_call_ledger": []}
+
+
 def test_extract_report_works_for_codex_too(tmp_path, capsys):
     # codex is now a supported extract-report format (was errored-out once).
     fp = _write_codex_fixture(tmp_path)

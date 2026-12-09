@@ -377,7 +377,7 @@ catalog for the installed version.
 | `nyxloom backlog new --context-estimate` | `small`, `medium`, `large` |
 | `nyxloom backlog set-status STATUS` | `open`, `carved`, `fixed`, `withdrawn`, `obsolete` (`merged` is written only by merge auto-tick) |
 | `nyxloom backlog list --status` | `open`, `carved`, `merged`, `fixed`, `withdrawn`, `obsolete` |
-| `nyxloom-harness extract* --format` | `claude-code`, `codex`, `opencode`, `reasonix`; `extract-report` supports `claude-code`, `codex`, `opencode` |
+| `nyxloom-harness extract* --format` | `claude-code`, `codex`, `pi`, `opencode`, `reasonix`; `extract-report` supports `claude-code`, `codex`, `pi`, `opencode`; `extract-sessions` includes flat Pi listings |
 | `nyxloom-harness extract* --profile` | `all`, `operator-review` (`extract` and `extract-debug`) |
 | `nyxloom-harness extract* --gap-marker` | `full`, `inline`, `inline2`, `inline-short`, `none` |
 | `nyxloom-harness extract* --show-timestamps` | `pre`, `post`, `both`, `none` |
@@ -464,8 +464,10 @@ backlog-entry lint rule stays silent.
 ## Extract a session log
 
 `nyxloom-harness extract` and `extract-lossless` consume session logs from Claude Code, Codex,
-Reasonix, opencode, and pi. `extract-sessions` discovers Claude Code, Codex, and
-opencode families; `extract-report` supports those same three formats. These
+Pi, Reasonix, and opencode. `extract-sessions` discovers Claude Code, Codex,
+opencode, and Pi sessions; Pi's one-file-per-session store has no recorded
+parent/child agent lineage. `extract-report` supports Claude Code, Codex, Pi,
+and opencode. These
 verbs are separate from nyxloom's registered-project commands:
 `SESSION_LOG` means a session file/store or bare session ID, not a registered
 project ID. These commands do not require project registration or daemon
