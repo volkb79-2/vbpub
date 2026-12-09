@@ -1195,7 +1195,9 @@ def _launcher_function(name: str) -> str:
 def _process_starttime(pid: int) -> str | None:
     try:
         stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # B640: the process can exit between the path being opened and read, which
+        # raises ProcessLookupError instead of FileNotFoundError.
         return None
     return stat_text.rsplit(") ", 1)[1].split()[19]
 

@@ -184,6 +184,8 @@ and the complete config pair is in [CONSUMERS.md](docs/CONSUMERS.md#1-the-two-fi
 cmru status                       # preview changed projects + next versions (read-only)
 cmru release                      # isolated: prepare → gate → tag → build → publish → promote
 cmru release --dry-run            # preview release plan and known gate preconditions
+cmru release --resolve-versions   # explicitly refresh selected version pins in the transaction
+cmru release --allow-dev-versions # explicitly accept and print internal dev-build pins
 cmru release ciu                  # one project
 cmru changelog assay --backfill-tag assay-v0.1.0  # catalog a pre-history release
 cmru standards                    # strict config + project-framework conformance
@@ -204,9 +206,9 @@ cmru run ciu --dry-run            # preview selected/default steps and commands
 cmru tool-deps                    # verify declared tool dependencies: integrity/authenticity/freshness
 cmru tool-deps --allow-stale-tool-deps   # proceed despite a stale (behind-latest) pin
 cmru tool-deps --refresh <provider-project>  # deliberate external/copy artifact re-vendor + pin/hash update
-cmru versions init [all|P[,P...]] [--dry-run]    # derive registry targets from manifests
-cmru versions resolve [all|P[,P...]] [--dry-run] # resolve eligible versions and write native artifacts
-cmru versions check [all|P[,P...]] [--json]      # read-only comparison with fresh registry state
+cmru versions adopt [all|P[,P...]] [--dry-run]   # derive registry targets from manifests
+cmru versions resolve [all|P[,P...]] [--target ID ...] [--request-budget N] [--dry-run] # resolve eligible versions and write native artifacts
+cmru versions preview [all|P[,P...]] [--json]    # compare fresh state and explain declined candidates
 cmru publish <name> --from-checkout    # explicit: caller-worktree push step
 cmru publish <name> --build-output ID  # publish exact retained build bytes
 cmru resolve <name>               # resolve the current "latest" (version/tag/url/sha256)
@@ -347,21 +349,33 @@ authorizes an in-place transaction.
 default) for `.pypi`, `.npm`, `.go`, and `.oci` targets. OCI targets use `selection = "semver"`
 by default; set `.oci.selection = "rolling"` to age-check a literal rolling tag such as
 `26-slim` or `bookworm-slim`. Rolling-tag records include the registry manifest digest, and
-`check` detects a digest change even when the tag is unchanged. `init` derives package targets from
+`preview` detects a digest change even when the tag is unchanged. `adopt` derives package targets from
 project manifests using the configurable discovery scope: shipped dependencies by default,
 including explicitly selected Python extras, or all supported manifest groups when opted in.
+Adoption writes target declarations only. `resolve` assigns `resolved_regime` when it records a
+selected version: `released` by default, or `dev-build` with `--dev-build`. Legacy records without
+the field stay unclassified.
 `resolve` is the explicit write step for resolved state and native lock or
-constraint outputs; `check` queries registries and reports the current recorded and eligible
+constraint outputs; `preview` queries registries and reports the current recorded and eligible
 versions without writing. A release timestamp exactly at the age cutoff is eligible; only later
 timestamps are refused. Go `.info` times are VCS commit times, and OCI image-created timestamps
 are publisher supplied; CMRU calls both out in warnings and the report. For multi-platform OCI
 indexes, known Docker attestation manifests are excluded from runtime age calculation. Go targets
 also check a constrained pseudo-version and use
-the proxy's `@latest` fallback when no listed version matches. A resolve inside a Go workspace can
+the proxy's `@latest` fallback when no listed version matches. An OCI target may declare
+`.oci.internal = true` when the estate publishes that image. This defaults its target age window to
+zero; an explicit target `age_window_days` still wins. CMRU never infers internal status from an
+image name. A resolve inside a Go workspace can
 update `go.work` and `go.work.sum` along with module files; inconsistent Go timestamps fail closed.
 These commands do not run as part of
-build, release, gate, or a schedule. Read [the design guide](docs/DESIGN-GUIDE.md#supply-chain-age-windowed-version-determination)
-for the scope policy and timestamp choices, and use the [consumer examples](docs/CONSUMERS.md#using-a-supply-chain-age-window)
+build, release, gate, or a schedule. An age-window refusal (a target whose only candidates are
+newer than its cutoff) exits `4` — refused by policy, nothing written — while a declaration that
+no registry answer can satisfy exits `2`. A refused `resolve` reports every target it could not
+resolve in one run rather than stopping at the first, and reports `4` only when all of those are
+age-window refusals (a declaration problem among them keeps `2`). Read
+[the design guide](docs/DESIGN-GUIDE.md#supply-chain-age-windowed-version-determination) for the
+scope policy and timestamp choices, and use the
+[consumer examples](docs/CONSUMERS.md#using-a-supply-chain-age-window)
 to configure targets and consume the generated artifacts. Registry HTTPS redirects are followed
 without forwarding credentials to a different origin; see the guides for the credential behavior.
 
@@ -707,6 +721,19 @@ whole Git worktree: a harmless edit in another project can otherwise make a whee
 The release child reads registered project configs from this isolated snapshot; when the central
 orchestration file is external, CMRU maps its project paths from the source Git root into the
 snapshot.
+
+Release reads the committed version records at that snapshot and never refreshes them implicitly.
+Pass `--resolve-versions` to run `cmru versions resolve` once inside the new transaction and
+commit its generated inputs before preparation and build. The refresh is refused with `--resume`;
+`--from-worktree` still requires the source branch and fetched `origin/<branch>` to name the same
+commit. A dry run performs resolver reads without writing the candidate.
+The selected config must be tracked inside the candidate; resolve external CMRU config before
+launching release so the refresh stays in the committed transaction.
+An internal target whose committed record says `resolved_regime = "dev-build"` is refused and
+named with the remedies `cmru versions resolve` or `--resolve-versions`. Use
+`--allow-dev-versions` to accept the exception; CMRU prints each target, its regime and the
+reason, and leaves the record unchanged. External dev-build records remain protected by the
+age window and need no override.
 
 cmru ignores every uncommitted caller path, including a selected project's files: none can
 enter the remote snapshot. It instead rejects only committed local `main` changes not yet on
@@ -1060,6 +1087,24 @@ and [KI-151](KNOWN_ISSUES_TODO_BACKLOG.md#ki-151---the-t3-r2-lane-treats-bundled
 It accepts the tag or the exact commit ID that `remote-gate` resolves from that
 tag. For example, use `run-gate --base cmru-v6.1.0 r2` when that is the
 controller-selected R2 floor tag.
+The standalone `r2` lane has no total wall budget and no elapsed-time limit for
+a child.
+CMRU samples child output growth at most every 30 seconds and prints a
+still-running line only after output has grown. A child that keeps printing is
+unbounded by the tool. Silence ends a child within its measured idle window;
+memory-pressure credit follows Run-Gate RG-320 and is capped so the effective
+window, polling, and process cleanup take at most 820 seconds, below the
+15-minute `stall_timeout`. The same silence bound protects the aggregate
+`[lanes.mutation]` lane, which retains its separate 7-hour total budget.
+
+The lane accepts Assay-style zero-based shards over the ordered candidate list.
+For example, run `run-gate --base cmru-v6.1.0 r2 -- --shard 0/3` for shard zero;
+the other shards use `1/3` and `2/3`. A shard writes the full candidate
+manifest and only its assigned outcomes to `.assay/mutation-cmru.json`, marked
+`scope: shard` and `status: partial`. Only the merge check can write
+`scope: whole` evidence after it validates all three complete shard files have
+identical HEAD, base, and manifest. See the [R2 runbook](docs/CONTRIBUTING.md#split-collect-resume-and-merge-the-t3-r2-lane)
+for remote collection, resume, and merge commands.
 The `r0-r1` lane is CMRU's T1 mapping: it runs `release-preconditions` first,
 then Assay R0/R1 with the same whole-target source inventory and 100% line and
 branch floor. See the [T1 lane design](docs/DESIGN-GUIDE.md#cmru-t1-r0-r1-lane).
@@ -1163,17 +1208,24 @@ the ancestry check. A missing tag or mismatch fails the gate. Run the
 registered `gate` lane so it prepares fresh origin facts immediately before
 mutation.
 Each mutation test command runs in a fresh process group while CMRU's host
-process acts as a Linux child subreaper. If a candidate times out, CMRU kills
-and reaps its process tree before sampling resource counters or starting
-another candidate, including descendants that call `setsid()` or double-fork.
-A normal leader exit with remaining descendants is recorded as `crashed`; CMRU
-cleans them up and continues without calling the mutant killed or survived.
-Timeouts and cgroup resource events are also inconclusive, never killed
-mutants. Resume accepts a killed result only when its process-tree proof says
-the leader exited and no descendants outlived it. See the
+process acts as a Linux child subreaper. A silent child is ended through the
+existing process-tree cleanup before resource counters are sampled or another
+candidate starts, including descendants that call `setsid()` or double-fork.
+A candidate ended for silence is recorded as `outcome: timeout` in its own
+bucket; it is neither killed nor survived, and its shard and any merge fail.
+A control ended for silence records `status: inconclusive`,
+`baseline_exit_code: 124`, and `baseline_termination: no-output`, with no
+candidate judgment; the tool exits 2 and Run-Gate reports `ERROR`, so retry it
+instead of treating it as a pass. A normal leader exit with remaining
+descendants is recorded as `crashed`; CMRU cleans them up and continues
+without calling the mutant killed or survived. Cgroup resource events also
+remain separate from kills. Resume accepts a killed result only when its
+process-tree proof says the leader exited and no descendants outlived it. See the
 [mutation-isolation design](docs/DESIGN-GUIDE.md#mutation-process-tree-isolation)
 and [consumer evidence contract](docs/CONSUMERS.md#the-cmru-r0-r3-gate).
-Evidence schema 6 records `assay_distribution_version` as package metadata and
+Evidence schema 8 records the silence policy, measured control output-gap
+bound, and per-candidate idle bounds, as well as
+`assay_distribution_version` as package metadata and
 `assay_source_commit` as the exact implementation identity. CMRU verifies Assay
 source cleanliness with an independent Git process before importing it, and
 refuses package layouts it cannot bind safely. Before an editable Assay install,
@@ -1186,9 +1238,17 @@ Python bytecode is directed to private temporary caches so stale `.pyc` files
 cannot change which source the controller or a candidate executes.
 The checker verifies every local CMRU release tag at HEAD against its exact
 origin commit, including older tag names that point to the same commit.
-If HEAD is a merge whose first parent comes after the base tag, the CMRU source
-roots must be unchanged across that gap, or the checker refuses: Assay would
-otherwise mutate only the merge's own changes.
+Both of CMRU's R2 tools pass `delegated=True` to Assay's `git.resolve_base`
+(B552); on a merge HEAD that is what makes the answer the requested comparison
+instead of the first parent. The baseline checker includes the result of
+`git.base_resolution_mode` in its refusal detail when the effective base
+differs; it does not report the mode on a passing path. The mutation campaign
+does not call that helper or report the mode. This call-site keyword means
+comparison is `merge-base(selected tag, HEAD)` — the tag itself, because the
+tag is proven to be in HEAD's ancestry. A merge HEAD is therefore judged
+against the selected tag like any other, covering the merged-in parent's
+changes too; an undeligated resolution would mutate only the merge's own
+changes, and the checker refuses any effective base that is not the tag.
 Host enrollment (`get.py enroll`) and its real-system container lane belong to ciu now;
 cmru's gate has no enrollment lane (see "Installer extensions" under `cmru installer render`).
 Before tester-unified starts, the aggregate gate creates a dedicated attached
@@ -1227,16 +1287,32 @@ candidate HEAD. The
 selected worktree's Assay source is installed at lane time.
 See the [Assay baseline design](docs/DESIGN-GUIDE.md#whole-target-assay-and-explicit-r2-bases).
 Mutation runs stop each failing candidate at its first failed test
-(`--maxfail=1`). Both mutation lanes give the known-good full-suite control a
-1800-second ceiling (30 minutes). The 2026-11-12 rehearsal measured controls
-at 368, 752, and 825 seconds while other lanes ran; 1800 seconds is 2.18 times
-the longest measurement. Each candidate has a timeout of at least 1800 seconds
-and scales to twice the measured control when that is higher. This is a hang
-bound, not a speed target. Resume reuses killed outcomes from
-`.assay/mutation-cmru.json` only
-while the test suite, copied fixture closure, and timeout are unchanged. Changing
-the timeout starts a fresh campaign because it changes whether a candidate could
-have completed. Resume also requires the selected Assay source tree to be clean
+(`--maxfail=1`). The known-good control has a 600-second no-output window.
+For a completed control, each candidate's window is
+`min(600, max(420, 2 * control_longest_output_gap_upper_bound))` seconds; the
+gap upper bound includes the 30-second sampling resolution. The 420-second floor
+is the longest silent subprocess timeout the tracked test suite declares, 300
+seconds (`cmru/tests/test_release_end_to_end_real_git.py:212`, held by a test),
+plus a 120-second margin, so a mutant that hangs there reaches the test's own
+timeout. A control gap bound above 480 seconds leaves less than that margin under
+the 600-second cap: the run is then INCONCLUSIVE (exit 2), judges no candidate
+and leaves an existing evidence file untouched. Campaign logs of runs
+`rgw-r2-20261126T195900-v1001` and its sibling shard measured control wall times
+of 1684 and 1794 seconds and candidate wall times up to 1855 seconds, but did not
+record output gaps; those observations support removing elapsed limits, not
+estimating quiet gaps. The control's bound is therefore a
+600-second policy choice. During full memory PSI pressure (avg10 above 5),
+credited silence uses the Run-Gate RG-320 pattern and is capped by the lesser
+of 1800 seconds or the remaining allowance under the 780-second effective
+silence bound. The per-child effective silence bound is at most 780 seconds;
+30-second polling and the
+10-second process-tree cleanup window make the maximum 820 seconds, below the
+900-second Run-Gate stall timeout. A child that keeps printing has no elapsed
+limit and can continue indefinitely. Resume reuses killed outcomes from
+`.assay/mutation-cmru.json` only while the suite, copied fixture closure,
+silence policy are unchanged; a reused kill keeps the window it was judged
+under. Resume also requires the
+selected Assay source tree to be clean
 and unchanged across every packaged source root declared in its `pyproject.toml`.
 A package root may be a sibling library directory inside the same Git worktree,
 including a named `package-dir` mapping; roots outside that worktree or any
@@ -1251,9 +1327,11 @@ refuses unsupported package-source mappings and ignored files under package
 roots, except generated bytecode, pytest and Hypothesis caches, coverage
 outputs, and editable-install metadata. Any test
 or fixture change requires a new campaign. A
-successful full-suite run still executes all tests. `.assay/` verdict, result,
-and progress artifacts are retained as gate evidence, along with Run-Gate's
-campaign closeout files `.assay/campaign-cmru.exit`,
+successful full-suite run still executes all tests. Remote `remote-gate` runs
+must collect `cmru/.assay` with `--collect-store` to retain the resumable
+`mutation-cmru.json` alongside progress; the generic artifact bundle includes
+the progress JSONL but not this result JSON. Run-Gate's campaign closeout files
+`.assay/campaign-cmru.exit`,
 `.assay/campaign-cmru.json`, `.assay/campaign-cmru.txt` and
 `.assay/campaign-cmru.err`. No other Assay lane's closeout basename is retained.
 See [`../run-gate-project/CONSUMERS.md`](../run-gate-project/CONSUMERS.md).

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Read-only preflight of one controller machine: is everything the controller kit needs in place?
 #
 # usage: ctl-doctor.sh [--json] [--scan <dir>]...
@@ -108,7 +109,10 @@ if [[ -n $stray ]]; then
 fi
 record OK env-file 'controller.local.env parses (assignments only)'
 
-CONTROLLER_INIT_READONLY=1
+# Read by lib.sh's controller_init_resolve (a read-only caller keeps the
+# configured spelling of a missing directory instead of resolving it).
+# shellcheck disable=SC2034
+export CONTROLLER_INIT_READONLY=1
 controller_init
 if [[ ! -d $CONTROLLER_HOME ]]; then
   record FAIL home "CONTROLLER_HOME from controller.local.env does not exist: $CONTROLLER_HOME" "create that directory or correct CONTROLLER_HOME in '$env_file'"
@@ -313,7 +317,7 @@ keepalive_pid=''
 # The watcher takes ${KEEPALIVE_HOME:-${CONTROLLER_HOME:-$HOME/controller}}: a printed command without CONTROLLER_HOME
 # would write its pid file under $HOME/controller, and this check would keep saying absent.
 keepalive_env=''
-[[ $CONTROLLER_HOME == ${HOME:-}/controller ]] || keepalive_env="CONTROLLER_HOME=$(printf '%q' "$CONTROLLER_HOME") "
+[[ $CONTROLLER_HOME == "${HOME:-}/controller" ]] || keepalive_env="CONTROLLER_HOME=$(printf '%q' "$CONTROLLER_HOME") "
 keepalive_fix="${keepalive_env}setsid nohup bash $(printf '%q' "$SCRIPT_DIR/ctl-keepalive.sh") >/dev/null 2>&1 & disown"
 if [[ $keepalive_pid =~ ^[0-9]+$ && -r $keepalive_proc/$keepalive_pid/cmdline ]] &&
    grep -aqF -- 'ctl-keepalive.sh' "$keepalive_proc/$keepalive_pid/cmdline"; then

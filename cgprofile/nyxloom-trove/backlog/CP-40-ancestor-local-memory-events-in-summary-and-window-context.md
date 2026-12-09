@@ -12,6 +12,8 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler daemon"
 priority: 2
 filed_date: "2026-11-03"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (2d1f0a6cf, merged to main). Implemented as described; the RG55 contract section 8.7 amendment and the run-gate fixture vendoring (RG-144) remain downstream actions."
 ---
 
 ## Problem

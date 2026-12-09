@@ -114,7 +114,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import threading
 import time
 from concurrent.futures import (
@@ -145,13 +144,13 @@ from . import _durable
 from . import _judge_projection
 from . import _limit_ledger
 from . import _schedule
-from . import git, liveness, observer_windows, safeio
+from . import git, liveness, observer_windows, safeio, scratch_dirs
 from . import mutation_store
 from .candidate_identity import candidate_id_from_fields
 from .diff import AddedLines
 from .errors import AssayError, LaneConfigError, Outcome, ReasonCode
 from .guards import is_finite_positive, is_int_at_least, is_strict_int
-from .isolation import SnapshotRepository, netstring
+from .isolation import SnapshotRepository, linked_directory_sha256, netstring
 from .mutation_parsers import MutationFormatSpec
 from .mutation_parsers.model import IngestedMutationReport
 from .mutation_store import (
@@ -186,6 +185,7 @@ from .mutation_store import (
     terminal_record_judges,
     valid_hung_resource_evidence,
 )
+
 from .r2_command import transform_argv
 from .mutation_witness import (
     ReceiptCapture,
@@ -239,6 +239,19 @@ from .vocabulary import (
     MUTATION_OPERATORS,
 )
 
+
+# B637: a cut-off attempt saves nothing itself; an earlier record may exist.
+_CUT_OFF_ATTEMPT_RESUME_RULE = (
+    "the attempt is unclassified and saves no record; on resume a candidate with "
+    "no saved record runs again, and a record saved by an earlier attempt is kept "
+    "and treated by the usual resume rules"
+)
+
+
+class _UnclassifiedLivenessWallStop(AssayError):
+    """A candidate wall backstop ends the sweep without a stored outcome."""
+
+
 if TYPE_CHECKING:  # pragma: no cover -- annotation-only imports; importing at runtime creates cycles
     # Annotation-only: `.adapters.base` imports `MutationSite` from this
     # module and `.runner` imports this module for command execution, so
@@ -271,6 +284,9 @@ __all__ = [
     "build_mutation_claim",
     "byte_offset",
     "collect_mutation_sites",
+    #: (B526) The measured candidate inventory, for an over-cap progress
+    #: record's ``candidate_total`` -- never the sentinel the verdict keeps.
+    "count_mutation_inventory",
     "candidate_id",
     "candidate_identity_fields",
     "plan_sha256",
@@ -760,59 +776,32 @@ def _validate_sites(
         )
 
 
-def collect_mutation_sites(
-    targets: Iterable[MutationTarget],
+def _discovered_sites(
+    ordered_targets: Sequence[MutationTarget],
     *,
     adapter: LanguageAdapter,
     operators: tuple[str, ...],
-    limit: int,
-    context_sources: Iterable[str | tuple[str, str]] | None = None,
-    deadline_check: Callable[[], float] | None = None,
-) -> tuple[MutantJob, ...] | Literal["UNSUPPORTED"]:
-    """Aggregate bounded candidate sites across possibly many changed files
-    into ONE deterministic job list, or report adapter-wide capability
-    absence (P21/A-180/A-183).
+    context_sources: Iterable[str | tuple[str, str]] | None,
+    deadline_check: Callable[[], float] | None,
+    capacity: Callable[[], int],
+) -> Iterator[tuple[MutationTarget, tuple[MutationSite, ...] | str]]:
+    """Visit *ordered_targets* in order, yielding ``(target, sites)`` per file.
 
-    Targets are visited in ``path`` order, and each per-file discovery call
-    receives only the REMAINING capacity — so the total number of candidate
-    descriptors this function ever holds is bounded by *limit* regardless of
-    how many candidates the files actually contain. An adapter with
-    cross-file rules may do one metadata pre-scan over *context_sources*;
-    when omitted, selected target texts remain the context. That scan may
-    not materialize candidate descriptors. Once capacity is exhausted, later files are not
-    sent to per-file site discovery, which keeps candidate generation bounded
-    rather than merely truncating the report.
+    This is the ONE per-file discovery loop: :func:`collect_mutation_sites`
+    bounds work with ``capacity=lambda: limit - len(jobs)``, while
+    :func:`count_mutation_inventory` asks for ``MAX_CANDIDATE_CEILING`` per
+    target so it measures the INVENTORY rather than the run's bounded job
+    list. The generator stops when *capacity* answers ``<= 0`` (later files
+    are then never sent to discovery at all, which is the work bound), keeps
+    every ``deadline_check`` call at its historical position, and applies
+    :func:`_validate_sites` before yielding.
 
-    Three results, deliberately distinguishable (A-183):
-
-    * ``"UNSUPPORTED"`` — the FIRST adapter answer was the capability
-      marker, so no language analysis happened anywhere. Returned
-      immediately, with no jobs.
-    * a tuple of :class:`MutantJob` — possibly empty, meaning a supported
-      analysis genuinely observed that many candidates (zero included).
-    * :class:`MutationDiscoveryError` — including the inconsistent case
-      where an adapter first claims supported discovery (even an empty
-      tuple) and then returns the marker. That adapter is contradicting
-      itself about its own capability, and no partial job list from it can
-      be trusted.
-
-    With no targets at all the result is the supported empty tuple: no
-    language analysis was required, so nothing can be said about capability.
+    The ``UNSUPPORTED`` capability marker is yielded as the SECOND element in
+    place of a site batch, so a caller can tell the three results apart
+    exactly as :func:`collect_mutation_sites` documents (A-183): the first
+    answer's marker is a real capability absence, a later one is the adapter
+    contradicting itself.
     """
-    if not is_strict_int(limit):
-        raise ValueError(f"collect_mutation_sites limit must be an integer, got {limit!r}")
-    if not 1 <= limit <= MAX_CANDIDATE_CEILING:
-        raise ValueError(
-            f"collect_mutation_sites limit must be in 1..{MAX_CANDIDATE_CEILING}, "
-            f"got {limit}"
-        )
-    _check_operator_policy(operators)
-
-    ordered_targets = sorted(targets, key=lambda item: item.path)
-    if not ordered_targets:
-        if deadline_check is not None:
-            deadline_check()
-        return ()
     source_context_preparer = getattr(
         adapter, "prepare_mutation_context_with_sources", None
     )
@@ -929,12 +918,11 @@ def collect_mutation_sites(
             mutation_context = None
     contextual_generator = getattr(adapter, "generate_mutation_sites_with_context", None)
 
-    jobs: list[MutantJob] = []
-    remaining = limit
     saw_supported = False
     for target in ordered_targets:
         if deadline_check is not None:
             deadline_check()
+        remaining = capacity()
         if remaining <= 0:
             break
         if (
@@ -989,20 +977,169 @@ def collect_mutation_sites(
                     f"{UNSUPPORTED!r} for {target.path!r}; capability is a "
                     f"property of the adapter, not of one file"
                 )
-            return UNSUPPORTED
+            yield target, UNSUPPORTED
+            return
         saw_supported = True
         sites = tuple(result)
         _validate_sites(
             sites, target=target, operators=operators, remaining=remaining
         )
+        yield target, sites
+    if deadline_check is not None:
+        deadline_check()
+
+
+def collect_mutation_sites(
+    targets: Iterable[MutationTarget],
+    *,
+    adapter: LanguageAdapter,
+    operators: tuple[str, ...],
+    limit: int,
+    context_sources: Iterable[str | tuple[str, str]] | None = None,
+    deadline_check: Callable[[], float] | None = None,
+) -> tuple[MutantJob, ...] | Literal["UNSUPPORTED"]:
+    """Aggregate bounded candidate sites across possibly many changed files
+    into ONE deterministic job list, or report adapter-wide capability
+    absence (P21/A-180/A-183).
+
+    Targets are visited in ``path`` order, and each per-file discovery call
+    receives only the REMAINING capacity — so the total number of candidate
+    descriptors this function ever holds is bounded by *limit* regardless of
+    how many candidates the files actually contain. An adapter with
+    cross-file rules may do one metadata pre-scan over *context_sources*;
+    when omitted, selected target texts remain the context. That scan may
+    not materialize candidate descriptors. Once capacity is exhausted, later files are not
+    sent to per-file site discovery, which keeps candidate generation bounded
+    rather than merely truncating the report.
+
+    Three results, deliberately distinguishable (A-183):
+
+    * ``"UNSUPPORTED"`` — the FIRST adapter answer was the capability
+      marker, so no language analysis happened anywhere. Returned
+      immediately, with no jobs.
+    * a tuple of :class:`MutantJob` — possibly empty, meaning a supported
+      analysis genuinely observed that many candidates (zero included).
+    * :class:`MutationDiscoveryError` — including the inconsistent case
+      where an adapter first claims supported discovery (even an empty
+      tuple) and then returns the marker. That adapter is contradicting
+      itself about its own capability, and no partial job list from it can
+      be trusted.
+
+    With no targets at all the result is the supported empty tuple: no
+    language analysis was required, so nothing can be said about capability.
+    """
+    if not is_strict_int(limit):
+        raise ValueError(f"collect_mutation_sites limit must be an integer, got {limit!r}")
+    if not 1 <= limit <= MAX_CANDIDATE_CEILING:
+        raise ValueError(
+            f"collect_mutation_sites limit must be in 1..{MAX_CANDIDATE_CEILING}, "
+            f"got {limit}"
+        )
+    _check_operator_policy(operators)
+
+    ordered_targets = sorted(targets, key=lambda item: item.path)
+    if not ordered_targets:
+        if deadline_check is not None:
+            deadline_check()
+        return ()
+
+    jobs: list[MutantJob] = []
+    for target, sites in _discovered_sites(
+        ordered_targets,
+        adapter=adapter,
+        operators=operators,
+        context_sources=context_sources,
+        deadline_check=deadline_check,
+        capacity=lambda: limit - len(jobs),
+    ):
+        if sites == UNSUPPORTED:
+            return UNSUPPORTED
         for site in sites:
             jobs.append(
                 MutantJob(path=target.path, original_text=target.text, site=site)
             )
-        remaining -= len(sites)
-    if deadline_check is not None:
-        deadline_check()
     return tuple(jobs)
+
+
+def count_mutation_inventory(
+    targets: Iterable[MutationTarget],
+    *,
+    adapter: LanguageAdapter,
+    operators: tuple[str, ...],
+    context_sources: Iterable[str | tuple[str, str]] | None = None,
+    deadline_check: Callable[[], float] | None = None,
+) -> tuple[int, bool]:
+    """Count the candidate sites across *targets* for diagnostics (B526).
+
+    Returns ``(count, exact)``. Each target's discovery is asked for up to
+    ``MAX_CANDIDATE_CEILING`` sites and its descriptors are dropped before
+    the next target, so memory stays bounded. ``exact`` is false, and
+    ``count`` is then only a lower bound, when a target reaches that ceiling
+    or counting is refused (a discovery fault of ANY kind, or the count's own
+    time slice / the lane deadline running out). A counting fault never
+    changes a run's outcome: this function never raises for one
+    (``KeyboardInterrupt`` and ``SystemExit`` still propagate). The
+    :class:`ValueError` for a bad operator request stays.
+    """
+    if not operators:
+        raise ValueError(
+            f"count_mutation_inventory operators must be a non-empty tuple, "
+            f"got {operators!r}"
+        )
+    _check_operator_policy(operators)
+    ordered_targets = sorted(targets, key=lambda item: item.path)
+    total = 0
+    exact = True
+    try:
+        for _target, sites in _discovered_sites(
+            ordered_targets,
+            adapter=adapter,
+            operators=operators,
+            context_sources=context_sources,
+            deadline_check=deadline_check,
+            capacity=lambda: MAX_CANDIDATE_CEILING,
+        ):
+            if sites == UNSUPPORTED:
+                return total, False
+            total += len(sites)
+            if len(sites) >= MAX_CANDIDATE_CEILING:
+                exact = False
+    except Exception:  # noqa: BLE001 -- a diagnostic never decides a run
+        return total, False
+    return total, exact
+
+
+#: (B526) The over-cap diagnostic count may use a tenth of the lane time that
+#: is left, and never more than this many seconds.
+_INVENTORY_COUNT_MAX_SECONDS = 60.0
+_INVENTORY_COUNT_FRACTION = 0.1
+
+
+def _inventory_deadline_check(
+    deadline: "LaneDeadline | None",
+) -> Callable[[], float] | None:
+    """(B526) The count's own time slice as a deadline check, or ``None``.
+
+    A diagnostic must not spend the lane time R3 still needs, so the count is
+    bounded to a tenth of what the lane has left and to at most
+    :data:`_INVENTORY_COUNT_MAX_SECONDS` -- ``inf`` for an unbounded lane
+    becomes that ceiling, never an infinity handed to a child's timeout.
+
+    A lane that is ALREADY out of time answers its own
+    :meth:`LaneDeadline.remaining`: ``tightened`` refuses a non-positive bound,
+    and that check raises inside the count, where a counting fault is only a
+    lower bound. ``None`` in, ``None`` out -- a caller with no deadline pays no
+    slice.
+    """
+    if deadline is None:
+        return None
+    try:
+        remaining = deadline.remaining()
+    except AssayError:
+        return deadline.remaining
+    return deadline.tightened(
+        min(_INVENTORY_COUNT_MAX_SECONDS, remaining * _INVENTORY_COUNT_FRACTION)
+    ).remaining
 
 
 #: The injectable executor boundary (A-082/A-119/A-122): the entry point
@@ -1237,6 +1374,8 @@ PROGRESS_EVENTS = frozenset(
         "command_running",  # the time-based heartbeat tick
         "command_finished",
         "coverage_parsed",
+        # --- R3 canary diagnostics (B612; outside the v21 verdict cut) ---
+        "canary_attempt",
         # --- mutation sweep (B031/A-320, pre-existing) --------------------
         "candidates",
         "shard",
@@ -1497,11 +1636,88 @@ def candidate_fail_fast_preflight_plan(
     )
 
 
+def _recorded_pythonpath_insertions_match(
+    plan: "CommandPlan", original_environment: Mapping[str, str]
+) -> bool:
+    """Whether recorded Assay insertions exactly explain the child's path."""
+    original_has_pythonpath = "PYTHONPATH" in original_environment
+    original_pythonpath = original_environment.get("PYTHONPATH")
+    insertions = getattr(plan, "assay_pythonpath_insertions", ())
+    insertions_are_valid = isinstance(insertions, tuple) and all(
+        isinstance(path, str) and path for path in insertions
+    )
+    if not insertions_are_valid or (
+        original_has_pythonpath and not isinstance(original_pythonpath, str)
+    ):
+        return False
+    if insertions:
+        expected_pythonpath = os.pathsep.join(insertions)
+        if original_pythonpath:
+            expected_pythonpath = os.pathsep.join(
+                (expected_pythonpath, original_pythonpath)
+            )
+        expected_has_pythonpath = True
+    else:
+        expected_pythonpath = original_pythonpath
+        expected_has_pythonpath = original_has_pythonpath
+    current_has_pythonpath = "PYTHONPATH" in plan.env_effective
+    return current_has_pythonpath == expected_has_pythonpath and (
+        not expected_has_pythonpath
+        or plan.env_effective.get("PYTHONPATH") == expected_pythonpath
+    )
+
+
+def _infrastructure_identity_digests(plan: "CommandPlan") -> dict[str, str]:
+    """Hash declared infrastructure values before assay adds run-local paths."""
+    required = set(plan.infrastructure_identity_names) - set(
+        plan.infrastructure_identity_opt_outs
+    )
+    environment = plan.pre_injection_env_effective
+    if environment is None and required:
+        raise ValueError(
+            "pre-injection environment is required for infrastructure identity"
+        )
+    values = {} if environment is None else environment
+    missing = required - set(values)
+    if missing:
+        raise ValueError(
+            "infrastructure identity names are absent from the pre-injection "
+            f"environment: {', '.join(sorted(missing))}"
+        )
+    # A required name absent from the effective environment stays out of
+    # `mismatched`; `judge_sha256` refuses that case on the same set, and the
+    # membership test keeps the lookup below from raising KeyError.
+    mismatched = {
+        name
+        for name in required
+        if name in plan.env_effective
+        and plan.env_effective[name] != values[name]
+        and not (
+            name == "PYTHONPATH"
+            and _recorded_pythonpath_insertions_match(plan, values)
+        )
+    }
+    if mismatched:
+        raise ValueError(
+            "infrastructure identity values do not match the effective "
+            f"environment: {', '.join(sorted(mismatched))}"
+        )
+    return {
+        name: hashlib.sha256(
+            values[name].encode("utf-8", errors="surrogateescape")
+        ).hexdigest()
+        for name in sorted(required)
+    }
+
+
 def judge_sha256(
     *,
     tree_sha256: str,
     plan: "CommandPlan",
     link_paths: Sequence[str] = (),
+    linked_content_sha256: Mapping[str, str] | None = None,
+    infrastructure_identity_sha256: Mapping[str, str] | None = None,
+    infrastructure_identity_opt_outs: Sequence[str] = (),
     tool_version: str | None = None,
     cold_witness_kills: bool = False,
     r2_transform: str | None = None,
@@ -1512,6 +1728,7 @@ def judge_sha256(
     coverage_runtime_fingerprint_sha256: str | None = None,
     equivalence_ledger_sha256: str | None = None,
     candidate_fail_fast: bool = False,
+    _component_digests: dict[str, Any] | None = None,
 ) -> str:
     """(B088) Return the identity of what JUDGES a mutant.
 
@@ -1550,8 +1767,13 @@ def judge_sha256(
       the value itself out of state identity material, while retaining the
       same low-entropy guessing limit documented for verdict fingerprints.
       Changed per-worktree paths and interactive ``TERM`` values therefore
-      cause a safe cache miss. Infrastructure values remain name-only under
-      B088's existing rule;
+      cause a safe cache miss. For ``PYTHONPATH``, assay fingerprints the
+      value captured before its per-run liveness and cold-witness plugin
+      paths are prepended; those injected paths remain in the child
+      environment but do not change identity. The consumer's own
+      ``PYTHONPATH`` value remains part of the fingerprint. Resolved
+      infrastructure values are SHA-256 hashed by default; only facts
+      explicitly marked ``identity = false`` remain name-only;
     * ``plan.cwd_declared`` and ``plan.project_prefix`` -- WHERE it runs,
       which decides what relative paths in argv even resolve to;
     * *link_paths* -- the lane's declared ``[isolation] link_paths``
@@ -1566,17 +1788,20 @@ def judge_sha256(
       (round-1 review finding 6). Consumers pin a released zipapp, so this
       moves on upgrade and not otherwise.
 
-    Three known residuals, named rather than left implicit:
+    Linked-directory bytes are folded when the lane declares ``link_paths``;
+    a missing digest or an undeclared digest is a caller error. Three residuals
+    remain: content can change while a campaign runs, including during the
+    digest scan. That can produce a digest for a state that never existed,
+    including a prior state, so a stored kill or survivor can be reused; a
+    linked directory can reach content through a symlink pointing outside that
+    directory; and a linked directory that tests themselves write into makes
+    the next resume miss.
 
-    * the CONTENT of a linked directory is outside this identity -- it is
-      untracked by construction (a `node_modules` closure, a mounted cache),
-      so there is no commit-addressed digest of it to fold in. This does not
-      widen an existing guarantee: CONSUMERS.md already states that a lane
-      declaring ``link_paths`` is only as reproducible as the linked
-      directory;
-    * the VALUES of B013 infrastructure names remain outside this identity
-      under B088's existing rule. A lane whose judgment depends on one of
-      those facts still needs a future explicit identity policy;
+    Other known residuals, named rather than left implicit:
+
+    * facts explicitly marked ``identity = false`` remain outside this
+      identity; their required reason is the lane owner's assertion that the
+      value cannot change the result;
     * the per-candidate budget is not folded in. Raising a budget and
       resuming still replays a stale ``budget_exceeded``; that is a real,
       separate defect of the same family, noted as a residual on B088 rather
@@ -1589,6 +1814,20 @@ def judge_sha256(
     field. Pairs and lists are sorted, so a mapping's iteration order never
     reaches the digest.
     """
+    # B577: only use the captured PYTHONPATH when the recorded assay insertions
+    # exactly reproduce the child plan's current value. An unrecorded rewrite
+    # falls back to that current value. Child execution always keeps the full
+    # `plan.env_effective` below the identity boundary.
+    identity_env_effective = dict(plan.env_effective)
+    pre_injection_env = getattr(plan, "pre_injection_env_effective", None)
+    if isinstance(pre_injection_env, Mapping) and _recorded_pythonpath_insertions_match(
+        plan, pre_injection_env
+    ):
+        if "PYTHONPATH" in pre_injection_env:
+            identity_env_effective["PYTHONPATH"] = pre_injection_env["PYTHONPATH"]
+        else:
+            identity_env_effective.pop("PYTHONPATH", None)
+
     parts: list[str] = [_JUDGE_DIGEST_LABEL, tree_sha256]
     parts.append(netstring("" if tool_version is None else tool_version))
     argv = tuple(plan.argv_effective)
@@ -1598,16 +1837,40 @@ def judge_sha256(
     parts.append(str(len(declared)))
     for name, value in declared:
         parts.extend((netstring(name), netstring(value)))
-    ambient = sorted(set(plan.env_effective) - set(plan.env_declared))
+    ambient = sorted(set(identity_env_effective) - set(plan.env_declared))
     parts.append(str(len(ambient)))
     passthrough = set(plan.env_passthrough)
+    passthrough_value_digests: dict[str, str] = {}
+    infrastructure_digests = {} if infrastructure_identity_sha256 is None else dict(infrastructure_identity_sha256)
+    opted_out_infrastructure = set(infrastructure_identity_opt_outs)
+    required_infrastructure = set(plan.infrastructure_identity_names) - opted_out_infrastructure
+    missing_environment = required_infrastructure - set(plan.env_effective)
+    if missing_environment:
+        raise ValueError(
+            "infrastructure identity names are absent from the effective environment: "
+            f"{', '.join(sorted(missing_environment))}"
+        )
+    missing_digests = required_infrastructure - set(infrastructure_digests)
+    if missing_digests:
+        raise ValueError(
+            "infrastructure identity names are missing SHA-256 digests: "
+            f"{', '.join(sorted(missing_digests))}"
+        )
     for name in ambient:
         parts.append(netstring(name))
         if name in passthrough:
             value_sha256 = hashlib.sha256(
-                plan.env_effective[name].encode("utf-8", errors="surrogateescape")
+                identity_env_effective[name].encode(
+                    "utf-8", errors="surrogateescape"
+                )
             ).hexdigest()
+            passthrough_value_digests[name] = value_sha256
             parts.extend((netstring("passthrough-value"), netstring(value_sha256)))
+        elif name in infrastructure_digests and name not in opted_out_infrastructure:
+            value_sha256 = infrastructure_digests[name]
+            if re.fullmatch(r"[0-9a-f]{64}", value_sha256) is None:
+                raise ValueError("infrastructure identity values must be SHA-256 hex digests")
+            parts.extend((netstring("infrastructure-value"), netstring(value_sha256)))
         else:
             parts.append(netstring("name-only"))
     parts.append(netstring("" if plan.cwd_declared is None else str(plan.cwd_declared)))
@@ -1615,8 +1878,26 @@ def judge_sha256(
         netstring("" if plan.project_prefix is None else str(plan.project_prefix))
     )
     links = sorted(link_paths)
+    linked_digests = {} if linked_content_sha256 is None else dict(linked_content_sha256)
+    if set(linked_digests) != set(links):
+        raise ValueError(
+            "linked_content_sha256 must contain exactly the declared link_paths"
+        )
+    if any(
+        not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+        for digest in linked_digests.values()
+    ):
+        raise ValueError("linked_content_sha256 values must be SHA-256 hex digests")
     parts.append(str(len(links)))
     parts.extend(netstring(path) for path in links)
+    if links:
+        parts.append(netstring("linked-content/1"))
+        parts.append(str(len(links)))
+        parts.extend(
+            field
+            for path in links
+            for field in (netstring(path), netstring(linked_digests[path]))
+        )
     parts.append(netstring("1" if cold_witness_kills else "0"))
     parts.extend(
         netstring("" if value is None else value)
@@ -1637,7 +1918,207 @@ def judge_sha256(
         # record resumed under it) is byte-identical.
         parts.append(netstring(CANDIDATE_FAIL_FAST_ID))
         parts.extend(netstring(token) for token in CANDIDATE_FAIL_FAST_APPENDED)
+    if _component_digests is not None:
+        def component_digest(fields: Sequence[str]) -> str:
+            encoded = "\0".join(netstring(field) for field in fields)
+            return hashlib.sha256(
+                encoded.encode("utf-8", errors="surrogateescape")
+            ).hexdigest()
+
+        passthrough_names = sorted(passthrough_value_digests)
+        infrastructure_names = sorted(
+            name for name in infrastructure_digests
+            if name in ambient and name not in passthrough and name not in opted_out_infrastructure
+        )
+        special_passthrough_values = {
+            name: digest
+            for name, digest in sorted(passthrough_value_digests.items())
+            if name in {"PATH", "PYTHONPATH"}
+        }
+        other_passthrough = [
+            (name, identity_env_effective[name])
+            for name in passthrough_names
+            if name not in {"PATH", "PYTHONPATH"}
+        ]
+        other_passthrough_digest = component_digest(
+            (
+                "assay-passthrough-values/1",
+                str(len(other_passthrough)),
+                *(field for pair in other_passthrough for field in pair),
+            )
+        )
+        other_environment_names = sorted(name for name in ambient if name not in passthrough)
+        fingerprint_values = (
+            r2_transform,
+            r2_collection_sha256,
+            r2_hook_fingerprint_sha256,
+            runtime_fingerprint_sha256,
+            coverage_hook_fingerprint_sha256,
+            coverage_runtime_fingerprint_sha256,
+            equivalence_ledger_sha256,
+        )
+        candidate_fail_fast_fields = (
+            ("enabled", *CANDIDATE_FAIL_FAST_APPENDED)
+            if candidate_fail_fast
+            else ("disabled",)
+        )
+        _component_digests.update(
+            {
+                "tree": tree_sha256,
+                "argv": component_digest((str(len(argv)), *argv)),
+                "declared_env": component_digest(
+                    (str(len(declared)), *(field for pair in declared for field in pair))
+                ),
+                "environment_names": component_digest(
+                    (str(len(other_environment_names)), *other_environment_names)
+                ),
+                "passthrough_names_sha256": component_digest(
+                    (str(len(passthrough_names)), *passthrough_names)
+                ),
+                "passthrough_names": passthrough_names,
+                # Per-name value digests are restricted to the two path
+                # variables. Other passthrough values share one digest over
+                # sorted name/value pairs, encoded as counted netstrings.
+                "passthrough_values": special_passthrough_values,
+                "passthrough_other_values_sha256": other_passthrough_digest,
+                "cwd": component_digest(
+                    ("" if plan.cwd_declared is None else str(plan.cwd_declared),)
+                ),
+                "project_prefix": component_digest(
+                    ("" if plan.project_prefix is None else str(plan.project_prefix),)
+                ),
+                "link_paths": component_digest((str(len(links)), *links)),
+                **(
+                    {
+                        "linked_content": component_digest(
+                            (
+                                str(len(links)),
+                                *(field for path in links for field in (path, linked_digests[path])),
+                            )
+                        )
+                    }
+                    if links
+                    else {}
+                ),
+                **(
+                    {"infrastructure_values_sha256": component_digest(
+                        (str(len(infrastructure_names)), *(field for name in infrastructure_names for field in (name, infrastructure_digests[name])))
+                    )}
+                    if infrastructure_names
+                    else {}
+                ),
+                "tool_version": component_digest(
+                    ("" if tool_version is None else tool_version,)
+                ),
+                "tool_fingerprints": component_digest(
+                    tuple("" if value is None else value for value in fingerprint_values)
+                ),
+                "cold_witness_kills": component_digest(
+                    ("1" if cold_witness_kills else "0",)
+                ),
+                "candidate_fail_fast": component_digest(candidate_fail_fast_fields),
+            }
+        )
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
+MAX_JUDGE_MISMATCH_GENERATIONS = 32
+MAX_JUDGE_MISMATCH_DIAGNOSTIC_BYTES = 4096
+
+
+def _judge_component_differences(
+    current: Mapping[str, Any],
+    previous_by_judge: Mapping[str, Mapping[str, Any] | None],
+) -> dict[str, Any]:
+    """Describe bounded judge differences without exposing env digests."""
+    unavailable = {
+        "components_available": False,
+        "components": [],
+        "passthrough_names": [],
+        "passthrough_name_candidates": [],
+        "passthrough_name_diagnostic": "",
+    }
+    if (
+        not previous_by_judge
+        or len(previous_by_judge) > MAX_JUDGE_MISMATCH_GENERATIONS
+        or any(not isinstance(previous, Mapping) for previous in previous_by_judge.values())
+    ):
+        return unavailable
+    changed: set[str] = set()
+    exact_passthrough_names: set[str] = set()
+    passthrough_name_candidates: set[str] = set()
+    for previous in previous_by_judge.values():
+        for component in (
+            "tree",
+            "argv",
+            "declared_env",
+            "environment_names",
+            "cwd",
+            "project_prefix",
+            "link_paths",
+            "linked_content",
+            "infrastructure_values_sha256",
+            "tool_version",
+            "tool_fingerprints",
+            "cold_witness_kills",
+            "candidate_fail_fast",
+        ):
+            if previous.get(component) != current.get(component):
+                changed.add(component)
+        old_names = set(previous.get("passthrough_names", ()))
+        new_names = set(current.get("passthrough_names", ()))
+        if old_names != new_names:
+            changed.add("passthrough_names")
+            exact_passthrough_names.update(old_names ^ new_names)
+        old_values = previous.get("passthrough_values", {})
+        new_values = current.get("passthrough_values", {})
+        if not isinstance(old_values, Mapping) or not isinstance(new_values, Mapping):
+            return unavailable
+        special_value_names = {
+            name
+            for name in {"PATH", "PYTHONPATH"}
+            if old_values.get(name) != new_values.get(name)
+        }
+        if special_value_names:
+            changed.add("passthrough_values")
+            exact_passthrough_names.update(special_value_names)
+        old_other_names = old_names - {"PATH", "PYTHONPATH"}
+        new_other_names = new_names - {"PATH", "PYTHONPATH"}
+        old_other_digest = previous.get("passthrough_other_values_sha256")
+        new_other_digest = current.get("passthrough_other_values_sha256")
+        if old_other_digest != new_other_digest:
+            changed.add("passthrough_values")
+            if old_other_names == new_other_names and len(old_other_names) == 1:
+                exact_passthrough_names.update(old_other_names)
+            else:
+                passthrough_name_candidates.update(
+                    old_other_names & new_other_names
+                )
+    exact_names = sorted(exact_passthrough_names)
+    candidates = sorted(passthrough_name_candidates)
+    name_details = []
+    if len(exact_names) == 1:
+        name_details.append(f"passthrough name: {exact_names[0]}")
+    elif exact_names:
+        name_details.append(f"passthrough names: {', '.join(exact_names)}")
+    if candidates:
+        name_details.append(
+            "passthrough value changed for one or more of: "
+            f"{', '.join(candidates)}"
+        )
+    result = {
+        "components_available": True,
+        "components": sorted(changed),
+        "passthrough_names": exact_names,
+        "passthrough_name_candidates": candidates,
+        "passthrough_name_diagnostic": "; ".join(name_details),
+    }
+    encoded_size = len(
+        json.dumps(result, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+    if encoded_size > MAX_JUDGE_MISMATCH_DIAGNOSTIC_BYTES:
+        return unavailable
+    return result
 
 
 def _crash_diagnostic_tails(
@@ -2150,7 +2631,11 @@ def auto_budget_per_candidate_seconds(baseline_wall: float) -> float:
     not a replacement for the liveness/cadence layers D-17 puts ABOVE it
     (A2/A3/A4 in this same package).
     """
-    return max(3.0 * baseline_wall, baseline_wall + 60.0)
+    # (P4/S1) ONE formula, shared with the CPU-without-progress bound
+    # (`assay.liveness.derived_bound_from_baseline`): the wall budget and the
+    # CPU bound are the same policy applied to two different clocks, so there
+    # is no second `60.0`/`3.0` pair to drift out of step with it.
+    return liveness.derived_bound_from_baseline(baseline_wall)
 
 
 def _native_r2_parallel_checked(function):
@@ -2278,6 +2763,11 @@ def run_mutation(
     liveness_pre_first_event_within_s: float | None = None,
     liveness_cpu_window_s: float | None = None,
     liveness_idle_floor_s: float | None = None,
+    #: (P4/S1,S2,S3) The CPU progress bounds and watch regime as disclosed on
+    #: the `plan` progress record -- `None`/`{}` for a run whose watch is not
+    #: armed, which is exactly what the record then says.
+    liveness_cpu_without_progress_bound_s: float | None = None,
+    liveness_per_test_baseline_s: Mapping[str, float] | None = None,
     #: (B091/D-23, P7 A4) The lane's own PERSISTENT
     #: `.assay/liveness/candidates/` directory -- `None` for every
     #: non-liveness lane. When given, each candidate's own `tests_completed`
@@ -2286,6 +2776,22 @@ def run_mutation(
     #: execution `cwd`, via `assay.liveness.count_test_events` -- never a
     #: second, independent count.
     liveness_events_dir: Path | None = None,
+    #: (P4/S3) Whether the no-progress watch is ARMED for this run -- the
+    #: caller's own per-run decision (`runner._run_prepared_lane`: liveness
+    #: injected, the baseline produced plugin events, the candidate's CPU is
+    #: readable). Armed, `budget_per_candidate` is advisory while candidate CPU
+    #: has been read and the event stream is intact; it binds when candidate
+    #: CPU was never readable, or when a previously observed event stream
+    #: breaks -- a later CPU read failure with an intact stream leaves it
+    #: advisory (see `assay.liveness.LivenessRunner.advisory_budget_s`).
+    #: CPU/per-test/no-progress bounds stop an intact watched run; NOT armed, it
+    #: binds as before -- one switch names the regime for this run.
+    liveness_watch_armed: bool = False,
+    #: (P4/S3) The machine-readable spelling of WHY the watch is or is not
+    #: armed, disclosed on the `plan` progress record beside the fact. `None`
+    #: when the caller passed no wait at all (a non-liveness lane records
+    #: `liveness-not-injected:...` itself).
+    liveness_watch_reason: str | None = None,
     progress_artifact: Path | str | None = None,
     #: (B064) An already-open, lane-wide :class:`ProgressStream`. The lane
     #: runner opens the stream once, high up, so the R0/R1 phase records and
@@ -2709,6 +3215,37 @@ def run_mutation(
                     "pre_first_event_within_s": liveness_pre_first_event_within_s,
                     "cpu_window_s": liveness_cpu_window_s,
                     "idle_floor_s": liveness_idle_floor_s,
+                    # (P4/S3) WHICH BUDGET REGIME applied to this run, decided
+                    # per run and stated on the stream a consumer actually
+                    # tails: `armed` = the CPU/per-test progress bounds are
+                    # the stop and `judge.mutation.budget_per_candidate` is
+                    # advisory (one WARN when first exceeded); `binding` =
+                    # the budget still ends a candidate, exactly as before.
+                    "progress_bound": {
+                        "armed": liveness_watch_armed,
+                        "reason": (
+                            liveness_watch_reason
+                            if liveness_watch_reason is not None
+                            else (
+                                "armed"
+                                if liveness_watch_armed
+                                else "liveness-not-injected"
+                            )
+                        ),
+                        "cpu_without_progress_s": (
+                            liveness_cpu_without_progress_bound_s
+                            if liveness_watch_armed
+                            else None
+                        ),
+                        "per_test_baseline_tests": (
+                            len(liveness_per_test_baseline_s)
+                            if liveness_watch_armed
+                            else None
+                        ),
+                        "budget_per_candidate_role": (
+                            "advisory" if liveness_watch_armed else "binding"
+                        ),
+                    },
                     "cold_witness": cold_witness,
                     "r2_baseline_s": r2_baseline_s,
                 }
@@ -2743,6 +3280,21 @@ def run_mutation(
         # candidate's `cwd` through THE one join rather than a seventh
         # hand-rederivation of `project_root / lane.cwd` (A-367).
         from .runner import execute_plan, resolve_run_cwd
+
+        # (B526) ``targets`` is read TWICE -- the bounded collection below and
+        # the diagnostic count in the over-cap branch -- and a caller may hand
+        # in a one-shot iterator, so it is materialized here, BEFORE the first
+        # consumer, and every later use reads the same tuple.
+        #
+        # (B526 review H1) ``context_sources`` is NOT materialized. Holding
+        # every source text for the whole candidate sweep is the memory
+        # failure B153 fixed, so each pass STREAMS the sources instead. A
+        # re-iterable object is read afresh per pass; a one-shot iterator has
+        # already been consumed by the collection pass and is not counted (see
+        # the over-cap branch). `None` stays `None`: "no context sources" and
+        # "an empty source list" are the same fact to every consumer.
+        if not isinstance(targets, tuple):
+            targets = tuple(targets)
 
         collected = collect_mutation_sites(
             targets,
@@ -2809,7 +3361,8 @@ def run_mutation(
             **`dispatched` is the honest word, not `attempted`.** A
             candidate killed by the lane deadline is dispatched but
             deliberately UNCLASSIFIED (`_run_attempt` raises rather than
-            record an outcome, so it is retried on resume) and its verdict
+            record an outcome; `_CUT_OFF_ATTEMPT_RESUME_RULE` says what
+            resume then does) and its verdict
             record therefore still carries not-started process-tree
             evidence. "Dispatched" is the fact both statements agree on;
             "attempted" would be a claim the candidate's own record denies.
@@ -2838,7 +3391,32 @@ def run_mutation(
         job_list = collected
         candidate_count = len(job_list)
         if candidate_count > max_mutants:
-            _end(_no_buckets, reason="over_candidate_cap", total=candidate_count)
+            if write_progress is not None:
+                # (B526 review J) A ONE-SHOT context stream was consumed by
+                # the collection pass above, so counting it would measure
+                # nothing. ``iter()`` on a re-iterable object answers a fresh,
+                # unstarted generator, which reads nothing either.
+                if (
+                    context_sources is not None
+                    and iter(context_sources) is context_sources
+                ):
+                    measured, exact = 0, False
+                else:
+                    measured, exact = count_mutation_inventory(
+                        targets,
+                        adapter=adapter,
+                        operators=operators,
+                        context_sources=context_sources,
+                        deadline_check=_inventory_deadline_check(deadline),
+                    )
+                _end(
+                    _no_buckets,
+                    reason="over_candidate_cap",
+                    # (B526) The measured inventory; never below the
+                    # candidates already held.
+                    total=max(measured, candidate_count),
+                    extra={"candidate_total_exact": exact},
+                )
             return Mutation(candidate_count=candidate_count, total=0)
         total = candidate_count
         if total == 0:
@@ -2939,6 +3517,15 @@ def run_mutation(
                     schedule.memory_budget_bytes if schedule is not None else None
                 ),
             )
+        judge_components: dict[str, Any] = {}
+        linked_content_digests = (
+            {
+                raw: linked_directory_sha256(prepared.spec.repo_top, raw)
+                for raw in prepared.spec.snapshot_policy.link_paths
+            }
+            if state_root is not None
+            else None
+        )
         judge = (
             judge_sha256(
                 tree_sha256=(
@@ -2953,6 +3540,9 @@ def run_mutation(
                 ),
                 plan=plan,
                 link_paths=prepared.spec.snapshot_policy.link_paths,
+                linked_content_sha256=linked_content_digests,
+                infrastructure_identity_sha256=_infrastructure_identity_digests(plan),
+                infrastructure_identity_opt_outs=plan.infrastructure_identity_opt_outs,
                 tool_version=_tool_version(),
                 cold_witness_kills=cold_witness,
                 r2_transform=("assay-r2-pytest-nocov/1" if cold_witness else None),
@@ -2977,6 +3567,7 @@ def run_mutation(
                 ),
                 equivalence_ledger_sha256=equivalence_ledger_sha256,
                 candidate_fail_fast=candidate_fail_fast,
+                _component_digests=judge_components,
             )
             if state_root is not None
             else None
@@ -3033,6 +3624,21 @@ def run_mutation(
         promoted_total = combined.promoted_total
         imported_total = combined.imported_total
         locus_unavailable_total = combined.locus_unavailable_total
+        judge_mismatch_diagnostic: dict[str, Any] | None = None
+        if combined.rejected_judges and judge is not None and state_root is not None:
+            previous_components = {}
+            if len(combined.rejected_judges) <= MAX_JUDGE_MISMATCH_GENERATIONS:
+                previous_components = {
+                    previous_judge: mutation_store.read_judge_components(
+                        Path(state_root),
+                        judge=previous_judge,
+                        state_root_fd=state_root_fd,
+                    )
+                    for previous_judge in sorted(combined.rejected_judges)
+                }
+            judge_mismatch_diagnostic = _judge_component_differences(
+                judge_components, previous_components
+            )
         if resume:
             resumed_ids = {record["candidate_id"] for record in resumed_records}
             pending_jobs = tuple(
@@ -3049,23 +3655,68 @@ def run_mutation(
                 or rejudged_total
                 or resource_rejudged_total
             ):
-                write_progress(
-                    {
-                        "candidate_total": total,
-                        "event": "resume",
-                        "resumed_total": len(resumed_records),
-                        "rejected_total": rejected_total,
-                        "rejudged_total": rejudged_total,
-                        # (B529/B527/B530) additive diagnostics; `resumed_total`
-                        # includes promoted and carried-over records.
-                        "resource_rejudged_total": resource_rejudged_total,
-                        "promoted_total": promoted_total,
-                        "imported_total": imported_total,
-                        "locus_unavailable_total": locus_unavailable_total,
-                    }
-                )
+                resume_event = {
+                    "candidate_total": total,
+                    "event": "resume",
+                    "resumed_total": len(resumed_records),
+                    "rejected_total": rejected_total,
+                    "rejudged_total": rejudged_total,
+                    # (B529/B527/B530) additive diagnostics; `resumed_total`
+                    # includes promoted and carried-over records.
+                    "resource_rejudged_total": resource_rejudged_total,
+                    "promoted_total": promoted_total,
+                    "imported_total": imported_total,
+                    "locus_unavailable_total": locus_unavailable_total,
+                }
+                if judge_mismatch_diagnostic is not None:
+                    resume_event.update(
+                        {
+                            "judge_mismatch_components_available": (
+                                judge_mismatch_diagnostic["components_available"]
+                            ),
+                            "judge_mismatch_components": (
+                                judge_mismatch_diagnostic["components"]
+                            ),
+                            "judge_mismatch_passthrough_names": (
+                                judge_mismatch_diagnostic["passthrough_names"]
+                            ),
+                            "judge_mismatch_passthrough_name_candidates": (
+                                judge_mismatch_diagnostic[
+                                    "passthrough_name_candidates"
+                                ]
+                            ),
+                            "judge_mismatch_passthrough_name_diagnostic": (
+                                judge_mismatch_diagnostic[
+                                    "passthrough_name_diagnostic"
+                                ]
+                            ),
+                        }
+                    )
+                write_progress(resume_event)
         else:
             pending_jobs = selected_jobs
+        if judge_mismatch_diagnostic is not None:
+            if judge_mismatch_diagnostic["components_available"]:
+                changed = ", ".join(judge_mismatch_diagnostic["components"])
+                if not changed:
+                    changed = "no differing component was identified"
+                passthrough_name_diagnostic = judge_mismatch_diagnostic[
+                    "passthrough_name_diagnostic"
+                ]
+                passthrough_detail = (
+                    f"; {passthrough_name_diagnostic}"
+                    if passthrough_name_diagnostic
+                    else ""
+                )
+                sys.stderr.write(
+                    "assay: resume found a judge mismatch; differing components: "
+                    f"{changed}{passthrough_detail}\n"
+                )
+            else:
+                sys.stderr.write(
+                    "assay: resume found a judge mismatch; judge component "
+                    "digests are unavailable\n"
+                )
 
         # (B531) `--only-candidates`/`--exclude-candidates`: execute a subset of
         # what is still pending. A left-out candidate that no resumed or
@@ -3169,6 +3820,12 @@ def run_mutation(
         # Keep the executor's partial-campaign fact separate from its outcome
         # buckets: a terminal per-candidate timeout belongs in
         # `budget_exceeded` without making the campaign incomplete.
+        has_judge_records = bool(resumed_records)
+
+        def _record_commit_succeeded() -> None:
+            nonlocal has_judge_records
+            has_judge_records = True
+
         result_payload, complete_campaign = _execute_mutation_jobs(
             job_list=pending_jobs,
             deadline=deadline,
@@ -3191,9 +3848,14 @@ def run_mutation(
             state_root_fd=state_root_fd,
             state_root_guard=state_root_guard,
             judge=judge,
+            wall_stop_counts=(
+                _read_wall_stops(state_root, state_root_fd) if resume else None
+            ),
+            record_committed=_record_commit_succeeded,
             resource_sha256=(
                 projection.resource_sha256 if projection is not None else None
             ),
+            liveness_watch_armed=liveness_watch_armed,
             liveness_events_dir=liveness_events_dir,
             liveness_plugin_path=(
                 Path(liveness_plugin) if liveness_plugin is not None else None
@@ -3315,12 +3977,142 @@ def run_mutation(
             )
             if complete_campaign:
                 deadline.remaining()
+        if state_root is not None and judge is not None and has_judge_records:
+            try:
+                mutation_store.write_judge_components(
+                    Path(state_root),
+                    judge=judge,
+                    components=judge_components,
+                    state_root_fd=state_root_fd,
+                )
+            except Exception:
+                # Diagnostic metadata must never affect record durability,
+                # rollback, deadline checks, or the campaign result.
+                pass
         return result_payload
 
 
 # The private implementation remains available to executor-focused unit tests;
 # runtime and consumer code must use the validated public entry point.
 _run_mutation_impl = run_mutation.__wrapped__
+
+
+# B597: a wall-stopped candidate is remembered in the state directory as
+# ORDERING ADVICE only -- never a result, never counted, never cleared. A
+# resume that can read the marker dispatches those candidates after every
+# other pending one, so one repeated stall cannot keep later candidates from
+# ever running.
+_WALL_STOP_MARKER_NAME = ".wall-stops.v1"
+_WALL_STOP_MARKER_SCHEMA = "assay-wall-stops/1"
+_WALL_STOP_MARKER_LIMIT_BYTES = 4 * 1024 * 1024
+
+
+def _ignore_wall_stop_marker(reason: str) -> dict[str, int]:
+    """(B597) Report an unusable wall-stop marker and ignore it.
+
+    The marker only changes dispatch order, so every failure to read it is an
+    advisory on stderr plus an empty result -- never a raised exception.
+    """
+    sys.stderr.write(f"Assay advisory: ignoring the wall-stop marker: {reason}\n")
+    return {}
+
+
+def _read_wall_stops(
+    state_root: Path | str | None, state_root_fd: int | None
+) -> dict[str, int]:
+    """(B597) How many times each candidate was stopped by the wall backstop.
+
+    A missing marker is the ordinary case (``{}``, silent); anything else
+    unusable is also ``{}``, with one advisory line. Nothing here may fail a
+    run: the counts are ordering advice, load-bearing for nothing else.
+    """
+    if state_root is None:
+        return {}
+    name = _WALL_STOP_MARKER_NAME
+    try:
+        if state_root_fd is None:
+            raw = safeio.read_bounded_input(
+                Path(state_root), name, limit=_WALL_STOP_MARKER_LIMIT_BYTES
+            )
+            if raw is None:
+                return {}
+        else:
+            try:
+                descriptor = os.open(
+                    name,
+                    os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW,
+                    dir_fd=state_root_fd,
+                )
+            except FileNotFoundError:
+                return {}
+            with os.fdopen(descriptor, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    return _ignore_wall_stop_marker(
+                        "the wall-stop marker is not a regular file"
+                    )
+                if info.st_size > _WALL_STOP_MARKER_LIMIT_BYTES:
+                    return _ignore_wall_stop_marker(
+                        "the wall-stop marker exceeds its size limit"
+                    )
+                raw = stream.read()
+    except (AssayError, OSError) as exc:
+        return _ignore_wall_stop_marker(
+            f"the wall-stop marker is unreadable: {exc}"
+        )
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        return _ignore_wall_stop_marker(
+            f"the wall-stop document is not UTF-8 JSON: {exc}"
+        )
+    if not isinstance(document, dict) or (
+        document.get("schema") != _WALL_STOP_MARKER_SCHEMA
+    ):
+        return _ignore_wall_stop_marker("the wall-stop document has the wrong schema")
+    stops = document.get("stops")
+    if not isinstance(stops, dict):
+        return _ignore_wall_stop_marker("the wall-stop document has no stops object")
+    counts: dict[str, int] = {}
+    for identity, count in stops.items():
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return _ignore_wall_stop_marker(
+                f"the wall-stop count for {identity} is not a positive integer"
+            )
+        counts[identity] = count
+    return counts
+
+
+def _record_wall_stop(
+    state_root: Path | str | None, state_root_fd: int | None, identity: str
+) -> None:
+    """(B597) Remember, for the next resume's dispatch order, that *identity*
+    was stopped by the wall backstop in this run.
+
+    Side file only: the counts are merged over whatever the previous attempts
+    recorded, and a write failure is an advisory on stderr, never a campaign
+    failure -- the sweep is already ending and has nothing to protect.
+    """
+    if state_root is None:
+        return
+    stops = dict(_read_wall_stops(state_root, state_root_fd))
+    stops[identity] = stops.get(identity, 0) + 1
+    payload = (
+        json.dumps(
+            {"schema": _WALL_STOP_MARKER_SCHEMA, "stops": stops}, sort_keys=True
+        )
+        + "\n"
+    ).encode("utf-8")
+    # No ``state_root_guard`` call, like the schedule side files: the marker is
+    # ordering advice, and losing it only restores the normal order.
+    try:
+        _write_state_side_file(
+            Path(state_root), state_root_fd, _WALL_STOP_MARKER_NAME, payload
+        )
+    except OSError as exc:
+        sys.stderr.write(
+            f"Assay advisory: could not write the wall-stop marker: {exc}\n"
+        )
 
 
 def _read_schedule_history(
@@ -3476,6 +4268,7 @@ def _execute_mutation_jobs(
     state_root: Path | str | None = None,
     state_root_fd: int | None = None,
     state_root_guard: Callable[[], None] | None = None,
+    record_committed: Callable[[], None] | None = None,
     #: (B088) This sweep's judge identity, resolved ONCE by the caller and
     #: written onto every record. Required whenever *state_root* is set --
     #: a record written without one would be indistinguishable from a
@@ -3489,6 +4282,11 @@ def _execute_mutation_jobs(
     #: -- `None` for every non-liveness lane, in which case `_run_one`
     #: never touches `assay.liveness` at all.
     liveness_events_dir: Path | None = None,
+    #: (P4/S3) The arming decision, threaded to the ONE place that builds each
+    #: candidate's `command_deadline`. Armed: the per-candidate budget no
+    #: longer caps that deadline (the runner holds it as advisory) and only the
+    #: lane deadline remains. Not armed: the unchanged pre-P4 arithmetic.
+    liveness_watch_armed: bool = False,
     liveness_plugin_path: Path | None = None,
     reuse_witnesses: Mapping[str, tuple[str, str]] | None = None,
     campaign_deadline_sha256: str | None = None,
@@ -3499,6 +4297,11 @@ def _execute_mutation_jobs(
     manifest_node_ids: Sequence[str] = (),
     schedule: _schedule.ScheduleOptions | None = None,
     candidate_fail_fast: bool = False,
+    #: (B597) Candidate ids an earlier attempt left wall-stopped, from
+    #: ``.wall-stops.v1``. Ordering advice only: those candidates are
+    #: dispatched AFTER every other pending one, fewest recorded stops first.
+    #: ``None`` (and a run without ``--resume``) ignores the marker entirely.
+    wall_stop_counts: Mapping[str, int] | None = None,
 ) -> tuple[Mutation, bool]:
 
     if job_list:
@@ -3515,7 +4318,7 @@ def _execute_mutation_jobs(
         )
     )
     witness_temp = (
-        tempfile.TemporaryDirectory(prefix="assay-mutation-witness-")
+        scratch_dirs.OwnedTemporaryDirectory("assay-mutation-witness-")
         if witness_supported and (not cold_witness or declared_supported)
         else None
     )
@@ -3694,8 +4497,14 @@ def _execute_mutation_jobs(
                     or budget_per_candidate_seconds >= lane_remaining
                 )
                 command_deadline = lane_remaining
+                # (P4/S3) ARMED: the per-candidate budget is advisory and the
+                # runner holds it as such, so it must not shorten the command
+                # deadline here -- a candidate that keeps making progress runs
+                # until the LANE budget or a progress bound ends it. NOT
+                # armed: the pre-P4 arithmetic, unchanged.
                 if (
-                    budget_per_candidate_seconds is not None
+                    not liveness_watch_armed
+                    and budget_per_candidate_seconds is not None
                     and budget_per_candidate_seconds < command_deadline
                 ):
                     command_deadline = budget_per_candidate_seconds
@@ -3822,6 +4631,23 @@ def _execute_mutation_jobs(
                             outcome=Outcome.ERROR,
                             reason_code=ReasonCode.EXEC_FAILED,
                         ) from execution_error
+                    if isinstance(
+                        execution_error, liveness.LivenessNoProgressWallExpired
+                    ):
+                        raise _UnclassifiedLivenessWallStop(
+                            f"native R2 candidate {candidate_id(job)} stopped "
+                            f"after {execution_error.wall_seconds:.1f} wall "
+                            f"seconds and {execution_error.eligible_seconds:.1f} "
+                            f"eligible seconds since the last re-date (a "
+                            f"completed event, session_finish or spawn; bound "
+                            f"{execution_error.wall_bound_s:.1f}s in "
+                            f"{'pressure-credited eligible time' if execution_error.pressure_credit_active else 'wall time before comparable pressure data'}); "
+                            f"{_CUT_OFF_ATTEMPT_RESUME_RULE}; a resume that can read "
+                            "the wall-stop marker dispatches this candidate, if still pending, "
+                            "after the other pending ones",
+                            outcome=Outcome.BUDGET_EXCEEDED,
+                            reason_code=ReasonCode.LANE_TIMEOUT,
+                        ) from execution_error
                     raise execution_error
                 assert result is not None
                 if result.process_tree_evidence is None:
@@ -3842,7 +4668,7 @@ def _execute_mutation_jobs(
                 _close_attempt_reservations()
                 raise AssayError(
                     "native R2 candidate reached the lane or campaign deadline; "
-                    "the attempt is unclassified and will be retried on resume",
+                    f"{_CUT_OFF_ATTEMPT_RESUME_RULE}",
                     outcome=Outcome.BUDGET_EXCEEDED,
                     reason_code=ReasonCode.LANE_TIMEOUT,
                 )
@@ -4511,6 +5337,8 @@ def _execute_mutation_jobs(
                 state_root_fd=state_root_fd,
                 commit_guard=deadline.remaining,
             )
+            if record_committed is not None:
+                record_committed()
         # What this candidate measured feeds the next campaign's predictions:
         # its own wall clock and the profile's peak RSS (none when the observer
         # produced no number).
@@ -4639,6 +5467,21 @@ def _execute_mutation_jobs(
     history_updates: dict[str, _schedule.HistoryEntry] = {}
     scheduler: _schedule.TemScheduler | None = None
     schedule_errors: dict[int, Mapping[str, Any]] = {}
+    # (B597) A resume dispatches the candidates an earlier attempt left
+    # wall-stopped AFTER every other pending one, so one repeated stall cannot
+    # keep the rest of the sweep from running. Fewer recorded stops first, then
+    # canonical order. Ordering advice only: no total, bucket or record moves.
+    deferred: list[int] = []
+    if wall_stop_counts:
+        ids = [candidate_id(job_list[position]) for position in range(total)]
+        deferred = sorted(
+            (position for position in range(total) if ids[position] in wall_stop_counts),
+            key=lambda position: (wall_stop_counts[ids[position]], position),
+        )
+    deferred_set = set(deferred)
+    serial_positions = [
+        position for position in range(total) if position not in deferred_set
+    ] + deferred
     if jobs > 1 and total > 0:
         scheduler = _schedule.TemScheduler(
             candidate_pairs,
@@ -4652,6 +5495,7 @@ def _execute_mutation_jobs(
             workers=jobs,
             high_factor=schedule_options.high_factor,
             low_factor=schedule_options.low_factor,
+            deferred=deferred,
         )
 
     def _pick_candidate() -> int | None:
@@ -4660,7 +5504,7 @@ def _execute_mutation_jobs(
             return scheduler.next_candidate(time.monotonic())
         # The dispatch loop only asks while `len(dispatch_order) < total`.
         next_canonical += 1
-        return next_canonical - 1
+        return serial_positions[next_canonical - 1]
 
     def _record_ready_in_order() -> None:
         nonlocal record_cursor
@@ -4733,7 +5577,21 @@ def _execute_mutation_jobs(
                         try:
                             results[position] = future.result()
                         except AssayError as exc:
-                            if (
+                            if isinstance(exc, _UnclassifiedLivenessWallStop):
+                                # Unlike an elapsed lane deadline that can
+                                # leave a `budget_exceeded` summary, the wall
+                                # backstop has no candidate result at all.
+                                # Keep it on the fatal path so resume retries
+                                # this identity without a bucket.
+                                # (B597) And remember it, so the next resume
+                                # dispatches it after the other pending ones.
+                                _record_wall_stop(
+                                    state_root,
+                                    state_root_fd,
+                                    candidate_id(job_list[position]),
+                                )
+                                fatals[position] = exc
+                            elif (
                                 exc.outcome is Outcome.BUDGET_EXCEEDED
                                 and exc.reason_code is ReasonCode.LANE_TIMEOUT
                             ):
@@ -4772,7 +5630,7 @@ def _execute_mutation_jobs(
             if scheduler is not None:
                 leftovers = scheduler.remaining_indices()
             else:
-                leftovers = list(range(next_canonical, total))
+                leftovers = serial_positions[next_canonical:]
             for leftover in leftovers:
                 budget_exceeded_mask[leftover] = True
                 resolved_without_event.add(len(dispatch_order))
@@ -4813,11 +5671,24 @@ def _execute_mutation_jobs(
 
             remaining = deadline.remaining()
             if (
-                budget_per_candidate_seconds is not None
+                not liveness_watch_armed
+                and budget_per_candidate_seconds is not None
                 and remaining < budget_per_candidate_seconds
             ):
+                # (P4/S3) ARMED: a tail retry is not gated on the (advisory)
+                # per-candidate budget; the lane deadline is the only gate.
                 break
-            retry_run = _run_one(position, worker_index=0)
+            try:
+                retry_run = _run_one(position, worker_index=0)
+            except _UnclassifiedLivenessWallStop:
+                # (B597) A stop in the tail retry takes the same path as one
+                # in the sweep: the marker names it for the next resume.
+                _record_wall_stop(
+                    state_root,
+                    state_root_fd,
+                    candidate_id(job_list[position]),
+                )
+                raise
             results[position] = retry_run
             # Persist the retry through the same schema and boundary as the
             # first run. Do not duplicate the first `candidate` event; the

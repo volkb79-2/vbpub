@@ -1,0 +1,49 @@
+{
+  "generated_by": "cmru versions resolve",
+  "resolved_at": "2026-12-05T08:09:18Z",
+  "schema_version": 1,
+  "targets": {
+    "oci.mdt-base": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:be8d913f095f35ab62fdcf6c239e707afdcd2b8137d0aac7102f0660fa35762e",
+      "image": "ghcr.io/volkb79-2/mdt-cockpit-devcontainer",
+      "reason": null,
+      "released_at": "2026-11-24T08:02:44Z",
+      "tag": "trixie-py3.14-php8.5-latest",
+      "version": "trixie-py3.14-php8.5-latest"
+    },
+    "oci.node-agent": {
+      "age_source": "oci-image-created-fallback",
+      "image": "docker.io/library/node",
+      "reason": null,
+      "released_at": "2026-11-05T10:16:12Z",
+      "tag": "26.13.0-slim",
+      "version": "26.13.0"
+    },
+    "oci.ntfy": {
+      "age_source": "oci-image-created-fallback",
+      "image": "docker.io/binwiederhier/ntfy",
+      "reason": null,
+      "released_at": "2026-11-16T11:09:33Z",
+      "tag": "v2.38.1",
+      "version": "2.38.1"
+    },
+    "oci.pwmcp": {
+      "age_source": "oci-image-created-fallback",
+      "image": "ghcr.io/volkb79-2/pwmcp",
+      "reason": null,
+      "released_at": "2026-11-13T11:54:17Z",
+      "tag": "1.64.1",
+      "version": "1.64.1"
+    },
+    "oci.python-wheelbuild": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8",
+      "image": "mirror.gcr.io/library/python",
+      "reason": null,
+      "released_at": "2026-10-24T06:04:16Z",
+      "tag": "3.14.9-slim",
+      "version": "3.14.9-slim"
+    }
+  }
+}

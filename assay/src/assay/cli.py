@@ -91,6 +91,7 @@ from . import (
     resource_limits,
     runner,
     safeio,
+    scratch_dirs,
 )
 from .adapters.base import LanguageAdapter
 from .adapters.go import GoAdapter
@@ -3636,7 +3637,7 @@ def _run_reserved(
             runner.write_verdict(verdict, destination)
         _emit_verdict_written(verdict)
         if args.verdict_json != "-":
-            _print_run_summary(verdict, out)
+            _print_run_summary(verdict, out, lane=lane)
             flex = getattr(args, "flex_options", None)
             if flex is not None and flex.carry_forward_sources:
                 store = (
@@ -3645,9 +3646,23 @@ def _run_reserved(
                     else mutation.default_state_root(lane_file.project_root)
                 )
                 if mutation_store.carried_survivor_count(store):
+                    rejudge_command = [
+                        "assay",
+                        "run",
+                        lane.name,
+                        "--resume",
+                        "--rejudge-outcome",
+                        "survived",
+                    ]
+                    requested_state_dir = getattr(args, "state_dir", None)
+                    if requested_state_dir is not None:
+                        rejudge_command.extend(
+                            ["--state-dir", os.fspath(requested_state_dir)]
+                        )
                     print(
-                        "note: carried survivors stay carried until "
-                        "--rejudge-carried (or a WP4 replay) runs",
+                        "note: carried survivors stay carried; re-run them with "
+                        f"{shlex.join(rejudge_command)}. Repeat this run's --file, "
+                        "--shard, and appended arguments that change what it selects.",
                         file=out,
                     )
         return verdict.exit_code
@@ -4139,11 +4154,29 @@ def _run_reserved(
     return _finish(verdict)
 
 
-def _print_run_summary(verdict: Verdict, out: TextIO) -> None:
+def _print_run_summary(
+    verdict: Verdict, out: TextIO, *, lane: Lane | None = None
+) -> None:
     label = verdict.outcome.value
     if verdict.reason_code is not None:
         label = f"{label}/{verdict.reason_code.value}"
     print(f"{verdict.lane}: {label} (exit {verdict.exit_code})", file=out)
+    if (
+        lane is not None
+        and "R3" in lane.rigor
+        and lane.judge is not None
+        and lane.judge.canary is not None
+    ):
+        configured_budget = lane.judge.canary.budget_per_attempt
+        lane_budget = lane.budget
+        per_attempt = configured_budget or "none"
+        lane_deadline = "none (unbounded)" if lane_budget == "unbounded" else lane_budget
+        print(
+            "  R3 canary halves (when attempted): unwatched; "
+            f"per-attempt cap: {per_attempt}; lane deadline: {lane_deadline}; "
+            "configured finite caps remain binding",
+            file=out,
+        )
     # (B146) A post-command refusal can replace the direct R0 claim with
     # NO_MEASUREMENT while retaining the exact command-failure diagnostic in
     # its detail. That recorded detail is enough to report the observed test
@@ -4284,6 +4317,7 @@ def _discover_plan_jobs(
         deadline = runner.LaneDeadline.start(
             budget_seconds=lane.budget_seconds, monotonic=time.monotonic
         )
+    scratch_dirs.judge_start(lane.budget_seconds)
     observed_commit = git.head_rev(
         lane_file.project_root, remaining=deadline.remaining
     )
@@ -4372,7 +4406,7 @@ def _discover_plan_jobs(
             deadline=deadline,
         )
 
-    with tempfile.TemporaryDirectory(prefix="assay-plan-seed-") as raw_seed:
+    with scratch_dirs.OwnedTemporaryDirectory("assay-plan-seed-") as raw_seed:
         seed_root = Path(raw_seed).resolve()
         spec = isolation.SnapshotSpec(
             repo_top=repo_top,

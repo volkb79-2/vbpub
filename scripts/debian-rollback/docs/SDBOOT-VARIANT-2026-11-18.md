@@ -19,14 +19,18 @@ The installer selects the backend explicitly:
 install-btrfs.sh --device /dev/vdX --yes --bootloader systemd-boot
 ```
 
-The default remains `--bootloader grub`. With `systemd-boot`, debootstrap receives `systemd-boot` and
-`systemd-boot-efi` instead of `grub-efi-amd64`, and the installer runs:
+The default remains `--bootloader grub`. With `systemd-boot`, debootstrap receives `systemd-boot`,
+`systemd-boot-efi` and `systemd-boot-tools` instead of `grub-efi-amd64`, and the installer runs:
 
 ```sh
 bootctl install --esp-path=/boot/efi --no-variables
 ```
 
-`--no-variables` keeps installation independent of writable UEFI variables. The installer writes the same backend
+`--no-variables` keeps installation independent of writable UEFI variables. `bootctl` lives in
+`systemd-boot-tools`, not in `systemd`: the booted system needs it too, for `set-default`, `boot-once` and
+`gen-menu`. Because the package list is easy to get wrong, the installer then checks that the target has every
+program its backend runs (`grub-mkimage` and `grub-editenv` for GRUB, `bootctl` for systemd-boot) and refuses with
+the missing program named instead of failing later inside the chroot. The installer writes the same backend
 selection in both supported places:
 
 ```text

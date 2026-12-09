@@ -492,6 +492,9 @@ _MUTATION_OPTIONAL_FIELDS: tuple[str, ...] = (
     # (WP1) Explicit native-R2 opt-in: candidate commands (never the baseline)
     # stop at the first failing test and skip coverage collection.
     "candidate_fail_fast",
+    # (B525) Explicit native-R2 opt-in: an explicit test-FILE selection that
+    # omits tests of the mutated code is refused instead of warned about.
+    "strict_test_selection",
 )
 
 #: (B046) The fields an INGESTED R2 lane declares: which report FORMAT the
@@ -673,6 +676,14 @@ class MutationConfig:
     #: and pays no coverage cost. The baseline (R0/R1) is untouched. Part of
     #: the judge identity, so flipping it invalidates resume records.
     candidate_fail_fast: bool = False
+    #: (B525) Opt-in, native pytest lanes only. The default (`False`) WARNS
+    #: before any mutant runs when the lane's explicit test-file selection
+    #: omits a test file of the judged commit that imports a mutated target;
+    #: `True` refuses `ERROR`/`BAD_LANE_CONFIG` with the same text instead.
+    #: The loader refuses the key where assay cannot run the check at all. On
+    #: a readable argv with no positional test file (a directory-only
+    #: selection included) it accepts the key, and there is nothing to check.
+    strict_test_selection: bool = False
     #: (B207) Runtime admission budget in bytes, selected by the run path
     #: (``--memory-budget-bytes``), never declared in a lane file.
     memory_budget_bytes: int | None = None
@@ -723,6 +734,8 @@ class MutationConfig:
             del payload["jobs_max"]
         if self.candidate_fail_fast:
             payload["candidate_fail_fast"] = True
+        if self.strict_test_selection:
+            payload["strict_test_selection"] = True
         # (P34/W4) Declared value or omitted, never null (A-051) -- present
         # only for the SQL lane that actually named it.
         if self.kill_signal_artifact is not None:
@@ -1395,6 +1408,10 @@ class Lane:
     #: (B013) Declared infrastructure facts, resolved in the invoking context
     #: before snapshot execution and injected into the isolated command.
     infrastructure: Mapping[str, str] | None = None
+    #: B617 per-fact opt-outs, separate from source declarations.
+    infrastructure_identity_opt_outs: Mapping[str, str] = dataclass_field(
+        default_factory=lambda: MappingProxyType({})
+    )
     #: (B043, schema v9) The lane command's declared working directory,
     #: repository-top-relative, forward-slash. ``None`` -- the only value that
     #: existed before v9 -- means every command of this lane runs at the
@@ -1840,11 +1857,34 @@ def _load_lane(
                 f"facts; the bound is {MAX_INFRASTRUCTURE_FACTS}"
             )
         parsed_facts: dict[str, str] = {}
+        infrastructure_identity_opt_outs: dict[str, str] = {}
         for key, declaration in raw_infrastructure.items():
             if not is_nonempty_str(key):
                 raise LaneConfigError(
                     f"{where}: infrastructure names must be non-empty strings"
                 )
+            identity = True
+            reason = None
+            if isinstance(declaration, dict):
+                if set(declaration) != {"source", "identity", "reason"}:
+                    raise LaneConfigError(
+                        f"{where}: 'infrastructure.{key}' table must contain exactly source, identity, and reason"
+                    )
+                if declaration.get("identity") is not False:
+                    raise LaneConfigError(
+                        f"{where}: 'infrastructure.{key}'.identity must be false"
+                    )
+                identity = False
+                reason = declaration.get("reason")
+                if (
+                    not is_nonempty_str(reason)
+                    or len(reason) > 200
+                    or any(ord(character) < 32 or 127 <= ord(character) <= 159 for character in reason)
+                ):
+                    raise LaneConfigError(
+                        f"{where}: 'infrastructure.{key}'.reason must be a non-empty single line of at most 200 characters without control characters"
+                    )
+                declaration = declaration["source"]
             if not is_nonempty_str(declaration):
                 raise LaneConfigError(
                     f"{where}: 'infrastructure.{key}' must be a non-empty string, "
@@ -1867,7 +1907,11 @@ def _load_lane(
                     f"{expression!r}"
                 )
             parsed_facts[key] = declaration
+            if not identity:
+                infrastructure_identity_opt_outs[key] = reason
         infrastructure = MappingProxyType(dict(parsed_facts))
+    else:
+        infrastructure_identity_opt_outs = {}
     # (A-254) `env_required` must be a SUBSET of `env_passthrough`, because a
     # name outside it is unreachable by construction -- `resolve_command_plan`
     # only ever copies declared passthrough names, so requiring a name the lane
@@ -2019,6 +2063,7 @@ def _load_lane(
         env_passthrough_defaults=tuple(env_passthrough_defaults),
         env_required=tuple(env_required),
         infrastructure=infrastructure,
+        infrastructure_identity_opt_outs=MappingProxyType(infrastructure_identity_opt_outs),
         budget=budget,
         budget_seconds=budget_seconds,
         allow_argv_append=allow_argv_append,
@@ -2625,6 +2670,42 @@ def _refuse_unbounded_without_unit_bounds(
     the lane's work carries its own bound. Refuse at LOAD otherwise, naming
     the unit that has none.
 
+    **(P4) ``unbounded`` is still refused, and its meaning is now stated
+    per-run rather than per-unit.** A native R2 candidate with an armed watch
+    has a CPU-without-progress bound (`max(3 x baseline, baseline + 60 s)` of
+    process-tree CPU), a per-test CPU bound, and a no-progress stop after four
+    times that CPU bound. The no-progress stop uses plain wall time until the
+    resource comparator has classified an interval as `clear` or `stalled`;
+    after that it uses the idle rule's `liveness_clock`, where only `clear`
+    intervals advance and both `stalled` and `unknown` intervals are
+    ineligible. Later unreadable pressure data does not restore the wall-time
+    fallback, so sustained pressure can delay or prevent this stop. The
+    fallback can stop a candidate starved by host load when pressure data is
+    never comparable: readable CPU and no completed event can reach four
+    times the bound without distinguishing host starvation from a candidate
+    stall. This ends the sweep as an unclassified attempt. The per-candidate
+    budget is advisory only after the candidate's CPU reads are available.
+    Arming is a RUNTIME fact -- it needs liveness injection and baseline plugin
+    records -- and a config file is read before either is known. So this rule
+    keeps refusing `"none"` by name and admitting the omitted / `"auto"` key, but it
+    does not promise a total wall bound for every stalled candidate on an
+    armed run. The binding budget still ends runs where the watch is not armed,
+    CPU never becomes readable, or the event stream breaks. An event stream
+    breaks after at least one record has been read if the file is replaced
+    (device/inode change), truncated, vanishes, or cannot be read; its first
+    appearance is not a break. From the detecting poll, the CPU-without-progress
+    `hung` bound, the per-test bound, and the no-progress wall stop are
+    disarmed for the rest of that candidate run, even if the file returns. The
+    candidate budget then binds through the same path used when candidate CPU
+    is unreadable. With `budget_per_candidate = "none"`, only the lane deadline
+    remains. The idle rule keeps its origin/main current-file counting: a
+    vanished file reads as zero and an empty return is not progress. Detection
+    uses device/inode and length, not content comparison; a same-inode rewrite
+    that is not shorter than the reader's offset between polls looks like an
+    append, so candidate code can forge progress (B585). An intact stream that
+    keeps completing events can renew the watch; an `unbounded` lane gives that
+    progressing command no total wall cap by design.
+
     **(B091/D-23) An omitted ``judge.mutation.budget_per_candidate`` is no
     longer such a unit with no bound.** It now means ``"auto"`` -- see
     :data:`MUTATION_BUDGET_PER_CANDIDATE_AUTO` -- so a native R2 lane
@@ -2741,7 +2822,9 @@ def _refuse_unbounded_without_unit_bounds(
     ):
         missing.append(
             "judge.mutation.budget_per_candidate (declared 'none': every "
-            "mutant command would be unbounded)"
+            "mutant command would be unbounded before, and still is wherever "
+            "the no-progress watch is not armed -- declare a duration or the "
+            "omitted 'auto')"
         )
     if r3 and (
         judge is None
@@ -3894,6 +3977,38 @@ def _load_mutation(
                 f"--cov-branch are recognized. Drop the option or spell the "
                 f"coverage options that way"
             ) from exc
+    strict_test_selection = value.get("strict_test_selection", False)
+    if type(strict_test_selection) is not bool:
+        raise LaneConfigError(
+            f"{where}: 'judge.mutation.strict_test_selection' must be a boolean, "
+            f"got {_type_name(strict_test_selection)}"
+        )
+    if strict_test_selection and not (
+        language == "python" and argv_invokes_pytest(argv)
+    ):
+        # The check needs a native Python lane whose argv assay can recognise
+        # as pytest. Refusing HERE is what keeps the key from being a silent
+        # no-op on a lane the warning itself could never fire on.
+        raise LaneConfigError(
+            f"{where}: 'judge.mutation.strict_test_selection = true' requires "
+            f"judge.language = 'python' and a lane argv that literally invokes "
+            f"pytest (a token 'pytest', a path ending '/pytest', or the "
+            f"adjacent pair '-m pytest'): the check reads the explicit test "
+            f"files that argv names; this lane declares judge.language = "
+            f"{language!r} and argv {list(argv)!r}"
+        )
+    if strict_test_selection:
+        # Imported here: the module reaches `verdict`, which imports this one.
+        from .selection_check import pytest_selectors
+
+        if pytest_selectors(argv) is None:
+            raise LaneConfigError(
+                f"{where}: 'judge.mutation.strict_test_selection = true', but "
+                f"assay cannot read the pytest options of argv {list(argv)!r} "
+                f"(an option outside its known pytest and plugin options, or "
+                f"--rootdir, --confcutdir or --pyargs), so the check could "
+                f"never run. Remove that option or the key"
+            )
     return MutationConfig(
         jobs=None,
         jobs_max=jobs_max,
@@ -3913,6 +4028,7 @@ def _load_mutation(
         prediction_wall_seconds=prediction_wall_seconds,
         prediction_rss_bytes=prediction_rss_bytes,
         candidate_fail_fast=candidate_fail_fast,
+        strict_test_selection=strict_test_selection,
     )
 
 
@@ -4003,6 +4119,7 @@ def _load_ingested_mutation(
             "schedule_high_factor", "schedule_low_factor",
             "prediction_wall_seconds", "prediction_rss_bytes",
             "candidate_fail_fast",
+            "strict_test_selection",
         }
     )
     if orchestration_only:

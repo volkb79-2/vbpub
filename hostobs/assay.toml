@@ -25,9 +25,10 @@
 #   added and declared `bins/probe/src/server.rs`, 58 since P5b-2b added and declared
 #   `bins/probe/src/registry.rs` and `tick.rs`, 60 after P10 added and declared
 #   `bins/probe/src/live.rs` and `sampler.rs`, 61 now after P09 added and declared
-#   `crates/kernel/src/activation.rs`, `bins/probe/src/config.rs` and `driver.rs`, still 61
+#   `crates/kernel/src/activation.rs`, `bins/probe/src/config.rs` and `driver.rs`, still 61;
 #   after P12 moved 14 executable files (13 from `bins/probe` and `proto/src/hub.rs`) into
-#   `crates/serve`; the measurements below are the historical 33)
+#   `crates/serve` (the measurements below are the historical 33); 62 after M3 B3 added
+#   `crates/proto/src/event.rs`
 #   coverage:   15100 / 15723 executable lines = 96.0377 %
 #               model 98.09 % (2004/2043), proto 99.71 % (3454/3464),
 #               kernel 93.52 % (2627/2809), store 94.71 % (7015/7407)
@@ -165,6 +166,7 @@ targets = [
   "crates/proto/src/dict.rs",
   "crates/proto/src/envelope.rs",
   "crates/proto/src/error.rs",
+  "crates/proto/src/event.rs",
   "crates/proto/src/frame.rs",
   "crates/proto/src/quality.rs",
   "crates/proto/src/read.rs",
@@ -180,6 +182,7 @@ targets = [
   "crates/serve/src/hub.rs",
   "crates/serve/src/limits.rs",
   "crates/serve/src/lines.rs",
+  "crates/serve/src/query.rs",
   "crates/serve/src/registry.rs",
   "crates/serve/src/selection.rs",
   "crates/serve/src/server.rs",
@@ -187,6 +190,8 @@ targets = [
   "crates/serve/src/verbs.rs",
   "crates/store/src/crc.rs",
   "crates/store/src/dictionary.rs",
+  "crates/store/src/annotate.rs",
+  "crates/store/src/dedupe.rs",
   "crates/store/src/error.rs",
   "crates/store/src/events.rs",
   "crates/store/src/format.rs",
@@ -236,9 +241,11 @@ artifact = "lcov.info"
 #   `--output`, `result_report.path`, `judge.mutation.artifact`) and all three name
 #   ONE directory. The lane's cwd is the project root, which holds the
 #   `[workspace]` manifest the changed-diff anchoring needs.
-# - cargo-mutants flags are the decided D8 set (assay/docs/RUST-R3A-SPIKES.md):
+# - cargo-mutants flags are the D8 flag set (assay/docs/RUST-R3A-SPIKES.md) AS AMENDED by assay
+#   B560's consumer-template floor: `--minimum-test-timeout 25` is B560's, not D8's (D8 records
+#   120 and carries no note of the amendment; the lane's `argv` below is the executed truth):
 #   `--test-tool nextest` (REQUIRED: a failing test must read as killed, not
-#   crashed), `--jobs 1`, `--timeout-multiplier 10 --minimum-test-timeout 120`,
+#   crashed), `--jobs 1`, `--timeout-multiplier 10 --minimum-test-timeout 25`,
 #   `--cargo-arg=--locked --cargo-arg=--offline` (the gate has no network; the lock
 #   file is the contract), plus an EXPLICIT `--test-workspace=false`: every crate
 #   here carries its own unit and integration tests, so a mutant is judged by the
@@ -258,6 +265,12 @@ artifact = "lcov.info"
 # - `fail_under = 100.0`: every mutant must be killed; a survivor is `FAIL`.
 #   cargo-mutants' `Timeout` outranks survivors (`BUDGET_EXCEEDED`) and a crashed
 #   mutant is `ERROR`; an empty diff is `INCONCLUSIVE/NO_MUTANTS`, never a PASS.
+# - The 25 s floor follows assay B560 (merged as q399, `3eec6a78b`, which lowered the
+#   consumer template's floor from 120 s): the first real run's six hung mutants at
+#   the 120 s floor cost 6 x 120 s = 12 of that run's 17 minutes, while the hostobs
+#   baseline test time is seconds, not minutes. The 25 s figure is NOT measured here;
+#   it is the consumer template's floor, and the timed rerun of `assay-r2` on the
+#   same diff shape is what measures it (arithmetic alone says six 25 s timeouts).
 # ---------------------------------------------------------------------------
 [lanes.assay-r2]
 scope = "S1"
@@ -269,7 +282,7 @@ argv = [
   "--test-workspace=false",
   "--jobs", "1",
   "--timeout-multiplier", "10",
-  "--minimum-test-timeout", "120",
+  "--minimum-test-timeout", "25",
   "--cargo-arg=--locked",
   "--cargo-arg=--offline",
   "--in-diff", "{assay.changed_diff}",

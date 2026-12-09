@@ -11,7 +11,7 @@ import sys
 import tomllib
 import types
 import urllib.error
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
@@ -23,6 +23,11 @@ from cmru import version_registry as registry
 from cmru import versions
 from cmru import config as config_module
 from cmru.version_config import deep_merge_versions, parse_versions_section
+
+
+def _pages_hook(_monkeypatch):
+    """The listing seam: ``_OCIClient.iter_pages`` (KI-123 page-time filtering)."""
+    return registry._OCIClient
 
 
 def _candidate(version: str, released_at: datetime, age_source: str = "fixture") -> registry.Candidate:
@@ -38,6 +43,7 @@ def _result(
     age_cutoff: datetime | None = None,
     owner: str = "demo",
     tag: str | None = None,
+    age_window_days: int = 14,
 ) -> versions.TargetResult:
     resolved_at = datetime(2026, 9, 24, tzinfo=timezone.utc)
     candidate = registry.Candidate(version, released_at, "fixture", tag)
@@ -51,6 +57,9 @@ def _result(
         reason=None,
         expires=None,
         owner=owner,
+        age_window_days=age_window_days,
+        # `record_digest` stays at its default: the policy is recorded only when the
+        # target DECLARED one, so an undeclared OCI target must not gain the key.
     )
 
 
@@ -156,6 +165,21 @@ def _estate(tmp_path: Path, *, project_versions: str = "", root_versions: str = 
     root_path = tmp_path / "cmru.orchestration.toml"
     root_path.write_text(_root_config("demo", root_versions), encoding="utf-8")
     return root_path, project_root
+
+
+def _semver_oci_project_versions(digest_fields: str = "") -> str:
+    return f'''[versions]
+age_window_days = 14
+
+[versions.targets."oci.node-agent"]
+mode = "single"
+constraint = ">=1.0.0,<2.0.0"
+
+[versions.targets."oci.node-agent".oci]
+image = "ghcr.io/acme/node-agent"
+tag = "v{{version}}"
+{digest_fields}
+'''
 
 
 def test_constraint_subset_and_semver_ordering():
@@ -318,8 +342,8 @@ def test_top_level_cli_dispatches_versions_verb(monkeypatch):
         versions, "_run_versions",
         lambda args, _runtime: calls.append((args.verb, args.json)) or 7,
     )
-    assert cli_module.main(["versions", "check", "--json"]) == 7
-    assert calls == [("check", True)]
+    assert cli_module.main(["versions", "preview", "--json"]) == 7
+    assert calls == [("preview", True)]
 
 
 def test_auth_schema_requires_safe_urls_and_one_credential_shape():
@@ -389,6 +413,7 @@ def test_versions_config_validates_recorded_state_and_custom_output_paths():
             parse_versions_section({"targets": {"node": target_config}}, "root")
 
     bad_records = (
+        {"resolved_regime": "released"},
         {"resolved_at": "2026-09-24", "age_cutoff": "2026-09-10T00:00:00Z"},
         {"resolved_at": "2026-09-24T00:00:00Z", "age_cutoff": "bad"},
         {
@@ -696,6 +721,10 @@ def test_oci_rolling_source_uses_literal_tag_and_rejects_incompatible_policy():
         ({**target, "mode": "aligned", "pypi": {"name": "node", "registry": "https://pypi.org"}}, "OCI-only target"),
         ({**target, "version": "26.0.0", "reason": "hold"}, "does not support exact version overrides"),
         ({**target, "oci": {**target["oci"], "tag": "v{version}"}}, "valid literal OCI tag"),
+        ({
+            **target,
+            "oci": {**target["oci"], "digest": False, "reason": "Leave rolling output unchanged."},
+        }, "supported only for semver selection"),
     )
     for bad_target, message in invalid:
         with pytest.raises(ValueError, match=message):
@@ -710,7 +739,7 @@ def test_oci_rolling_source_uses_literal_tag_and_rejects_incompatible_policy():
 def test_oci_rolling_candidate_captures_tag_digest(monkeypatch):
     digest = "sha256:" + "a" * 64
     stamp = datetime(2026, 8, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["26-slim"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["26-slim"]])
     monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, _tag: (
         stamp, "oci-registry-last-modified", digest,
     ))
@@ -724,7 +753,7 @@ def test_oci_rolling_candidate_captures_tag_digest(monkeypatch):
 
 def test_oci_rolling_candidate_refuses_missing_or_malformed_digest(monkeypatch):
     stamp = datetime(2026, 8, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["26-slim"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["26-slim"]])
     for digest in ("", "sha256:abc", "sha512:" + "a" * 128):
         monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, _tag, d=digest: (
             stamp, "oci-registry-last-modified", d,
@@ -736,7 +765,7 @@ def test_oci_rolling_candidate_refuses_missing_or_malformed_digest(monkeypatch):
 
 
 def test_oci_rolling_candidate_queries_exact_tag_without_listing_registry(monkeypatch):
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: pytest.fail("rolling tags must not enumerate registry"))
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: pytest.fail("rolling tags must not enumerate registry"))
     monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda *_: (_ for _ in ()).throw(
         registry.RegistryNotFoundError("OCI registry returned HTTP 404 for /manifests/26-slim"),
     ))
@@ -746,7 +775,7 @@ def test_oci_rolling_candidate_queries_exact_tag_without_listing_registry(monkey
         })
 
 
-def test_rolling_oci_resolve_enforces_age_window_and_records_digest(monkeypatch):
+def test_rolling_oci_resolve_enforces_age_window_and_records_digest(monkeypatch, tmp_path):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     digest = "sha256:" + "a" * 64
     candidate = registry.Candidate(
@@ -756,14 +785,24 @@ def test_rolling_oci_resolve_enforces_age_window_and_records_digest(monkeypatch)
     monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
     target = {
         "mode": "single", "constraint": "*",
-        "oci": {"image": "docker.io/library/debian", "tag": "bookworm-slim", "selection": "rolling"},
+        "oci": {"image": "docker.io/library/debian", "tag": "latest", "selection": "rolling"},
     }
     result = versions._resolve_target(
         "debian", target, age_window_days=14, resolved_at=now, owner="project",
     )
     assert result.version == "bookworm-slim"
     assert result.state()["sources"]["oci"]["digest"] == digest
+    assert "record_digest" not in result.state()
     assert result.override is False
+    rolling_report = versions._report_record(result, target, result.state())
+    assert "record_digest" not in rolling_report
+    assert "RECORD DIGEST" not in versions._render_report([rolling_report])
+    outputs = versions._native_output_files(
+        tmp_path, {"debian": result}, {"debian": target}, now=now, outputs={},
+    )
+    native = json.loads(dict(outputs)[tmp_path / "versions" / "oci-images.json"])
+    assert native["targets"]["debian"]["digest"] == digest
+    assert "record_digest" not in native["targets"]["debian"]
 
     cutoff = now - timedelta(days=14)
     boundary = registry.Candidate(
@@ -798,7 +837,7 @@ def test_rolling_oci_check_compares_digest_even_when_tag_is_unchanged():
         sources={"oci": registry.Candidate(
             "26-slim", now - timedelta(days=30), "oci-registry-last-modified", "26-slim", new_digest,
         )},
-        override=False, reason=None, expires=None, owner="project",
+        override=False, reason=None, expires=None, owner="project", age_window_days=14,
     )
     record = result.state()
     record["sources"]["oci"]["digest"] = old_digest
@@ -1405,6 +1444,77 @@ def test_oci_tag_listing_accepts_exact_page_and_item_limits(monkeypatch):
     assert len(tags) == 100
 
 
+def test_oci_template_filter_resolves_a_repository_listing_more_than_the_ceiling(monkeypatch):
+    """KI-123: a 9k-tag raw listing with a few dozen matches no longer aborts.
+
+    ``docker.io/library/node`` lists 9357 tags (10 pages at ``n=1000``); its
+    ``{version}-slim`` / ``>=26,<27`` match set is a few dozen, so the ceiling
+    (defined on matches) never trips. The unfiltered listing aborted at 5000,
+    which made that declaration unresolvable. This fake registry reproduces the
+    sizes without a network call: pages are filtered as they arrive and only
+    matches are fetched for age evidence.
+    """
+    matches = [f"{major}.{minor}-slim" for major in (24, 25, 26) for minor in range(0, 20)]
+    unrelated = [
+        f"26.{minor}.{patch}-{flavour}"
+        for minor in range(0, 3) for patch in range(0, 3)
+        for flavour in ("alpine3.21", "bookworm", "bullseye")
+    ]
+    raw = [*matches, *unrelated, *[f"old-{index}" for index in range(9300)]]
+    pages = [raw[start:start + 1000] for start in range(0, len(raw), 1000)]
+    assert len(raw) > 5000 and len(pages) > 5
+
+    fetched: list[str] = []
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: list(pages))
+    monkeypatch.setattr(
+        registry._OCIClient, "tag_evidence",
+        lambda _self, tag: (
+            fetched.append(tag) or datetime(2026, 9, 1, tzinfo=timezone.utc),
+            "fixture", "sha256:" + "a" * 64,
+        ),
+    )
+    found = registry.oci_candidates(
+        {"image": "docker.io/library/node", "tag": "{version}-slim"}, ">=26,<27",
+    )
+    assert set(found) == {f"26.{minor}" for minor in range(0, 20)}
+    assert set(fetched) == {f"26.{minor}-slim" for minor in range(0, 20)}
+
+
+def test_oci_match_ceiling_refuses_and_names_the_match_ceiling(monkeypatch):
+    """KI-123: a repository whose MATCHES exceed the ceiling still refuses."""
+    monkeypatch.setattr(registry, "MAX_OCI_TAG_MATCHES", 2)
+    monkeypatch.setattr(
+        registry._OCIClient, "iter_pages",
+        lambda _self: [["v1.0.0", "v2.0.0", "v3.0.0"]],
+    )
+    with pytest.raises(registry.RegistryError, match="more than 2 tags matching"):
+        registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
+
+
+def test_oci_pages_are_filtered_as_they_arrive(monkeypatch):
+    """KI-123: the raw listing is never accumulated; only matches are retained."""
+    pages = iter([[f"v1.{minor}.0" for minor in range(0, 3)], ["latest", "main", "edge"]])
+    stamps = {f"v1.{minor}.0": datetime(2026, 9, 1, tzinfo=timezone.utc) for minor in range(0, 3)}
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: pages)
+    monkeypatch.setattr(
+        registry._OCIClient, "tag_evidence",
+        lambda _self, tag: (stamps[tag], "fixture", "sha256:" + "a" * 64),
+    )
+    found = registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
+    assert set(found) == {"1.0.0", "1.1.0", "1.2.0"}
+
+
+def test_oci_matching_tag_count_counts_matches_not_raw_tags(monkeypatch):
+    """KI-230's cap status comes from this count, so it must not count raw tags."""
+    monkeypatch.setattr(
+        registry._OCIClient, "iter_pages",
+        lambda _self: [["v1.0.0", "latest", "v2.0.0", "main"], ["v3.0.0"]],
+    )
+    assert registry.oci_matching_tag_count(
+        {"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*",
+    ) == 3
+
+
 def test_oci_credentials_do_not_follow_external_bearer_realm(monkeypatch):
     client = registry._OCIClient(
         "https://registry.example", "acme/app",
@@ -1484,16 +1594,18 @@ def test_oci_bearer_challenge_authenticates_and_validates_token(monkeypatch):
 
 
 def test_oci_candidates_extract_template_versions_and_reject_empty_tags(monkeypatch):
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda self: ["v1.0.0", "v2.0.0", "latest"])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda self, tag: (
-        datetime(2026, 1, 1, tzinfo=timezone.utc), "oci-registry-last-modified",
+    digest = "sha256:" + "a" * 64
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda self: [["v1.0.0", "v2.0.0", "latest"]])
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda self, tag: (
+        datetime(2026, 1, 1, tzinfo=timezone.utc), "oci-registry-last-modified", digest,
     ))
     found = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "v{version}"}, ">=1.0.0,<3.0.0",
     )
     assert set(found) == {"1.0.0", "2.0.0"}
+    assert found["1.0.0"].digest == digest
     assert registry._oci_identity("docker.io/library/alpine") == ("https://registry-1.docker.io", "library/alpine")
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["latest"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["latest"]])
     with pytest.raises(registry.RegistryError, match="no tags matching"):
         registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
 
@@ -1962,20 +2074,20 @@ def test_registry_exact_candidate_and_redundant_oci_tags(monkeypatch):
     assert registry.candidate_for("pypi", {}, "1.2.3").version == "1.2.3"
 
     original_oci_candidates = registry.oci_candidates
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["1.0.0", "v1.0.0"])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["1.0.0", "v1.0.0"]])
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=tag.startswith("v")),
-        "oci-registry-last-modified",
+        "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     found = original_oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
     )
     assert found["1.0.0"].tag == "v1.0.0"
 
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "1.0.0"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
     stamp = datetime(2026, 9, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, _tag: (
-        stamp, "oci-registry-last-modified",
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, _tag: (
+        stamp, "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     # Reverse future completion order so the lexicographically lower tag is
     # seen first; the winner must still be selected by the explicit tie key.
@@ -1992,14 +2104,14 @@ def test_registry_dispatch_and_oci_candidate_limit(monkeypatch):
     ):
         monkeypatch.setattr(registry, function, lambda *args, _family=family: {_family: args})
         assert registry.candidates(family, {"x": "y"}, "*")
-    monkeypatch.setattr(registry, "MAX_REGISTRY_ITEMS", 1)
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0"])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda *_: (
-        datetime(2026, 9, 1, tzinfo=timezone.utc), "oci-registry-last-modified",
+    monkeypatch.setattr(registry, "MAX_OCI_TAG_MATCHES", 1)
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0"]])
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda *_: (
+        datetime(2026, 9, 1, tzinfo=timezone.utc), "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     assert set(original_oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")) == {"1.0.0"}
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "v2.0.0"])
-    with pytest.raises(registry.RegistryError, match="too many matching tags"):
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "v2.0.0"]])
+    with pytest.raises(registry.RegistryError, match="more than 1 tags matching"):
         original_oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
 
 
@@ -2155,10 +2267,10 @@ def test_oci_tag_listing_refuses_pages_without_a_string_array(monkeypatch, paylo
 
 def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
     monkeypatch.setattr(registry, "as_completed", lambda futures: list(futures))
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["1.0.0", "v1.0.0", "bad"])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["1.0.0", "v1.0.0", "bad"]])
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=1 if tag.startswith("v") else 0),
-        "oci-registry-last-modified",
+        "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     candidates = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
@@ -2167,24 +2279,24 @@ def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
 
     timestamp = datetime(2026, 9, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(registry, "as_completed", lambda futures: list(futures))
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "1.0.0"])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda *_: (
-        timestamp, "oci-registry-last-modified",
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda *_: (
+        timestamp, "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     candidates = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
     )
     assert candidates["1.0.0"].tag == "v1.0.0"
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["v1.0.0", "1.0.0"])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=tag == "v1.0.0"),
-        "oci-registry-last-modified",
+        "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     candidates = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
     )
     assert candidates["1.0.0"].tag == "v1.0.0"
-    monkeypatch.setattr(registry._OCIClient, "tag_list", lambda _self: ["vlatest"])
+    monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["vlatest"]])
     with pytest.raises(registry.RegistryError, match="no tags matching"):
         registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
 
@@ -2513,12 +2625,13 @@ def test_apply_state_age_policy_and_native_output_collision_edges(tmp_path, monk
             "pypi": _candidate("1.0.0", result.resolved_at),
             "oci": registry.Candidate("1.0.0", result.resolved_at, "fixture", "v1.0.0"),
         }, override=False, reason=None, expires=None, owner="demo",
+        age_window_days=14,
     )
     pypi_only = versions.TargetResult(
         target_id="pypi-only", version="1.0.0", resolved_at=result.resolved_at,
         age_cutoff=result.age_cutoff,
         sources={"pypi": _candidate("1.0.0", result.resolved_at)},
-        override=False, reason=None, expires=None, owner="demo",
+        override=False, reason=None, expires=None, owner="demo", age_window_days=14,
     )
     multi_files = versions._native_output_files(
         tmp_path, {"multi": pypi_result},
@@ -2692,14 +2805,15 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
     assert versions.main([]) == 0
     overview = capsys.readouterr().out
     assert "Usage: cmru versions <verb> [options]" in overview
-    assert "check" in overview and "resolve" in overview
-    assert versions.main(["check"]) == 0
+    assert "preview" in overview and "resolve" in overview
+    assert versions.main(["preview"]) == 0
     assert "No version targets" in capsys.readouterr().out
     monkeypatch.setattr(versions, "_recorded_versions", lambda *_args: [{"z": 1, "a": 2}])
-    assert versions.main(["check", "--json"]) == 0
+    assert versions.main(["preview", "--json"]) == 0
     json_report = json.loads(capsys.readouterr().out)
     assert json_report["schema_version"] == 1
     assert list(json_report["targets"][0]) == ["a", "z"]
+    assert json_report["declined_candidates"] == []
 
     cases = (
         (versions.VersionsPrerequisiteError("missing tool"), versions.exit_codes.PREREQ_MISSING),
@@ -2714,7 +2828,7 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
     )
     for error, expected in cases:
         monkeypatch.setattr(versions, "_resolve_all_for_command", lambda *_args, _error=error, **_kwargs: (_ for _ in ()).throw(_error))
-        assert versions.main(["check"]) == expected
+        assert versions.main(["preview"]) == expected
         output = capsys.readouterr()
         if isinstance(error, SystemExit) and isinstance(error.code, int):
             assert output.err == ""
@@ -2725,6 +2839,520 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
             assert "non integer" in output.err
         else:
             assert "CMRU versions: " + str(error) in output.err
+
+
+def test_versions_preview_prints_declined_candidate_and_rule(monkeypatch, capsys, tmp_path):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    target = {
+        "mode": "single", "constraint": "*",
+        "pypi": {"name": "young", "registry": "https://pypi.org"},
+    }
+    mixed_target = {
+        "mode": "single", "constraint": "*",
+        "pypi": {"name": "mixed", "registry": "https://pypi.org"},
+    }
+    forge = types.SimpleNamespace(
+        versions={"targets": {"pypi.young": target, "pypi.mixed": mixed_target}},
+        projects={}, orchestration=None,
+        repo_root=tmp_path,
+    )
+    context = types.SimpleNamespace(config_path=tmp_path / "cmru.toml", config_kind="project")
+    candidate = _candidate("2.0.0", now - timedelta(days=2), "pypi-upload-time")
+    older = _candidate("1.0.0", now - timedelta(days=40), "pypi-upload-time")
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "resolve_invocation_context", lambda _path: context)
+    monkeypatch.setattr(versions, "load_forge_config", lambda _path: forge)
+    monkeypatch.setattr(versions, "_selected_projects", lambda *_args: [])
+    monkeypatch.setattr(
+        versions, "candidates",
+        lambda _family, source, *_args: (
+            {"2.0.0": candidate} if source["name"] == "young"
+            else {"1.0.0": older, "2.0.0": candidate}
+        ),
+    )
+
+    assert versions.main(["preview"]) == versions.exit_codes.REFUSED
+    output = capsys.readouterr()
+    assert "2.0.0" in output.out
+    assert "age cutoff" in output.out
+    assert versions._timestamp(now - timedelta(days=14)) in output.out
+    assert "pypi.young" in output.out and "pypi.mixed" in output.out
+
+    assert versions.main(["preview", "--json"]) == versions.exit_codes.REFUSED
+    json_output = capsys.readouterr()
+    report = json.loads(json_output.out)
+    assert report["targets"] == []
+    assert [item["target"] for item in report["declined_candidates"]] == ["pypi.mixed", "pypi.young"]
+    assert all(item["version"] == "2.0.0" for item in report["declined_candidates"])
+    assert all(item["rule"] == "age cutoff" for item in report["declined_candidates"])
+
+
+@pytest.mark.parametrize("old_verb", ["check", "init"])
+def test_versions_removed_verb_spellings_are_refused(old_verb, capsys):
+    assert versions.main([old_verb]) == versions.exit_codes.CONFIG_ERROR
+    output = capsys.readouterr()
+    catalog = output.out + output.err
+    assert "preview" in catalog and "adopt" in catalog
+
+
+def _root_pypi_targets(*target_ids: str) -> str:
+    tables = ["[versions]\nage_window_days = 14"]
+    for target_id in target_ids:
+        package = target_id.rsplit(".", 1)[-1]
+        tables.append(
+            f'[versions.targets."{target_id}"]\nmode = "single"\nconstraint = "*"\n'
+            f'[versions.targets."{target_id}".pypi]\nname = "{package}"\nregistry = "https://pypi.org"'
+        )
+    return "\n\n".join(tables) + "\n"
+
+
+def _target_result_at(target_id: str, owner: str, resolved_at: datetime) -> versions.TargetResult:
+    candidate = _candidate("1.2.3", resolved_at - timedelta(days=40))
+    return versions.TargetResult(
+        target_id=target_id, version=candidate.version, resolved_at=resolved_at,
+        age_cutoff=resolved_at - timedelta(days=14), sources={"pypi": candidate},
+        override=False, reason=None, expires=None, owner=owner, age_window_days=14,
+    )
+
+
+def test_versions_resolve_target_option_selects_only_named_target(monkeypatch, tmp_path, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    calls: list[str] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        calls.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.alpha",
+    ]) == 0
+
+    written = tomllib.loads(root_config.read_text(encoding="utf-8"))["versions"]["targets"]
+    assert calls == ["pypi.alpha"]
+    assert "resolved" in written["pypi.alpha"]
+    assert "resolved" not in written["pypi.beta"] and "resolved" not in written["pypi.gamma"]
+    assert versions.main(["resolve", "--help"]) == 0
+    help_text = capsys.readouterr()
+    assert "TARGET ID to resolve (not a project" in help_text.out + help_text.err
+
+
+def test_versions_resolve_repeated_target_options_select_the_union(monkeypatch, tmp_path):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    calls: list[str] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        calls.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config),
+        "--target", "pypi.alpha", "--target", "pypi.beta",
+    ]) == 0
+
+    written = tomllib.loads(root_config.read_text(encoding="utf-8"))["versions"]["targets"]
+    assert calls == ["pypi.alpha", "pypi.beta"]
+    assert "resolved" in written["pypi.alpha"] and "resolved" in written["pypi.beta"]
+    assert "resolved" not in written["pypi.gamma"]
+
+
+def test_narrow_python_constraints_refuse_unselected_pypi_targets(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    project_config = project_root / "cmru.toml"
+    before = project_config.read_bytes()
+    resolved: list[str] = []
+    compile_calls: list[tuple[object, object]] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        resolved.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    def compile_one(*args, **kwargs):
+        compile_calls.append((args, kwargs))
+        return types.SimpleNamespace(returncode=0, stdout="alpha==1.2.3\n", stderr="")
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    monkeypatch.setattr(versions, "run_process", compile_one)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.alpha",
+    ]) == versions.exit_codes.CONFIG_ERROR == 2
+    error = capsys.readouterr().err
+    assert "cannot regenerate Python constraints for a narrowed --target selection" in error
+    assert "unselected PyPI target(s): pypi.beta" in error
+    assert resolved == ["pypi.alpha"]
+    assert compile_calls == []
+    assert project_config.read_bytes() == before
+    assert not (project_root / "constraints" / "constraints.txt").exists()
+
+
+def test_narrow_python_constraints_allow_selection_covering_every_pypi_target(
+    monkeypatch, tmp_path,
+):
+    # Complement of the refusal above: a narrowed --target selection that still names
+    # EVERY PyPI target must proceed (the guard exists to stop a partial constraints
+    # file, not to block narrowing). This covers the non-refusal side of the check.
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    resolved: list[str] = []
+    compile_calls: list[tuple[object, object]] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        resolved.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    def compile_one(*args, **kwargs):
+        compile_calls.append((args, kwargs))
+        return types.SimpleNamespace(returncode=0, stdout="alpha==1.2.3\nbeta==1.2.3\n", stderr="")
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    monkeypatch.setattr(versions, "run_process", compile_one)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config),
+        "--target", "pypi.alpha", "--target", "pypi.beta",
+    ]) == 0
+    assert resolved == ["pypi.alpha", "pypi.beta"]
+    assert len(compile_calls) == 1
+    assert (project_root / "constraints" / "constraints.txt").exists()
+
+
+def test_full_resolve_removes_deleted_oci_target_but_narrow_resolve_preserves_it(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "_resolve_target", lambda target_id, _target, **_kwargs: _result(
+        target_id, "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0",
+    ))
+    project_versions = '''[versions]
+age_window_days = 14
+
+[versions.targets."oci.x"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.x".oci]
+image = "ghcr.io/acme/x"
+tag = "v{version}"
+'''
+    previous_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0", "tag": "v1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"},
+    }
+    for narrowed in (False, True):
+        root_config, project_root = _estate(
+            tmp_path / ("narrow" if narrowed else "full"), project_versions=project_versions,
+        )
+        versions_dir = project_root / "versions"
+        versions_dir.mkdir()
+        for name in ("oci-images.json", "oci-images-20260924.json"):
+            (versions_dir / name).write_text(json.dumps({
+                "generated_by": "cmru versions resolve", "targets": previous_targets,
+            }), encoding="utf-8")
+
+        args = ["resolve", "all", "--config", str(root_config)]
+        if narrowed:
+            args.extend(("--target", "oci.x"))
+        assert versions.main(args) == 0
+        expected = {"oci.x", "oci.y"} if narrowed else {"oci.x"}
+        for name in ("oci-images.json", "oci-images-20260924.json"):
+            payload = json.loads((versions_dir / name).read_text(encoding="utf-8"))
+            assert set(payload["targets"]) == expected
+            assert payload["targets"]["oci.x"]["version"] == "1.2.0"
+
+
+def test_full_resolve_clears_last_oci_target_records_and_narrow_preserves(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(
+        versions, "_resolve_target",
+        lambda target_id, _target, *, resolved_at, owner, **_kwargs:
+            _target_result_at(target_id, owner, resolved_at),
+    )
+    root_versions = _root_pypi_targets("pypi.alpha")
+    dated_name = "oci-images-20260924.json"
+    stable_name = "oci-images.json"
+    old_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0"},
+    }
+    old_payload = {
+        "schema_version": 1,
+        "generated_by": "cmru versions resolve",
+        "resolved_at": "2026-09-01T00:00:00Z",
+        "targets": old_targets,
+    }
+
+    seeded_root, seeded_project = _estate(
+        tmp_path / "seeded", root_versions=root_versions,
+    )
+    seeded_versions = seeded_project / "versions"
+    seeded_versions.mkdir()
+    for name in (dated_name, stable_name):
+        (seeded_versions / name).write_text(json.dumps(old_payload), encoding="utf-8")
+
+    assert versions.main(["resolve", "all", "--config", str(seeded_root)]) == 0
+    for name in (dated_name, stable_name):
+        payload = json.loads((seeded_versions / name).read_text(encoding="utf-8"))
+        assert payload["targets"] == {}
+        assert payload["schema_version"] == 1
+        assert payload["generated_by"] == "cmru versions resolve"
+        assert payload["resolved_at"] == "2026-09-24T00:00:00Z"
+
+    empty_root, empty_project = _estate(
+        tmp_path / "empty", root_versions=root_versions,
+    )
+    assert versions.main(["resolve", "all", "--config", str(empty_root)]) == 0
+    assert not (empty_project / "versions" / stable_name).exists()
+    assert not (empty_project / "versions" / dated_name).exists()
+
+    narrow_root, narrow_project = _estate(
+        tmp_path / "narrow", root_versions=root_versions,
+    )
+    narrow_versions = narrow_project / "versions"
+    narrow_versions.mkdir()
+    original = json.dumps(old_payload)
+    for name in (dated_name, stable_name):
+        (narrow_versions / name).write_text(original, encoding="utf-8")
+
+    assert versions.main([
+        "resolve", "all", "--config", str(narrow_root), "--target", "pypi.alpha",
+    ]) == 0
+    for name in (dated_name, stable_name):
+        payload = json.loads((narrow_versions / name).read_text(encoding="utf-8"))
+        assert payload["targets"] == old_targets
+
+
+def test_full_resolve_template_context_excludes_deleted_dated_oci_target(
+    monkeypatch, tmp_path,
+):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+    rendered_contexts: list[dict[str, object]] = []
+
+    class Rendered:
+        def render(self, **context):
+            rendered_contexts.append(context)
+            return "rendered"
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, source):
+            assert source == "{{ targets['oci.y'].version }}"
+            return Rendered()
+
+    monkeypatch.setitem(
+        sys.modules, "jinja2",
+        types.SimpleNamespace(Environment=Environment, StrictUndefined=object()),
+    )
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    resolved_x = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    versions_dir = tmp_path / "versions"
+    versions_dir.mkdir()
+    (versions_dir / "oci-images-20260924.json").write_text(json.dumps({
+        "generated_by": "cmru versions resolve",
+        "targets": {
+            "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+            "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0"},
+        },
+    }), encoding="utf-8")
+
+    versions._native_output_files(
+        tmp_path, {"oci.x": resolved_x},
+        {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+        now=now,
+        outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }},
+        oci_results={"oci.x": resolved_x},
+    )
+
+    assert rendered_contexts
+    assert all("oci.y" not in context["targets"] for context in rendered_contexts)
+
+
+def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(versions, "_resolve_target", lambda *args, **_kwargs: calls.append(args[0]))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--target", "pypi.missing",
+    ]) == versions.exit_codes.CONFIG_ERROR == 2
+    error = capsys.readouterr().err
+    assert "unknown --target ID" in error
+    assert "pypi.alpha" in error and "pypi.beta" in error
+    assert calls == []
+
+
+def test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta", "pypi.gamma"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    class Response:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit=-1):
+            return json.dumps({
+                "releases": {"1.2.3": [{"upload_time_iso_8601": "2026-01-01T00:00:00Z"}]},
+            }).encode("utf-8")
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    network_calls: list[str] = []
+
+    def open_request(request, *, timeout):
+        network_calls.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(registry, "_urlopen", open_request)
+    args = ["resolve", "all", "--config", str(root_config), "--request-budget", "2"]
+    assert versions.main(args) == versions.exit_codes.RATE_LIMITED == 5
+    error = capsys.readouterr().err
+    resume_path = versions._resume_path(root_config)
+    assert "request budget 2" in error and str(resume_path) in error
+    assert f"resume data for 2 target(s) is available at {resume_path}" in error
+    assert "target root:pypi.alpha: 1 registry request(s) so far; freshly resolved" in error
+    assert "target root:pypi.beta: 2 registry request(s) so far; freshly resolved" in error
+    assert "target root:pypi.gamma: 2 registry request(s) so far; fresh resolution stopped by request budget" in error
+    assert len(network_calls) == 2
+    assert resume_path.is_file()
+    saved = json.loads(resume_path.read_text(encoding="utf-8"))["entries"]
+    assert set(saved) == {"root\0pypi.alpha", "root\0pypi.beta"}
+    assert not registry.request_budget_enabled()
+
+    assert versions.main(args) == 0
+    resumed_progress = capsys.readouterr().err
+    assert len(network_calls) == 3
+    assert "target root:pypi.alpha: 0 registry request(s) so far; reused" in resumed_progress
+    assert "target root:pypi.beta: 0 registry request(s) so far; reused" in resumed_progress
+    assert "target root:pypi.gamma: 1 registry request(s) so far; freshly resolved" in resumed_progress
+    assert not resume_path.exists()
+
+
+def test_versions_request_budget_reports_resume_write_failure(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    cache_home = tmp_path / "cache"
+    cache_home.mkdir()
+    (cache_home / "cmru").write_text("not a directory", encoding="utf-8")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        if target_id == "pypi.beta":
+            raise registry.RegistryRequestBudgetExceeded(1, 1)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--request-budget", "1",
+    ]) == versions.exit_codes.RATE_LIMITED == 5
+    error = capsys.readouterr().err
+    resume_path = versions._resume_path(root_config)
+    assert "registry request budget 1 reached after 1 registry request(s)" in error
+    assert f"could not write resume data for 1 target(s) to {resume_path}" in error
+    assert "rerun the same command to continue" in error
+
+
+def test_versions_request_budget_reports_progress_for_each_target_started(
+    monkeypatch, tmp_path, capsys,
+):
+    root_config, _project_root = _estate(
+        tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    instant = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(
+        versions, "_resolve_target",
+        lambda target_id, _target, *, resolved_at, owner, **_kwargs:
+            _target_result_at(target_id, owner, resolved_at),
+    )
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--request-budget", "3",
+    ]) == 0
+    progress = capsys.readouterr().err
+    assert "target root:pypi.alpha: 0 registry request(s) so far; freshly resolved" in progress
+    assert "target root:pypi.beta: 0 registry request(s) so far; freshly resolved" in progress
+
+
+def test_versions_request_budget_requires_positive_n_and_rejects_dry_run(capsys):
+    assert versions.main(["resolve", "all", "--request-budget", "0"]) == 2
+    assert "--request-budget must be a positive integer" in capsys.readouterr().err
+    assert versions.main([
+        "resolve", "all", "--request-budget", "1", "--dry-run",
+    ]) == 2
+    assert "cannot be combined with --dry-run" in capsys.readouterr().err
 
 
 def test_resolve_native_writer_guards_and_transaction_rollback(tmp_path, monkeypatch):
@@ -3342,6 +3970,11 @@ def test_manifest_identity_target_id_and_native_dependency_readers(tmp_path):
     assert versions._go_required_modules(tmp_path) == {"example.com/direct", "example.com/block"}
 
 
+@pytest.mark.cli_case("case:route:entrypoint:cmru/versions/resolve/minimum")
+@pytest.mark.cli_case(
+    "case:route:entrypoint:cmru/versions/resolve/option-spelling/"
+    "option:route:entrypoint:cmru/versions/resolve/--dev-build/--dev-build"
+)
 def test_root_and_project_resolved_records_have_their_selected_policy(tmp_path, monkeypatch, capsys):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     root_config, project_root = _estate(
@@ -3394,42 +4027,55 @@ def test_root_and_project_resolved_records_have_their_selected_policy(tmp_path, 
     project_after = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
     assert root_after["versions"]["targets"]["pypi.requests"]["resolved"]["version"] == "2.32.0"
     assert project_after["versions"]["targets"]["pypi.requests"]["resolved"]["version"] == "2.31.0"
+    assert root_after["versions"]["targets"]["pypi.requests"]["resolved"]["resolved_regime"] == "released"
+    assert project_after["versions"]["targets"]["pypi.requests"]["resolved"]["resolved_regime"] == "released"
     before = (root_config.read_bytes(), (project_root / "cmru.toml").read_bytes(), (project_root / "constraints" / "constraints.txt").read_bytes())
-    assert versions.main(["check", "all", "--config", str(root_config), "--json"]) == 0
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["schema_version"] == 1
     assert len(report["targets"]) == 2
     after = (root_config.read_bytes(), (project_root / "cmru.toml").read_bytes(), (project_root / "constraints" / "constraints.txt").read_bytes())
     assert before == after
 
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--dev-build",
+    ]) == 0
+    capsys.readouterr()
+    root_dev_build = tomllib.loads(root_config.read_text(encoding="utf-8"))
+    project_dev_build = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
+    root_record = root_dev_build["versions"]["targets"]["pypi.requests"]["resolved"]
+    project_record = project_dev_build["versions"]["targets"]["pypi.requests"]["resolved"]
+    assert root_record["resolved_regime"] == "dev-build"
+    assert project_record["resolved_regime"] == "dev-build"
 
-def test_init_skips_shared_root_target_and_adds_local_manifest_target(tmp_path, monkeypatch, capsys):
+
+def test_adopt_skips_shared_root_target_and_adds_local_manifest_target(tmp_path, monkeypatch, capsys):
     root_versions = _versions_table(14)
     root_config, project_root = _estate(tmp_path, root_versions=root_versions)
     (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     original = (project_root / "cmru.toml").read_bytes()
-    assert versions.main(["init", "all", "--dry-run", "--config", str(root_config)]) == 0
+    assert versions.main(["adopt", "all", "--dry-run", "--config", str(root_config)]) == 0
     assert b"[versions]" not in (project_root / "cmru.toml").read_bytes()
-    assert versions.main(["init", "all", "--config", str(root_config)]) == 0
+    assert versions.main(["adopt", "all", "--config", str(root_config)]) == 0
     assert "shared root targets already cover" in capsys.readouterr().out
     assert (project_root / "cmru.toml").read_bytes() == original
 
     root_config2, project_root2 = _estate(tmp_path / "other")
     (project_root2 / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path / "other")
-    assert versions.main(["init", "all", "--config", str(root_config2)]) == 0
+    assert versions.main(["adopt", "all", "--config", str(root_config2)]) == 0
     loaded = tomllib.loads((project_root2 / "cmru.toml").read_text(encoding="utf-8"))
     assert loaded["versions"]["targets"]["pypi.requests"]["mode"] == "single"
 
 
-def test_versions_init_dry_run_existing_targets_skips_and_root_mismatch(tmp_path, monkeypatch):
+def test_versions_adopt_dry_run_existing_targets_skips_and_root_mismatch(tmp_path, monkeypatch):
     root_config, project_root = _estate(tmp_path)
     requirements = project_root / "requirements.in"
     requirements.write_text("requests>=2.31.0,<3.0.0\n-r shared.in\n", encoding="utf-8")
     original = (project_root / "cmru.toml").read_bytes()
     forge = versions.load_forge_config(root_config)
-    dry_run = versions._versions_init(forge, ["demo"], dry_run=True)
+    dry_run = versions._versions_adopt(forge, ["demo"], dry_run=True)
     assert any("would add pypi.requests" in line for line in dry_run)
     assert any("skipped manifest dependency" in line for line in dry_run)
     assert (project_root / "cmru.toml").read_bytes() == original
@@ -3446,24 +4092,24 @@ registry = "https://pypi.org"
     config = project_root / "cmru.toml"
     config.write_text(_project_config("demo", local_table), encoding="utf-8")
     forge = versions.load_forge_config(root_config)
-    summary = versions._versions_init(forge, ["demo"], dry_run=False)
+    summary = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("no new targets derived" in line for line in summary)
 
     mismatch_root = _versions_table(14).replace('name = "requests"', 'name = "other"')
     other_root, other_project = _estate(tmp_path / "mismatch", root_versions=mismatch_root)
     (other_project / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
     with pytest.raises(versions.VersionsError, match="does not match manifest source"):
-        versions._versions_init(versions.load_forge_config(other_root), ["demo"], dry_run=True)
+        versions._versions_adopt(versions.load_forge_config(other_root), ["demo"], dry_run=True)
 
     invalid_root, invalid_project = _estate(tmp_path / "invalid-source")
     (invalid_project / "package.json").write_text(
         json.dumps({"dependencies": {"not/a-name": "^1.0.0"}}), encoding="utf-8",
     )
     with pytest.raises(versions.VersionsError, match="valid registry package name"):
-        versions._versions_init(versions.load_forge_config(invalid_root), ["demo"], dry_run=True)
+        versions._versions_adopt(versions.load_forge_config(invalid_root), ["demo"], dry_run=True)
 
 
-def test_versions_init_reports_discovery_policy_and_refuses_bad_effective_config(tmp_path):
+def test_versions_adopt_reports_discovery_policy_and_refuses_bad_effective_config(tmp_path):
     project_versions = '''[versions.discovery]
 scope = "shipped"
 pypi_extras = ["docs"]
@@ -3478,17 +4124,17 @@ requirements_files = ["requirements/runtime.in"]
     requirements.parent.mkdir()
     requirements.write_text("runtime-pkg>=1.0.0\n", encoding="utf-8")
     forge = versions.load_forge_config(root_config)
-    summary = versions._versions_init(forge, ["demo"], dry_run=True)
+    summary = versions._versions_adopt(forge, ["demo"], dry_run=True)
     assert any("PyPI extras=docs" in line for line in summary)
     assert any("requirements files=requirements/runtime.in" in line for line in summary)
     assert any("would add pypi.runtime-pkg" in line for line in summary)
 
     forge.versions["unexpected"] = True
     with pytest.raises(versions.VersionsError, match="unknown keys"):
-        versions._versions_init(forge, ["demo"], dry_run=True)
+        versions._versions_adopt(forge, ["demo"], dry_run=True)
 
 
-def test_versions_init_standalone_writes_and_validates_the_project_config(tmp_path, monkeypatch):
+def test_versions_adopt_standalone_writes_and_validates_the_project_config(tmp_path, monkeypatch):
     project_root = tmp_path / "demo"
     project_root.mkdir()
     config = project_root / "cmru.toml"
@@ -3501,17 +4147,19 @@ def test_versions_init_standalone_writes_and_validates_the_project_config(tmp_pa
     validated = []
     monkeypatch.setattr(versions, "load_forge_config", lambda path: validated.append(path) or forge)
 
-    summary = versions._versions_init(forge, ["demo"], dry_run=False)
+    summary = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("added pypi.requests" in line for line in summary)
     assert validated == [config]
-    assert tomllib.loads(config.read_text(encoding="utf-8"))["versions"]["targets"]["pypi.requests"]["constraint"] == ">=2.31.0,<3.0.0"
+    loaded = tomllib.loads(config.read_text(encoding="utf-8"))["versions"]["targets"]["pypi.requests"]
+    assert loaded["constraint"] == ">=2.31.0,<3.0.0"
+    assert "resolved" not in loaded
 
-    no_op = versions._versions_init(forge, ["demo"], dry_run=False)
+    no_op = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("no new targets derived" in line for line in no_op)
     assert validated == [config]
 
 
-def test_versions_init_refuses_bad_tables_and_rolls_back_failed_validation(tmp_path, monkeypatch):
+def test_versions_adopt_refuses_bad_tables_and_rolls_back_failed_validation(tmp_path, monkeypatch):
     root_config, project_root = _estate(tmp_path)
     config = project_root / "cmru.toml"
     malformed_versions = _project_config("demo").replace(
@@ -3523,12 +4171,12 @@ def test_versions_init_refuses_bad_tables_and_rolls_back_failed_validation(tmp_p
         versions={}, orchestration=None, repo_root=tmp_path,
     )
     with pytest.raises(versions.VersionsError, match="must be a table"):
-        versions._versions_init(fake, ["demo"], dry_run=True)
+        versions._versions_adopt(fake, ["demo"], dry_run=True)
     config.write_text(_project_config("demo").replace(
         '[project]\n', '[versions]\ntargets = "bad"\n\n[project]\n',
     ), encoding="utf-8")
     with pytest.raises(versions.VersionsError, match="targets must be a table"):
-        versions._versions_init(fake, ["demo"], dry_run=True)
+        versions._versions_adopt(fake, ["demo"], dry_run=True)
 
     root_config, project_root = _estate(tmp_path / "rollback")
     (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
@@ -3537,12 +4185,12 @@ def test_versions_init_refuses_bad_tables_and_rolls_back_failed_validation(tmp_p
     forge = versions.load_forge_config(root_config)
     monkeypatch.setattr(versions, "load_forge_config", lambda *_: (_ for _ in ()).throw(SystemExit(2)))
     with pytest.raises(versions.VersionsError, match="failed CMRU config validation"):
-        versions._versions_init(forge, ["demo"], dry_run=False)
+        versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert config.read_bytes() == original
 
     monkeypatch.setattr(versions, "load_forge_config", lambda *_: (_ for _ in ()).throw(RuntimeError("validation")))
     with pytest.raises(RuntimeError, match="validation"):
-        versions._versions_init(forge, ["demo"], dry_run=False)
+        versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert config.read_bytes() == original
 
 
@@ -3586,19 +4234,567 @@ def test_standalone_project_local_target_resolves_and_records_project_side(tmp_p
     assert (project_root / "constraints" / "constraints.txt").is_file()
 
 
+def test_written_record_carries_the_effective_window_and_its_reader_accepts_it(
+    tmp_path, monkeypatch,
+):
+    """F1: `resolved.age_window_days` is written, correct for both declarations, and loads.
+
+    The witness reads the WRITTEN `cmru.toml` back rather than asserting a
+    return value: the claim in SPEC is about the persisted record, and
+    :func:`cmru.version_config.parse_versions_section` is the reader that must
+    accept what :meth:`TargetResult.state` writes.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    project_root = tmp_path / "standalone"
+    project_root.mkdir()
+    config_path = project_root / "cmru.toml"
+    config_path.write_text(
+        _project_config("standalone", _versions_table(21)).replace(
+            "schema_version = 1\n",
+            'schema_version = 1\n[github]\nowner = "example"\nrepo = "demo"\n'
+            'owner_type = "user"\ntoken_source = "cmru"\n[targets]\nhost = "github"\nregistry = []\n',
+            1,
+        ).replace(
+            'constraint = ">=2.31.0,<3.0.0"',
+            'constraint = ">=2.31.0,<3.0.0"\nage_window_days = 0',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(hours=2)),
+    })
+
+    class Process:
+        returncode = 0
+        stdout = "requests==2.32.0\n"
+        stderr = ""
+
+    monkeypatch.setattr(versions, "run_process", lambda *_args, **_kwargs: Process())
+    assert versions.main(["resolve", "all", "--config", str(config_path)]) == 0
+    document = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    written = document["versions"]["targets"]["pypi.requests"]["resolved"]
+    # A target that DECLARED `0` records `0`, not the project's 21.
+    assert written["age_window_days"] == 0
+    assert written["age_cutoff"] == versions._timestamp(now)
+    # The reader accepts the record the writer just produced, and the same
+    # reader still accepts a record written by an older release (no key).
+    loaded = parse_versions_section(
+        {"targets": {"pypi.requests": {
+            "mode": "single", "constraint": "*", "resolved": written,
+            "pypi": {"name": "requests", "registry": "https://pypi.org"},
+        }}}, "project",
+    )
+    assert loaded["targets"]["pypi.requests"]["resolved"]["age_window_days"] == 0
+    legacy = {key: value for key, value in written.items() if key != "age_window_days"}
+    assert parse_versions_section(
+        {"targets": {"pypi.requests": {
+            "mode": "single", "constraint": "*", "resolved": legacy,
+            "pypi": {"name": "requests", "registry": "https://pypi.org"},
+        }}}, "project",
+    )["targets"]["pypi.requests"]["resolved"].get("age_window_days") is None
+    for bad in (-1, True, 1.5, "0"):
+        with pytest.raises(ValueError, match="age_window_days must be an integer >= 0"):
+            parse_versions_section(
+                {"targets": {"pypi.requests": {
+                    "mode": "single", "constraint": "*",
+                    "resolved": {**written, "age_window_days": bad},
+                    "pypi": {"name": "requests", "registry": "https://pypi.org"},
+                }}}, "project",
+            )
+
+    # An INHERITED window is recorded as the value that judged the target: a
+    # target declaring nothing under a 21-day project writes 21, not 14.
+    inherited_root, inherited_project = _estate(
+        tmp_path / "inherited", project_versions=_versions_table(21),
+    )
+    monkeypatch.chdir(tmp_path / "inherited")
+    monkeypatch.setattr(versions, "candidates", lambda *_: {
+        "2.31.0": _candidate("2.31.0", now - timedelta(days=40)),
+    })
+    assert versions.main(["resolve", "all", "--config", str(inherited_root)]) == 0
+    inherited = tomllib.loads((inherited_project / "cmru.toml").read_text(encoding="utf-8"))
+    assert inherited["versions"]["targets"]["pypi.requests"]["resolved"]["age_window_days"] == 21
+
+
+def test_legacy_record_round_trips_without_inventing_a_resolved_regime():
+    legacy = versions._result_record(_result(
+        "requests", "pypi", "2.32.0", datetime(2026, 9, 1, tzinfo=timezone.utc),
+    ))
+    assert "resolved_regime" not in legacy
+    loaded = versions._result_from_record(legacy)
+    assert loaded.resolved_regime is None
+    assert "resolved_regime" not in loaded.state()
+    assert "resolved_regime" not in versions._result_record(loaded)
+
+
+@pytest.mark.parametrize(
+    ("record_update", "message"),
+    [
+        ({"internal": "true"}, "internal must be a boolean"),
+        ({"record_digest": "true"}, "record_digest must be a boolean"),
+        ({"record_digest": True}, "record_digest is supported only for OCI sources"),
+        ({"digest_reason": "fixture"}, "digest_reason requires record_digest = false"),
+    ],
+)
+def test_resolved_record_rejects_malformed_internal_and_digest_metadata(record_update, message):
+    record = {
+        "version": "2.32.0",
+        "resolved_at": "2026-09-24T00:00:00Z",
+        "age_cutoff": "2026-09-10T00:00:00Z",
+        "sources": {"pypi": {
+            "version": "2.32.0",
+            "released_at": "2026-09-01T00:00:00Z",
+            "age_source": "fixture",
+        }},
+        **record_update,
+    }
+
+    with pytest.raises(ValueError, match=message):
+        parse_versions_section({"targets": {"pypi.requests": {
+            **_pypi_target(), "resolved": record,
+        }}}, "project")
+
+
+def test_oci_digest_validation_and_partial_reason_fallbacks():
+    bad_digest = {
+        "mode": "single", "constraint": "*",
+        "oci": {
+            "image": "registry.example.test/tool", "tag": "v{version}",
+            "digest": "true",
+        },
+    }
+    with pytest.raises(ValueError, match="digest must be a boolean"):
+        parse_versions_section({"targets": {"oci.tool": bad_digest}}, "project")
+
+    partial = parse_versions_section(
+        {"targets": {"oci.tool": {"oci": {"reason": "legacy partial"}}}},
+        "project", allow_partial=True,
+    )
+    assert partial["targets"]["oci.tool"]["oci"]["reason"] == "legacy partial"
+
+    with pytest.raises(ValueError, match="reason requires digest = false"):
+        parse_versions_section({"targets": {"oci.tool": {
+            "mode": "single", "constraint": "*",
+            "oci": {
+                "image": "registry.example.test/tool", "tag": "v{version}",
+                "reason": "not an opt-out",
+            },
+        }}}, "project")
+
+
+def test_runtime_resolver_refuses_invalid_regimes_and_rolling_digest_opt_out():
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    with pytest.raises(versions.VersionsError, match="resolved_regime must be"):
+        versions._resolve_target(
+            "pypi.demo", {}, age_window_days=14, resolved_at=now,
+            owner="demo", resolved_regime="future",
+        )
+
+    rolling = {
+        "mode": "single", "constraint": "*",
+        "oci": {
+            "image": "registry.example.test/tool", "tag": "latest",
+            "selection": "rolling", "digest": False, "reason": "fixture opt-out",
+        },
+    }
+    with pytest.raises(versions.VersionsError, match="rolling OCI selection cannot opt out"):
+        versions._resolve_target(
+            "oci.tool", rolling, age_window_days=14, resolved_at=now, owner="demo",
+        )
+
+
+def test_resume_record_internal_requires_a_json_boolean():
+    record = versions._result_record(_result(
+        "oci.demo", "oci", "1.2.3", datetime(2026, 9, 1, tzinfo=timezone.utc),
+    ))
+    record["internal"] = "false"
+
+    with pytest.raises(ValueError, match="internal must be a boolean"):
+        versions._result_from_record(record)
+
+    store = versions._ResumeStore(Path("resume.json"), datetime(2026, 9, 24, tzinfo=timezone.utc))
+    store.entries[store._key("demo", "oci.demo")] = {
+        "fingerprint": "current",
+        "result": record,
+    }
+    assert store.get("demo", "oci.demo", "current") is None
+
+    invalid_regime = versions._result_record(_result(
+        "oci.demo", "oci", "1.2.3", datetime(2026, 9, 1, tzinfo=timezone.utc),
+    ))
+    invalid_regime["resolved_regime"] = "future"
+    with pytest.raises(ValueError, match="resolved_regime must be one of"):
+        versions._result_from_record(invalid_regime)
+
+
+def test_resume_re_resolves_internal_mismatch_and_reuses_matching_result(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "ghcr.io/example/demo", "tag": "v{version}"},
+    }
+    fingerprint = versions._ResumeStore.fingerprint(target, 14, "demo", "released")
+    internal_result = replace(
+        _result("oci.demo", "oci", "1.2.3", now - timedelta(days=30)),
+        internal=True, record_digest=True, resolved_regime="released",
+    )
+    external_result = replace(
+        internal_result, internal=False,
+    )
+    resolved: list[str] = []
+
+    def resolve_one(target_id, _target, **_kwargs):
+        resolved.append(target_id)
+        return external_result
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+
+    stale_store = versions._ResumeStore(tmp_path / "stale.json", now, persist=False)
+    stale_store.put("demo", fingerprint, internal_result)
+    stale = versions._resolve_targets(
+        {"oci.demo": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resume=stale_store,
+    )["oci.demo"]
+    assert resolved == ["oci.demo"]
+    assert stale.internal is False
+
+    resolved.clear()
+    matching_store = versions._ResumeStore(tmp_path / "matching.json", now, persist=False)
+    matching_store.put("demo", fingerprint, external_result)
+    reused = versions._resolve_targets(
+        {"oci.demo": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resume=matching_store,
+    )["oci.demo"]
+    assert resolved == []
+    assert reused.internal is False
+
+
+def test_build_context_resolution_stamps_dev_build_and_does_not_share_resume_entries(
+    monkeypatch,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    target = {
+        "mode": "single", "constraint": ">=2.31.0,<3.0.0",
+        "version": "2.32.0", "reason": "fixture pin",
+        "pypi": {"name": "requests", "registry": "https://pypi.org"},
+    }
+    candidate = _candidate("2.32.0", now - timedelta(days=30))
+    monkeypatch.setattr(versions, "candidate_for", lambda *_args, **_kwargs: candidate)
+    released = versions._resolve_targets(
+        {"pypi.requests": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resolved_regime="released",
+    )["pypi.requests"]
+    dev_build = versions._resolve_targets(
+        {"pypi.requests": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resolved_regime="dev-build",
+    )["pypi.requests"]
+    assert released.state()["resolved_regime"] == "released"
+    assert dev_build.state()["resolved_regime"] == "dev-build"
+    assert versions._result_record(dev_build)["resolved_regime"] == "dev-build"
+    assert versions._ResumeStore.fingerprint(target, 14, "demo", "released") != versions._ResumeStore.fingerprint(
+        target, 14, "demo", "dev-build",
+    )
+
+
+def test_unknown_resolved_regime_in_checked_config_exits_two(tmp_path, capsys):
+    project_versions = _versions_table(14) + '''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+resolved_regime = "future"
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+'''
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 2
+    assert "resolved_regime must be one of: dev-build, released" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("internal_declaration", ["", "internal = false\n"])
+def test_recorded_internal_true_exits_two_when_oci_target_is_external(
+    internal_declaration, tmp_path, capsys,
+):
+    project_versions = _semver_oci_project_versions(internal_declaration) + '''
+[versions.targets."oci.node-agent".resolved]
+version = "1.2.3"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+internal = true
+
+[versions.targets."oci.node-agent".resolved.sources.oci]
+version = "1.2.3"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+tag = "v1.2.3"
+'''
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    assert "targets.oci.node-agent.resolved.internal = true" in error
+    assert "targets.oci.node-agent.oci.internal = false" in error
+
+
+def test_recorded_internal_false_exits_two_when_oci_target_is_internal(tmp_path, capsys):
+    project_versions = _semver_oci_project_versions("internal = true\n") + '''
+[versions.targets."oci.node-agent".resolved]
+version = "1.2.3"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+internal = false
+
+[versions.targets."oci.node-agent".resolved.sources.oci]
+version = "1.2.3"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+tag = "v1.2.3"
+'''
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    assert "targets.oci.node-agent.resolved.internal = false" in error
+    assert "targets.oci.node-agent.oci.internal = true" in error
+
+
+def test_recorded_internal_true_without_oci_table_names_the_missing_table(tmp_path, capsys):
+    project_versions = _versions_table(14) + '''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+internal = true
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+'''
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    assert "targets.pypi.requests.resolved.internal = true has no " in error
+    assert "targets.pypi.requests.oci table to declare it internal" in error
+    assert "oci.internal = false" not in error
+
+
+def test_recorded_internal_matches_oci_declaration_and_legacy_external_record_loads():
+    resolved_record = '''
+[versions.targets."oci.node-agent".resolved]
+version = "1.2.3"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+
+[versions.targets."oci.node-agent".resolved.sources.oci]
+version = "1.2.3"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+tag = "v1.2.3"
+'''
+
+    for declaration, record in ((False, False), (True, True)):
+        internal_project = (
+            _semver_oci_project_versions(f"internal = {str(declaration).lower()}\n")
+            + resolved_record.replace(
+                'version = "1.2.3"\n',
+                f'version = "1.2.3"\ninternal = {str(record).lower()}\n',
+                1,
+            )
+        )
+        internal_versions = tomllib.loads(internal_project)["versions"]
+        internal_target = parse_versions_section(internal_versions, "project")[
+            "targets"]["oci.node-agent"]
+        assert internal_target["resolved"]["internal"] is record
+
+    legacy_internal_project = (
+        _semver_oci_project_versions("internal = true\n") + resolved_record
+    )
+    legacy_internal_versions = tomllib.loads(legacy_internal_project)["versions"]
+    legacy_internal_target = parse_versions_section(legacy_internal_versions, "project")[
+        "targets"]["oci.node-agent"]
+    assert "internal" not in legacy_internal_target["resolved"]
+
+    legacy_record = resolved_record.replace("internal = true\n", "")
+    external_project = _semver_oci_project_versions() + legacy_record
+    external_versions = tomllib.loads(external_project)["versions"]
+    external_target = parse_versions_section(external_versions, "project")[
+        "targets"]["oci.node-agent"]
+    assert "internal" not in external_target["resolved"]
+
+
+# Only a DECLARED opt-out records a policy. `digest = true` is the default and must read
+# exactly like an undeclared `.oci` table, so neither one gains `record_digest`.
+@pytest.mark.parametrize(
+    ("digest_fields", "record_digest", "digest_reason"),
+    [
+        ("", None, None),
+        ("digest = true", None, None),
+        (
+            'digest = false\nreason = "Upstream does not publish digest records."',
+            False, "Upstream does not publish digest records.",
+        ),
+    ],
+)
+def test_semver_oci_digest_policy_is_written_to_config_and_output(
+    digest_fields, record_digest, digest_reason, tmp_path, monkeypatch, capsys,
+):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    digest = "sha256:" + "b" * 64
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_semver_oci_project_versions(digest_fields),
+    )
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    candidate = registry.Candidate(
+        "1.2.3", now - timedelta(days=40), "oci-registry-last-modified", "v1.2.3", digest,
+    )
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {"1.2.3": candidate})
+    monkeypatch.chdir(tmp_path)
+
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == 0
+    capsys.readouterr()
+    document = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
+    resolved = document["versions"]["targets"]["oci.node-agent"]["resolved"]
+    if record_digest is None:
+        # Undeclared (or explicitly `true`): no policy key, and the digest IS recorded.
+        assert "record_digest" not in resolved
+        assert resolved["sources"]["oci"]["digest"] == digest
+    elif record_digest:
+        assert resolved["record_digest"] is True
+        assert resolved["sources"]["oci"]["digest"] == digest
+    else:
+        assert resolved["record_digest"] is False
+        assert "digest" not in resolved["sources"]["oci"]
+        assert resolved["digest_reason"] == digest_reason
+
+    native = json.loads((project_root / "versions" / "oci-images.json").read_text(encoding="utf-8"))
+    native_target = native["targets"]["oci.node-agent"]
+    assert native_target.get("record_digest") is record_digest
+    if record_digest is None or record_digest:
+        assert native_target["digest"] == digest
+    else:
+        assert "digest" not in native_target
+        assert native_target["digest_reason"] == digest_reason
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 0
+    text_report = capsys.readouterr().out
+    if record_digest is None:
+        # No declared policy anywhere, so the optional column is absent, exactly as for
+        # every other incidentals-only report.
+        assert "RECORD DIGEST" not in text_report
+    else:
+        assert "RECORD DIGEST" in text_report
+        assert ("yes" if record_digest else "no") in text_report
+    if digest_reason:
+        assert digest_reason in text_report
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
+    json_report = json.loads(capsys.readouterr().out)
+    record = next(item for item in json_report["targets"] if item["target"] == "oci.node-agent")
+    assert record.get("record_digest") is record_digest
+    if digest_reason:
+        assert record["digest_reason"] == digest_reason
+    else:
+        assert "digest_reason" not in record
+
+
+def test_semver_oci_digest_true_matches_the_undeclared_default(monkeypatch):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    digest = "sha256:" + "c" * 64
+    candidate = registry.Candidate(
+        "1.2.3", now - timedelta(days=40), "oci-registry-last-modified", "v1.2.3", digest,
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {"1.2.3": candidate})
+    declaration = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "ghcr.io/acme/app", "tag": "v{version}"},
+    }
+    default = versions._resolve_target(
+        "oci.app", declaration, age_window_days=14, resolved_at=now, owner="project",
+    )
+    explicit = versions._resolve_target(
+        "oci.app", {**declaration, "oci": {**declaration["oci"], "digest": True}},
+        age_window_days=14, resolved_at=now, owner="project",
+    )
+    assert default.state() == explicit.state()
+    assert versions._report_record(default, declaration) == versions._report_record(explicit, declaration)
+
+
+def test_preview_marks_an_unwritten_digest_policy_change_as_refresh_available(monkeypatch):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    candidate = registry.Candidate(
+        "1.2.3", now - timedelta(days=40), "oci-registry-last-modified", "v1.2.3",
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {"1.2.3": candidate})
+    declaration = {
+        "mode": "single", "constraint": "*",
+        "oci": {
+            "image": "ghcr.io/acme/app", "tag": "v{version}", "digest": False,
+            "reason": "The consumer tracks the SemVer tag.",
+        },
+    }
+    result = versions._resolve_target(
+        "oci.app", declaration, age_window_days=14, resolved_at=now, owner="project",
+    )
+    recorded = {
+        "version": "1.2.3", "record_digest": True,
+        "sources": {"oci": {"version": "1.2.3", "digest": "sha256:" + "a" * 64}},
+    }
+    report = versions._report_record(result, declaration, recorded)
+    assert report["status"] == "refresh-available"
+
+
+def test_semver_oci_digest_opt_out_without_reason_is_config_error(tmp_path, monkeypatch, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, project_versions=_semver_oci_project_versions("digest = false"),
+    )
+    monkeypatch.chdir(tmp_path)
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == versions.exit_codes.CONFIG_ERROR == 2
+    output = capsys.readouterr().err
+    assert "oci.node-agent" in output
+    assert ".oci.reason must be a non-empty string" in output
+
+
 def test_go_commit_time_and_oci_created_fallback_emit_warnings(capsys):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     go_result = versions.TargetResult(
         target_id="go.example.mod", version="1.0.0", resolved_at=now,
         age_cutoff=now - timedelta(days=14),
         sources={"go": _candidate("1.0.0", now - timedelta(days=30), "go-proxy-info-vcs-commit-time")},
-        override=False, reason=None, expires=None, owner="root",
+        override=False, reason=None, expires=None, owner="root", age_window_days=14,
     )
     oci_result = versions.TargetResult(
         target_id="oci.app", version="1.0.0", resolved_at=now,
         age_cutoff=now - timedelta(days=14),
         sources={"oci": _candidate("1.0.0", now - timedelta(days=30), "oci-image-created-fallback")},
-        override=False, reason=None, expires=None, owner="demo",
+        override=False, reason=None, expires=None, owner="demo", age_window_days=14,
     )
     versions._emit_age_evidence_warnings(
         {"go.example.mod": go_result}, {"demo": {"oci.app": oci_result}},
@@ -4108,7 +5304,11 @@ def test_npm_declared_names_tolerates_partial_lock_metadata(tmp_path):
 
 def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_path):
     template = tmp_path / "versions.j2"
-    template.write_text("{{ targets['oci.app'].version }} {{ resolved_at }}", encoding="utf-8")
+    template.write_text(
+        "{{ targets['oci.app'].version }} {{ targets['oci.app'].record_digest }} "
+        "{{ targets['oci.app'].digest_reason }} {{ resolved_at }}",
+        encoding="utf-8",
+    )
     environment_options = []
 
     class Rendered:
@@ -4116,8 +5316,13 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
             self.source = source
 
         def render(self, **context):
-            return self.source.replace("{{ targets['oci.app'].version }}", context["targets"]["oci.app"]["version"]).replace(
-                "{{ resolved_at }}", context["resolved_at"],
+            target = context["targets"]["oci.app"]
+            return (
+                self.source
+                .replace("{{ targets['oci.app'].version }}", target["version"])
+                .replace("{{ targets['oci.app'].record_digest }}", str(target["record_digest"]))
+                .replace("{{ targets['oci.app'].digest_reason }}", target["digest_reason"])
+                .replace("{{ resolved_at }}", context["resolved_at"])
             )
 
     class Environment:
@@ -4131,8 +5336,12 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
     monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(
         Environment=Environment, StrictUndefined=strict_undefined, TemplateError=Exception,
     ))
-    result = _result(
-        "oci.app", "oci", "1.2.0", datetime(2026, 9, 1, tzinfo=timezone.utc), tag="v1.2.0",
+    result = replace(
+        _result(
+            "oci.app", "oci", "1.2.0", datetime(2026, 9, 1, tzinfo=timezone.utc), tag="v1.2.0",
+        ),
+        record_digest=False,
+        digest_reason="Upstream omits digest pins.",
     )
     artifacts = versions._template_artifacts(
         tmp_path,
@@ -4143,7 +5352,7 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
     assert {path.relative_to(tmp_path).as_posix() for path, _ in artifacts} == {
         "out/stable.txt", "out/20260924.txt",
     }
-    assert all(content.startswith("1.2.0 2026-09-24") for _, content in artifacts)
+    assert all(content.startswith("1.2.0 False Upstream omits digest pins. 2026-09-24") for _, content in artifacts)
     assert len(environment_options) == 1
     assert environment_options[0]["undefined"] is strict_undefined
     assert environment_options[0]["autoescape"] is False
@@ -4167,6 +5376,328 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
         versions._native_output_files(
             tmp_path, {"oci.app": result}, declaration, now=result.resolved_at,
             outputs={}, oci_results={"oci.app": result},
+        )
+
+
+def test_narrow_resolve_merges_existing_oci_record_and_preserves_unselected_entries(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    previous_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0", "tag": "v1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0", "reason": "keep y"},
+        "oci.z": {"image": "ghcr.io/acme/z", "version": "3.0.0", "tag": "v3.0.0", "digest": "sha256:z"},
+    }
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "schema_version": 1, "generated_by": "cmru versions resolve",
+        "resolved_at": "2026-09-01T00:00:00Z", "targets": previous_targets,
+    }), encoding="utf-8")
+    dated = tmp_path / "versions" / "oci-images-20260924.json"
+    dated.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {},
+    }), encoding="utf-8")
+    declarations = {
+        target_id: {"oci": {"image": f"ghcr.io/acme/{target_id[-1]}"}}
+        for target_id in previous_targets
+    }
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, declarations, now=now, outputs={},
+        oci_results={"oci.x": selected}, target_ids={"oci.x"},
+    )
+
+    payloads = {path.name: json.loads(content) for path, content in files}
+    assert set(payloads) == {"oci-images-20260924.json", "oci-images.json"}
+    for payload in payloads.values():
+        assert set(payload["targets"]) == {"oci.x", "oci.y", "oci.z"}
+        assert payload["targets"]["oci.x"]["version"] == "1.2.0"
+        assert payload["targets"]["oci.y"] == previous_targets["oci.y"]
+        assert payload["targets"]["oci.z"] == previous_targets["oci.z"]
+        assert payload["resolved_at"] == "2026-09-24T00:00:00Z"
+
+
+def test_narrow_resolve_preserves_dated_oci_targets_without_stable_targets(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    old_y = {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"}
+    for stable_targets in (None, {}):
+        project_root = tmp_path / ("absent" if stable_targets is None else "empty")
+        versions_dir = project_root / "versions"
+        versions_dir.mkdir(parents=True)
+        dated = versions_dir / "oci-images-20260924.json"
+        dated.write_text(json.dumps({
+            "generated_by": "cmru versions resolve", "targets": {
+                "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+                "oci.y": old_y,
+            },
+        }), encoding="utf-8")
+        if stable_targets is not None:
+            (versions_dir / "oci-images.json").write_text(json.dumps({
+                "generated_by": "cmru versions resolve", "targets": stable_targets,
+            }), encoding="utf-8")
+
+        files = versions._native_output_files(
+            project_root, {"oci.x": selected},
+            {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+        for path, content in files:
+            path.write_text(content, encoding="utf-8")
+        assert json.loads(dated.read_text(encoding="utf-8"))["targets"]["oci.y"] == old_y
+
+
+def test_narrow_resolve_keeps_old_entry_for_selected_target_without_result(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    old_y = {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"}
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {"oci.y": old_y},
+    }), encoding="utf-8")
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, {
+            "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+            "oci.y": {"oci": {"image": "ghcr.io/acme/y"}},
+        }, now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x", "oci.y"},
+    )
+
+    payload = json.loads(next(content for path, content in files if path.name == "oci-images.json"))
+    assert payload["targets"]["oci.y"] == old_y
+
+
+def test_narrow_resolve_template_context_includes_unselected_oci_record(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.y"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "resolved_at": "2026-09-01T00:00:00Z",
+        "targets": {"oci.y": {
+            "image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0",
+            "released_at": "2026-08-01T00:00:00Z", "age_source": "registry",
+        }},
+    }), encoding="utf-8")
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected},
+        {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}, "oci.y": {"oci": {"image": "ghcr.io/acme/y"}}},
+        now=now, outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+    )
+
+    assert (tmp_path / "out/stable.txt", "2.0.0") in files
+
+
+def test_narrow_resolve_template_context_includes_unselected_resolved_state(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            assert context["targets"]["oci.y"]["version"] == "2.1.0"
+            assert context["targets"]["oci.stale"]["version"] == "3.0.0"
+            assert "oci.opaque" not in context["targets"]
+            return context["targets"]["oci.y"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {
+            "oci.y": {"version": "1.9.0"},
+            "oci.stale": {"version": "3.0.0", "released_at": "2026-08-01T00:00:00Z"},
+            "oci.opaque": "preserve this legacy entry",
+        },
+    }), encoding="utf-8")
+    declarations = {
+        "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+        "oci.y": {
+            "oci": {"image": "ghcr.io/acme/y"},
+            "resolved": {
+                "version": "2.1.0", "age_cutoff": "2026-09-10T00:00:00Z",
+                "sources": {"oci": {
+                    "version": "2.1.0", "released_at": "2026-08-01T00:00:00Z",
+                    "age_source": "registry", "tag": "v2.1.0",
+                }},
+            },
+        },
+        "oci.stale": None,
+    }
+
+    files = versions._native_output_files(
+        tmp_path, {"oci.x": selected}, declarations, now=now,
+        outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        target_owners={"oci.x": "demo", "oci.y": "demo"},
+    )
+
+    assert (tmp_path / "out/stable.txt", "2.1.0") in files
+
+
+def test_narrow_resolve_template_missing_target_names_id_and_selection(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.missing'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.missing"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+@pytest.mark.parametrize("default", (False, True))
+def test_narrow_resolve_template_get_refuses_missing_target_even_with_default(
+    monkeypatch, tmp_path, default,
+):
+    expression = "targets.get('oci.missing', 'x')" if default else "targets.get('oci.missing')"
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ " + expression + " }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            if default:
+                return context["targets"].get("oci.missing", "x")
+            return context["targets"].get("oci.missing")
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, source):
+            assert source == "{{ " + expression + " }}"
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+def test_template_targets_get_returns_value_when_not_refused():
+    stored = {"version": "1.0.0"}
+    narrowed = versions._TemplateTargets({"oci.x": stored}, {"oci.x"})
+    assert narrowed.get("oci.x") is stored
+
+    full = versions._TemplateTargets({"oci.x": stored}, None)
+    assert full.get("oci.x") is stored
+    assert full.get("oci.missing", "default") == "default"
+    assert full.get("oci.missing") is None
+
+
+def test_template_target_projection_handles_malformed_saved_shapes():
+    assert versions._template_target_from_state({"version": 2.0}, {}, None) is None
+    no_source_map = versions._template_target_from_state(
+        {"version": "2.0", "sources": []}, {}, None,
+    )
+    assert no_source_map is not None and no_source_map["sources"] == {}
+    invalid_source = versions._template_target_from_state(
+        {"version": "2.0", "sources": {"oci": None}}, {}, None,
+    )
+    assert invalid_source is not None and invalid_source["sources"] == {}
+    assert versions._template_target_from_oci_record({"version": None}, {}, None) is None
+
+
+def test_narrow_template_refuses_target_without_valid_state_or_record(monkeypatch, tmp_path):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.missing'].version }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            return context["targets"]["oci.missing"]["version"]
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, _source):
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": {
+            "oci.missing": {"version": None},
+        },
+    }), encoding="utf-8")
+
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {
+                "oci.x": {"oci": {"image": "ghcr.io/acme/x"}},
+                "oci.missing": {"resolved": {"version": None}},
+            }, now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
+def test_native_output_refuses_oci_record_with_non_mapping_targets(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    stable = tmp_path / "versions" / "oci-images.json"
+    stable.parent.mkdir()
+    stable.write_text(json.dumps({
+        "generated_by": "cmru versions resolve", "targets": ["not", "a", "mapping"],
+    }), encoding="utf-8")
+
+    with pytest.raises(versions.VersionsError, match="unrecognized OCI output"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
         )
 
 
@@ -4330,3 +5861,700 @@ def test_python_constraints_refuse_conflicts_markers_and_tool_errors(monkeypatch
     missing_auth = {"pypi.a": {"pypi": {"name": "a", "registry": "https://pypi.org", "token_env": "CMRU_ABSENT_TOKEN"}}}
     with pytest.raises(versions.VersionsPrerequisiteError, match="CMRU_ABSENT_TOKEN"):
         versions._compile_python_constraints(tmp_path / "other", {"pypi.a": result}, missing_auth)
+
+
+def test_target_age_window_grammar_accepts_zero_and_refuses_negatives():
+    """KI-229: a target may declare `age_window_days`; 0 = no minimum age."""
+    parsed = parse_versions_section(
+        {"targets": {"own": _pypi_target(age_window_days=0), "tool": _pypi_target(age_window_days=30)}},
+        "project",
+    )
+    assert parsed["targets"]["own"]["age_window_days"] == 0
+    assert parsed["targets"]["tool"]["age_window_days"] == 30
+    assert parsed["targets"]["tool"].get("age_window_days") is not None
+    assert parse_versions_section({"targets": {"plain": _pypi_target()}}, "project")["targets"]["plain"].get("age_window_days") is None
+    # `age_window_days` is an allowed target key, so this refusal must come from
+    # the value check and not from the unknown-key check (which a lazily cached
+    # allowed-key set could otherwise masquerade as).
+    for invalid in (-1, True, False, 1.5, "0", [0]):
+        with pytest.raises(ValueError, match="must be an integer >= 0 \\(0 = no minimum age\\)"):
+            parse_versions_section({"targets": {"own": _pypi_target(age_window_days=invalid)}}, "project")
+    with pytest.raises(ValueError, match="unknown keys"):
+        parse_versions_section({"targets": {"own": _pypi_target(window_days=0)}}, "project")
+    assert parse_versions_section(
+        {"targets": {"own": _pypi_target(age_window_days=0)}}, "project",
+    )["targets"]["own"]["age_window_days"] == 0
+
+
+def test_report_shows_the_age_window_actually_applied():
+    """KI-229: the window each target was judged by is visible in review."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    own = _result("own", "pypi", "1.0.0", now - timedelta(days=1), age_window_days=0)
+    external = _result("requests", "pypi", "2.32.0", now - timedelta(days=30))
+    rows = [
+        versions._report_record(own, {"mode": "single", "constraint": "*"}),
+        versions._report_record(external, {"mode": "single", "constraint": "*"}),
+    ]
+    assert rows[0]["age_window_days"] == 0
+    assert rows[1]["age_window_days"] == 14
+    report = versions._render_report(rows)
+    assert "AGE WINDOW" in report
+    assert "0d" in report and "14d" in report
+
+
+def test_target_age_window_guard_refuses_a_value_the_grammar_would_have_refused():
+    """The resolver's own guard: a non-integer window is refused, never arithmetic.
+
+    The grammar (`parse_versions_section`) already refuses these, so this is the
+    second lock: a table that reached resolution some other way must not turn a
+    bool or a negative into a `timedelta` argument.
+    """
+    assert versions._target_age_window({}, 14) == 14
+    assert versions._target_age_window({"age_window_days": 0}, 14) == 0
+    assert versions._target_age_window({"age_window_days": 30}, 14) == 30
+    for invalid in (-1, True, False, 1.5, "0"):
+        with pytest.raises(versions.VersionsError, match="age_window_days must be an integer >= 0"):
+            versions._target_age_window({"age_window_days": invalid}, 14)
+
+
+
+def _fake_listing(monkeypatch, pages):
+    """A fake OCI ``tags/list`` for KI-230's cap probe: no network, real counting."""
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: iter(list(pages)))
+
+
+def _refusal_message(exc_info) -> str:
+    return str(exc_info.value)
+
+
+def test_rolling_refusal_names_the_cutoff_eligibility_and_every_supported_remedy(monkeypatch):
+    """KI-230: a rolling too-young refusal says when it is eligible and how to proceed."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    digest = "sha256:" + "a" * 64
+    published = now - timedelta(days=2)
+    candidate = registry.Candidate(
+        "26-slim", published, "oci-registry-last-modified", "26-slim", digest,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+    # `26-slim` derives `{version}-slim`; three listed tags match it, all under
+    # the ceiling, so the SemVer switch is genuinely available.
+    _fake_listing(monkeypatch, [["26.0-slim", "26.1-slim", "latest", "26-slim"]])
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/node", "tag": "26-slim", "selection": "rolling"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "node", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    cutoff = now - timedelta(days=14)
+    assert versions._timestamp(cutoff) in message
+    # Published 2 days ago under a 14-day window: 12 more days until eligible.
+    assert f"eligible from {versions._timestamp(published + timedelta(days=14))}" in message
+    assert "(12 days remaining)" in message
+    # Every remedy, with the number to write.
+    assert "switch to SemVer selection with `tag = \"{version}-slim\"`" in message
+    assert "(3 tags match it, at or below the 5000-tag match ceiling)" in message
+    assert "`0` = no minimum age" in message
+    assert "own tools and own releases only" in message
+    assert "external tools keep the 14-day window by default" in message
+    assert "is not supported for rolling selection" in message
+    assert "it is for SemVer selection" in message
+    # The pin remedy; a rolling scan does not know the newest eligible tag cheaply,
+    # so the message says exactly that instead of inventing one.
+    assert "literal versioned tag that is age-eligible now" in message
+    # A rolling refusal must never promise the exact-override path...
+    assert "override is supported here" not in message
+    # ...and must keep the weak-evidence warning content available.
+    assert "CMRU versions: warning" not in message or "publisher-supplied" in message
+
+
+def test_semver_refusal_lists_remedies_and_keeps_the_weak_evidence_warning_last(monkeypatch):
+    """KI-230: the SemVer no-eligible-version refusal carries the same content.
+
+    REV-C2: the tail position is asserted, not just the warning's presence — the
+    old name claimed "warning last" while the body only checked `in message`.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    fresh = registry.Candidate(
+        "26.1.0", now - timedelta(days=1), "oci-image-created-fallback", "26.1.0-slim",
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_: {"26.1.0": fresh})
+    _fake_listing(monkeypatch, [["26.1.0-slim", "latest"]])
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/node", "tag": "{version}-slim"},
+    }
+    with pytest.raises(versions.VersionsError, match="no age-eligible version") as caught:
+        versions._resolve_target(
+            "node", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert f"eligible from {versions._timestamp(fresh.released_at + timedelta(days=14))}" in message
+    assert "(13 days remaining)" in message
+    assert "already uses SemVer selection with `tag = \"{version}-slim\"`" in message
+    assert "(1 matching tag)" in message
+    assert "`0` = no minimum age" in message
+    assert "override is supported here" in message
+    assert "set a future expires date after review" in message
+    # The remedy forms that apply to a SemVer target, numbered in the order they
+    # print (the literal-versioned-tag form only applies to rolling selection):
+    # the template it already uses with its measured count, the per-target window
+    # including `0`, and the override that needs a future `expires`.
+    numbered = [f"({index}) " for index in (1, 2, 3)]
+    remedy_offsets = [message.rindex(marker) for marker in numbered]
+    assert remedy_offsets == sorted(remedy_offsets)
+    assert "(1) this source already uses SemVer selection" in message
+    assert "(2) raise this target's `age_window_days`" in message
+    assert "(3) an exact `version` + `reason` override is supported here" in message
+    # The weak-evidence warning is the TAIL of that same message (SPEC S2.7).
+    warning = (
+        "CMRU versions: warning: project:node uses publisher-supplied OCI image-created "
+        "time because the registry has no Last-Modified timestamp"
+    )
+    assert message.endswith(warning)
+    assert message.rindex("CMRU versions: warning") > max(remedy_offsets)
+    assert "not supported for rolling selection" not in message
+
+
+def test_override_bypass_refusal_states_the_cutoff_eligibility_and_remedies(monkeypatch):
+    """REV-C2: the too-new exact override is an age-window refusal like the others.
+
+    It used to hand-roll its message, so it named neither the cutoff nor
+    `eligible from` nor the remedies CMRU honours, while SPEC S2.7 says *every*
+    age-window refusal MUST state them. It now goes through
+    :func:`versions._too_young_error` with the same measured match count the other
+    SemVer refusals print, so this witness pins: the published timestamp and the
+    cutoff, when the declared version becomes eligible (with its day count), the
+    measured count of the target's own template, the remedy list with the future
+    `expires` date, and the weak-evidence warning as the tail.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    published = now - timedelta(days=2)
+    candidate = registry.Candidate(
+        "26.1.0", published, "oci-image-created-fallback", "26.1.0-slim",
+    )
+    monkeypatch.setattr(versions, "candidate_for", lambda *_: candidate)
+    # Two of these three listed tags match `{version}-slim` under `*`.
+    _fake_listing(monkeypatch, [["26.1.0-slim", "26.0-slim", "latest"]])
+    target = {
+        "mode": "single", "constraint": "*", "version": "26.1.0", "reason": "reviewed pin",
+        "oci": {"image": "ghcr.io/acme/app", "tag": "{version}-slim"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "app", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "exact override '26.1.0'" in message
+    assert "is newer than the 14-day age cutoff" in message
+    assert versions._timestamp(published) in message
+    assert versions._timestamp(now - timedelta(days=14)) in message
+    # Two days old under a 14-day window: 12 more days until eligible.
+    assert f"eligible from {versions._timestamp(published + timedelta(days=14))}" in message
+    assert "(12 days remaining)" in message
+    # The measured count of this target's own template, and the remedies.
+    assert 'this source already uses SemVer selection with `tag = "{version}-slim"`' in message
+    assert "(2 matching tags)" in message
+    assert "`0` = no minimum age" in message
+    assert "override is supported here" in message
+    assert "set a future expires date after review" in message
+    assert "not supported for rolling selection" not in message
+    warning = (
+        "CMRU versions: warning: project:app uses publisher-supplied OCI image-created "
+        "time because the registry has no Last-Modified timestamp"
+    )
+    assert message.endswith(warning)
+    assert message.rindex("CMRU versions: warning") > message.rindex("(3) ")
+
+    # An unreadable listing must not become a count here either (F4's rule, on
+    # this path): the message says the count could not be obtained.
+    def unreachable(_self):
+        raise registry.RegistryError("could not reach registry https://ghcr.io/v2/acme/app/tags/list")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", unreachable)
+    with pytest.raises(versions.VersionsError) as unread:
+        versions._resolve_target(
+            "app", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    unread_message = _refusal_message(unread)
+    assert "the matched tag count could not be obtained" in unread_message
+    assert "None" not in unread_message
+    assert "matching tags)" not in unread_message
+    assert "set a future expires date after review" in unread_message
+
+
+def test_override_bypass_refusal_offers_no_semver_advice_outside_oci(monkeypatch):
+    """REV-C2: a non-OCI override gets the window/override remedies, no tag advice."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        versions, "candidate_for", lambda *_: _candidate("2.33.0", now - timedelta(days=2)),
+    )
+
+    def no_listing(_self):
+        raise AssertionError("a non-OCI override refusal must never page a registry")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", no_listing)
+    target = _pypi_target(version="2.33.0", reason="urgent fix")
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "requests", target, age_window_days=14, resolved_at=now, owner="root",
+        )
+    message = _refusal_message(caught)
+    assert f"eligible from {versions._timestamp(now - timedelta(days=2) + timedelta(days=14))}" in message
+    assert "(12 days remaining)" in message
+    assert "set a future expires date after review" in message
+    assert "`0` = no minimum age" in message
+    # No OCI source table means no tag template, so no SemVer remedy at all.
+    assert "this source already uses SemVer selection" not in message
+    assert "switch to SemVer selection" not in message
+    assert "matching tag" not in message
+
+
+def test_semver_advice_is_withheld_above_the_match_ceiling(monkeypatch):
+    """KI-230: never recommend a SemVer switch the tool would then refuse (KI-123)."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    digest = "sha256:" + "a" * 64
+    candidate = registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim", digest,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+    over = registry.MAX_OCI_TAG_MATCHES + 1
+    # One page whose matches are already past the ceiling: the probe still counts
+    # them (that is the number the message has to name) and the advice withholds.
+    _fake_listing(monkeypatch, [[f"26.{index}-slim" for index in range(over)]])
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/node", "tag": "26-slim", "selection": "rolling"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "node", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "SemVer selection is not available for this image" in message
+    assert f"{over} tags match" in message
+    assert f"above the {registry.MAX_OCI_TAG_MATCHES}-tag match ceiling" in message
+    assert "switch to SemVer selection with `tag = \"{version}-slim\"`" not in message
+    # The remedies that do apply are still offered.
+    assert "`0` = no minimum age" in message
+    assert "is not supported for rolling selection" in message
+
+
+def test_age_refusal_offers_no_invented_template_and_no_listing_probe(monkeypatch):
+    """KI-230: a non-version-led rolling tag has no derivable template."""
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    digest = "sha256:" + "a" * 64
+    candidate = registry.Candidate(
+        "latest", now - timedelta(days=13), "oci-registry-last-modified", "latest", digest,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+
+    def no_listing(_self):
+        raise AssertionError("a refusal must not page the registry without a derivable template")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", no_listing)
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "docker.io/library/debian", "tag": "latest", "selection": "rolling"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "debian", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert versions._rolling_semver_template("26-slim") == "{version}-slim"
+    assert versions._rolling_semver_template("1.2") == "{version}"
+    assert versions._rolling_semver_template("bookworm-slim") is None
+    assert versions._rolling_semver_template("latest") is None
+    assert "switch to SemVer selection with a `tag` template of your own" in message
+    assert "not version-led" in message
+    assert f"most {registry.MAX_OCI_TAG_MATCHES} tags" in message
+    assert "(1 day remaining)" in message
+
+
+def test_cap_status_is_over_only_past_the_ceiling_and_unknown_only_when_unread(monkeypatch):
+    """KI-230: the cap status is a comparison; indeterminacy is its own state."""
+    source = {"image": "ghcr.io/acme/app", "tag": "v{version}"}
+    _fake_listing(monkeypatch, [[f"v{index}.0.0" for index in range(registry.MAX_OCI_TAG_MATCHES)]])
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (
+        registry.MAX_OCI_TAG_MATCHES, "under",
+    )
+    _fake_listing(monkeypatch, [[f"v{index}.0.0" for index in range(registry.MAX_OCI_TAG_MATCHES + 1)]])
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (
+        registry.MAX_OCI_TAG_MATCHES + 1, "over",
+    )
+
+    def unreachable(_self):
+        raise registry.RegistryError("could not reach registry https://ghcr.io/v2/acme/app/tags/list")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", unreachable)
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (None, "unknown")
+    # ...and that state reaches the message as a withheld recommendation.
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    candidate = registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim",
+        "sha256:" + "a" * 64,
+    )
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: candidate)
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "node",
+            {"mode": "single", "constraint": "*", "oci": {
+                "image": "docker.io/library/node", "tag": "26-slim", "selection": "rolling",
+            }},
+            age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "SemVer selection could not be assessed" in message
+    assert 'switch to SemVer selection with `tag = "{version}-slim"' not in message
+
+
+def test_semver_refusal_never_prints_a_count_it_could_not_measure(monkeypatch):
+    """F4: a non-rolling refusal with an unreadable listing states no match count.
+
+    The existing unknown-status test drives a ROLLING target, which reaches the
+    `else` branch; a SemVer target takes the `elif not rolling` branch, where the
+    count used to be interpolated before `status` was consulted, printing
+    `(None matching tags)`.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    fresh = registry.Candidate(
+        "26.1.0", now - timedelta(days=1), "oci-registry-last-modified", "26.1.0-slim",
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_: {"26.1.0": fresh})
+
+    def unreachable(_self):
+        raise registry.RegistryError("could not reach registry https://ghcr.io/v2/acme/app/tags/list")
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", unreachable)
+    assert versions._oci_match_cap_status(
+        {"image": "ghcr.io/acme/app", "tag": "26.1.0-slim"}, "26.1.0-slim", "*",
+    ) == (None, "unknown")
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "ghcr.io/acme/app", "tag": "26.1.0-slim"},
+    }
+    with pytest.raises(versions.VersionsError) as caught:
+        versions._resolve_target(
+            "app", target, age_window_days=14, resolved_at=now, owner="project",
+        )
+    message = _refusal_message(caught)
+    assert "already uses SemVer selection with `tag = \"26.1.0-slim\"`" in message
+    assert "could not be obtained" in message and "did not answer" in message
+    assert "None" not in message
+    assert "matching tags" not in message and "matching tag)" not in message
+    # The rest of the compliant refusal is unchanged: eligibility and the
+    # remedies an operator can actually apply are still there.
+    assert f"eligible from {versions._timestamp(fresh.released_at + timedelta(days=14))}" in message
+    assert "(13 days remaining)" in message
+    assert "`0` = no minimum age" in message
+    assert "override is supported here" in message
+
+
+def test_cap_probe_propagates_a_rate_limit_rather_than_an_unreadable_listing(
+    monkeypatch, capsys, tmp_path,
+):
+    """REV-C3: a 429 during the cap probe is a rate limit (exit 5), not `"unknown"`.
+
+    ``_oci_match_cap_status`` used to fold every :class:`registry.RegistryError`
+    into ``(None, "unknown")``, so a rate limit reached the operator as "the
+    listing could not be read" and the refusal that decorates it exited 2. The
+    two states are different: ``"unknown"`` means a comparison could not be made,
+    a 429 means the registry refused this run and a rerun after its window
+    succeeds (CONSUMERS.md's exit-5 contract). The tags exist in both cases, but
+    only one of them is worth retrying.
+    """
+    source = {"image": "ghcr.io/acme/app", "tag": "v{version}"}
+
+    def limited(_self):
+        raise registry.RegistryRateLimitedError("registry rate limit (HTTP 429)", window=3600)
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", limited)
+    # (a) the probe itself propagates: it does not answer "unknown" for a 429.
+    with pytest.raises(registry.RegistryRateLimitedError):
+        versions._oci_match_cap_status(source, "v{version}", "*")
+    # ...and the unreadable-listing state is still exactly what it was, so this
+    # test pins the distinction rather than only the new arm.
+    monkeypatch.setattr(
+        registry._OCIClient, "iter_pages",
+        lambda _self: (_ for _ in ()).throw(registry.RegistryError("could not reach registry")),
+    )
+    assert versions._oci_match_cap_status(source, "v{version}", "*") == (None, "unknown")
+
+    # (b) end to end: a rolling refusal that must measure the ceiling exits 5.
+    # Before this fix the same path exited 2 through the refusal it decorates.
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", limited)
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim",
+        "sha256:" + "a" * 64,
+    ))
+    rolling_root = (
+        '[versions]\nage_window_days = 14\n\n[versions.targets."oci.node"]\n'
+        'mode = "single"\nconstraint = "*"\n\n[versions.targets."oci.node".oci]\n'
+        'image = "docker.io/library/node"\ntag = "26-slim"\nselection = "rolling"\n'
+    )
+    root_config, _project_root = _estate(tmp_path, root_versions=rolling_root)
+    monkeypatch.chdir(tmp_path)
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.RATE_LIMITED
+    ) == 5
+    error = capsys.readouterr().err
+    # The operator gets the documented 429 answer, not a false "unreadable listing".
+    assert "HTTP 429" in error
+    assert "rerun the same command after the rate-limit window" in error
+    assert "could not be assessed" not in error
+    assert "did not answer" not in error
+
+
+# --- KI-232: an age-window refusal is a policy refusal (exit 4) -----------------------------
+
+
+def test_age_window_refusal_is_one_refused_error_at_every_refusal_site():
+    """KI-232: every age-window refusal raises the same refused type, so every
+    shape reaches the same exit code.
+
+    The three sites are the rolling literal, the SemVer no-eligible-version path
+    and the REV-C2 exact override; all of them end in
+    :func:`versions._too_young_error`, which builds one :class:`VersionsRefusedError`.
+    A shape that fell back to a plain :class:`versions.VersionsError` would exit 2
+    again, which is exactly what this pins.
+    """
+    assert issubclass(versions.VersionsRefusedError, versions.VersionsError)
+    from cmru.errors import RefusedBeforeChange
+
+    assert issubclass(versions.VersionsRefusedError, RefusedBeforeChange)
+    assert versions.VersionsRefusedError.default_exit_code == versions.exit_codes.REFUSED == 4
+
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    cutoff = now - timedelta(days=14)
+    too_young = _candidate("2.33.0", now - timedelta(days=1))
+    built = versions._too_young_error(
+        "oci.app", too_young, cutoff, 14, owner="project", subject="exact override '2.33.0'",
+        resolved_at=now, rolling=False, semver_template=None, cap_status=(None, "no-template"),
+    )
+    assert isinstance(built, versions.VersionsRefusedError)
+    # The message is unchanged by the reclassification: it still states the cutoff
+    # and the remedies (SPEC S2.7), so an exit code never replaces the report.
+    assert "is newer than the 14-day age cutoff" in str(built)
+    assert "To proceed:" in str(built)
+
+
+def test_a_policy_refusal_exits_four_and_an_unsatisfiable_constraint_still_exits_two(
+    monkeypatch, capsys, tmp_path,
+):
+    """KI-232: `versions resolve` separates a too-young target (exit 4) from an
+    invalid declaration (exit 2).
+
+    Both runs below are one root target with one registry answer; the only
+    difference is whether a candidate exists that merely fails the window. The
+    first is a policy refusal (nothing is invalid, a rerun after the window
+    succeeds); the second can never succeed, so it keeps `CONFIG_ERROR`. Ending
+    with one exit code for both would hide a misconfiguration behind "wait two
+    weeks" -- the reverse of the funnel this pins.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+
+    def resolve(root_config: Path) -> int:
+        return versions.main(["resolve", "all", "--config", str(root_config)])
+
+    def pypi_root(constraint: str) -> str:
+        return (
+            '[versions]\nage_window_days = 14\n\n[versions.targets."pypi.demo"]\n'
+            f'mode = "single"\nconstraint = "{constraint}"\n\n'
+            '[versions.targets."pypi.demo".pypi]\nname = "demo"\nregistry = "https://pypi.org"\n'
+        )
+
+    # (a) too young: the release exists, it is 1 day old under a 14-day window.
+    monkeypatch.setattr(
+        versions, "candidates", lambda *_: {"2.0.0": _candidate("2.0.0", now - timedelta(days=1))},
+    )
+    root_config, project_root = _estate(tmp_path, root_versions=pypi_root("*"))
+    before = (project_root / "cmru.toml").read_bytes()
+    assert resolve(root_config) == versions.exit_codes.REFUSED == 4
+    error = capsys.readouterr().err
+    # The refusal still reads as an age-window refusal (SPEC S2.7): the cutoff
+    # arithmetic and the eligibility stamp, not just the code.
+    assert "has no age-eligible version" in error
+    assert "newer than the cutoff" in error
+    assert f"eligible from {versions._timestamp(now - timedelta(days=1) + timedelta(days=14))}" in error
+    # A refusal writes nothing: the invariant `_run_resolve` already keeps.
+    assert (project_root / "cmru.toml").read_bytes() == before
+
+    # (b) no candidate satisfies the constraint at all: never fixable by waiting.
+    monkeypatch.setattr(
+        versions, "candidates",
+        lambda *_: {"3.0.0": _candidate("3.0.0", now - timedelta(days=400))},
+    )
+    root_config, _project_root = _estate(tmp_path, root_versions=pypi_root(">=1.0.0,<2.0.0"))
+    assert resolve(root_config) == versions.exit_codes.CONFIG_ERROR == 2
+    assert "no compatible candidates" in capsys.readouterr().err
+
+
+def test_a_rate_limit_still_wins_over_a_policy_refusal(monkeypatch, capsys, tmp_path):
+    """KI-232: the exit-4 arm must not shadow exit 5.
+
+    A too-young rolling target whose refusal has to measure the match ceiling
+    can meet a 429 during that probe. The registry answer is the retryable one
+    (exit 5, rerun after the window) and it must stay the answer, because the
+    refusal never happens: the run is stopped by the registry, not by policy.
+    Ordered the other way (the refused arm first) this path would report 4 and
+    send the operator to wait two weeks instead of to the rate-limit window.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "oci_rolling_candidate", lambda _source: registry.Candidate(
+        "26-slim", now - timedelta(days=1), "oci-registry-last-modified", "26-slim",
+        "sha256:" + "a" * 64,
+    ))
+
+    def limited(_self):
+        raise registry.RegistryRateLimitedError("registry rate limit (HTTP 429)", window=3600)
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", limited)
+    root_config, _project_root = _estate(tmp_path, root_versions=(
+        '[versions]\nage_window_days = 14\n\n[versions.targets."oci.node"]\n'
+        'mode = "single"\nconstraint = "*"\n\n[versions.targets."oci.node".oci]\n'
+        'image = "docker.io/library/node"\ntag = "26-slim"\nselection = "rolling"\n'
+    ))
+    monkeypatch.chdir(tmp_path)
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.RATE_LIMITED
+    ) == 5
+    error = capsys.readouterr().err
+    assert "HTTP 429" in error and "age cutoff" not in error
+
+
+def test_one_sweep_reports_every_too_young_target_and_writes_nothing(monkeypatch, capsys, tmp_path):
+    """KI-232 item 2: one `resolve` names every blocker, not only the first.
+
+    Two too-young targets in one run: the sweep collects both refusals and prints
+    one report naming each target with its own per-target reason (its cutoff,
+    eligibility and remedies), rejects the run once with exit 4, and still writes
+    no config file. Before the collect rule the second target was invisible until
+    a second run, which is the half of KI-232 this pins. The old first-failure
+    behaviour fails this at `assert "pypi.second" in error`.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+
+    def pypi_targets(*names: str) -> str:
+        tables = "".join(
+            f'\n[versions.targets."{target_id}"]\nmode = "single"\nconstraint = "*"\n'
+            f'\n[versions.targets."{target_id}".pypi]\nname = "{name}"\n'
+            'registry = "https://pypi.org"\n'
+            for target_id, name in ((f"pypi.{name}", name) for name in names)
+        )
+        return f"[versions]\nage_window_days = 14\n" + tables
+
+    releases = {name: {"2.0.0": _candidate("2.0.0", now - timedelta(days=1))} for name in ("first", "second")}
+
+    def _candidates(_family, source, _constraint, *_args):
+        return releases[source["name"]]
+
+    monkeypatch.setattr(versions, "candidates", _candidates)
+    root_config, project_root = _estate(tmp_path, root_versions=pypi_targets("first", "second"))
+    before = (project_root / "cmru.toml").read_bytes()
+
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.REFUSED
+    ) == 4
+    error = capsys.readouterr().err
+    # Both blockers, each with the per-target reason it was refused for. The
+    # report is read line by line: the remedy list of one refusal also mentions
+    # the cutoff, so a bare substring count over the whole text would not prove
+    # that each target got its own reason.
+    assert "2 version target(s) refused by the age window" in error
+    refusal_lines = [line for line in error.splitlines() if line.startswith("- root/pypi.")]
+    assert [line.split(":")[0] for line in refusal_lines] == ["- root/pypi.first", "- root/pypi.second"]
+    for line, target_id in zip(refusal_lines, ("pypi.first", "pypi.second"), strict=True):
+        assert f"target '{target_id}' source pypi has no age-eligible version" in line
+        assert "newer than the cutoff" in line
+        assert f"eligible from {versions._timestamp(now - timedelta(days=1) + timedelta(days=14))}" in line
+    # A refused sweep still writes nothing (the `_run_resolve` invariant).
+    assert (project_root / "cmru.toml").read_bytes() == before
+
+
+def test_a_sweep_with_a_declaration_blocker_and_a_refusal_exits_two(monkeypatch, capsys, tmp_path):
+    """KI-232 item 2 (D-180's rule): a mixed sweep reports exit 2, not 4.
+
+    Exit 4 promises "a rerun after the window succeeds". With one target that
+    needs a declaration change in the same report that promise is false, so the
+    report keeps the declaration code and still names both blockers with their
+    own reasons. Reporting 4 here would send the operator to wait two weeks for
+    a config that will never resolve.
+    """
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.chdir(tmp_path)
+
+    root_versions = (
+        '[versions]\nage_window_days = 14\n'
+        '\n[versions.targets."pypi.young"]\nmode = "single"\nconstraint = "*"\n'
+        '\n[versions.targets."pypi.young".pypi]\nname = "young"\nregistry = "https://pypi.org"\n'
+        '\n[versions.targets."pypi.unsatisfiable"]\nmode = "single"\nconstraint = "<2.0.0"\n'
+        '\n[versions.targets."pypi.unsatisfiable".pypi]\nname = "unsatisfiable"\n'
+        'registry = "https://pypi.org"\n'
+    )
+    # The first target's only release is 1 day old (too young); the second's only
+    # release is 400 days old but violates its constraint (never fixable by waiting).
+    releases = {
+        "young": {"2.0.0": _candidate("2.0.0", now - timedelta(days=1))},
+        "unsatisfiable": {"2.0.0": _candidate("2.0.0", now - timedelta(days=400))},
+    }
+
+    def _candidates(_family, source, _constraint, *_args):
+        return releases[source["name"]]
+
+    monkeypatch.setattr(versions, "candidates", _candidates)
+    root_config, project_root = _estate(tmp_path, root_versions=root_versions)
+    before = (project_root / "cmru.toml").read_bytes()
+
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    # Both blockers are in the one report, each with its own reason.
+    assert "2 version target(s) could not be resolved" in error
+    assert "at least one of them needs a declaration change" in error
+    assert "- root/pypi.young: " in error and "has no age-eligible version" in error
+    assert "- root/pypi.unsatisfiable: " in error and "registry returned no compatible candidates" in error
+    # A single blocker is re-raised unchanged, so the report never wraps one.
+    assert "1 version target(s)" not in error
+    assert (project_root / "cmru.toml").read_bytes() == before

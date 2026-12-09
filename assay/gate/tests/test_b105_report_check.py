@@ -531,19 +531,65 @@ def test_accepts_only_exact_pass_for_both_registered_lanes(
         (
             "wrong-required-env-value",
             lambda lane: lane["infrastructure"].update(
-                **{"ASSAY_RESOURCE_OBSERVER_SOCKET": "required-env:OTHER"}
+                **{
+                    "ASSAY_RESOURCE_OBSERVER_SOCKET": {
+                        "source": "required-env:OTHER",
+                        "identity": False,
+                        "reason": "host observer transport socket",
+                    }
+                }
             ),
         ),
         (
             "literal-infrastructure-value",
             lambda lane: lane["infrastructure"].update(
-                **{"ASSAY_RESOURCE_OBSERVER_SOCKET": "/tmp/observer.sock"}
+                **{
+                    "ASSAY_RESOURCE_OBSERVER_SOCKET": {
+                        "source": "/tmp/observer.sock",
+                        "identity": False,
+                        "reason": "host observer transport socket",
+                    }
+                }
             ),
+        ),
+        (
+            "missing-reason",
+            lambda lane: lane["infrastructure"]["ASSAY_RESOURCE_OBSERVER_SOCKET"].pop("reason"),
+        ),
+        (
+            "empty-reason",
+            lambda lane: lane["infrastructure"]["ASSAY_RESOURCE_OBSERVER_SOCKET"].update(reason=""),
+        ),
+        (
+            "identity-enabled",
+            lambda lane: lane["infrastructure"]["ASSAY_RESOURCE_OBSERVER_SOCKET"].update(identity=True),
+        ),
+        (
+            "extra-infrastructure-declaration-key",
+            lambda lane: lane["infrastructure"]["ASSAY_RESOURCE_OBSERVER_SOCKET"].update(extra="no"),
         ),
         (
             "extra-infrastructure-key",
             lambda lane: lane["infrastructure"].update(
-                **{"EXTRA_OBSERVER_SOCKET": "required-env:EXTRA_OBSERVER_SOCKET"}
+                **{
+                    "EXTRA_OBSERVER_SOCKET": {
+                        "source": "required-env:EXTRA_OBSERVER_SOCKET",
+                        "identity": False,
+                        "reason": "not allowed",
+                    }
+                }
+            ),
+        ),
+        (
+            "identity-false-on-another-fact",
+            lambda lane: lane["infrastructure"].update(
+                **{
+                    "EXTRA_OBSERVER_SOCKET": {
+                        "source": "required-env:EXTRA_OBSERVER_SOCKET",
+                        "identity": False,
+                        "reason": "not allowed",
+                    }
+                }
             ),
         ),
         ("non-empty-env", lambda lane: lane.update(env={"EXTRA": "value"})),

@@ -48,13 +48,13 @@ holds the full bodies.
 | HOB-39 | A range answer is the stored payload bytes (a whole `proto` BLOCK) plus the record's time and incarnations, not decoded `model` values with quality codes: the join needs `proto`/`model`, which `HOB-27` forbids | Major | OPEN (folded into the HOB-62 history read-view design) |
 | HOB-40 | No focus tier is configured by `plan_v4`; the tier machinery accepts one, but the plan does not yet say what a focus tier keeps | Minor | OPEN (plan decision) |
 | HOB-41 | No golden fixture has a non-zero record pad, so the padding rule is pinned by unit tests on each side, not by a cross-language file | Minor | OPEN |
-| HOB-45 | Rust R2/R3 remain unregistered for hostobs: no `assay-r2` (cargo-mutants ingestion) or `assay-r3` (canary) lane exists, so test quality rests on the hand-mutation campaigns | Major | OPEN (assay R-3b/R-4) |
-| HOB-54 | The probe's serving loop does not exist yet; `FrameReader`, `ModeDetect`, `ConnTimers`, `StreamDicts`, `SendHub`, the envelope checks, the Rust client (`crates/client`) and the Python client (reader, decoder, `StreamDicts`, `rate()`, `conn.py`, `profiling.py`, `mark.py`) exist | Major | OPEN (closes at the HOB-63 live slice) |
+| HOB-45 | Rust R2 is registered as a hand-run changed-lines lane but has no hostobs-sized campaign yet; R3 remains unregistered | Major | OPEN (R2 K15; R3 R-4) |
+| HOB-54 | The probe's serving loop does not exist yet; `FrameReader`, `ModeDetect`, `ConnTimers`, `StreamDicts`, `SendHub`, the envelope checks, the Rust client (`crates/client`) and the Python client (reader, decoder, `StreamDicts`, `rate()`, `conn.py`, `profiling.py`, `mark.py`) exist | Major | CLOSED (live slice shown on a VM 2026-11-24; see the entry) |
 | HOB-59 | `Tier::append` and `Store::evict` drop the partial `Evicted` (counts and notes) when an eviction fails after a partial pass | Minor | OPEN |
 | HOB-60 | `Store::notes` visibility is decided by name, not by directory, and the store's eviction-notes ring is redundant with the tiers' `scan.notes` through the public API | Minor | OPEN |
 | HOB-61 | `json.rs` `skip_ws` / `string_end` `+=` to `*=` are pure infinite loops: suite-level TIMEOUT under `assay-r2` by nature (accepted known limit; expected 0 MISSED + 2 TIMEOUT) | Minor | OPEN (accepted; moot after HOB-68) |
-| HOB-62 | No production history, process or provenance source | Major | OPEN (2026-11-24 Opus design review) |
-| HOB-63 | M2 ordered consumer-first: P5-live slice before P5b-3 merges | Major | OPEN (2026-11-24 Opus design review) |
+| HOB-62 | P5b-3 supplies typed injected history/process serving over the existing socket driver, but there is no production store, `/proc`, cgroup-membership or provenance reader; P5c must also pin and bound snapshot label facts and immutable history views; M2 must not claim a live exit demo until those bounded sources exist | Major | OPEN (P5b-3 typed serving exists; P5c production source package required before M2 live-exit claim) |
+| HOB-63 | M2 ordered consumer-first: P5-live slice before P5b-3 merges | Major | OPEN (live half closed by P-11; history half awaits P-17) |
 | HOB-64 | Workspace unification (crate half of plan P4) | Major | OPEN (2026-11-24 Opus design review) |
 | HOB-65 | No server-side pending requests | Major | OPEN (2026-11-24 Opus design review) |
 | HOB-66 | Probe process/thread model undocumented | Major | OPEN (2026-11-24 Opus design review) |
@@ -81,15 +81,26 @@ holds the full bodies.
 | HOB-87 | The conformance lane prints a Python traceback when `cargo metadata` yields no JSON line | Minor | OPEN (P-hostobs-09 r2) |
 | HOB-88 | The image-contract test checks `--locked`/`--offline` only on build and metadata lines | Minor | OPEN (P-hostobs-09 r2) |
 | HOB-89 | The conformance lane's 10-minute budget was never measured on a complete cold run | Minor | OPEN (P-hostobs-09 r1/r2) |
-| HOB-90 | rustix 1.1.6 `socket_peercred` has undefined behavior when the peer pid is invisible | Major | OPEN (P-hostobs-09 report; constraint documented) |
+| HOB-90 | rustix 1.1.6 `socket_peercred` has undefined behavior when the peer pid is invisible | Major | RESOLVED (M3 B1 raw `SO_PEERCRED` guard) |
 | HOB-91 | `max_rows` up to 4,096 is accepted but the default `max_block_bytes` fits only about 1,200 rows | Minor | OPEN (P-hostobs-09 report) |
-| HOB-92 | `SIGTERM` keeps its default action; the graceful stop path is required before P-16 | Major | OPEN (P-hostobs-09 decision) |
+| HOB-92 | `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends | Major | OPEN (P-hostobs-09 decision) |
 | HOB-93 | P-hostobs-09 residual doc and test nits | Minor | OPEN (P-hostobs-09 r2) |
 | HOB-94 | `current` before the first tick answers `internal`, but WIRE §4.7's live-block rule names `unavailable` | Major | OPEN (P-hostobs-11(a) r1 candidate 3) |
 | HOB-95 | The `selftest` lane never builds or runs the example tests | Minor | OPEN (P-hostobs-11(a) r1/r2) |
 | HOB-96 | The `conformance` lane never exercises the live demo | Minor | OPEN (P-hostobs-11(a) r1/r2) |
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
-| HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | OPEN (P-hostobs-12 r1/r2, P-11(b) VM report) |
+| HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
+| HOB-99 | The probe's self-overhead is unmeasured on native hardware with a release build | Major | OPEN (P-11(b) final review F1) |
+| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | OPEN (P-11(b) final review F2/F5/F7) |
+| HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
+| HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
+| HOB-103 | Effective CPU time needs server-side M5 window verbs and event attribution | Major | OPEN (M5 window/1) |
+| HOB-104 | CPU model and benchmark records are outside the current hostobs metric model | Major | OPEN (M6 host/1) |
+| HOB-105 | Containerized assay has no launcher handoff for the host cgroup key | Major | OPEN (core launcher) |
+| HOB-106 | Event issuer cgroup attribution is not verified against a sampled cgroup | Major | OPEN (consumer policy and verified peer binding) |
+| HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
+| HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
+| HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | OPEN (M3 B5) |
 
 ---
 
@@ -636,27 +647,27 @@ cross-language case needs a body (an id table plus a payload) whose length is no
 and decoded by `golden_segment.rs`, plus the Python decoder reading the Rust writer's padded
 output.
 
-## HOB-45 — Rust R2 and R3 are unregistered for hostobs
+## HOB-45 — Rust R2 has no hostobs-sized run and R3 is unregistered
 
-**Where:** `hostobs/run-gate.toml` and `hostobs/assay.toml` (no `assay-r2`/`assay-r3`
-lane); assay `nyxloom-trove/4-backlog.md` B245 (R-3b, cargo-mutants ingestion) and B246
-(R-4, Rust canaries).
+**Where:** `hostobs/run-gate.toml` (`[lanes.assay-r2]`) and `hostobs/assay.toml`
+(`[lanes.assay-r2]`, changed-line `source_roots`); assay `nyxloom-trove/4-backlog.md` B245
+(R-3b, cargo-mutants ingestion) and B246 (R-4, Rust canaries).
 
-With `assay-r1` registered the workspace has an assay-judged R1 line verdict. The
-remaining two tiers do not exist for Rust in assay at all: R2 needs
-the `cargo-mutants-outcomes` report parser and the `ASSAY_CHANGED_DIFF` handoff (B245), and
-R3 needs the rustc `UNCOVERED_LINES` injector plus a receipt-writing test-break canary
-(B246). hostobs therefore has no mutation or canary lane, and the test-quality claim is the
-three hand-mutation campaigns in `docs/HAND-MUTANTS-M1*.md` (eighty-two stored, replayable
-mutants). This is recorded once, as a known issue, not as a per-release waiver.
+The hand-run `assay-r2` lane is registered in `run-gate.toml`; `assay.toml` defines its
+`cargo-mutants-outcomes` judge over changed lines in six roots (`crates/model`, `proto`, `serve`,
+`kernel`, `store` and `client`). It is not a default lane. The first real hostobs-sized campaign
+is still tracked as K15; registration alone is not a passing verdict. R3 remains unregistered:
+it needs the rustc `UNCOVERED_LINES` injector plus a receipt-writing test-break canary (B246).
+The recorded hand-mutation campaigns remain separate historical evidence while these gaps are
+open.
 
-**Exit criteria.** An `assay-r2` lane (diff-scoped cargo-mutants, T3, `--base <previous
-release tag>`) and an `assay-r3` lane (test-break canary with a receipt) exist here, pass
-their registered gates in `tester-unified-rust`, and the hand-mutation scripts are retired or
-reduced to the survivors those lanes cannot express.
+**Exit criteria.** A real `assay-r2` campaign judges a non-empty changed-lines set in
+`tester-unified-rust` and records its verdict bound to the commit; an `assay-r3` lane (test-break
+canary with a receipt) is registered and passes its gate. The hand-mutation records may remain as
+historical evidence.
 
-**Source.** Filed 2026-11-15 by the hostobs assay-r1 adoption; assay A-501 (Rust R2 not
-adopted is a known issue), `assay/docs/RUST-METHODOLOGY.md`.
+**Source.** Filed 2026-11-15 by the hostobs assay-r1 adoption; assay A-501 (historical note that
+Rust R2 was not adopted), `assay/docs/RUST-METHODOLOGY.md`.
 
 ## HOB-54 — The Rust client and the probe's serving loop do not exist yet
 
@@ -706,6 +717,26 @@ with the reader and hub cases of WIRE.md §11.4 and one test per §5.2/§5.3 row
 now listed in §11.4 against a fake clock, with P5b-3 and P5b-4 still required for the remaining
 page and socketpair cases.
 
+**Closure (P-11(b), 2026-11-24).** CLOSED. The live slice ran on a Debian 13 guest with the
+shipped systemd units: both sockets active, `hello` at observe and operator, one `current`, 60
+consecutive subscription ticks with the same 102 rows on every tick, `closed blocks=60
+reason=unsubscribed`, and one operator tick (`.controller-state/hostobs/evidence/p11b-vm-20261124/transcript.txt:190-6315`).
+The VM record shows the probe still active after the stream and it was never stopped by a signal
+there (`.controller-state/hostobs/evidence/p11b-vm-20261124/transcript.txt:6424,6554`). The SIGTERM
+exit was exercised only by the container run
+(`.controller-state/hostobs/evidence/live-container-20261124.txt:70`). The serving loop, the frame
+reader, the hub, the envelope checks and both clients therefore exist and are exercised end to end.
+
+*Scope of the closure.* The demo's selection was `watch`'s default, so **only `cpu.usage_usec`,
+`mem.current` and `pids.current` were exercised** (`crates/client/examples/watch.rs:22-23`). It did
+not exercise PSI, `io.stat`, `memory.stat`, the host `/proc` metrics, `probe.*`, a reboot (boot-time
+tmpfiles → sockets ordering), the observer socket (which did not exist in that recorded run), or
+a non-root operator-group member (P-11(b) final review F2). `procs` was not served, so there were
+no operator-only read details to exercise. It is also a functional, not a performance, result: the probe was a
+debug build under QEMU emulation at 27.3 CPU-s per 59 s. Those two gaps are carried by
+**HOB-99** (a release build's self-overhead on native hardware) and **HOB-100** (the next VM run's
+full-table selection, one reboot and a non-root operator member), not by this entry.
+
 ## HOB-59 — A failing eviction drops the partial `Evicted`
 
 **Where:** `crates/store/src/tier.rs` (`Tier::append`, `Tier::evict`),
@@ -753,25 +784,64 @@ but existing callers in the same test process (for example `array_strings_accept
 and the hello parsing tests) spin on the mutated helper, so the whole suite ends only at the
 lane's timeout. Killing them would need a killable child-process harness per probe. Decision
 (controller, 2026-11-18): keep it simple, a documented known limit. The lane's timeout classifies
-both as TIMEOUT; today each costs the full 120-second floor (assay.toml), and assay B560 (timeout
-floor derived from the baseline, still OPEN) would make them cheap once implemented. The
-expected `assay-r2` result for `hostobs/crates/client` is 0 MISSED and 2 TIMEOUT.
+both as TIMEOUT, and that classification is unchanged by the floor below: cargo-mutants `Timeout`
+normalises to `budget_exceeded` in `assay/src/assay/mutation_parsers/cargo_mutants_outcomes.py`
+(`_STATUS_BUCKETS`), so a timeout is never a kill. The floor is now 25 s with the multiplier still
+10 (`assay.toml` `[lanes.assay-r2]`, `--timeout-multiplier 10 --minimum-test-timeout 25`), so each
+of the two hang mutants costs at most 25 s of test-run timeout (plus its own build), not 120 s. The
+expected `assay-r2` result for `hostobs/crates/client` stays 0 MISSED and 2 TIMEOUT. The
+timed rerun B560 owed has been run (2026-11-29, v1001, `rgw-assay-r2-20261129T153419-v1001`,
+head `749780997`, which is the 2026-11-18 tree with **two** changes: the two floor tokens (120 → 25) in
+`assay.toml`, and an added `stall_timeout = "5h"` with its RG-326 rationale comment in `run-gate.toml`
+(base `0dd7230b1`, judged scope unchanged at 20 files `+6384`). The second change is not cosmetic: the
+first attempt (`rgw-assay-r2-20261129T152401-v1001`, head `2acf879b9`, the same tree with the floor tokens
+only) ended **ERROR** at the default **300 s silence bound** — `lane 'assay-r2' STALLED`, last line seen
+`(no output yet)` — because the 2026-11-18 lane declaration predates RG-326 and `assay run` writes its
+candidate progress to a file this command lane never reads. Only the run below measured anything.
+`345 mutants tested in 8m: 21 missed,
+271 caught, 47 unviable, 6 timeouts` against the first run's `17m` and the identical counts.
+The assay command window fell from 1031 s to 466.5 s, a saving of 564.5 s against the 570 s the
+arithmetic predicted (`6 × (120 − 25)`), so the floor lowered exactly the six timed-out mutants
+and nothing else (the non-timeout remainder moved 311 s → 316.5 s). The six former 120 s
+timeouts now read `in 0s build + 25s test`. B560 closes on this measurement — the 7.8-minute
+figure, not the 5-6 minute estimate the item was written against, is the close condition's
+renegotiated value. The lane's verdict still reports `BUDGET_EXCEEDED / LANE_TIMEOUT` at exit 4,
+which is cargo-mutants' timeout exit and not a lane-level timeout: the run finished in 8 minutes
+against a 5 h bound, so the label is unchanging verdict semantics (assay's own B559/B560 work),
+not a regression from the floor. The 25 s itself is assay's consumer template floor, q399
+`3eec6a78b`, not a hostobs measurement.
 
 **Exit criteria.** Either a child-process probe harness kills both loops with a fast FAIL, or the
 two mutants are listed as accepted timeouts in the lane's mutation policy so that the lane
 verdict does not count them.
 
-## HOB-62 — No production history, process or provenance source
+## HOB-62 — The serving core has no production history, process or provenance sources
 
-**Where:** `crates/store/src/store.rs` (`Store::range`), `crates/kernel/src/procfs.rs`, and the
-M2 history and process serving surface.
+**Where:** `crates/serve/src/query.rs` (the `QueryBackend` seam), `crates/store/src/store.rs`
+(`Store::range`), `crates/kernel/src/procfs.rs`, and the production backend in `bins/probe/`.
 
 The store lacks a committed watermark, an immutable read index and decoded values; there are no
 published `/proc` scans. Numeric ceilings are re-derived in `docs/HISTORY-READ-VIEW.md` (P-15),
 and no M2 history claim is made until then.
 
+**What P5b-3 delivered.** A typed injected source for `snapshot_at`, `series_batch` and `procs`
+(typed views, exact admission and packing, cursor lifecycle, snapshot label pinning) and nothing
+more: the live and test backends declare the explicit no-source-yet seam, so these three verbs
+answer `budget` `{"pool":"rows"}` / `{"pool":"procs"}` today. A committed watermark alone
+would not make a series cursor immutable either: values, quality, coverage, samples, group
+ordinals, subjects, columns and dictionary facts must stay byte-stable across later writes to the
+same bucket, so P5c must provide an immutable or versioned read index and prove it. Process scans
+are deliberately weak during acquisition (the listing plus per-PID identity/membership checks do
+not claim every returned process coexisted at one instant) and immutable after publication, with no
+scan and an expired scan both refused as `budget {"pool":"procs"}`; potentially blocking
+`cmdline` reads need a bounded source-worker policy. Query-view descriptors are reference-only and
+at most 512 B each (`CURSOR_STATE_BYTES`); the cursor table holds at most 256 entries
+(`MAX_CURSOR_ENTRIES`), a cursor lives at most 60 s (`CURSOR_LIFETIME_NS`), and an unreferenced
+descriptor is released at once; descriptors never copy history rows or process scan data.
+
 **Exit criteria.** P-16 implements the bounded history read view and P-17 serves it through the
-P5b-3 surface after reconciling the parked branch with D5 applied.
+P5b-3 surface; the parked branch is now reconciled onto current `main`, so P-17 carries only the
+producer work and the `D5` source rules.
 
 Source: .controller-state/design-review-2026-11-24/hostobs.md F1 (The plan builds three protocol packages against a fake before any real source or socket exists)
 
@@ -787,6 +857,24 @@ HOB-62's ceilings move to the P5c-history design.*
 
 **Exit criteria.** P-11 completes and demonstrates the live slice; P-17 delivers the producer-first
 history view and reconciles P5b-3. The live half closes at P-11 and the history half at P-17.
+
+**Closure (live half, P-11(b), 2026-11-24).** The live half of this entry is CLOSED: P-11 demonstrated
+the slice on a VM with the shipped units (`.controller-state/hostobs/evidence/p11b-vm-20261124/`,
+`runs/p11b-vm-demo.report.md`), and **HOB-54 closed with it**. The VM record shows the probe still
+active after the stream and it was never stopped by a signal there
+(`.controller-state/hostobs/evidence/p11b-vm-20261124/transcript.txt:6424,6554`). The SIGTERM exit
+was exercised only by the container run
+(`.controller-state/hostobs/evidence/live-container-20261124.txt:70`). The history half stays OPEN
+and unchanged: P-17 still owes the producer-first history view and the P5b-3 reconciliation.
+
+*Scope of the live half.* Only `cpu.usage_usec`, `mem.current` and `pids.current` were exercised
+(`crates/client/examples/watch.rs:22-23`, the demo's selection); PSI, `io.stat`, `memory.stat`, the
+host `/proc` metrics, `probe.*`, a reboot, the observer socket (which did not exist in that
+recorded run) and a non-root operator-group member were not (P-11(b) final review F2). `procs` was
+not served, so there were no operator-only read details to exercise. Performance was not measured either: the
+probe was a debug build under QEMU emulation, 27.3 CPU-s in 59 s. **HOB-99** carries the release
+build on native hardware and **HOB-100** the next run's full-table selection, reboot and non-root
+operator member; nothing in the live-half closure claims those.
 
 Source: .controller-state/design-review-2026-11-24/hostobs.md F1 (The plan builds three protocol packages against a fake before any real source or socket exists)
 
@@ -1079,15 +1167,11 @@ Source: `reviews/p09-r1-26c204d42.md` and `reviews/p09-r2-3bc01d21f.md` Backlog 
 
 ## HOB-90 — rustix 1.1.6 `socket_peercred` has undefined behavior when the peer pid is invisible
 
-**Where:** `bins/probe/src/driver.rs` `peer` (the `rustix::net::sockopt::socket_peercred(stream).ok()?` call before `Peer` is built), and `docs/PROBE-PROCESS.md` §(d).
+**Where:** `bins/probe/src/driver.rs` `peer` and `docs/PROBE-PROCESS.md` §(d)-(e).
 
-Linux reports pid 0 through `SO_PEERCRED` when the peer's pid is invisible from the probe's PID namespace (`pid_vnr`). rustix 1.1.6 decodes the `ucred` into `Pid(NonZeroI32)` after `assume_init`, so pid 0 is undefined behavior. It is reachable when the probe runs in a private container PID namespace and a host or sibling-namespace client reaches a bind-mounted socket. It is not reachable in the initial host PID namespace. PROBE-PROCESS §(d) now says the probe and every client must share one PID namespace, which is a policy and not a guard. P-09 adds no raw `getsockopt`, because that would be a second audited `unsafe`.
+Linux reports pid 0 through `SO_PEERCRED` when the peer's pid is invisible from the probe's PID namespace (`pid_vnr`). rustix 1.1.6 decodes the `ucred` into `Pid(NonZeroI32)` after `assume_init`, so passing pid 0 to that decoder is undefined behavior. It is reachable when the probe runs in a private container PID namespace and a host or sibling-namespace client reaches a bind-mounted socket.
 
-**Exit criteria.** One of these lands before any deployment with clients in a different PID namespace than the probe, including P-11's container demo if it ever splits them:
-- a guard that reads the raw 12-byte `ucred` and rejects pid 0 before any `NonZeroI32` conversion, with a test whose socket peer reports pid 0 and a lint count (`expected_uses`) updated for the second audited site; or
-- a rustix release whose decoder accepts pid 0, with the lock and image bumped under the freshness rule.
-
-Until then §(d) stays as the only protection.
+**Resolved by M3 B1:** `kernel::activation::peer_credentials_raw` reads the raw 12-byte credential once and returns the kernel's length. The probe checks length 12 and refuses a negative pid before constructing any rustix `Pid` or `NonZeroI32`; pid 0 becomes `pid: None` and the connection is still accepted. No peer socket calls rustix's decoded `socket_peercred`. At accept, `Peer` stores the server-side uid and an advisory pid/comm/cgroup label. `comm` requires valid UTF-8; the cgroup key is `(st_dev, inode)` and is present only for a `0::/…` path without a `..` component on the probe cgroup root's device. The label has no authorization, dedupe, rate-limit, quota or connection-cap weight. The lint pins the two audited unsafe expressions in `activation.rs`; tests cover pid 0, pid 42, truncated and negative credentials, invisible-pid acceptance, a gone peer, invalid UTF-8, a parent path and a different device.
 
 Source: `runs/p09-driver.report.md` Backlog candidates 1; `reviews/p09-r1-26c204d42.md` BC1.
 
@@ -1101,13 +1185,13 @@ Source: `runs/p09-driver.report.md` Backlog candidates 1; `reviews/p09-r1-26c204
 
 Source: `runs/p09-driver.report.md` Backlog candidates 2.
 
-## HOB-92 — `SIGTERM` keeps its default action; the graceful stop path is required before P-16
+## HOB-92 — `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends
 
 **Where:** `bins/probe/src/main.rs` and `bins/probe/src/driver.rs` (the stop flag and `Server::shutdown`), `docs/PROBE-PROCESS.md` §(f).
 
-By decision the probe installs no signal handler. `SIGTERM` kills the process, the kernel closes every socket, and clients see EOF or `ECONNRESET`. The internal stop path (a drop guard sets the stop flag, the loop calls `Server::shutdown()`, and each client gets `closing shutting-down`) exists and is exercised by sampler panic and return, but nothing connects `SIGTERM` to it. That is acceptable while there is no store writer to drain. P-16 spawns the writer, so a kill then loses buffered store data. rustix 1.1.6 has no safe `sigprocmask` or `signalfd`. `libc` 0.2.191 is already locked and image-cached, so a `signalfd` module needs audited `unsafe` calls but no image rebuild.
+By decision the probe installs no signal handler. `SIGTERM` keeps its default action, kills the process, closes every socket, and makes clients see EOF or `ECONNRESET`. A stopped probe writes no inferred span ends; its open spans stay open, as after a crash. The internal stop path (a drop guard sets the stop flag, the loop calls `Server::shutdown()`, and each client gets `closing shutting-down`) closes each connection through `finish`, which writes inferred abandoned ends for spans it left open. That internal path is the only shutdown path that writes those ends. Nothing connects `SIGTERM` to it. HOB-92 remains outside M3 B5. A future graceful signal path needs an audited signal-mask call or another crate; rustix 1.1.6 has no safe `sigprocmask` or `signalfd`.
 
-**Exit criteria.** `SIGTERM` is wired to the internal stop path through a signalfd (or equivalent) in the existing poll loop. A real-process Python test sends `SIGTERM` to an activated probe with a connected client. The client reads `closing shutting-down`, and the process exits 0 within 2 × `tick_ms` of the signal. The conformance case that now asserts the default `SIGTERM` action is replaced by it. The new `unsafe` sites are audited in `check-lints.py` (`expected_uses`) and in PROBE-PROCESS §(e), and §(f) drops the "filed backlog item" wording. This lands before P-16 spawns the store writer.
+**Exit criteria.** `SIGTERM` is wired to the internal stop path through a signalfd (or equivalent) in the existing poll loop. A real-process Python test sends `SIGTERM` to an activated probe with a connected client. The client reads `closing shutting-down`, and the process exits 0 within 2 × `tick_ms` of the signal. The conformance case that asserts the default `SIGTERM` action is replaced by it. The new `unsafe` sites are audited in `check-lints.py` (`expected_uses`) and in PROBE-PROCESS §(e). This lands before any P-16 writer thread.
 
 Source: `runs/p09-driver.report.md` Backlog candidates 3; `docs/PROBE-PROCESS.md` §(f); `STATE.md` accepted design decisions.
 
@@ -1150,11 +1234,12 @@ in **three** copies, only one of them pinned:
 - `python/tests/fake_probe.py:26-31` (`ERROR_CODES`), iterated by
   `test_client_conn.py:171`; no test asserts its length, its order or that it equals §10.
 
-**Impact.** The first client after a socket-activated start usually lands in the window;
-`deploy/systemd/hostobs-observe.socket:8` sets `Accept=no` and LIVE-DEMO part (b) enables only the
-socket units (`docs/LIVE-DEMO.md:122`), so that client starts the probe. It is a race, not a
-certainty: the sampler publishes its first tick before its first sleep (`bins/probe/src/sampler.rs:849-858`)
-and `main.rs:109` spawns it before `driver::run` at `:119`, so a start-on-demand probe closes the
+**Impact.** The first client after a socket-activated start usually lands in the window:
+`deploy/systemd/hostobs-observe.socket:8` sets `Accept=no`, so where the probe is not already
+running that client starts it. LIVE-DEMO part (b) step 3 enables and starts the service, which
+leaves such a client only on a host where the service is stopped or not enabled, or during
+start-up. It is a race, not a certainty: the sampler publishes its first tick before its first
+sleep (`bins/probe/src/sampler.rs:849-858`) and `main.rs:109` spawns it before `driver::run` at `:119`, so a start-on-demand probe closes the
 window within one scan; a probe already sampling (the unit is `WantedBy=multi-user.target`,
 `deploy/systemd/hostobs-probe.service:50-51`) has closed it for every later client. When the client
 does land in it, `internal` is indistinguishable from a real server fault. The shipped `watch`
@@ -1312,16 +1397,582 @@ the gates judge, which is the kind of stale comment a future lane edit trusts.
 in a Python-scoped package, or P-18 if HOB-73 drops the generator first). (b): each line states its own
 lane's number — `:73` and `:117` six functional crates, `:167` and `:206` six judged crates, `:86`
 61 declared targets — or derives them from `assay.toml` rather than spelling them; the `56`
-predates P5b-2b/P-09/P-10 (`assay.toml:24-28`) while only the "four/five crates" wording is a P-12
-artifact. (c): the comment at `hub_fixtures.rs:11` is rewrapped under 100 columns with its path
-unchanged, proved by `fmt --check` plus a wrap check. (d): the `coverage-floors.toml` header separates
-the inherited floors from the own-tests floors. (e): LIVE-DEMO §(b) names the expected OK-with-flags
-entries from a fresh `systemd-analyze security` run on the shipped units and the overall `1.8 OK`, so
-a reviewer can tell expected flags from policy drift; the naming is backed by a recorded run, not by
-inference. `hostobs/CHANGES.md:199` also says "five judged crates"; it is a historical record of the
-P5b package, so it is left alone unless the same package chooses to fix it.
+predates P5b-2b/P-09/P-10 (`assay.toml:24-28`), the `four functional crates` went stale in
+P5a/P5b-1a (2026-11-18) when `crates/client/src` and `bins/probe/src` joined `assay-r1`, and only
+`five judged crates` is a P-12 artifact. (c): the comment at `hub_fixtures.rs:11` is rewrapped under
+100 columns with its path unchanged, proved by `fmt --check` plus a wrap check. (d): the
+`coverage-floors.toml` header separates the inherited floors from the own-tests floors. (e):
+`docs/LIVE-DEMO.md` §(b) names the expected ✗ entries from a fresh `systemd-analyze security` run
+on the shipped units and the overall `1.8 OK`, so a reviewer can tell expected flags from policy
+drift; the naming is backed by a recorded run, not by inference — the 17 `✗` entries and the
+`1.8 OK` summary are now listed and cited to the run's transcript
+(`.controller-state/hostobs/evidence/p11b-vm-20261124/transcript.txt:6336-6416,6418`).
+`hostobs/CHANGES.md:199` also says "five judged crates"; it is a P5b-era record of the R2 lane, so
+it is left alone unless the same package chooses to fix it.
+
+**Status.** (e) is CLOSED by the P-hostobs-11(b) follow-ups: `docs/LIVE-DEMO.md` §(b) now lists the
+17 expected `✗` entries with why each is deliberate, the `64 ✓` count and the `1.8 OK` score, cited
+to the recorded run. (a), (b), (c) and (d) remain OPEN, unchanged.
 
 Source: `reviews/p12-r1-3e8ce04b4.md` notes "Stale counts in `run-gate.toml`" and "Stale Python
 docstrings"; `reviews/p12-r2-eb9151fd5.md` Nit 5 and new Nit 8; `reviews/p11a-r2-dda3fe69f.md`
 candidate 4 (the `systemd-analyze` evidence request, which r1 makes at `:152`);
 `runs/p11b-vm-demo.report.md` "Deviations", follow-up candidate 1.
+
+## HOB-99 — The probe's self-overhead is unmeasured on native hardware with a release build
+
+**Where:** `bins/probe/src/sampler.rs` (the per-tick walk and `probe.ticks_skipped`),
+`bins/probe/src/live.rs:59` (`status.tick.scan_ms`), `docs/PROBE-PROCESS.md` (the missing budget
+line), and the first native run of the shipped unit.
+
+The only probe CPU figure that exists is a *debug* build under QEMU emulation:
+`/system.slice/hostobs-probe.service` `cpu.usage_usec` rose 4,041,647 →
+31,366,830 over 59 s (`evidence/p11b-vm-20261124/transcript.txt:240` seq=2 and `:6258` seq=61),
+27.3 CPU-s in 59 s, a median 434 ms per 1 s tick, 95 % of `system.slice`'s 28.8 s in the same
+window. The build was `Finished \`dev\` profile [unoptimized + debuginfo]`
+(`evidence/p11b-vm-20261124/artifacts/build.stderr:32,34`), not the `--release` build the brief
+asked for, and the guest ran under TCG. Nothing anywhere measures the probe's overhead on real
+hardware with an optimised binary, and thrashguard and agctl will run `hostobs-probe` permanently.
+
+**Impact.** A consumer cannot plan for a probe whose steady-state cost is unknown: a 434 ms
+median per 1 s tick is 43 % of one core, and a release build on native hardware may be one to two
+orders of magnitude cheaper or may be limited by the walk itself. The VM result must be read as
+functional, not as a performance result.
+
+**Exit criteria.** A release `hostobs-probe` (`--release`, recorded as such) runs natively on
+r1002 or v1001 with at least 30 cgroups and `tick_ms = 1000` for 60 s:
+
+- the unit's `cpu.usage_usec` delta over that window is recorded, in the same form as
+  `transcript.txt:240`/`:6258` (two tick rows with their seqs), not as a summary only;
+- the tick's `scan_ms` from `status` (`bins/probe/src/live.rs:57-60`) is recorded for the same
+  window, so CPU time per tick and the walk's own duration can be compared;
+- `probe.ticks_skipped` (`bins/probe/src/sampler.rs:390-391`) is shown as `0`, which is what a
+  well-fed sampler reports (the VM run's own `probe.ticks_skipped` row is the counter, not this);
+- a new cost section in `docs/PROBE-PROCESS.md` states the measured budget (µs of CPU per tick
+  and per cgroup at `tick_ms = 1000`), so a later regression has a number to fail against.
+
+Source: `reviews/p11b-final-opus.md` F1 and P1 (the probe's own cost, 27.3 CPU-s in 59 s, debug
+build under TCG); `evidence/p11b-vm-20261124/transcript.txt:240,6258`;
+`evidence/p11b-vm-20261124/artifacts/build.stderr:32`.
+
+## HOB-100 — The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the controller files
+
+**Where:** the guest checker (`evidence/p11b-vm-20261124/scripts/guest-check-attempt5.sh`), the demo
+selection (`crates/client/examples/watch.rs:22-23`, `--selection` at `:125-129`), the operator test
+identity, and the absent explanation in `docs/LIVE-DEMO.md`.
+
+Five gaps of the P-11(b) run, none of them a defect of that run:
+
+1. **The guest checker is narrower than `tools/live-demo.py`.** `scripts/guest-check-attempt5.sh:276`
+   accepts any line containing `blocks=60`, so it does not enforce the exact line shape;
+   `blocks=600` itself is allowed by the lower-bound rule now, but a malformed line containing
+   that substring still passes. It never asserts the close *reason*, counts distinct seq values
+   without a rows-per-tick check, and does not require
+   consecutive seqs, and the operator stream is checked only by exit status plus
+   `grep -Fq $'closed\tblocks=1'` (`:361`), with no quality rules on its rows. A duplicated tick,
+   a tick short by ten rows and a replayed seq all replay PASS (r1 N2, N2b, N3).
+2. **One selection only.** The demo used `watch`'s default, so PSI, `io.stat`, `memory.stat`, the
+   host `/proc` metrics and `probe.*` were never exercised (final review F2).
+3. **No reboot.** The boot-time ordering of `systemd-tmpfiles-setup.service` vs
+   `hostobs-observe.socket`/`hostobs-operator.socket` was asserted from `systemctl cat` and
+   `AT_BOOT_*`, not from a second boot.
+4. **Operator access was tested as root.** `:355-365` runs the operator watch as root; the
+   contract says group membership is the access boundary, and no non-root member of
+   `hostobs-operator` connected.
+5. **The `absent` cells rest on the code path, not on the kernel's own witness.** Neither
+   `cgroup.controllers` nor `cgroup.subtree_control` appears anywhere in
+   `transcript.txt` (0 hits), so the `udev` half of the explanation is inferred from the
+   hierarchical `pids.current=1` on its parent.
+
+**Impact.** Each gap is covered in that run by content that was parsed independently, so the run's
+verdict stands. What is missing is a *checker* that would catch the same regression next time, and
+a run that exercises the rest of the model table. A future reuse of the checker inherits a
+verdict that can pass a transcript it should reject.
+
+**Exit criteria.** The next VM run, with the same exact-name and teardown discipline:
+
+- its checker asserts the exact `\t`-anchored `closed\tblocks=N\treason=unsubscribed` form
+  with an integer block count at least the requested ticks (60 observe, 1 operator). Every tick
+  line in both streams must be a full client row with non-empty entity, metric, value and quality;
+  every quality is one of the eight WIRE codes, and every non-`ok` quality has the value
+  `<not-measured>`. `assess()` applies those rules to every row of both streams: `row_rules()`
+  requires a value and quality for each metric row, rejects unknown quality codes, and rejects a
+  value other than `<not-measured>` for a non-`ok` quality; `full_row_form()` rejects a missing
+  or empty entity, metric, value or quality on any tick line. It also checks consecutive observe
+  sequences, exactly one operator sequence, unique `(entity, metric)` pairs in every tick block,
+  equal observe row counts on a quiet target, the allowed live close reasons, and at least one
+  entity whose good `cpu.usage_usec` value increases from its first to last observe sequence;
+- `hostobs-watch --selection` is given the full model table, so every registered metric appears
+  in at least one tick's columns (a tick with a shorter column set fails);
+- one reboot happens with the units enabled, and the transcript shows all three sockets active
+  before the first connection after that boot; the observer socket completes one `hello`;
+- a non-root identity in `hostobs-operator` completes one tick and a non-root identity outside
+  the group is refused, both recorded as exit codes;
+- `cat /sys/fs/cgroup/cgroup.controllers` and `.../cgroup.subtree_control` are captured for `/`
+  and for each cgroup that carries an `absent` cell, so `docs/LIVE-DEMO.md`'s `absent` table is
+  shown by the kernel rather than inferred (final review F7).
+
+Source: `reviews/p11b-final-opus.md` F2, F5, F7; `reviews/p11b-r1-evidence.md` N2, N2b, N3 and
+"Follow-up candidates"; `evidence/p11b-vm-20261124/scripts/guest-check-attempt5.sh:276,361`.
+
+## HOB-101 — `watch` prints the client's own loop count in its `closed` line
+
+**Where:** `crates/client/examples/watch.rs:307-317` (`read_subscription`), and
+`tools/live-demo.py:147-167` (the `close_line` rule that asserts this form).
+
+`watch` prints `closed\tblocks={}\treason={reason}` with `subscription.received()`
+(`watch.rs:315`), which is the client's own count of BLOCK frames it read
+(`crates/client/src/streams.rs:177-179`). The server's END carries `blocks` and `dropped`
+(`crates/client/src/streams.rs:20-25`), and the client has already checked that its own count
+equals `end.blocks` (`crates/client/src/client.rs:880`), so printing the loop count makes the field
+tautological and leaves END `dropped` (the blocks the server dropped for a lagging client,
+`streams.rs:184-190`) invisible in every demo transcript. During `unsubscribe`, blocks that arrive
+while the client waits for its reply are counted too (`crates/client/src/client.rs:550-558`), so
+the printed count may exceed the requested ticks; the live-demo verdict requires an integer count
+at least as large as requested, not equality to the request. The VM run's
+`closed\tblocks=60\t...` therefore records the client's count, which it checked against END
+`blocks`, but does not expose END `dropped`.
+
+**Impact.** A consumer or reviewer cannot see a subscription's drops from the example output, and a
+demo verdict that keys on `blocks=` is checking the client against itself. The fix is one print
+change plus the rule that reads it; no wire change.
+
+**Exit criteria.** `watch`'s `closed` line prints the END's `blocks` and `dropped` from
+`StreamEnd` (both `u32`), with the reason as today, and a unit test in the example's tests makes a
+scripted END whose `blocks`/`dropped` pair differs from the loop count and asserts the printed line
+carries the server's numbers. `tools/live-demo.py`'s `close_line` and its test fixture
+(`python/tests/test_live_demo.py`) accept and assert the new field in the same package, so the
+verdict and the example cannot disagree about the line's form.
+
+Source: `reviews/p11b-final-opus.md` F6 (print the server END `blocks`/`dropped`);
+`evidence/p11b-vm-20261124/transcript.txt:6312`; `crates/client/src/client.rs:880`,
+`crates/client/src/streams.rs:177-189`.
+
+## HOB-102 — Freeze state is not a sampled metric
+
+**Where:** `crates/kernel/src/cgroup.rs`, `crates/model/src/metric.rs`, `bins/probe/src/sampler.rs`.
+
+**Problem.** The probe sampled no freeze state, so a reader could not check a freeze or thaw event
+(thrashguard reports them best-effort) against the cgroup's own `cgroup.freeze` and `cgroup.events`.
+
+**Status.** Fixed by M3 package B8: the sampler publishes `cgroup.freeze`, `cgevents.frozen` and
+`cgevents.populated` as last-only state metrics; an absent or unreadable file never renders as a
+measured `0`. Fixture tests cover the parsers and one sampler tick.
+
+**Open.** No run has shown these columns for a frozen scope on a real host.
+
+**Exit criteria.** One recorded VM run in which a frozen scope shows `cgroup.freeze` 1 and
+`cgevents.frozen` 1, and 0 for both after the thaw, with the kernel files captured beside the ticks.
+
+## HOB-103 — Server-side effective CPU time needs the M5 window verbs, not an M3 package
+
+**Where:** `crates/serve/src/verbs.rs`, `crates/model/src/metric.rs`, WIRE §4.13, and
+`thrashguard/DESIGN.md` §4b.
+
+The current model publishes raw `cpu.usage_usec` and the freeze-state metrics, but it has no
+per-window effective CPU result. The verb table marks `resource-limits`, `window-open` and
+`window-close` as reserved and unserved; `events` and `spans` are served at observe and operator
+levels (`crates/serve/src/verbs.rs:99-100`). A consumer that needs effective CPU time cannot
+obtain the M5 `window/1` attribution result: `window-open` and `window-close` are reserved and
+unserved, so no server-side window is joined to freeze/thaw events at this head.
+
+**Impact.** Computing `effective_cpu_s = cpu_s` and `effective_wall_s = wall_s - frozen_seconds`
+requires the window's cgroup incarnation and freeze/thaw events matched on `boot_id`,
+`cgroup_id` and `seq`. Without those events, `frozen_seconds` is unknown, never zero; treating it
+as zero would overstate effective wall time.
+
+**Exit criteria.** The M5 `window/1` path returns `effective_cpu_s` and `effective_wall_s` with
+`frozen_seconds: u64|null` and quality per value. Matching events subtract the frozen interval;
+no matching events return `null` and `unknown`, not `0`. The relation is stated in WIRE and
+`docs/DESIGN-GUIDE.md`; tests cover a frozen interval spanning a window and an interval with no
+events. cgprofiled retires only after this verb is served on both hosts.
+
+Source: operator decision 2026-11-26; PLAN-M3-carve.md HOB-103; `thrashguard/DESIGN.md` §4b.
+
+## HOB-104 — CPU model is not a metric, and Geekbench records never enter hostobs
+
+**Where:** `crates/model/src/metric.rs` (`Unit` and the registry),
+`crates/model/src/value.rs` (`Value`), `crates/serve/src/verbs.rs` (`host`), and WIRE §4.13.
+
+The current metric value types are numeric (`u64`, `i64` and `f64`), and the registry has no CPU
+model or Geekbench metric. The `host` verb is reserved and unserved. Raw CPU time already exists
+as `cpu.usage_usec`; a CPU model string belongs in a future `host/1` reply, not a metric column.
+The score and baseline in a CPU record must come from the host's install-time record rather than
+being invented by hostobs.
+
+**Exit criteria.** `host/1` returns `cpu.model` as a string of at most 128 characters and
+`logical` as `u32`, with quality codes, in the package that declares the WIRE key. No Geekbench
+major, score or baseline appears in a hostobs metric, verb, config key or fixture. Consumer docs
+state that a host record supplies the score and baseline, and a host without one contributes raw
+CPU seconds plus its model only.
+
+Source: operator decision 2026-11-26; PLAN-M3-carve.md HOB-104; `docs/WIRE.md` §4.13.
+
+## HOB-105 — A containerized assay has no designed path to the host socket
+
+**Where:** `hostobs/run-gate.toml`, `hostobs/assay.toml`, the core run-gate launcher, and
+`docs/CONSUMERS.md`'s `cgroup_id` consumer instructions.
+
+A containerized assay needs access to the host observer socket and its group, plus the host
+cgroup path and `(dev, inode)` key for the candidate. The registered hostobs lane config does not
+declare a host-socket mount or pass that host key into the container; the live-demo launcher
+accepts a cgroup root but does not hand a host cgroup key to a container. A container-local
+`stat` has no documented relationship to the host key.
+
+**Exit criteria.** A gate lane declares its access method and its verdict names the resource
+source and state. The launcher passes the host cgroup path and key into the run. The cgroup
+namespace relationship is verified by a VM test before docs make any claim about a
+container-local `stat`. The socket remains a plain Unix socket behind the declared mount and
+group, and hostobs resolves selectors against published rows.
+
+Source: assay q308; PLAN-M3-carve.md HOB-105; WIRE §5.1; thrashguard D15.
+
+## HOB-106 — Full issuer-cgroup attribution waits for a consumer that needs provenance
+
+**Where:** `bins/probe/src/driver.rs` (`peer`), `crates/serve/src/conn.rs` (`Peer`),
+`crates/store/src/events.rs` (`Event::issuer`), and WIRE §4.12.
+
+At accept, the driver reads raw `SO_PEERCRED` into `Peer { uid, pid, comm, cgroup }` (M3 B1).
+`comm` and the cgroup `(st_dev, inode)` are an advisory label read from `/proc` after accept: the
+label can describe another process and carries no authority. The event store accepts an issuer
+string from its caller and does not verify that it names the peer's sampled cgroup. The `events`
+verb is served, but `annotate` derives the issuer from server-side `SO_PEERCRED` uid and stores
+`pid`, `comm` and cgroup only as an unverified peer label; no served path verifies issuer↔cgroup
+provenance.
+
+**Impact.** A client-written subject or an unverified peer label must not be treated as proof that
+an event belongs to a sampled cgroup. Consumer authorization and telemetry attribution remain
+separate until hostobs can verify their relationship.
+
+**Exit criteria.** Before a consumer authorizes an action by issuer cgroup, it states the policy
+and hostobs establishes a verified relationship between the issuer and claimed `cgroup_id`. A
+disagreement is a closed refusal, and WIRE replaces its unverified-label rule with the verified
+rule. This is a future consumer package, not an M3 package.
+
+Source: operator ruling 2026-11-26; PLAN-M3-carve.md HOB-106; WIRE §4.12 and plan v4 §C.4.
+
+## HOB-107 — Inferred span ends lose the initiating event's event/1 fields
+
+**Where:** `crates/store/src/events.rs` (`SpanTable::abandon_issuer`).
+
+`abandon_issuer` previously created the inferred end through `Event::new`, which dropped the
+initiating `OpenSpan`'s `span`, `uid`, `peer`, `ctx` and `attrs`; the generated event also had
+`real_ns = 0`. M3 B5 now constructs inferred ends from the `OpenSpan` through one helper, copies
+its identity and event fields, and takes `real_ns` from the caller. The probe's connection-close
+path uses that helper through the connection span table.
+
+**Impact.** The first B5/B7 production caller cannot persist an inferred `abandoned` end with
+event/1 until those fields are carried over.
+
+**Status.** Resolved in M3 B5. A payload test proves the event/1 encoding retains the initiating
+identity and the caller's real time.
+
+Source: M3 B4 r1 L5; PLAN-M3-carve.md §C.4.
+
+## HOB-108 — Build the writer thread when measured seal stalls exceed one tick interval in practice
+
+**Where:** `bins/probe/src/live.rs` (server-thread append), `bins/probe/src/driver.rs` and
+`docs/PROBE-PROCESS.md` §(a)–(b).
+
+M3 B5 appends events synchronously on the server thread. A segment-seal append can fsync and stall
+the turn, delaying every reply and subscription tick. The probe now measures each append with an
+injected monotonic clock and logs the sealed segment and stall duration. No writer thread is
+justified until real measurements show stalls longer than the configured tick interval in practice.
+
+**Exit criteria.** Build the writer thread when measured seal stalls exceed one tick interval in
+practice. The events ring and span table stay on the server thread after that change. HOB-92 lands
+first so the internal shutdown path has the required signal behavior before writer ownership is
+introduced.
+
+Source: M3 B5 operator decision, 2026-11-26.
+
+## HOB-109 — `SpanTable` has no production caller after M3 B5
+
+**Where:** `crates/store/src/events.rs` (`SpanTable`) and `crates/store/src/annotate.rs`.
+
+The legacy issuer-keyed `SpanTable` remains for its existing API and tests, but M3 B5 production
+annotation uses the new connection-keyed span table. No production caller uses `SpanTable` after
+this package.
+
+**Exit criteria.** Remove `SpanTable` in a separately scoped cleanup once no compatibility caller
+depends on it; keep its tests until the API is removed.
+
+Source: M3 B5.
+
+## HOB-110 — Accepted point has no idle-arm test
+
+**Where:** `crates/serve/src/conn.rs:939`.
+
+An accepted `point` is required to leave the idle timer armed, but no test observes the idle close
+after a point. The broken variant increments `open_spans` for a point and leaves the observer
+connection alive without a span.
+
+**Exit criteria.** Add a `Conn` fake-clock test that accepts a `point`, advances to `idle_ms + 1`,
+and asserts `Code::Idle`.
+
+Source: M3 B5 r2.
+
+## HOB-111 — Probe driver test cannot distinguish idle from EOF close
+
+**Where:** `bins/probe/src/driver.rs:1162-1250`.
+
+The EOF/idle test cannot tell an idle close from an EOF close, and its eventfd wait is unbounded.
+The inferred end timestamp can match either path, so the test does not prove that a server turn
+closed the still-connected client at its idle deadline.
+
+**Exit criteria.** Use the t1/t2 two-connection construction and a bounded eventfd wait.
+
+Source: M3 B5 r2.
+
+## HOB-112 — Lasting eviction fault repeats a note in both note rings
+
+**Where:** `crates/store/src/tier.rs` (`report`) and `crates/store/src/store.rs` (`keep_notes`).
+
+A lasting eviction fault can append the same note to both note rings on every append, against
+`notes()`'s documented once-each behavior. Repeated copies can crowd out other tier notes while
+the same fault episode continues.
+
+**Exit criteria.** Skip an equal note already held and add a two-append assertion that `notes()`
+holds the note once.
+
+Source: M3 B5 r2.
+
+## HOB-113 — Failed quarantine removal logs a false recovery
+
+**Where:** `bins/probe/src/live.rs:136-160`.
+
+A failed quarantine removal is treated like a recovered segment eviction episode, so the probe
+can print that eviction succeeded again while the quarantined file remains on disk.
+
+**Exit criteria.** Drive the episode only from the segment note and print the quarantine note once.
+
+Source: M3 B5 r2.
+
+## HOB-114 — Real-probe event values lack a complete kind/key/time oracle
+
+**Where:** `bins/probe/tests/live_backend.rs` (production `events` backend acceptance).
+
+The live-backend test pins selected event fields but has no oracle for a real-probe kind/key and
+timestamp value set beyond the fields H6 already pins. A mapping regression could preserve the
+field names while returning the wrong values or relationship between monotonic and wall time.
+
+**Impact.** A production backend regression in this event value mapping could pass without a test
+that checks the complete expected value set.
+
+**Exit criteria.** Add a deterministic production-backend assertion for kind, key, `t_mono_ns` and
+`real_ns` values and their relationship.
+
+Source: M3 B6 review round 2.
+
+## HOB-115 — The events backend seam copies a page and sentinel
+
+**Where:** `crates/serve/src/backend.rs` and `crates/serve/src/conn.rs` (`Backend::events`).
+
+The backend returns a cloned `EventWindow` containing up to `limit + 1` items so `conn.rs` can
+derive a continuation cursor from the sentinel. A typed page carrying `next_ordinal` would avoid
+copying the full page and sentinel across the seam.
+
+**Impact.** Each events request performs an avoidable page allocation and clone at the serving
+boundary.
+
+**Exit criteria.** Replace the cloned page/sentinel convention with a typed page and explicit
+`next_ordinal`, preserving ordering, cursor and reply-cap behavior.
+
+Source: M3 B6 review round 2.
+
+## HOB-116 — Events reply-length arithmetic is duplicated
+
+**Where:** `crates/serve/src/conn.rs` (`events_reply_len`) and `crates/serve/src/encode.rs`.
+
+The two modules independently account for the REP envelope length. A future envelope change could
+make a legal events page appear to exceed the reply cap and produce `internal`.
+
+**Impact.** Duplicated wire-size arithmetic can diverge from the actual encoder and refuse a page
+that fits.
+
+**Exit criteria.** Provide one shared reply-length helper used by both the events page trimmer and
+the REP encoders, with tests covering binary and JSON envelope sizes.
+
+Source: M3 B6 review round 2.
+
+## HOB-117 — The events cursor digest is not authentication
+
+**Where:** `crates/serve/src/conn.rs` (`events_digest`, `parse_events_cursor`).
+
+The cursor digest binds a continuation to its epoch and query arguments; it is not a secret or a
+tamper-resistant authenticator. A tamper-resistant cursor would need a keyed MAC over the version,
+epoch, query digest and ordinal, with a key whose lifetime and rotation match the probe process.
+No current consumer requires cursor authenticity.
+
+**Impact.** A client can construct or alter a cursor; the digest must not be treated as an access
+control or integrity boundary.
+
+**Exit criteria.** Keep the cursor explicitly documented as argument binding unless a consumer
+requirement emerges; if authenticity is required, define key ownership, lifetime and rotation and
+verify a keyed MAC before serving the continuation.
+
+Source: M3 B6 review round 2.
+
+## HOB-118 — A legal derived span exceeds the 9,800-byte page-item ceiling — Resolved by D-118
+
+**Where:** `crates/serve/src/encode.rs` (`push_span_item`) and WIRE §4.10.
+
+The current event limits allow quotes in names/keys and 128-byte context values, 256-byte attribute
+values, 64-byte code values, and 15-byte peer `comm`. JSON must escape each quote, and a span
+contains both the begin and end attributes. Event names also obey the lowercase event-name grammar.
+The corrected legal explicit-end maximum fixture encodes to 11,418
+bytes, including the largest mintable span id (`u64::MAX - 1`). D-118 rules that §5.1's
+density claim is per verb: `events` remains ≤ 9,800 B / ≥ 46 per page, while `spans` is measured
+at 11,418 B; bare arithmetic gives 40 items, and complete binary/JSON pages hold exactly 40. No wire
+limit or representation changed.
+
+**Impact.** The event item ceiling cannot describe a derived span that carries both endpoints'
+attrs. Truncating or omitting fields would violate the exact item contract.
+
+**Exit criteria — met.** D-118 records the per-verb density ruling. The legal worst-case oracle
+asserts that the encoded item is exactly 11,418 B and > 10,000 B at today's limits, that bare 448 KiB
+arithmetic gives 40 items, and that binary and JSON pages carry exactly 40 items and end early with
+`next`, without answering `internal`. The fixture is legal under current limits, so a future field
+or limit change that changes 11,418 B fails until the number is deliberately raised. The legal inferred-end
+variant measures 11,291 B with no end code and `inferred=true`.
+
+Source: M3 B7 counterexample, `worst_legal_span_counterexample_exceeds_the_9800_byte_contract_ceiling`;
+ruling D-118; oracle `worst_legal_span_item_density_is_capped_at_its_measured_worst_case`.
+
+## HOB-119 — Production-entry scan/allocation and inferred-end shape oracles are missing
+
+**Where:** `bins/probe/src/live.rs:420-430,458-462,468-531,758-814`;
+`crates/serve/src/conn.rs:2134-2224`; `crates/store/src/annotate.rs:287-320,713-778`;
+`crates/store/src/events.rs:417-431,898-916`.
+
+At `9eea9dc84`, the scan/allocation test calls `spans_from_events` with a closure over a `Vec`
+(`live.rs:758-814`); production enters through `ProbeBackend::spans` → `spans_from_ring` →
+`spans_from_events` (`live.rs:420-430,458-462,468-476`). A restored per-begin
+`ring.with_ordinals().find(...)` in either outer function, or extra materialization there, can
+leave the helper counter green. The M3 B7 r2 review identifies this production-path oracle gap in
+Finding M and backlog candidates; the r3 “Nit, not blocking” paragraph says the outer entry point
+remains uncounted. This is a static reading of the current code and those review records.
+
+The density guard already asserts the explicit fixture encodes to exactly 11,418 bytes, the
+inferred variant to 11,291 bytes, and that each binary and JSON reply carries exactly 40 items
+under the 448 KiB cap (`conn.rs:2134-2224`). Production has explicit and inferred end paths: an
+explicit end may carry or omit `code` and supplies its own attrs; an inferred end omits `code` and
+copies the begin's identity, ctx and attrs (`serve/src/args.rs:828-839`,
+`store/src/annotate.rs:241-256`, `store/src/events.rs:417-431,898-916`). The coded explicit end is
+already pinned end-to-end elsewhere (`live_backend.rs:1191-1197,1249-1258`). The remaining gap is
+that no test asserts on the production inferred-close path (`Annotator::connection_closed` →
+`OpenSpan::inferred_end`) that the stored or spanned end has `code` absent and that it is not
+copied from the begin. The density guard's inferred variant alone does not assert this production
+behavior. The M3 B7 r2 review Finding H and first backlog candidate identify this remaining
+regression guard. The existing byte and item-count assertions are not alleged to be wrong.
+
+**Impact.** The current helper-level counter cannot detect a scan or materialization regression
+added at the production entry point, and the measured lengths do not alone pin the production
+inferred-end code rule. D-118's density values are settled and must not be re-measured.
+
+**Exit criteria.**
+
+(a) The production-entry scan/allocation oracle uses `cursor = None`, a corpus of at least 64
+eligible begin/end pairs, and `limit = 1`. Through `ProbeBackend::spans` → `spans_from_ring` →
+`spans_from_events`, it asserts exactly two full ring iterations (one selection pass and one
+end-map pass), at most `2N` event visits for `N` stored events, at most two retained begin
+references, two end-map entries, and two materialised `SpanItem`s (`limit + 1` lookahead). A
+`#[cfg(test)]` counting iterator factory threaded from the production entry must observe both
+`spans` and `spans_from_ring`; it is compiled out of release builds. A cursor case is a second
+criterion because it adds a separate ordinal-lookup pass (`live.rs:599-606`), and is not part of
+this bound. As a counterexample, re-introducing a per-begin `ring.with_ordinals().find(...)` in
+`spans` or `spans_from_ring` must make the oracle red.
+
+(b) The production inferred-end shape criterion exercises a begin carrying a code (or a begin
+request supplying one), then disconnects and reads spans. It asserts the stored/spanned end has
+`end.code == null`, `end.inferred == true`, and `end.attrs` equal to the begin's, proving the code
+was not copied. It also asserts an explicit end keeps its own code; the coded explicit production
+end is already pinned at `live_backend.rs:1191-1197,1249-1258`.
+
+**Not open:** The §5.1 nonempty-page wording was recorded and closed by B7 commit `30ed3bba6`;
+WIRE §4.10 states the empty-window case.
+
+Source: M3 B7 reviews `.controller-state/hostobs/reviews/m3b7-sol-r2.md` (Findings H and M;
+Backlog candidates) and `.controller-state/hostobs/reviews/m3b7-sol-r3.md` (“Nit, not blocking”);
+static reading of `live.rs`, `conn.rs`, and `store/src/events.rs` at `9eea9dc84`.
+
+## HOB-120 — The 25 s floor bounds nothing once the baseline test time passes 2.5 s
+
+**Where:** `hostobs/assay.toml` (`[lanes.assay-r2]`, `--timeout-multiplier 10
+--minimum-test-timeout 25`); `hostobs/KNOWN_ISSUES_TODO_BACKLOG.md` (HOB-61).
+
+`--minimum-test-timeout 25` is a **floor** under `--timeout-multiplier 10`, so cargo-mutants' per-mutant limit is
+`max(25 s, 10 × the unmutated baseline test time)`. It is 25 s today only because the measured baseline test time
+is 2 s (10 × 2 s = 20 s < 25 s). If the judged suite's baseline grows past 2.5 s the limit rises proportionally
+and silently, and HOB-61's sentence — "each of the two hang mutants costs at most 25 s of test-run timeout (plus
+its own build)" — stops being true with nothing able to notice. The B560 closure review
+(`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`, finding L1) raised it. It is the same shape as the defect
+that review round 1 found, seen from the other side: a durable prose bound that holds only for one measured
+baseline.
+
+**Impact.** A prose ceiling that silently tracks a moving baseline. No behaviour is wrong today (the measured
+baseline is 2 s), which is exactly why no test can catch the moment it stops holding.
+
+**Exit criteria.** HOB-61 states the derivation (`max(25 s, 10 × baseline)`) instead of a bare ceiling, so the
+sentence stays true at any baseline. What is already derived and what is not, stated exactly: the per-mutant
+**limit** already follows the baseline, because `--timeout-multiplier 10` makes cargo-mutants compute `10 × the
+measured baseline` itself; the **floor literal** 25 s does not, and is correct today only by coincidence
+(10 × 2 s = 20 s < 25 s). The stronger form — assay computing the floor from the baseline into the lane's
+`argv` — is what assay deliberately did **not** build, so it is recorded here as the reason the criterion stops
+where it does, not as an available exit path.
+
+Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`);
+`assay/docs/CONSUMERS.md:3336-3341` for the `10 x baseline, at least 25 s` rule.
+
+## HOB-124 — Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
+
+**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is *reserved for M5* at the observer
+level); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
+(containerised inspector and its `hostctx-bridge`, deployed from `mdt-cockpit/host-setup`) and, today,
+`cgprofile`'s `host` verb (`cgprofilectl host`).
+
+**IDs 121–123** are held for the three parked drafts in `.controller-state/hostobs/prompts/` (see the
+topic state); this entry therefore starts at 124.
+
+A containerised consumer cannot read the host's cgroup tree, `/proc/<pid>/cgroup`, or systemd's loaded
+state: a private cgroupns renders relative paths, and a bare cgroup directory does not prove an authored
+unit — a typo'd slice name produces an unlimited *transient* slice that looks identical from inside. The
+facts such a consumer needs are slice memory `current`/`max`/`high`, `cpu.max`, cpu and memory PSI
+(`some`/`full` × `avg10`/`avg60`/`avg300`), at the slice and its ancestors; and, for any unit it is told
+to use, `unit → ControlGroup` with `LoadState` (fail-closed: not `loaded` from an authored fragment root
+means refuse).
+
+Measured 2026-12-09: **two privileged readers of the same facts already exist.** `cgpd` answers the
+memory/PSI half — `cgprofilectl host` returns `dev.slice` plus every `.slice` child discovered
+dynamically (including `dev-background.slice`) with `memory_current/max/high`, swap and both pressure
+domains — while its `cpu.max` field is missing from `_slice_snapshot` even though
+`cgprofile/limits.py:128` already parses it; and the systemd resolution is implemented
+(`cgprofile/access.py:168 verify_systemd_slice`, `busctl --system GetUnit` + `LoadState`, `FragmentPath`,
+`ControlGroup`) but **pinned to cgprofile's own gates slice** (`serve.py:1769`). The second reader is the
+vm-lab inspector/bridge: a container holding a system-bus socket and a read-only `/hostproc`, with uid
+predicated config and a hand-rolled D-Bus verb list. Two permission models, two release trains, one set of
+facts.
+
+hostobs itself serves none of this yet: no slice or systemd verb exists in the shipped table; the live
+backends deliberately declare `unavailable_query_backend!` (HOB-62); and `/run/hostobs` exists on no host.
+
+**Impact.** A requirement with no owner is met twice, by paths that cannot see each other's contract: the
+bridge is undeclared and unreviewed as an interface, cgpd's `host` verb is a profiler's convenience rather
+than a consumer contract, and hostobs — which owns exactly this surface — declares nothing. That duplicates
+privilege (root socket + bus socket) for one answer and leaves the exactly-one rule to be enforced by
+whoever notices.
+
+**Exit criteria.** (1) hostobs states the requirement as a **consumer contract** in its own docs — which
+facts, at which level, with which refusal — so it no longer depends on any implementation;
+(2) `resource-limits` ships at **M5** at the observer level, group-gated by `hostobs-observe.sock`, a verb
+at the wrong level answered `forbidden`, covering the limits, `cpu.max`, both PSI domains and the
+fail-closed `unit → ControlGroup`/`LoadState` resolution;
+(3) **the interim is cgpd, extended, not a new collector**: `cpu.max` added to the slice payload and one
+generic unit/pid fact verb in `cgprofilectl` — operator preference 2026-12-09 — so vm-lab drops the
+bridge's D-Bus mount and `/hostproc` rather than keeping a second privileged path alive;
+(4) `vm-lab` retargets at one of them and the other is deleted from the design, never both;
+(5) the docs trio (README, `docs/DESIGN-GUIDE.md`, `docs/CONSUMERS.md`) states the closed vocabulary and
+cross-links the rationale, per the estate docs rule.
+
+Source: operator directive 2026-12-09 (hostctx-bridge position and measurements,
+`.controller-state/hostobs/hostctx-bridge-position-20261209.md` and its Rev 2; WIRE §4.3; HOB-62).

@@ -3,7 +3,19 @@
 ## House rules for every implementer brief (CTL-50)
 
 Paste this block verbatim into section 6 of every brief. Where an older rule
-below disagrees, this block wins.
+below disagrees, this block wins. For a `deepseek-pi` brief, `BRIEF-TEMPLATE.md`
+section 9h (`implementer-run-and-selfcheck-block.md`) replaces house rules 1
+and 2 where they say to compile and test through `dev` before every commit or
+to allow a local `gate-run.sh` lane: a pi implementer runs the registered lanes
+through `remote-gate.sh` and self-checks (red first, green on the code head;
+docs-only and report-only commits after it need no lane, proven by an empty
+`git diff --name-only <code-head>..HEAD -- <judged paths>`; DONE only with a
+PASS bound to that sha). It replaces the same statements in
+the Standing rules below (house rule 1 through `dev`, a lane through
+`gate-run.sh`, and the shared gate lock); the controller pastes the exception
+paragraph that 9h carries directly after this block, so the pasted rules state
+their own scope. Its other safety lines stay, and section 9i gives the series
+review that replaces per-step reviews.
 
 1. **Compile and test remotely before every commit, serially.** Use
    `scripts/controller/dev -p <project> <verb> …` (the remote capped dev
@@ -14,7 +26,10 @@ below disagrees, this block wins.
    for a transport failure or for another dev call on the same worktree in
    progress, retry once, then report it. Any other exit 3 (the host user or
    identity refusal, a failed sync step) is never retried: report it. A dev run is never
-   gate evidence: evidence is only a registered lane on the exact final head.
+   gate evidence: evidence is only a registered lane on the exact CODE HEAD (the
+   newest commit touching anything the lane judges; docs-only and report-only
+   commits after it need no lane, proven by an empty `git diff --name-only
+   <code-head>..HEAD -- <judged paths>`).
 2. **Never use `hx.sh`, `ssh` or `docker` directly, and never run `pytest`,
    `cargo` or a project test script in the devcontainer** (it is cockpit-only;
    killing its PID 1's child stops the whole cockpit).
@@ -25,10 +40,13 @@ below disagrees, this block wins.
 3. **Contract and size.** The brief states a contract (allowed files and
    behaviour) and a target size. Review runs at most 2 rounds against that
    contract; a finding outside it is closed by design and filed in the tool's
-   backlog, not fixed in the package.
-4. **Explicit effort.** The caller launches with an explicit
-   `CODEX_EFFORT=max` (pi: an explicit `PI_THINKING=<value>` stated in the
-   brief) until routes.toml lands (CTL-39).
+   backlog, not fixed in the package. A series gets one final review
+   (`BRIEF-TEMPLATE.md` 9i): its blocking findings are re-checked by the same
+   reviewer, not sent through the whole round again.
+4. **Explicit effort.** The caller launches with an explicit effort. The route
+   defaults are `xhigh` for Luna and Sol and `high` for the DeepSeek routes
+   (pi: an explicit `PI_THINKING=<value>` stated in the brief) until routes.toml
+   lands (CTL-39); raise it per run when the package is precision-sensitive.
 5. **Unique run names** (`<label>-$(date -u +%Y%m%dT%H%M%S)`), never reused.
    Every Codex exec path derives `.last.txt` from that invocation's stream on
    normal and signal exits; verify the result from git before publication.
@@ -51,6 +69,11 @@ below disagrees, this block wins.
 - Do not commit host addresses, server IDs, token paths, SSH key paths, or
   private credentials. Put local values in ignored config files and commit
   placeholders only.
+- Batch evidence gathering by phase, not by question: everything independent
+  goes in one call (loops, heredocs, capture-then-parse in the same call),
+  orientation collects more than the immediate question needs, a variant matrix
+  is written up front, and a genuinely sequential step is named as such before
+  it is run (`BRIEF-TEMPLATE.md` 5a).
 - Run status and job checks are read-only. A missing value that has an
   authoritative source must be read or rejected; do not invent a fallback.
 - Tests must be deterministic under arbitrary host load. Use fake roots and
@@ -123,4 +146,7 @@ below disagrees, this block wins.
   shorter command or a background command there, and pick an explicit sandbox
   where the read-only one does not start.
 - Review a change on a separate route and against the exact final commit. The
-  review must critique the design as well as list defects.
+  review must critique the design as well as list defects. There is no per-step
+  review: one fresh Sonnet review per series, before the hand-over to main
+  (`BRIEF-TEMPLATE.md` 9i); `pi-review.sh` stays available for a review the
+  main or topic controller orders.

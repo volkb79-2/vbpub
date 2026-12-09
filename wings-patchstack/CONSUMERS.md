@@ -9,10 +9,10 @@ wings-patchstack/scripts/clone.sh pterodactyl
 wings-patchstack/scripts/apply.sh pterodactyl
 ```
 
-The active series is official Wings `v1.13.4`, pinned to full commit
-`747bc4393daf5d95fdf61d76382f5e23749cffe9` in `wings-patchstack/stack.conf`.
+The active series is official Wings `v1.13.6`, pinned to full commit
+`4ff4cae99a0c84c3823013ec91d381701d232a2d` in `wings-patchstack/stack.conf`.
 Clone and apply fetch the tag and refuse if it resolves to another commit. The
-older `v1.13.3` series is retained as the source record for its `.6` and `.7`
+`v1.13.4` and `v1.13.3` series are retained as the source records for their
 images.
 
 ## Validate and inspect the changes
@@ -45,13 +45,13 @@ two release series by stable Change-Id:
 
 ```bash
 PYTHONPATH=libraries/patchseries/src python3 -m patchseries check \
-  wings-patchstack/patches/pterodactyl-v1.13.4 \
+  wings-patchstack/patches/pterodactyl-v1.13.6 \
   --vocabulary wings-patchstack/vocabulary.toml
 PYTHONPATH=libraries/patchseries/src python3 -m patchseries closure \
-  wings-patchstack/patches/pterodactyl-v1.13.4 wings-scope-resource-control
+  wings-patchstack/patches/pterodactyl-v1.13.6 wings-scope-resource-control
 PYTHONPATH=libraries/patchseries/src python3 -m patchseries delta \
-  wings-patchstack/patches/pterodactyl-v1.13.3 \
-  wings-patchstack/patches/pterodactyl-v1.13.4
+  wings-patchstack/patches/pterodactyl-v1.13.4 \
+  wings-patchstack/patches/pterodactyl-v1.13.6
 ```
 
 The forward-port report explains which patches applied cleanly and which
@@ -86,31 +86,41 @@ BUILDX_BUILDER=mdt-managed nice -n 19 ionice -c 3 \
   wings-patchstack/scripts/build-image.sh pterodactyl
 ```
 
+Registry credentials come from the devcontainer's Docker credential store, the
+single holder named in `mdt-cockpit/docs/DESIGN-GUIDE.md` ("Docker Hub login has
+one holder"). If a pull or base-image resolve fails with
+`error getting credentials - err: exit status 255`, this terminal is bound to a
+different VS Code window's generation: `eval "$(mdt-docker-auth env)"` in that
+shell. If the configured store's server is gone entirely,
+`mdt-docker-auth repair --source ~/.config/dockerhub/credentials.env` re-establishes
+the login (never print the file's values). Do not make a routine rebuild use an
+empty `DOCKER_CONFIG`: that resolves anonymously and only hides the account.
+
 Use the `built:` tag printed by the script after a new build. Every successful
 build gets a new suffix, including a rebuild of unchanged source, so do not
 derive the tag from the source digest.
 
-For the ledger state recorded on 2026-10-30, the active image tag is
-`wings-local:1.13.4-cgroup.1`. The ledger's `series_digest` is the recomputed
-ordered-patch-bytes-plus-upstream-commit identity. The already-built image
-retains its earlier `org.vbpub.wings.series-digest` label, recorded separately
-as `image_label_series_digest`; the two values are listed in the
-[README image table](README.md#images-observed-and-built-on-2026-10-30). No
-rebuild was needed to keep that history explicit. Confirm the tag, provenance
+For the ledger state recorded on 2026-12-04, the active image tag is
+`wings-local:1.13.6-cgroup.1`. The ledger's `series_digest` is the recomputed
+ordered-patch-bytes-plus-upstream-commit identity, and the `.6.1` image was
+built with it, so its `image_label_series_digest` equals the `series_digest`.
+The `.4.1` and `.3.7` images retain the earlier digest definition in their
+labels; both values are listed in the
+[README image table](README.md#images-observed-and-built). Confirm the tag, provenance
 labels, and binary version before any later deployment:
 
 ```bash
-docker image inspect wings-local:1.13.4-cgroup.1 \
+docker image inspect wings-local:1.13.6-cgroup.1 \
   --format '{{.Id}} {{json .Config.Labels}}'
 docker run --rm --pull never --cpus 1 \
   --cgroup-parent="$CGROUP_PARENT_DEV_GATES" \
-  --entrypoint /usr/bin/wings wings-local:1.13.4-cgroup.1 version
+  --entrypoint /usr/bin/wings wings-local:1.13.6-cgroup.1 version
 ```
 
 Deployment is intentionally separate. During a planned maintenance window,
 set `WINGS_COMPOSE_DIR` to the directory containing your Compose file, then edit
 `$WINGS_COMPOSE_DIR/docker-compose.yml` so the `wings` service uses
-`wings-local:1.13.4-cgroup.1`. Inspect the resolved Compose configuration, then
+`wings-local:1.13.6-cgroup.1`. Inspect the resolved Compose configuration, then
 recreate that service from the local image:
 
 ```bash

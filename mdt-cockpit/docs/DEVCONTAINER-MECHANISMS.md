@@ -200,6 +200,23 @@ per-tool system locations: [DESIGN-GUIDE.md](DESIGN-GUIDE.md#system-wide-default
 Updating an image tool in place (`npm install -g`, `pip install` into `/opt/mdt/venv`) works
 without `sudo` and lasts until the container is recreated.
 
+### First-party tools between image rebuilds — `scripts/rollout-cockpit-tools.sh`
+
+Images are rebuilt on their own cadence, so a published `cmru`/`run-gate`/`ciu` wheel is usually
+newer than `/opt/mdt/venv`. The group-writable venv carries it without a rebuild:
+
+```bash
+scripts/rollout-cockpit-tools.sh --dry-run --tag cmru-v7.5.0 --tag run-gate-v25.10.0
+scripts/rollout-cockpit-tools.sh --tag cmru-v7.5.0 --tag run-gate-v25.10.0
+```
+
+Each wheel is fetched from its public GitHub Release over HTTPS, checked against the release's
+own `.whl.sha256` sidecar, and installed with `--no-index --no-deps` so nothing else moves. The
+rollout is recorded in `/opt/mdt/venv/.cockpit-tool-rollouts.json`; the image's own
+`/usr/local/share/mdt-cockpit/first-party-wheels.json` is deliberately **not** rewritten, because
+it describes what the image built. **Recreating the container reverts every rollout** — re-run it
+after a recreate, until an image build carries the newer wheels.
+
 ## 8. Shell selection and startup
 
 ### Shell selection
@@ -338,6 +355,13 @@ is a less standard language; scripts should stay bash or POSIX sh.
 - `host-escape` (alias of `mdt host-exec`) runs a command in the host's namespaces with host-root
   authority and runs `mdt doctor` afterwards. Use it for diagnostics, not routine work:
   [CONSUMERS.md](CONSUMERS.md#host-commands-from-an-mdt-devcontainer).
+- `mdt-tmux` lists every VS Code terminal's tmux session with what it holds (an agent, a foreground
+  job, a shell plus a background job, an empty shell), never offers the terminal's own session, and
+  cleans up the rest; `mdt-tmux go` switches a terminal to a session after a reconnect, and the
+  `mdt-tmux gather` command moves windows from detached sessions into one destination session; the
+  client-attach hook that `mdt-tmux init` installs runs `mdt-tmux prune`, which ends an empty tab
+  session only when the attach/detach record shows no terminal on it. The rules are in the script's
+  `help`; see [Persistent VS Code terminals](CONSUMERS.md#persistent-vs-code-terminals).
 - Builds go through the managed remote builder `mdt-managed`; do not rely on a "current builder".
   [CONSUMERS.md](CONSUMERS.md#consumer-devcontainer),
   [DESIGN-GUIDE.md](DESIGN-GUIDE.md#managed-buildkit-socket-access).

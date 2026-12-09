@@ -133,9 +133,10 @@ _STATE_RESOURCE_STARTUP_KEYS = frozenset({"to_session_start", "to_first_test"})
 _READ_FROM_STORE: Final = object()
 
 #: (B088) Returned by :func:`_load_validated_state_record` when a record was
-#: FOUND, is well-formed, and is still not evidence about this run -- its
+#: FOUND and is not usable evidence about this run -- for example its
 #: `schema_version` or its `judge_sha256` says it was produced by something
-#: else. Distinct from ``None`` (no record at all) for one reason: an
+#: else, or (B186) its diagnostic `resources` value is malformed.
+#: Distinct from ``None`` (no record at all) for one reason: an
 #: operator has to be able to tell "the cache is cold" from "the cache is
 #: being rejected every single run", and before this existed both looked
 #: identical -- a silent, permanent cache miss with nothing in the progress
@@ -582,6 +583,16 @@ JUDGE_GENERATIONS_DIR = "judges"
 #: store; not a `<id>.json` name, so no record reader ever mistakes it.
 SHARD_MANIFEST_NAME = "shard.manifest"
 SHARD_MANIFEST_SCHEMA = "assay-shard-store/1"
+# Diagnostic component digests live outside the record-generation namespace.
+# They remain inside the state root so whole-store collection and seeding carry
+# them along, while record scans under the root and `judges/` never see them.
+JUDGE_COMPONENTS_DIR = ".diagnostics"
+JUDGE_COMPONENTS_SUBDIR = "judge-components"
+JUDGE_COMPONENTS_SCHEMA = "assay-judge-components/3"
+_JUDGE_COMPONENTS_LIMIT = 256 * 1024
+_JUDGE_COMPONENTS_MAX_PASSTHROUGH_NAMES = 128
+_JUDGE_COMPONENTS_MAX_ENV_NAME_LENGTH = 128
+_ENVIRONMENT_VARIABLE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _SHARD_MANIFEST_KEYS = frozenset(
     {"schema", "shard_index", "shard_count", "judge_sha256", "plan_sha256", "candidate_total"}
 )
@@ -630,6 +641,10 @@ _CARRY_OVER_V2_KEYS = frozenset(
 )
 _PROVENANCE_KINDS = frozenset({"imported", "carried", "replayed"})
 _PROVENANCE_MATCHES = frozenset({"exact-id", "locus", "window", "hint"})
+#: (B574) The provenance match values, strongest to weakest. A chained carry
+#: keeps the weaker of the stored and the current match, so a stored ``hint``
+#: ranks below every kind a current lookup can report.
+_PROVENANCE_MATCH_ORDER = ("exact-id", "locus", "window", "hint")
 _PROVENANCE_KEYS = frozenset(
     {"kind", "from_candidate_id", "from_judge_sha256", "match"}
 )
@@ -808,7 +823,7 @@ class Hint:
     source_ref: str
     from_candidate_id: str
     from_judge_sha256: str | None
-    match: Literal["exact-id", "locus", "window"]
+    match: Literal["exact-id", "locus", "window", "hint"]
 
 
 @record
@@ -824,6 +839,7 @@ class CombineResult:
     locus_unavailable_total: int
     rejudged_candidate_ids: frozenset[str]
     hints: tuple[Hint, ...]
+    rejected_judges: frozenset[str]
 
 
 def _provenance_record(
@@ -1013,7 +1029,7 @@ def _set_carry_over_provenance(
     payload: dict[str, Any],
     *,
     kind: Literal["imported", "carried"],
-    match: Literal["exact-id", "locus", "window"],
+    match: Literal["exact-id", "locus", "window", "hint"],
     from_candidate_id: str,
     from_judge_sha256: str,
     into_judge_sha256: str,
@@ -1077,6 +1093,259 @@ def _open_generation_dir(
     finally:
         for descriptor in opened:
             os.close(descriptor)
+
+
+def _open_judge_components_dir(root_fd: int, *, create: bool) -> int | None:
+    """Open ``.diagnostics/judge-components`` below *root_fd* safely."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+    current = root_fd
+    opened: list[int] = []
+    try:
+        for name in (JUDGE_COMPONENTS_DIR, JUDGE_COMPONENTS_SUBDIR):
+            if create:
+                try:
+                    os.mkdir(name, 0o700, dir_fd=current)
+                except FileExistsError:
+                    pass
+                else:
+                    # This directory is diagnostic only. Sync its parent for
+                    # store-copy durability, independently of candidate
+                    # record ordering and only after the campaign work ends.
+                    _durable.fsync(current)
+            try:
+                current = os.open(name, flags, dir_fd=current)
+            except FileNotFoundError:
+                return None
+            opened.append(current)
+        result = opened.pop()
+        return result
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
+
+
+def judge_components_binding(
+    judge: str, components: Mapping[str, Any]
+) -> str:
+    """(B603) The digest binding a sidecar's components to its judge.
+
+    A sidecar is read only after its stored ``binding_sha256`` equals this
+    digest recomputed from the requested judge identity and the stored
+    components. It is a checksum against damage and mix-up (a damaged file,
+    a file copied from another judge), NOT
+    protection against a writer that recomputes it, and never a recomputation
+    of the judge identity itself -- that needs the environment values the
+    sidecar deliberately does not store.
+    """
+    payload = json.dumps(
+        {"judge_sha256": judge, "components": dict(components)},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(b"assay-judge-components-binding/1\0" + payload).hexdigest()
+
+
+def write_judge_components(
+    state_root: Path | str,
+    *,
+    judge: str,
+    components: Mapping[str, Any],
+    state_root_fd: int | None = None,
+) -> None:
+    """Persist B577's diagnostic digests inside the store, outside records.
+
+    Component metadata is diagnostic only. It contains digests and names,
+    never environment values; older stores without it remain valid. Its
+    ``.diagnostics/judge-components/<judge>.json`` location travels with a
+    collected or seeded store without entering the durable record namespace.
+    """
+    if _CANDIDATE_ID_RE.fullmatch(judge) is None:
+        raise ValueError(f"judge identity must be a SHA-256 digest, got {judge!r}")
+    if state_root_fd is None:
+        Path(state_root).mkdir(parents=True, exist_ok=True)
+    document = {
+        "schema": JUDGE_COMPONENTS_SCHEMA,
+        "judge_sha256": judge,
+        "components": dict(components),
+        "binding_sha256": judge_components_binding(judge, components),
+    }
+    encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    if len(encoded) > _JUDGE_COMPONENTS_LIMIT:
+        raise ValueError("judge component metadata exceeds its size limit")
+    root_fd = _open_state_dir_fd(state_root, state_root_fd)
+    try:
+        components_fd = _open_judge_components_dir(root_fd, create=True)
+        assert components_fd is not None
+        try:
+            temporary = (
+                f".{judge}-{os.getpid()}-{os.urandom(8).hex()}.tmp"
+            )
+            descriptor = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=components_fd,
+            )
+            try:
+                stream = os.fdopen(descriptor, "wb")
+                descriptor = -1
+                with stream:
+                    stream.write(encoded)
+                    stream.flush()
+                    _durable.fsync(stream.fileno())
+            except BaseException:
+                if descriptor >= 0:
+                    os.close(descriptor)
+                try:
+                    os.unlink(temporary, dir_fd=components_fd)
+                except FileNotFoundError:
+                    pass
+                raise
+            try:
+                os.replace(
+                    temporary,
+                    f"{judge}.json",
+                    src_dir_fd=components_fd,
+                    dst_dir_fd=components_fd,
+                )
+            except BaseException:
+                try:
+                    os.unlink(temporary, dir_fd=components_fd)
+                except FileNotFoundError:
+                    pass
+                raise
+            _durable.fsync(components_fd)
+        finally:
+            os.close(components_fd)
+    finally:
+        os.close(root_fd)
+
+
+def read_judge_components(
+    state_root: Path | str,
+    *,
+    judge: str,
+    state_root_fd: int | None = None,
+) -> Mapping[str, Any] | None:
+    """Read B577 component digests, returning ``None`` when unavailable.
+
+    The optional file never controls resume acceptance. Missing, legacy, or
+    malformed metadata therefore degrades only the diagnostic.
+    """
+    if _CANDIDATE_ID_RE.fullmatch(judge) is None:
+        return None
+    try:
+        root_fd = _open_state_dir_fd(state_root, state_root_fd)
+    except OSError:
+        return None
+    try:
+        components_fd = _open_judge_components_dir(root_fd, create=False)
+        if components_fd is not None:
+            try:
+                descriptor = os.open(
+                    f"{judge}.json",
+                    os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+                    dir_fd=components_fd,
+                )
+            except FileNotFoundError:
+                descriptor = -1
+            finally:
+                os.close(components_fd)
+        else:
+            descriptor = -1
+        if descriptor < 0:
+            # (B602) Only `.diagnostics/judge-components/<judge>.json` is read.
+            # The legacy `judges/<judge>/judge-components.json` path was
+            # written only by unreleased intermediate commits; the released
+            # 12.4.1 writer never produced it, so a sidecar there is
+            # unavailable.
+            return None
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _JUDGE_COMPONENTS_LIMIT:
+                return None
+            with os.fdopen(descriptor, "rb") as stream:
+                descriptor = -1
+                raw = stream.read(_JUDGE_COMPONENTS_LIMIT + 1)
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+    except OSError:
+        return None
+    finally:
+        os.close(root_fd)
+    if len(raw) > _JUDGE_COMPONENTS_LIMIT:
+        return None
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if (
+        not isinstance(document, dict)
+        or set(document)
+        != {"schema", "judge_sha256", "components", "binding_sha256"}
+        or document.get("schema") != JUDGE_COMPONENTS_SCHEMA
+        or document.get("judge_sha256") != judge
+        or not isinstance(document.get("components"), dict)
+    ):
+        return None
+    components = document["components"]
+    digest_fields = {
+        "tree",
+        "argv",
+        "declared_env",
+        "environment_names",
+        "passthrough_names_sha256",
+        "passthrough_other_values_sha256",
+        "cwd",
+        "project_prefix",
+        "link_paths",
+        "linked_content",
+        "infrastructure_values_sha256",
+        "tool_version",
+        "tool_fingerprints",
+        "cold_witness_kills",
+        "candidate_fail_fast",
+    }
+    expected_component_fields = digest_fields | {"passthrough_names", "passthrough_values"}
+    if set(components) not in (
+        expected_component_fields,
+        expected_component_fields - {"linked_content"},
+        expected_component_fields - {"infrastructure_values_sha256"},
+        expected_component_fields - {"linked_content", "infrastructure_values_sha256"},
+    ):
+        return None
+    if any(
+        not isinstance(components.get(name), str)
+        or _CANDIDATE_ID_RE.fullmatch(components[name]) is None
+        for name in digest_fields & set(components)
+    ):
+        return None
+    names = components.get("passthrough_names")
+    values = components.get("passthrough_values")
+    if (
+        not isinstance(names, list)
+        or len(names) > _JUDGE_COMPONENTS_MAX_PASSTHROUGH_NAMES
+        or any(
+            not isinstance(name, str)
+            or len(name) > _JUDGE_COMPONENTS_MAX_ENV_NAME_LENGTH
+            or _ENVIRONMENT_VARIABLE_NAME_RE.fullmatch(name) is None
+            for name in names
+        )
+        or names != sorted(set(names))
+        or not isinstance(values, dict)
+        or set(values) != set(names) & {"PATH", "PYTHONPATH"}
+        or any(
+            not isinstance(value, str) or _CANDIDATE_ID_RE.fullmatch(value) is None
+            for value in values.values()
+        )
+    ):
+        return None
+    if document["binding_sha256"] != judge_components_binding(judge, components):
+        return None
+    return components
 
 
 def _read_generation_record_bytes(
@@ -1393,16 +1662,32 @@ def _valid_hung_resource_evidence(value: Any) -> bool:
 
     Mutation-state files are resumable evidence. A historical or malformed
     hang without its time-aligned trace is a cache miss, not a trusted verdict.
+
+    (P4) TWO decisions are now accepted, from two DIFFERENT policies:
+
+    * the idle rule's ``pressure-adjusted-idle-v1`` (``idle-hang`` /
+      ``session-finish-hang``), validated below against its full
+      pressure-adjusted trace; and
+    * the CPU-without-progress bounds (``cpu-without-progress`` /
+      ``per-test-cpu-bound``), validated by :func:`_valid_cpu_hang_evidence`
+      against the CPU series they were derived from -- they never consulted
+      pressure, so the idle trace's snapshot rules must not be applied to
+      them (and must not be quietly relaxed for the idle ones either).
     """
     if not isinstance(value, Mapping):
         return False
     if (
         type(value.get("schema_version")) is not int
         or value["schema_version"] != 1
-        or value.get("policy") != "pressure-adjusted-idle-v1"
-        or value.get("decision") not in {"idle-hang", "session-finish-hang"}
         or type(value.get("candidate_pid")) is not int
         or value["candidate_pid"] <= 0
+    ):
+        return False
+    if value.get("policy") == liveness.CPU_PROGRESS_POLICY:
+        return _valid_cpu_hang_evidence(value)
+    if (
+        value.get("policy") != liveness.IDLE_HANG_POLICY
+        or value.get("decision") not in liveness.IDLE_HANG_DECISIONS
         or value.get("candidate_cpu_source") != "process-tree-cpu-seconds"
         or value.get("trace_complete") is not True
         or value.get("trace_truncated") is not False
@@ -1530,7 +1815,15 @@ def _valid_hung_resource_evidence(value: Any) -> bool:
             if expected_status != interval_kind:
                 return False
         if interval_kind != "clear" and eligible_interval != 0:
-            return False
+            # A compacted `stalled` row can summarize clear time plus a later
+            # resource-counter increase. The endpoints still prove the exact
+            # eligible-time delta and the aggregate pressure deltas; an
+            # un-compacted stalled interval remains wholly ineligible.
+            if not (
+                interval_kind == "stalled"
+                and value.get("trace_compacted") is True
+            ):
+                return False
         deltas = sample.get("resource_deltas")
         if not isinstance(deltas, Mapping):
             return False
@@ -1558,6 +1851,8 @@ def _valid_hung_resource_evidence(value: Any) -> bool:
                 rel_tol=0.0,
                 abs_tol=0.0011,
             ):
+                return False
+            if interval_kind == "stalled" and wall_delta + 0.0011 < eligible_interval:
                 return False
         if interval_kind == "clear" and cpu is not None:
             # A departed descendant can lower the live process-tree total.
@@ -1627,6 +1922,79 @@ def _valid_hung_resource_evidence(value: Any) -> bool:
             and value["required_idle_eligible_s"]
             >= liveness._HUNG_SESSION_FINISH_GRACE_S
         )
+    return True
+
+
+def _valid_cpu_hang_evidence(value: Mapping[str, Any]) -> bool:
+    """(P4) Whether a CPU-without-progress hang carries the numbers that
+    justify it: a bound, a measured value above it, and a readable CPU
+    series -- plus, for the per-test decision, the nodeid and ITS baseline.
+
+    A record whose measured CPU does not reach its own stated bound is not
+    evidence of a hang (it is a writer bug or a hand-edited file), and a
+    record with no bound is a claim with nothing behind it; both are cache
+    misses, never trusted verdicts.
+    """
+
+    def finite_number(item: Any) -> bool:
+        return (
+            type(item) in (int, float)
+            and math.isfinite(item)
+        )
+
+    decision = value.get("decision")
+    if decision not in liveness.CPU_HANG_DECISIONS:
+        return False
+    if value.get("candidate_cpu_source") != liveness.CPU_PROGRESS_SOURCE:
+        return False
+    top = (
+        "wall_elapsed_s",
+        "candidate_cpu_s",
+        "cpu_since_last_completed_event_s",
+        "required_cpu_s",
+    )
+    if any(not finite_number(value.get(key)) for key in top):
+        return False
+    if any(value[key] < 0 for key in top):
+        return False
+    if value["candidate_cpu_s"] < value["cpu_since_last_completed_event_s"]:
+        # The series is monotonic, so the span since the last completed event
+        # can never exceed the total it was measured on.
+        return False
+    if value["required_cpu_s"] <= 0:
+        return False
+    if value["cpu_since_last_completed_event_s"] < value["required_cpu_s"]:
+        return False
+    completed = value.get("completed_events")
+    if type(completed) is not int or completed < 0:
+        return False
+    if not isinstance(value.get("trace_compacted"), bool):
+        return False
+    if not isinstance(value.get("resources"), Mapping):
+        return False
+    if decision == liveness.per_test_cpu_bound_decision:
+        if (
+            not isinstance(value.get("test_nodeid"), str)
+            or not value["test_nodeid"]
+            or not finite_number(value.get("per_test_baseline_s"))
+            or value["per_test_baseline_s"] < 0
+            or not finite_number(value.get("per_test_cpu_s"))
+            or value["per_test_cpu_s"] < 0
+            or value.get("per_test_baseline_s") is None
+        ):
+            return False
+        # The bound actually applied is the formula's, re-derived here rather
+        # than trusted from the record: one formula, so the writer and the
+        # validator cannot disagree about what bounded the run.
+        if not math.isclose(
+            value["required_cpu_s"],
+            liveness.per_test_cpu_bound_from_baseline(value["per_test_baseline_s"]),
+            rel_tol=0.0,
+            abs_tol=1e-6,
+        ):
+            return False
+        if value["per_test_cpu_s"] < value["required_cpu_s"]:
+            return False
     return True
 
 
@@ -1971,6 +2339,39 @@ def locus_index_for_records(
     return LocusIndex(entries)
 
 
+def _state_resources_are_well_formed(raw_resources: Any) -> bool:
+    """(B186) Whether a record's diagnostic ``resources`` value is well formed."""
+    if not isinstance(raw_resources, Mapping):
+        return False
+    if set(raw_resources) - (_STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS):
+        return False
+    if "cpu_seconds" in raw_resources and raw_resources["cpu_seconds"] is not None:
+        cpu_seconds = liveness._finite_number(raw_resources["cpu_seconds"])
+        if cpu_seconds is None or cpu_seconds < 0:
+            return False
+    for field in ("peak_rss_bytes", "write_bytes", "judge_rss_bytes"):
+        if field in raw_resources and raw_resources[field] is not None:
+            value = raw_resources[field]
+            if type(value) is not int or value < 0:
+                return False
+    for field, expected_keys, nullable_values in (
+        ("phase_seconds", _STATE_RESOURCE_PHASE_KEYS, False),
+        ("startup_seconds", _STATE_RESOURCE_STARTUP_KEYS, True),
+    ):
+        if field not in raw_resources or raw_resources[field] is None:
+            continue
+        nested = raw_resources[field]
+        if not isinstance(nested, Mapping) or set(nested) != expected_keys:
+            return False
+        for value in nested.values():
+            if value is None and nullable_values:
+                continue
+            finite_value = liveness._finite_number(value)
+            if finite_value is None or finite_value < 0:
+                return False
+    return True
+
+
 def _load_validated_state_record(
     state_root: Path,
     job: MutantJob,
@@ -1982,6 +2383,7 @@ def _load_validated_state_record(
     raw_override: Any = _READ_FROM_STORE,
     accept_any_judge: bool = False,
     locus_status: list[bool] | None = None,
+    rejected_judges: set[str] | None = None,
 ) -> Mapping[str, Any] | str | None:
     """Return the persisted verdict for *job*, or why it cannot be used.
 
@@ -1997,9 +2399,11 @@ def _load_validated_state_record(
     * a mapping -- the record is trustworthy and the candidate resumes;
     * ``None`` -- there is no record at all (a cold cache, the ordinary
       first-run case);
-    * :data:`_RECORD_REJECTED` -- a record EXISTS and was refused, because
-      its `schema_version` or its `judge_sha256` says it was produced by
-      something that is not this run. Re-executed exactly like an absent
+    * :data:`_RECORD_REJECTED` -- a record EXISTS and was refused: its
+      `schema_version` or its `judge_sha256` says it was produced by
+      something that is not this run, it lacks evidence a current record
+      carries, or its diagnostic `resources` value is malformed (B186,
+      reported only after every fatal check has passed). Re-executed like an absent
       record, but counted and reported separately, so "the cache is cold"
       and "the cache is rejected every single run" stop looking identical
       from the outside (round-1 review finding 2).
@@ -2083,65 +2487,6 @@ def _load_validated_state_record(
         # leak evidence cannot be upgraded into v17 descendant identity, and
         # the new judge label intentionally makes it a cache miss.
         return _RECORD_REJECTED
-    if "resources" in payload:
-        raw_resources = payload["resources"]
-        if not isinstance(raw_resources, Mapping):
-            raise MutationStateError(
-                f"mutation-state record {identity} resources must be an object"
-            )
-        unknown_resource_keys = set(raw_resources) - (
-            _STATE_RESOURCE_KEYS | _LEGACY_STATE_RESOURCE_KEYS
-        )
-        if unknown_resource_keys:
-            raise MutationStateError(
-                f"mutation-state record {identity} resources has unknown fields "
-                f"{sorted(unknown_resource_keys)}"
-            )
-        if (
-            "cpu_seconds" in raw_resources
-            and raw_resources["cpu_seconds"] is not None
-        ):
-            cpu_seconds = liveness._finite_number(raw_resources["cpu_seconds"])
-            if cpu_seconds is None or cpu_seconds < 0:
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.cpu_seconds "
-                    "must be a non-negative number or null"
-                )
-        for field in ("peak_rss_bytes", "write_bytes", "judge_rss_bytes"):
-            if field in raw_resources and raw_resources[field] is not None:
-                value = raw_resources[field]
-                if type(value) is not int or value < 0:
-                    raise MutationStateError(
-                        f"mutation-state record {identity} resources.{field} "
-                        "must be a non-negative integer or null"
-                    )
-        for field, expected_keys, nullable_values in (
-            ("phase_seconds", _STATE_RESOURCE_PHASE_KEYS, False),
-            ("startup_seconds", _STATE_RESOURCE_STARTUP_KEYS, True),
-        ):
-            if field not in raw_resources or raw_resources[field] is None:
-                continue
-            nested = raw_resources[field]
-            if not isinstance(nested, Mapping):
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.{field} "
-                    "must be an object or null"
-                )
-            if set(nested) != expected_keys:
-                raise MutationStateError(
-                    f"mutation-state record {identity} resources.{field} "
-                    "has missing or unknown fields"
-                )
-            for name, value in nested.items():
-                if value is None and nullable_values:
-                    continue
-                finite_value = liveness._finite_number(value)
-                if finite_value is None or finite_value < 0:
-                    nullable_suffix = " or null" if nullable_values else ""
-                    raise MutationStateError(
-                        f"mutation-state record {identity} resources.{field}.{name} "
-                        f"must be a non-negative number{nullable_suffix}"
-                    )
     resource_limit_evidence: ResourceLimitEvidence | None = None
     if "resource_limit_evidence" in payload:
         raw_resource_evidence = payload["resource_limit_evidence"]
@@ -2390,6 +2735,8 @@ def _load_validated_state_record(
         return _RECORD_REJECTED
     if not accept_any_judge:
         if effective != judge:
+            if rejected_judges is not None:
+                rejected_judges.add(effective)
             return _RECORD_REJECTED
         if (
             campaign_deadline_sha256 is not None
@@ -2434,6 +2781,13 @@ def _load_validated_state_record(
             f"mutation-state record {identity} first_failing_test must be a "
             "non-empty string on a killed record, or null"
         )
+    # (B186) LAST: `resources` is diagnostic only, so a malformed value makes
+    # the record unusable (counted, re-executed), never the lane fatal. It is
+    # checked after every fatal check so it cannot hide a contradiction.
+    if "resources" in payload and not _state_resources_are_well_formed(
+        payload["resources"]
+    ):
+        return _RECORD_REJECTED
     return payload
 
 
@@ -2827,6 +3181,7 @@ class _OwnStoreResult:
     promoted_total: int
     locus_unavailable_total: int
     rejudged_candidate_ids: frozenset[str]
+    rejected_judges: frozenset[str]
 
 
 @record
@@ -3424,7 +3779,7 @@ def _carry_forward_records(
                     hint_match = max(
                         stored_provenance["match"],
                         hint_match,
-                        key=("exact-id", "locus", "window").index,
+                        key=_PROVENANCE_MATCH_ORDER.index,
                     )
                 else:
                     from_candidate_id = match.payload["candidate_id"]
@@ -3477,7 +3832,7 @@ def _carry_forward_records(
             provenance_match = max(
                 stored_provenance["match"],
                 provenance_match,
-                key=("exact-id", "locus", "window").index,
+                key=_PROVENANCE_MATCH_ORDER.index,
             )
         else:
             from_candidate_id = match.payload["candidate_id"]
@@ -3723,7 +4078,8 @@ def _validate_shard_stores(
                 and record.get("campaign_deadline_sha256") != campaign_deadline_sha256
             ):
                 problems.append(
-                    f"{store}: record {identity} does not resume under this judge"
+                    f"{store}: record {identity} does not resume under this judge "
+                    "or is refused by the record loader"
                 )
         if lost:
             problems.append(
@@ -4093,7 +4449,7 @@ def validate_merge_manifest(
                     identity=identity,
                     detail=(
                         f"{owner.path}: record does not resume under this run "
-                        "and campaign"
+                        "and campaign, or is refused by the record loader"
                     ),
                 )
             )
@@ -4164,6 +4520,7 @@ def _resume_own_store(request: CombineRequest) -> _OwnStoreResult:
     """Apply D5's verbatim own-store resume to this run's selected jobs."""
     records: list[Mapping[str, Any]] = []
     rejudged_candidate_ids: set[str] = set()
+    rejected_judges: set[str] = set()
     rejected_total = 0
     rejudged_total = 0
     resource_rejudged_total = 0
@@ -4178,6 +4535,7 @@ def _resume_own_store(request: CombineRequest) -> _OwnStoreResult:
             promoted_total=0,
             locus_unavailable_total=0,
             rejudged_candidate_ids=frozenset(),
+            rejected_judges=frozenset(),
         )
     assert isinstance(request.state_root, Path)
     assert request.judge is not None
@@ -4213,6 +4571,7 @@ def _resume_own_store(request: CombineRequest) -> _OwnStoreResult:
             context=request.context,
             state_root_fd=request.state_root_fd,
             locus_status=flat_locus_status,
+            rejected_judges=rejected_judges,
         )
         locus_unavailable_total += sum(flat_locus_status)
         if record is _RECORD_REJECTED or record is None:
@@ -4234,6 +4593,7 @@ def _resume_own_store(request: CombineRequest) -> _OwnStoreResult:
                     state_root_fd=request.state_root_fd,
                 ),
                 locus_status=generation_locus_status,
+                rejected_judges=rejected_judges,
             )
             locus_unavailable_total += sum(generation_locus_status)
             if generation is not None and generation is not _RECORD_REJECTED:
@@ -4281,6 +4641,7 @@ def _resume_own_store(request: CombineRequest) -> _OwnStoreResult:
         promoted_total=promoted_total,
         locus_unavailable_total=locus_unavailable_total,
         rejudged_candidate_ids=frozenset(rejudged_candidate_ids),
+        rejected_judges=frozenset(rejected_judges),
     )
 
 
@@ -4337,6 +4698,7 @@ def combine(
             locus_unavailable_total=0,
             rejudged_candidate_ids=frozenset(),
             hints=(),
+            rejected_judges=frozenset(),
         )
     if not request.resume and sources:
         raise ValueError("mutation store combine requires resume=True")
@@ -4522,6 +4884,7 @@ def combine(
         locus_unavailable_total=locus_unavailable_total,
         rejudged_candidate_ids=own.rejudged_candidate_ids,
         hints=tuple(hints),
+        rejected_judges=own.rejected_judges,
     )
 
 

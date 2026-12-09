@@ -12,14 +12,42 @@ guide; work packages are tracked below.
   [M2 results](docs/RESULTS-SDBOOT-M2-2026-11-22.md) and [NoCloud builder results](docs/RESULTS-SDBOOT-NOCLOUD-2026-11-23.md).
 - **M2 target ISO variants:** GRUB-target and systemd-boot-target are done;
   both are covered by the [M2 results](docs/RESULTS-SDBOOT-M2-2026-11-22.md).
+- **Install key, host-key console lines, no SSH password login (P-rollback-31b):**
+  `ROOT_SSH_AUTHORIZED_KEY` (or `install-btrfs.sh --root-ssh-authorized-key`,
+  `build-seed.sh --root-ssh-authorized-key-file` on the NoCloud path), the
+  `DR-AUTOINSTALL-HOSTKEY` markers with `iso/dr-parse-hostkeys`, and the
+  `00-dr-no-password.conf` drop-in every install writes. Offline lane covered;
+  the installed-target behaviour still needs a VM or real host (see
+  [INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) "SSH on the
+  installed target").
+- **Build-time credentials (P-rollback-cred):** `build-iso.sh --root-ssh-keys
+  FILE` bakes root keys in, `--root-password first-boot|fixed` chooses where the
+  target's root password comes from, `install-btrfs.sh`
+  `--root-ssh-authorized-key` is repeatable and gained
+  `--root-password-first-boot`, and every successful build writes
+  `<OUT>.credentials.md` (0600, atomic). `dr-autoinstall` reads
+  `/dr/root-password-mode` (refusing before any disk write when it is missing or
+  invalid) and reports `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot`
+  instead of logging a generated password (DR-146 closed). The accepted key types
+  now include `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`. Offline lane
+  covered; first-boot behaviour (issue file above the console prompt, `chpasswd`,
+  the profile.d removal) still needs a VM or real host (see
+  [INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) "Root password
+  and the credentials document").
 
 2026-11-24: `poc/dr-qemu.sh` retired in favour of `vm-lab start --plain-host` (vm-lab VML-BL-07); source at `a5802b837:scripts/debian-rollback/poc/dr-qemu.sh`
 
 ## ZFS
 
-ZFS is paused for the core split (D28, DR-84, DR-96). PoC evidence is archived
-outside git (it contains a password hash); index in the rollback controller
-state. The install and runtime history remains in the
+The L3 core port now includes `storage/zfs.py` and `boot/zbm.py`; DR-84 records
+the earlier core split. The separate ZFS builder and the combined
+btrfs-or-ZFS builder are in the source tree, with offline synthetic-base
+coverage. No real ISO has been built from a checksum-verified Debian Live base;
+the combined image has not booted or installed in a guest, and P-44 guest
+acceptance has not run. DR-96 tracks the still-unproven snapshot,
+clone/promote rollback and no-swap behavior; DR-192 tracks the ISO and guest
+handoff. PoC evidence is archived outside git (it contains a password hash);
+the install and runtime history remains in the
 [ZFS PoC plan](docs/ZFS-POC-PLAN.md) and its dated reports.
 
 2026-11-24: the last PoC candidate ISO (`findmnt-securehandoff`) installed in a TCG guest (3072 MiB, 4 vCPUs): `DR-ZFS-AUTOINSTALL-DONE rc=0` after 4,978 s, clean power-off. First-boot acceptance was not run: it tests the superseded state manager. The installed disk is kept read-only as the base for the ZFS guest acceptance.
@@ -27,6 +55,13 @@ state. The install and runtime history remains in the
 ## Work order
 
 - Done:
+  - Root-partition end as an install setting (`ROOT_GIB` in `dr-install.conf`,
+    `--root-gib` on `install-btrfs.sh`): default 10 GiB, minimum 8, maximum the
+    disk minus 1 GiB ESP and the 4 GiB tail debian-install-v2 grows into.
+    `dr-plan` validates it against the chosen disk, and an explicitly empty
+    value is refused rather than replaced by the default
+    ([INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) "Where
+    the btrfs root ends").
   - Status documents (P-rollback-02).
   - vm-lab inspector (P-rollback-03).
   - Lint of the disk-wiping guards (P-rollback-04).
@@ -45,7 +80,8 @@ state. The install and runtime history remains in the
 - Later:
   - Loader-contract tier.
   - Release matrix on ISO-built disks.
-  - ZFS rebuilt on the core.
+  - Build the combined installer ISO from a verified Debian Live base and run
+    P-44 guest acceptance against its ZFS selection (DR-192, DR-96).
 
 ## Open items
 

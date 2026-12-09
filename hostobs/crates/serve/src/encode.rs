@@ -1,8 +1,8 @@
 //! The server's encoders (design R1, R14, R25; WIRE.md sections 1.4, 2.1, 4.1, 5.4, 8.2).
 //!
 //! Every function here is pure and returns bytes. Strings that come from the server are built
-//! with [`push_string`], which never emits a raw control character; text that came from a
-//! client is never passed to it (a [`Detail`] holds only schema names, design R14).
+//! with [`push_string`], which never emits a raw control character. R14 governs `message` and
+//! `detail`; `events` items intentionally carry stored client data through [`push_string`].
 //!
 //! - [`control_frame`] writes the 12-byte frame header of WIRE.md section 2.1 (flags 0, reserved
 //!   0) in front of a JSON payload; the section codec of `proto` is for BLOCK frames only.
@@ -11,9 +11,9 @@
 //! - the error envelope is `{"ok":false,"error":{"code","message","detail"}}` with `detail`
 //!   always present; the JSON line variant adds `"corr"` and ends in `\n`.
 
-use hostobs_proto::frame::{FrameType, FRAME_HEADER_LEN, MAGIC};
-
+use crate::backend::{EventItem, SpanItem};
 use crate::codes::{Code, Detail};
+use hostobs_proto::frame::{FrameType, FRAME_HEADER_LEN, MAGIC};
 
 /// The length of the binary prefix `HOB\x01` + `u16 major` + `u16 minor`.
 pub const PREFIX_LEN: usize = 8;
@@ -73,6 +73,155 @@ pub fn json_string(text: &str) -> String {
     out
 }
 
+/// Append one thirteen-key event item, encoding all stored client strings with [`push_string`].
+pub fn push_event_item(out: &mut String, item: &EventItem) {
+    out.push_str("{\"kind\":");
+    push_string(out, item.kind.name());
+    out.push_str(",\"name\":");
+    push_string(out, &item.name);
+    out.push_str(",\"key\":");
+    push_string(out, &item.key);
+    out.push_str(",\"ctx\":{");
+    for (index, (key, value)) in item.ctx.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_string(out, key.name());
+        out.push(':');
+        push_string(out, value);
+    }
+    out.push_str("},\"outcome\":");
+    if let Some(outcome) = item.outcome {
+        push_string(out, outcome.name());
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"code\":");
+    if let Some(code) = &item.code {
+        push_string(out, code);
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"attrs\":{");
+    for (index, (key, value)) in item.attrs.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_string(out, key);
+        out.push(':');
+        push_string(out, value);
+    }
+    out.push_str("},\"t_mono_ns\":");
+    out.push_str(&item.t_mono_ns.to_string());
+    out.push_str(",\"real_ns\":");
+    out.push_str(&item.real_ns.to_string());
+    out.push_str(",\"issuer\":");
+    push_string(out, &item.issuer);
+    out.push_str(",\"peer\":{\"pid\":");
+    push_optional_number(out, item.peer.pid.map(u64::from));
+    out.push_str(",\"comm\":");
+    if let Some(comm) = &item.peer.comm {
+        push_string(out, comm);
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"cgroup\":");
+    if let Some((dev, inode)) = item.peer.cgroup {
+        out.push_str(&format!("{{\"dev\":{dev},\"inode\":{inode}}}"));
+    } else {
+        out.push_str("null");
+    }
+    out.push_str("},\"span\":");
+    push_optional_number(out, item.span);
+    out.push_str(&format!(",\"inferred\":{}}}", item.inferred));
+}
+
+/// Append one derived span item, with begin identity and optional end fields.
+pub fn push_span_item(out: &mut String, item: &SpanItem) {
+    out.push_str("{\"span\":");
+    out.push_str(&item.span.to_string());
+    out.push_str(",\"name\":");
+    push_string(out, &item.name);
+    out.push_str(",\"key\":");
+    push_string(out, &item.key);
+    out.push_str(",\"issuer\":");
+    push_string(out, &item.issuer);
+    out.push_str(",\"peer\":{\"pid\":");
+    push_optional_number(out, item.peer.pid.map(u64::from));
+    out.push_str(",\"comm\":");
+    if let Some(comm) = &item.peer.comm {
+        push_string(out, comm);
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"cgroup\":");
+    if let Some((dev, inode)) = item.peer.cgroup {
+        out.push_str(&format!("{{\"dev\":{dev},\"inode\":{inode}}}"));
+    } else {
+        out.push_str("null");
+    }
+    out.push_str("},\"ctx\":{");
+    for (index, (key, value)) in item.ctx.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_string(out, key.name());
+        out.push(':');
+        push_string(out, value);
+    }
+    out.push_str("},\"attrs\":{");
+    for (index, (key, value)) in item.attrs.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_string(out, key);
+        out.push(':');
+        push_string(out, value);
+    }
+    out.push_str("},\"t_mono_ns\":");
+    out.push_str(&item.t_mono_ns.to_string());
+    out.push_str(",\"real_ns\":");
+    out.push_str(&item.real_ns.to_string());
+    out.push_str(",\"end\":");
+    if let Some(end) = &item.end {
+        out.push_str("{\"t_mono_ns\":");
+        out.push_str(&end.t_mono_ns.to_string());
+        out.push_str(",\"real_ns\":");
+        out.push_str(&end.real_ns.to_string());
+        out.push_str(",\"outcome\":");
+        push_string(out, end.outcome.name());
+        out.push_str(",\"code\":");
+        if let Some(code) = &end.code {
+            push_string(out, code);
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"attrs\":{");
+        for (index, (key, value)) in end.attrs.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            push_string(out, key);
+            out.push(':');
+            push_string(out, value);
+        }
+        out.push_str(&format!("}},\"inferred\":{}}}", end.inferred));
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"duration_ns\":");
+    push_optional_number(out, item.duration_ns);
+    out.push('}');
+}
+
+fn push_optional_number(out: &mut String, value: Option<u64>) {
+    if let Some(value) = value {
+        out.push_str(&value.to_string());
+    } else {
+        out.push_str("null");
+    }
+}
+
 fn push_detail(out: &mut String, detail: &Detail) {
     match detail {
         Detail::Empty => out.push_str("{}"),
@@ -81,10 +230,18 @@ fn push_detail(out: &mut String, detail: &Detail) {
             push_string(out, path);
             out.push('}');
         }
+        Detail::Feature(feature) => {
+            out.push_str("{\"feature\":");
+            push_string(out, feature);
+            out.push('}');
+        }
         Detail::Pool(pool) => {
             out.push_str("{\"pool\":");
             push_string(out, pool.name());
             out.push('}');
+        }
+        Detail::RetryAfterMs(retry_after_ms) => {
+            out.push_str(&format!("{{\"retry_after_ms\":{retry_after_ms}}}"));
         }
     }
 }
@@ -178,6 +335,8 @@ pub enum EndReason {
     Unsubscribed,
     /// The client half-closed after all outstanding work.
     ClientEof,
+    /// A page ended early and `next` carries its continuation cursor.
+    Page,
 }
 
 impl EndReason {
@@ -188,6 +347,7 @@ impl EndReason {
             EndReason::Complete => "complete",
             EndReason::Unsubscribed => "unsubscribed",
             EndReason::ClientEof => "client-eof",
+            EndReason::Page => "page",
         }
     }
 }
@@ -201,6 +361,22 @@ pub fn end_ok(corr: u32, blocks: u32, dropped: u32, reason: EndReason) -> Vec<u8
     payload.push_str(&dropped.to_string());
     payload.push_str(",\"next\":null,\"reason\":");
     push_string(&mut payload, reason.name());
+    payload.push('}');
+    control_frame(FrameType::End, corr, payload.as_bytes())
+}
+
+/// A successful END frame whose page ended early: `next` is its continuation cursor and the
+/// reason is [`EndReason::Page`] (WIRE.md `series_batch`/`procs` pages).
+#[must_use]
+pub fn end_ok_next(corr: u32, blocks: u32, dropped: u32, next: &str) -> Vec<u8> {
+    let mut payload = String::from("{\"ok\":true,\"blocks\":");
+    payload.push_str(&blocks.to_string());
+    payload.push_str(",\"dropped\":");
+    payload.push_str(&dropped.to_string());
+    payload.push_str(",\"next\":");
+    push_string(&mut payload, next);
+    payload.push_str(",\"reason\":");
+    push_string(&mut payload, EndReason::Page.name());
     payload.push('}');
     control_frame(FrameType::End, corr, payload.as_bytes())
 }
@@ -223,6 +399,13 @@ pub fn current_result(tick_ms: u32) -> String {
 #[must_use]
 pub fn subscribe_result(sub: u32, interval_ms: u32) -> String {
     format!("{{\"sub\":{sub},\"interval_ms\":{interval_ms}}}")
+}
+
+/// The `annotate` success result with the server-stamped time and optional span id.
+#[must_use]
+pub fn annotate_result(t_mono_ns: u64, span: Option<u64>) -> String {
+    let span = span.map_or_else(|| String::from("null"), |span| span.to_string());
+    format!("{{\"t_mono_ns\":{t_mono_ns},\"span\":{span}}}")
 }
 
 /// The `unsubscribe` success result.
@@ -279,13 +462,13 @@ mod tests {
 
     #[test]
     fn the_prefix_is_magic_then_major_and_minor_little_endian() {
-        let prefix = server_prefix(1, 1);
+        let prefix = server_prefix(1, 2);
         assert_eq!(prefix.len(), PREFIX_LEN);
-        assert_eq!(prefix, [0x48, 0x4F, 0x42, 0x01, 1, 0, 1, 0]);
+        assert_eq!(prefix, [0x48, 0x4F, 0x42, 0x01, 1, 0, 2, 0]);
         let wide = server_prefix(0x0201, 0x0403);
         assert_eq!(wide.get(4..), Some([1u8, 2, 3, 4].as_slice()));
         let detected = detect_mode(&prefix);
-        assert_eq!(detected, Ok(Mode::Binary { major: 1, minor: 1 }));
+        assert_eq!(detected, Ok(Mode::Binary { major: 1, minor: 2 }));
         assert_eq!(hostobs_proto::frame::hello(), prefix.to_vec());
     }
 
@@ -359,6 +542,15 @@ mod tests {
         let odd = Detail::Key("a\"b\\c\u{1}".to_string());
         let payload = error_payload(Code::BadRequest, &odd);
         assert!(check_rep(payload.as_bytes(), false).is_ok());
+    }
+
+    #[test]
+    fn a_feature_detail_names_the_unsupported_feature() {
+        let payload = error_payload(Code::UnsupportedFeature, &Detail::Feature("cgroup_id"));
+        assert_eq!(
+            error_parts(payload.as_bytes(), false).2,
+            "{\"feature\":\"cgroup_id\"}"
+        );
     }
 
     #[test]

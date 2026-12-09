@@ -1,35 +1,65 @@
 //! The production backend: answers from the turn's immutable published tick only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use hostobs_model::identity::CgroupKey;
 use hostobs_proto::dict::Entry;
 use hostobs_proto::frame::{Column, Row};
 
-use hostobs_serve::backend::{Backend, BackendError, Identity, StatusInfo, TickData, TickInfo};
+use hostobs_serve::backend::{
+    AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, AnnotateRefusal, AnnotateReply,
+    Backend, BackendError, EventCtxKeyView, EventItem, EventKindView, EventOutcomeView,
+    EventPeerView, EventWindow, EventsArgs, Identity, PageRefusal, SpanEnd, SpanItem, SpanWindow,
+    SpansArgs, StatusInfo, TickData, TickInfo,
+};
+use hostobs_serve::conn::{CgroupKey as PeerCgroupKey, Peer};
+use hostobs_serve::hub::ConnId;
 use hostobs_serve::selection::{Sel, Selection};
+use hostobs_store::annotate::{AnnotateError, Annotator, Caller, EventRequest, EventSink};
+use hostobs_store::error::StoreError;
+use hostobs_store::events::{
+    CtxKey, Event, EventCgroupKey, EventKind, EventPeer, EventRing, Outcome,
+};
+use hostobs_store::store::Store;
+use hostobs_store::tier::{AppendOutcome, Evicted, TierNote};
 
 use crate::sampler::{Published, Tick};
 
 /// The production backend over one immutable sampler publication.
-#[derive(Debug)]
 pub struct ProbeBackend {
     identity: Identity,
     published: Arc<Published>,
     tick: Arc<Tick>,
     now_ns: u64,
+    store: Store,
+    annotator: Annotator,
+    append_clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    append_failed: bool,
+    eviction_failed: bool,
 }
 
 impl ProbeBackend {
     /// Start on the published seq-0 state.
     #[must_use]
-    pub fn new(identity: Identity, published: Arc<Published>) -> ProbeBackend {
+    pub fn new(
+        identity: Identity,
+        published: Arc<Published>,
+        store: Store,
+        annotator: Annotator,
+        append_clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> ProbeBackend {
         let tick = published.load();
         ProbeBackend {
             identity,
             published,
             tick,
             now_ns: 0,
+            store,
+            annotator,
+            append_clock: Box::new(append_clock),
+            append_failed: false,
+            eviction_failed: false,
         }
     }
 
@@ -42,6 +72,179 @@ impl ProbeBackend {
         fresh
     }
 }
+
+struct TimedEventSink<'a> {
+    store: &'a mut Store,
+    clock: &'a (dyn Fn() -> u64 + Send + Sync),
+    append_failed: &'a mut bool,
+    eviction_failed: &'a mut bool,
+}
+
+impl EventSink for TimedEventSink<'_> {
+    fn record_event(
+        &mut self,
+        event: &Event,
+        payload: &[u8],
+        real_ns: i64,
+    ) -> Result<AppendOutcome, StoreError> {
+        let started = (self.clock)();
+        let result = self.store.record_event(event, payload, real_ns);
+        let elapsed_ns = (self.clock)().saturating_sub(started);
+        if let Some(line) =
+            append_failure_line(self.append_failed, result.as_ref().err(), elapsed_ns)
+        {
+            eprintln!("{line}");
+        }
+        if let Ok(outcome) = &result {
+            if let Some(line) =
+                eviction_failure_line(self.eviction_failed, failed_eviction_note(&outcome.evicted))
+            {
+                eprintln!("{line}");
+            }
+            if let Some(line) = seal_stall_line(outcome.sealed.as_deref(), elapsed_ns) {
+                eprintln!("{line}");
+            }
+        }
+        result
+    }
+}
+
+fn append_failure_line(
+    append_failed: &mut bool,
+    error: Option<&StoreError>,
+    elapsed_ns: u64,
+) -> Option<String> {
+    let elapsed_ms = elapsed_ns / 1_000_000;
+    match (error, *append_failed) {
+        (Some(error), false) => {
+            *append_failed = true;
+            Some(format!(
+                "hostobs-probe: events append started failing: {error} after {elapsed_ms} ms"
+            ))
+        }
+        (Some(_), true) => None,
+        (None, true) => {
+            *append_failed = false;
+            Some(format!(
+                "hostobs-probe: events append succeeded again after {elapsed_ms} ms"
+            ))
+        }
+        (None, false) => None,
+    }
+}
+
+fn failed_eviction_note(evicted: &Evicted) -> Option<&TierNote> {
+    evicted
+        .notes
+        .iter()
+        .find(|note| note.reason.contains("could not be removed"))
+}
+
+fn eviction_failure_line(eviction_failed: &mut bool, note: Option<&TierNote>) -> Option<String> {
+    match (note, *eviction_failed) {
+        (Some(note), false) => {
+            *eviction_failed = true;
+            Some(format!(
+                "hostobs-probe: events eviction started failing: {}",
+                note.reason
+            ))
+        }
+        (Some(_), true) => None,
+        (None, true) => {
+            *eviction_failed = false;
+            Some(String::from(
+                "hostobs-probe: events eviction succeeded again",
+            ))
+        }
+        (None, false) => None,
+    }
+}
+
+fn inferred_end_failure_line(failed: usize) -> Option<String> {
+    (failed > 0).then(|| {
+        format!("hostobs-probe: could not store {failed} inferred event end(s) on connection close")
+    })
+}
+
+fn event_peer(peer: &Peer) -> EventPeer {
+    let comm = peer.comm.as_ref().and_then(|comm| {
+        (!comm.is_empty()
+            && comm.len() <= 15
+            && !comm
+                .chars()
+                .any(|character| character <= '\u{1f}' || character == '\u{7f}'))
+        .then(|| comm.clone())
+    });
+    let cgroup = peer.cgroup.and_then(|key: PeerCgroupKey| {
+        (key.dev != 0 && key.inode != 0).then_some(EventCgroupKey {
+            dev: key.dev,
+            inode: key.inode,
+        })
+    });
+    EventPeer {
+        pid: peer.pid.filter(|pid| *pid != 0),
+        comm,
+        cgroup,
+    }
+}
+
+fn event_request(args: &AnnotateArgs) -> EventRequest {
+    let kind = match args.kind {
+        AnnotateKind::Begin => EventKind::Begin,
+        AnnotateKind::End => EventKind::End,
+        AnnotateKind::Point => EventKind::Point,
+    };
+    let outcome = args.outcome.map(|outcome| match outcome {
+        AnnotateOutcome::Ok => Outcome::Ok,
+        AnnotateOutcome::Fail => Outcome::Fail,
+        AnnotateOutcome::Error => Outcome::Error,
+        AnnotateOutcome::Skipped => Outcome::Skipped,
+        AnnotateOutcome::Cancelled => Outcome::Cancelled,
+        AnnotateOutcome::Timeout => Outcome::Timeout,
+        AnnotateOutcome::Abandoned => Outcome::Abandoned,
+    });
+    let ctx = args
+        .ctx
+        .iter()
+        .map(|(key, value)| {
+            let key = match key {
+                AnnotateCtxKey::Run => CtxKey::Run,
+                AnnotateCtxKey::Lane => CtxKey::Lane,
+                AnnotateCtxKey::Candidate => CtxKey::Candidate,
+                AnnotateCtxKey::Txn => CtxKey::Txn,
+                AnnotateCtxKey::Session => CtxKey::Session,
+            };
+            (key, value.clone())
+        })
+        .collect();
+    EventRequest {
+        kind,
+        name: args.name.clone(),
+        key: args.key.clone(),
+        ctx,
+        outcome,
+        code: args.code.clone(),
+        attrs: args.attrs.clone(),
+        idempotency: args.idempotency.clone(),
+    }
+}
+
+fn annotate_refusal(error: AnnotateError) -> AnnotateRefusal {
+    match error {
+        AnnotateError::RateLimited { retry_after_ms } => {
+            AnnotateRefusal::RateLimited { retry_after_ms }
+        }
+        AnnotateError::Budget => AnnotateRefusal::Budget,
+        AnnotateError::SpanUnknown => AnnotateRefusal::SpanUnknown,
+        AnnotateError::Internal => AnnotateRefusal::Internal,
+    }
+}
+
+hostobs_serve::unavailable_query_backend!(
+    ProbeBackend,
+    hostobs_serve::codes::Pool::Rows,
+    hostobs_serve::codes::Pool::Procs
+);
 
 impl Backend for ProbeBackend {
     fn identity(&self) -> Identity {
@@ -75,33 +278,35 @@ impl Backend for ProbeBackend {
             .iter()
             .any(|selector| matches!(selector, Sel::Prefix(_) | Sel::All));
         let mut resolved = BTreeSet::new();
+        for selector in selection.entities() {
+            let row_index = match selector {
+                Sel::Inc(inc) => self.tick.row_for_inc(*inc),
+                Sel::CgroupId { dev, inode } => CgroupKey::new(*dev, *inode)
+                    .ok()
+                    .and_then(|key| self.tick.row_for_key(key)),
+                Sel::Path(path) => self.tick.row_for_label(path),
+                Sel::Prefix(_) | Sel::All => None,
+            };
+            if let Some(row_index) = row_index {
+                resolved.insert(row_index);
+                if resolved.len() > limit {
+                    return Err(BackendError::TooManyRows);
+                }
+            }
+        }
         if scan_required {
             for (row_index, row) in data.rows.iter().enumerate() {
-                let Some(Entry::Entity { inc, label }) = data.entries.get(row.ent as usize) else {
+                let Some(Entry::Entity { label, .. }) = data.entries.get(row.ent as usize) else {
                     continue;
                 };
                 if selection
                     .entities()
                     .iter()
-                    .any(|selector| matches_selector(selector, *inc, label))
+                    .any(|selector| matches_scan_selector(selector, label))
                     && resolved.insert(row_index)
                     && resolved.len() > limit
                 {
                     return Err(BackendError::TooManyRows);
-                }
-            }
-        } else {
-            for selector in selection.entities() {
-                let row_index = match selector {
-                    Sel::Inc(inc) => self.tick.row_for_inc(*inc),
-                    Sel::Path(path) => self.tick.row_for_label(path),
-                    Sel::Prefix(_) | Sel::All => None,
-                };
-                if let Some(row_index) = row_index {
-                    resolved.insert(row_index);
-                    if resolved.len() > limit {
-                        return Err(BackendError::TooManyRows);
-                    }
                 }
             }
         }
@@ -170,12 +375,354 @@ impl Backend for ProbeBackend {
             columns,
         })
     }
+
+    fn annotate(
+        &mut self,
+        conn: ConnId,
+        peer: &Peer,
+        args: &AnnotateArgs,
+    ) -> Result<AnnotateReply, AnnotateRefusal> {
+        let real_ns = real_at(&self.published, self.now_ns).ok_or(AnnotateRefusal::Internal)?;
+        let request = event_request(args);
+        let mut sink = TimedEventSink {
+            store: &mut self.store,
+            clock: self.append_clock.as_ref(),
+            append_failed: &mut self.append_failed,
+            eviction_failed: &mut self.eviction_failed,
+        };
+        let caller = Caller {
+            conn: u64::from(conn.0),
+            uid: peer.uid,
+            peer: event_peer(peer),
+        };
+        self.annotator
+            .annotate(&mut sink, caller, &request, self.now_ns, real_ns)
+            .map(|reply| AnnotateReply {
+                t_mono_ns: reply.t_mono_ns,
+                span: reply.span,
+            })
+            .map_err(annotate_refusal)
+    }
+
+    fn events(&mut self, args: &EventsArgs) -> Result<EventWindow, PageRefusal> {
+        let ring = self.store.events().ring();
+        let retained = ranked_events(ring, args.cursor.as_deref(), args.limit, |event| {
+            event.real_ns >= args.from_real_ns
+                && event.real_ns < args.to_real_ns
+                && (args.names.is_empty() || args.names.iter().any(|name| name == &event.name))
+        })?;
+        let items = retained
+            .into_iter()
+            .map(|((_, ordinal), event)| event_item_view(ordinal, event))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(EventWindow {
+            items,
+            oldest_real_ns: ring.oldest_real_ns(),
+            displaced: ring.displaced(),
+            started_real_ns: self.published.started_real_ns(),
+        })
+    }
+
+    fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal> {
+        let ring = self.store.events().ring();
+        let window = spans_from_ring(ring, args)?;
+        Ok(SpanWindow {
+            items: window.items,
+            oldest_real_ns: ring.oldest_real_ns(),
+            displaced: ring.displaced(),
+            started_real_ns: self.published.started_real_ns(),
+        })
+    }
+
+    fn connection_closed(&mut self, conn: ConnId) {
+        let Some(real_ns) = real_at(&self.published, self.now_ns) else {
+            let failed = self.annotator.forget_connection(u64::from(conn.0));
+            if let Some(line) = inferred_end_failure_line(failed) {
+                eprintln!("{line}");
+            }
+            return;
+        };
+        let mut sink = TimedEventSink {
+            store: &mut self.store,
+            clock: self.append_clock.as_ref(),
+            append_failed: &mut self.append_failed,
+            eviction_failed: &mut self.eviction_failed,
+        };
+        let failed =
+            self.annotator
+                .connection_closed(&mut sink, u64::from(conn.0), self.now_ns, real_ns);
+        if let Some(line) = inferred_end_failure_line(failed) {
+            eprintln!("{line}");
+        }
+    }
 }
 
-fn matches_selector(selector: &Sel, inc: u64, label: &str) -> bool {
+struct SpanSelection {
+    items: Vec<SpanItem>,
+}
+
+fn spans_from_ring(ring: &EventRing, args: &SpansArgs) -> Result<SpanSelection, PageRefusal> {
+    spans_from_events(
+        args,
+        ring.displaced(),
+        || ring.with_ordinals(),
+        #[cfg(test)]
+        &mut 0,
+    )
+}
+
+fn spans_from_events<'a, I>(
+    args: &SpansArgs,
+    displaced: u64,
+    mut with_ordinals: impl FnMut() -> I,
+    #[cfg(test)] materialized: &mut usize,
+) -> Result<SpanSelection, PageRefusal>
+where
+    I: Iterator<Item = (u64, &'a Event)>,
+{
+    let retained = ranked_events_from_iter(
+        &mut with_ordinals,
+        displaced,
+        args.cursor.as_deref(),
+        args.limit,
+        |event| {
+            event.kind == EventKind::Begin
+                && event.real_ns >= args.from_real_ns
+                && event.real_ns < args.to_real_ns
+                && (args.names.is_empty() || args.names.iter().any(|name| name == &event.name))
+                && args.ctx.iter().all(|(key, value)| {
+                    let store_key = match key {
+                        EventCtxKeyView::Run => CtxKey::Run,
+                        EventCtxKeyView::Lane => CtxKey::Lane,
+                        EventCtxKeyView::Candidate => CtxKey::Candidate,
+                        EventCtxKeyView::Txn => CtxKey::Txn,
+                        EventCtxKeyView::Session => CtxKey::Session,
+                    };
+                    event.ctx.get(&store_key) == Some(value)
+                })
+        },
+    )?;
+    let selected_spans = retained
+        .iter()
+        .map(|(_, begin)| begin.span)
+        .collect::<BTreeSet<_>>();
+    let matching_ends = matching_span_ends(with_ordinals(), &selected_spans);
+    let mut items = Vec::with_capacity(retained.len());
+    for ((_, ordinal), begin) in retained {
+        let end = matching_ends.get(&begin.span).copied();
+        let begin_view = event_item_view(ordinal, begin)?;
+        let (end, duration_ns) = if let Some((end_ordinal, event)) = end {
+            let event = event_item_view(end_ordinal, event)?;
+            let duration_ns = span_duration_ns(begin.real_ns, event.real_ns);
+            (
+                Some(SpanEnd {
+                    t_mono_ns: event.t_mono_ns,
+                    real_ns: event.real_ns,
+                    outcome: event.outcome.ok_or(PageRefusal::Internal)?,
+                    code: event.code,
+                    attrs: event.attrs,
+                    inferred: event.inferred,
+                }),
+                duration_ns,
+            )
+        } else {
+            (None, None)
+        };
+        #[cfg(test)]
+        {
+            *materialized += 1;
+        }
+        items.push(SpanItem {
+            ordinal,
+            span: begin.span,
+            name: begin_view.name,
+            key: begin_view.key,
+            issuer: begin_view.issuer,
+            peer: begin_view.peer,
+            ctx: begin_view.ctx,
+            attrs: begin_view.attrs,
+            t_mono_ns: begin_view.t_mono_ns,
+            real_ns: begin.real_ns,
+            end,
+            duration_ns,
+        });
+    }
+    Ok(SpanSelection { items })
+}
+
+type RankedEvent<'a> = ((u64, u64), &'a Event);
+
+fn matching_span_ends<'a>(
+    events: impl Iterator<Item = (u64, &'a Event)>,
+    selected_spans: &BTreeSet<u64>,
+) -> BTreeMap<u64, (u64, &'a Event)> {
+    let mut matching = BTreeMap::new();
+    for (ordinal, event) in events {
+        if event.kind == EventKind::End && selected_spans.contains(&event.span) {
+            matching.entry(event.span).or_insert((ordinal, event));
+        }
+    }
+    matching
+}
+
+fn ranked_events<'a>(
+    ring: &'a EventRing,
+    cursor: Option<&str>,
+    limit: u32,
+    include: impl Fn(&Event) -> bool,
+) -> Result<Vec<RankedEvent<'a>>, PageRefusal> {
+    ranked_events_from_iter(
+        &mut || ring.with_ordinals(),
+        ring.displaced(),
+        cursor,
+        limit,
+        include,
+    )
+}
+
+fn ranked_events_from_iter<'a, I>(
+    with_ordinals: &mut impl FnMut() -> I,
+    displaced: u64,
+    cursor: Option<&str>,
+    limit: u32,
+    include: impl Fn(&Event) -> bool,
+) -> Result<Vec<RankedEvent<'a>>, PageRefusal>
+where
+    I: Iterator<Item = (u64, &'a Event)>,
+{
+    let cursor_ordinal = cursor
+        .map(|cursor| {
+            cursor
+                .rsplit(':')
+                .next()
+                .and_then(|ordinal| ordinal.parse::<u64>().ok())
+                .ok_or(PageRefusal::CursorInvalid)
+        })
+        .transpose()?;
+    if cursor_ordinal.is_some_and(|ordinal| ordinal < displaced) {
+        return Err(PageRefusal::CursorInvalid);
+    }
+    let cursor_key = if let Some(ordinal) = cursor_ordinal {
+        let event = with_ordinals()
+            .find_map(|(found, event)| (found == ordinal).then_some(event))
+            .ok_or(PageRefusal::CursorInvalid)?;
+        Some((
+            u64::try_from(event.t_mono_ns).map_err(|_| PageRefusal::Internal)?,
+            ordinal,
+        ))
+    } else {
+        None
+    };
+    let count = usize::try_from(limit)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    let mut retained: Vec<RankedEvent<'a>> = Vec::with_capacity(count);
+    for (ordinal, event) in with_ordinals() {
+        if !include(event) {
+            continue;
+        }
+        let key = (
+            u64::try_from(event.t_mono_ns).map_err(|_| PageRefusal::Internal)?,
+            ordinal,
+        );
+        if cursor_key.is_some_and(|cursor| key < cursor) {
+            continue;
+        }
+        let position = retained
+            .binary_search_by_key(&key, |(held_key, _): &((u64, u64), &Event)| *held_key)
+            .unwrap_or_else(|position| position);
+        if position < count {
+            retained.insert(position, (key, event));
+            if retained.len() > count {
+                retained.pop();
+            }
+        }
+    }
+    Ok(retained)
+}
+
+fn event_item_view(ordinal: u64, event: &Event) -> Result<EventItem, PageRefusal> {
+    let kind = match event.kind {
+        EventKind::Begin => EventKindView::Begin,
+        EventKind::End => EventKindView::End,
+        EventKind::Point => EventKindView::Point,
+    };
+    let outcome = event.outcome.map(|outcome| match outcome {
+        Outcome::Ok => EventOutcomeView::Ok,
+        Outcome::Fail => EventOutcomeView::Fail,
+        Outcome::Error => EventOutcomeView::Error,
+        Outcome::Skipped => EventOutcomeView::Skipped,
+        Outcome::Cancelled => EventOutcomeView::Cancelled,
+        Outcome::Timeout => EventOutcomeView::Timeout,
+        Outcome::Abandoned => EventOutcomeView::Abandoned,
+    });
+    let ctx = event
+        .ctx
+        .iter()
+        .map(|(key, value)| {
+            let key = match key {
+                CtxKey::Run => EventCtxKeyView::Run,
+                CtxKey::Lane => EventCtxKeyView::Lane,
+                CtxKey::Candidate => EventCtxKeyView::Candidate,
+                CtxKey::Txn => EventCtxKeyView::Txn,
+                CtxKey::Session => EventCtxKeyView::Session,
+            };
+            (key, value.clone())
+        })
+        .collect();
+    let peer = event
+        .peer
+        .as_ref()
+        .map_or_else(EventPeerView::default, |peer| EventPeerView {
+            pid: peer.pid.filter(|pid| *pid != 0),
+            comm: peer.comm.clone(),
+            cgroup: peer
+                .cgroup
+                .and_then(|key| (key.dev != 0 || key.inode != 0).then_some((key.dev, key.inode))),
+        });
+    let t_mono_ns = u64::try_from(event.t_mono_ns).map_err(|_| PageRefusal::Internal)?;
+    Ok(EventItem {
+        ordinal,
+        kind,
+        name: event.name.clone(),
+        key: event.key.clone(),
+        ctx,
+        outcome,
+        code: event.code.clone(),
+        attrs: event.attrs.clone(),
+        t_mono_ns,
+        real_ns: event.real_ns,
+        issuer: event.issuer.clone(),
+        peer,
+        span: (event.kind != EventKind::Point).then_some(event.span),
+        inferred: event.inferred,
+    })
+}
+
+fn real_at(published: &Published, now_ns: u64) -> Option<i64> {
+    let elapsed = now_ns.checked_sub(published.started_mono_ns())?;
+    let elapsed = i64::try_from(elapsed).ok()?;
+    published.started_real_ns().checked_add(elapsed)
+}
+
+fn span_duration_ns(begin_real_ns: i64, end_real_ns: i64) -> Option<u64> {
+    end_real_ns
+        .checked_sub(begin_real_ns)
+        .and_then(|duration| u64::try_from(duration).ok())
+}
+
+fn seal_stall_line(sealed: Option<&str>, elapsed_ns: u64) -> Option<String> {
+    sealed.map(|name| {
+        let elapsed_ms = elapsed_ns / 1_000_000;
+        format!(
+            "hostobs-probe: events segment {name} sealed, the append stalled the server turn {elapsed_ms} ms"
+        )
+    })
+}
+
+fn matches_scan_selector(selector: &Sel, label: &str) -> bool {
     match selector {
-        Sel::Inc(candidate) => inc == *candidate,
-        Sel::Path(path) => label.as_bytes() == path.as_bytes(),
+        Sel::Inc(_) | Sel::CgroupId { .. } | Sel::Path(_) => false,
         Sel::Prefix(prefix) => label.as_bytes().starts_with(prefix.as_bytes()),
         Sel::All => true,
     }
@@ -184,5 +731,158 @@ fn matches_selector(selector: &Sel, inc: u64, label: &str) -> bool {
 impl hostobs_serve::backend::Turn for ProbeBackend {
     fn begin_turn(&mut self, now_ns: u64) -> bool {
         ProbeBackend::begin_turn(self, now_ns)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        append_failure_line, eviction_failure_line, failed_eviction_note,
+        inferred_end_failure_line, real_at, seal_stall_line, span_duration_ns, spans_from_events,
+    };
+    use crate::sampler::Published;
+    use hostobs_store::error::StoreError;
+    use hostobs_store::events::{Event, EventKind, Outcome};
+    use hostobs_store::tier::{Evicted, TierNote};
+    use std::cell::Cell;
+
+    #[test]
+    fn real_time_is_startup_wall_time_plus_checked_monotonic_elapsed() {
+        let published = Published::new(100, 1_000);
+        assert_eq!(real_at(&published, 250), Some(1_150));
+        assert_eq!(real_at(&published, 99), None);
+        assert_eq!(real_at(&Published::new(0, i64::MAX), 1), None);
+    }
+
+    #[test]
+    fn a_negative_span_duration_is_none_and_does_not_panic() {
+        assert_eq!(span_duration_ns(20, 10), None);
+        assert_eq!(span_duration_ns(10, 20), Some(10));
+    }
+
+    #[test]
+    fn spans_boundary_uses_two_bounded_passes_and_materializes_only_the_page_and_lookahead() {
+        let mut events = Vec::new();
+        for span in 1..=128 {
+            let mut begin = Event::new(EventKind::Begin, "span.test", None, "uid:1", 1, None)
+                .expect("valid begin");
+            begin.span = span;
+            begin.real_ns = 10 + i64::try_from(span).expect("span fits");
+            events.push(begin);
+            let mut end = Event::new(
+                EventKind::End,
+                "span.test",
+                None,
+                "uid:1",
+                1,
+                Some(Outcome::Ok),
+            )
+            .expect("valid end");
+            end.span = span;
+            end.real_ns = 20 + i64::try_from(span).expect("span fits");
+            events.push(end);
+        }
+        let passes = Cell::new(0);
+        let visits = Cell::new(0);
+        let materialized = &mut 0;
+        let selected = spans_from_events(
+            &hostobs_serve::args::SpansArgs {
+                from_real_ns: 0,
+                to_real_ns: 1_000,
+                names: Vec::new(),
+                ctx: Default::default(),
+                limit: 1,
+                cursor: None,
+            },
+            0,
+            || {
+                passes.set(passes.get() + 1);
+                events.iter().enumerate().map(|(index, event)| {
+                    visits.set(visits.get() + 1);
+                    (u64::try_from(index).expect("ordinal fits"), event)
+                })
+            },
+            materialized,
+        )
+        .expect("bounded span page");
+        assert_eq!(
+            passes.get(),
+            2,
+            "one begin selection pass and one end-map pass"
+        );
+        assert_eq!(visits.get(), events.len() * 2);
+        assert!(
+            visits.get() <= events.len() * 2,
+            "two ring passes are the bound"
+        );
+        assert_eq!(*materialized, 2);
+        assert_eq!(selected.items.len(), 2);
+    }
+
+    #[test]
+    fn the_segment_seal_line_exists_only_for_a_sealed_append() {
+        assert_eq!(seal_stall_line(None, 25_000_000), None);
+        assert_eq!(
+            seal_stall_line(Some("events-1-2.seg"), 25_000_000),
+            Some(String::from(
+                "hostobs-probe: events segment events-1-2.seg sealed, the append stalled the server turn 25 ms"
+            ))
+        );
+    }
+
+    #[test]
+    fn append_failure_episode_logs_only_the_start_and_recovery() {
+        let error = StoreError::Io {
+            op: "append",
+            os_code: None,
+            message: String::from("injected failure"),
+        };
+        let mut failed = false;
+        assert!(append_failure_line(&mut failed, Some(&error), 7_000_000)
+            .is_some_and(|line| line.contains("append started failing")));
+        assert_eq!(
+            append_failure_line(&mut failed, Some(&error), 8_000_000),
+            None
+        );
+        assert!(append_failure_line(&mut failed, None, 9_000_000)
+            .is_some_and(|line| line.contains("append succeeded again")));
+        assert_eq!(append_failure_line(&mut failed, None, 10_000_000), None);
+        assert!(!failed);
+    }
+
+    #[test]
+    fn eviction_failure_episode_logs_only_the_start_and_recovery() {
+        let note = TierNote {
+            name: String::from("events-0-0.seg"),
+            reason: String::from("segment could not be removed (symlink)"),
+        };
+        let evicted = Evicted {
+            notes: vec![note],
+            ..Evicted::default()
+        };
+        let mut failed = false;
+        assert!(
+            eviction_failure_line(&mut failed, failed_eviction_note(&evicted))
+                .is_some_and(|line| line.contains("eviction started failing"))
+        );
+        assert_eq!(
+            eviction_failure_line(&mut failed, failed_eviction_note(&evicted)),
+            None
+        );
+        assert!(eviction_failure_line(&mut failed, None)
+            .is_some_and(|line| line.contains("eviction succeeded again")));
+        assert_eq!(eviction_failure_line(&mut failed, None), None);
+        assert!(!failed);
+    }
+
+    #[test]
+    fn inferred_end_failures_log_once_per_close_only_when_any_end_was_lost() {
+        assert_eq!(inferred_end_failure_line(0), None);
+        assert_eq!(
+            inferred_end_failure_line(2),
+            Some(String::from(
+                "hostobs-probe: could not store 2 inferred event end(s) on connection close"
+            ))
+        );
     }
 }

@@ -3,13 +3,15 @@ kind: backlog-entry
 schema_version: 1
 id: NL-75
 title: "pi has no --follow, extract-lossless, extract-report or extract-sessions support, so a live pi run and a pi usage ledger are still unreadable"
-status: open
+status: fixed
 type: "feature"
 severity: "medium"
 component: "session-extract"
 provenance: "pi-extract-pi package, 2026-11-16: the one-shot pi adapter landed; the incremental and derived surfaces were out of that package's scope"
 filed_by: "Codex deepseek-v4.1-flash"
 filed_date: "2026-11-16"
+closed_date: "2026-12-09"
+closed_reason: "Implemented Pi follow, lossless extraction, usage reports, and session listing with behavioral coverage (2026-12-09)."
 ---
 
 ## Problem

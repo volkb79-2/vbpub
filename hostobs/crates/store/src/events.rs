@@ -31,6 +31,9 @@
 
 use std::collections::BTreeMap;
 
+use hostobs_proto::error::ProtoError;
+use hostobs_proto::event::{EventAttribute, EventContext, EventPayload};
+
 use crate::error::StoreError;
 use crate::format::TierKind;
 use crate::queue::Job;
@@ -55,6 +58,67 @@ pub const MAX_OPEN_SPANS: usize = 4096;
 /// The largest event RAM ring the configuration accepts (the plan's proposal is 4 MiB, well
 /// under the 64 MiB events cap).
 pub const MAX_RING_BYTES: u64 = 1 << 30;
+
+/// One of the five event/1 context keys, ordered by its stored code.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum CtxKey {
+    /// Context code 0: `run`.
+    Run,
+    /// Context code 1: `lane`.
+    Lane,
+    /// Context code 2: `candidate`.
+    Candidate,
+    /// Context code 3: `txn`.
+    Txn,
+    /// Context code 4: `session`.
+    Session,
+}
+
+impl CtxKey {
+    /// The event/1 context-key code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            CtxKey::Run => 0,
+            CtxKey::Lane => 1,
+            CtxKey::Candidate => 2,
+            CtxKey::Txn => 3,
+            CtxKey::Session => 4,
+        }
+    }
+
+    /// The event/1 context-key name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            CtxKey::Run => "run",
+            CtxKey::Lane => "lane",
+            CtxKey::Candidate => "candidate",
+            CtxKey::Txn => "txn",
+            CtxKey::Session => "session",
+        }
+    }
+}
+
+/// An unverified cgroup identity carried as an advisory peer label.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EventCgroupKey {
+    /// The device number from `st_dev`.
+    pub dev: u64,
+    /// The cgroup directory inode.
+    pub inode: u64,
+}
+
+/// Advisory process labels copied from the serving connection.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EventPeer {
+    /// The peer pid, or `None` when it is not visible.
+    pub pid: Option<u32>,
+    /// The peer command label, or `None` when it is unavailable or invalid for event/1.
+    pub comm: Option<String>,
+    /// The peer's unverified cgroup label, or `None` when unavailable.
+    pub cgroup: Option<EventCgroupKey>,
+}
 
 /// The kind of an event (§C.4, closed vocabulary).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -238,6 +302,46 @@ pub fn check_bounded(field: &'static str, value: &str, max: usize) -> Result<(),
     Ok(())
 }
 
+fn check_event_text(field: &'static str, value: &str) -> Result<(), StoreError> {
+    if value
+        .chars()
+        .any(|character| character <= '\u{1f}' || character == '\u{7f}')
+    {
+        return Err(StoreError::EventVocabularyName {
+            field,
+            found: value.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn check_attribute_key(value: &str) -> Result<(), StoreError> {
+    check_bounded("attrs.key", value, MAX_NAME)?;
+    let mut bytes = value.bytes();
+    match bytes.next() {
+        Some(first) if first.is_ascii_lowercase() => {}
+        _ => {
+            return Err(StoreError::EventVocabularyName {
+                field: "attrs.key",
+                found: value.to_string(),
+            })
+        }
+    }
+    if !bytes.all(|byte| {
+        byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || byte == b'.'
+            || byte == b'_'
+            || byte == b'-'
+    }) {
+        return Err(StoreError::EventVocabularyName {
+            field: "attrs.key",
+            found: value.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// One event, with the facts a consumer queries and the payload the store keeps.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Event {
@@ -247,10 +351,22 @@ pub struct Event {
     pub name: String,
     /// The client key; `name` when the issuer did not give one.
     pub key: String,
-    /// The issuer (uid plus, at observe level, the peer's cgroup incarnation).
+    /// The issuer (`uid:<uid>` for production events; retained for legacy store callers).
     pub issuer: String,
+    /// The kernel-reported peer uid.
+    pub uid: u32,
+    /// The event/1 span id, or zero for a point event.
+    pub span: u64,
     /// The monotonic time the probe stamped at receipt (§C.4: never trusted from the client).
     pub t_mono_ns: i64,
+    /// The wall-clock time used for segment placement and retention.
+    pub real_ns: i64,
+    /// Advisory process labels from the serving connection.
+    pub peer: Option<EventPeer>,
+    /// Event context in event/1 code order.
+    pub ctx: BTreeMap<CtxKey, String>,
+    /// Event attributes in bytewise key order.
+    pub attrs: BTreeMap<String, String>,
     /// The outcome, for `end` and an inferred `end`.
     pub outcome: Option<Outcome>,
     /// The outcome's code, ≤ 64 B.
@@ -303,20 +419,143 @@ impl Event {
             name: name.to_string(),
             key: key.to_string(),
             issuer: issuer.to_string(),
+            uid: 0,
+            span: 0,
             t_mono_ns,
+            real_ns: 0,
+            peer: None,
+            ctx: BTreeMap::new(),
+            attrs: BTreeMap::new(),
             outcome,
             code: None,
             inferred: false,
         })
     }
 
+    /// Build a production event after validating every event/1 field.
+    ///
+    /// The issuer is derived from `uid`; peer labels are advisory and carry no authority.
+    ///
+    /// # Errors
+    ///
+    /// The existing name/key/time/outcome refusals, [`StoreError::NegativeTime`],
+    /// [`StoreError::EventVocabulary`], [`StoreError::EventVocabularyName`] and
+    /// [`StoreError::EventFieldTooLong`] for event/1 bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_record(
+        kind: EventKind,
+        name: &str,
+        key: Option<&str>,
+        uid: u32,
+        t_mono_ns: i64,
+        real_ns: i64,
+        outcome: Option<Outcome>,
+        span: u64,
+        peer: Option<EventPeer>,
+        ctx: BTreeMap<CtxKey, String>,
+        attrs: BTreeMap<String, String>,
+    ) -> Result<Event, StoreError> {
+        let issuer = format!("uid:{uid}");
+        let key_text = key.unwrap_or(name);
+        let mut event = Event::new(kind, name, Some(key_text), &issuer, t_mono_ns, outcome)?;
+        if key_text.is_empty() {
+            return Err(StoreError::EventVocabularyName {
+                field: "key",
+                found: key_text.to_string(),
+            });
+        }
+        check_event_text("key", key_text)?;
+        if real_ns < 0 {
+            return Err(StoreError::NegativeTime { ns: real_ns });
+        }
+        match (kind, span) {
+            (EventKind::Begin | EventKind::End, 0) => {
+                return Err(StoreError::EventVocabulary {
+                    field: "span",
+                    found: 0,
+                });
+            }
+            (EventKind::Point, found) if found != 0 => {
+                return Err(StoreError::EventVocabulary {
+                    field: "span",
+                    found: 1,
+                });
+            }
+            _ => {}
+        }
+        if ctx.len() > 5 {
+            return Err(StoreError::EventFieldTooLong {
+                field: "ctx",
+                len: ctx.len(),
+                max: 5,
+            });
+        }
+        for value in ctx.values() {
+            check_bounded("ctx.value", value, MAX_CTX)?;
+            if value.is_empty() {
+                return Err(StoreError::EventVocabularyName {
+                    field: "ctx.value",
+                    found: String::new(),
+                });
+            }
+            check_event_text("ctx.value", value)?;
+        }
+        if attrs.len() > MAX_ATTRS {
+            return Err(StoreError::EventFieldTooLong {
+                field: "attrs",
+                len: attrs.len(),
+                max: MAX_ATTRS,
+            });
+        }
+        for (attr_key, value) in &attrs {
+            check_attribute_key(attr_key)?;
+            check_bounded("attrs.value", value, MAX_ATTR_VALUE)?;
+            check_event_text("attrs.value", value)?;
+        }
+        if let Some(peer) = &peer {
+            if let Some(comm) = &peer.comm {
+                check_bounded("comm", comm, 15)?;
+                if comm.is_empty() {
+                    return Err(StoreError::EventVocabularyName {
+                        field: "comm",
+                        found: String::new(),
+                    });
+                }
+                check_event_text("comm", comm)?;
+            }
+            if let Some(cgroup) = peer.cgroup {
+                if cgroup.dev == 0 || cgroup.inode == 0 {
+                    return Err(StoreError::EventVocabulary {
+                        field: "peer.cgroup",
+                        found: 0,
+                    });
+                }
+            }
+        }
+        event.uid = uid;
+        event.span = span;
+        event.real_ns = real_ns;
+        event.peer = peer;
+        event.ctx = ctx;
+        event.attrs = attrs;
+        Ok(event)
+    }
+
     /// Attach the outcome code (≤ 64 B).
     ///
     /// # Errors
     ///
-    /// [`StoreError::EventFieldTooLong`].
+    /// [`StoreError::EventFieldTooLong`] for an overlong value and
+    /// [`StoreError::EventVocabularyName`] for an empty value or control text.
     pub fn with_code(mut self, code: &str) -> Result<Event, StoreError> {
         check_bounded("code", code, MAX_CODE)?;
+        if code.is_empty() {
+            return Err(StoreError::EventVocabularyName {
+                field: "code",
+                found: String::new(),
+            });
+        }
+        check_event_text("code", code)?;
         self.code = Some(code.to_string());
         Ok(self)
     }
@@ -331,15 +570,85 @@ impl Event {
     /// The bytes this event occupies in a RAM ring (its fields plus a fixed envelope).
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        let fields = self
-            .name
-            .len()
-            .saturating_add(self.key.len())
-            .saturating_add(self.issuer.len())
-            .saturating_add(self.code.as_ref().map_or(0, String::len));
-        u64::try_from(fields)
-            .unwrap_or(u64::MAX)
-            .saturating_add(EVENT_OVERHEAD)
+        let mut bytes = EVENT_OVERHEAD;
+        for field in [
+            self.name.len(),
+            self.key.len(),
+            self.issuer.len(),
+            self.code.as_ref().map_or(0, String::len),
+            self.peer
+                .as_ref()
+                .and_then(|peer| peer.comm.as_ref())
+                .map_or(0, String::len),
+        ] {
+            bytes = bytes.saturating_add(u64::try_from(field).unwrap_or(u64::MAX));
+        }
+        for (key, value) in &self.ctx {
+            bytes = bytes
+                .saturating_add(u64::try_from(key.name().len()).unwrap_or(u64::MAX))
+                .saturating_add(u64::try_from(value.len()).unwrap_or(u64::MAX))
+                .saturating_add(32);
+        }
+        for (key, value) in &self.attrs {
+            bytes = bytes
+                .saturating_add(u64::try_from(key.len()).unwrap_or(u64::MAX))
+                .saturating_add(u64::try_from(value.len()).unwrap_or(u64::MAX))
+                .saturating_add(32);
+        }
+        bytes
+    }
+
+    /// Convert the event to the frozen event/1 code and ordering vocabulary.
+    pub fn to_payload(&self) -> Result<EventPayload, ProtoError> {
+        let outcome = self.outcome.map_or(0, |outcome| match outcome {
+            Outcome::Ok => 1,
+            Outcome::Fail => 2,
+            Outcome::Error => 3,
+            Outcome::Skipped => 4,
+            Outcome::Cancelled => 5,
+            Outcome::Timeout => 6,
+            Outcome::Abandoned => 7,
+        });
+        let (peer_pid, peer_dev, peer_inode, comm) =
+            self.peer.as_ref().map_or((0, 0, 0, None), |peer| {
+                let (dev, inode) = peer
+                    .cgroup
+                    .map_or((0, 0), |cgroup| (cgroup.dev, cgroup.inode));
+                (peer.pid.unwrap_or(0), dev, inode, peer.comm.clone())
+            });
+        let ctx = self
+            .ctx
+            .iter()
+            .map(|(key, value)| EventContext {
+                key: key.code(),
+                value: value.clone(),
+            })
+            .collect();
+        let attrs = self
+            .attrs
+            .iter()
+            .map(|(key, value)| EventAttribute {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        Ok(EventPayload {
+            t_mono_ns: self.t_mono_ns,
+            span: self.span,
+            peer_dev,
+            peer_inode,
+            uid: self.uid,
+            peer_pid,
+            kind: self.kind.code(),
+            outcome,
+            inferred: self.inferred,
+            ctx,
+            attrs,
+            name: self.name.clone(),
+            key: self.key.clone(),
+            code: self.code.clone(),
+            comm,
+        })
     }
 }
 
@@ -397,12 +706,19 @@ impl core::fmt::Display for EventKind {
 /// can count it ([`EventsStats::displaced`]).
 #[derive(Clone, Debug)]
 pub struct EventRing {
-    events: std::collections::VecDeque<(Event, u64)>,
+    events: std::collections::VecDeque<RingEntry>,
     bytes: u64,
     capacity: u64,
     displaced: u64,
     displaced_bytes: u64,
     accepted: u64,
+}
+
+#[derive(Clone, Debug)]
+struct RingEntry {
+    event: Event,
+    bytes: u64,
+    ordinal: u64,
 }
 
 impl EventRing {
@@ -460,7 +776,20 @@ impl EventRing {
 
     /// The events the ring holds, oldest first.
     pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.iter().map(|(event, _)| event)
+        self.events.iter().map(|entry| &entry.event)
+    }
+
+    /// The held events with their stable acceptance ordinals, oldest first.
+    pub fn with_ordinals(&self) -> impl Iterator<Item = (u64, &Event)> {
+        self.events
+            .iter()
+            .map(|entry| (entry.ordinal, &entry.event))
+    }
+
+    /// The wall time of the oldest event still held by the ring.
+    #[must_use]
+    pub fn oldest_real_ns(&self) -> Option<i64> {
+        self.events.front().map(|entry| entry.event.real_ns)
     }
 
     /// The newest `count` events, oldest first.
@@ -470,8 +799,45 @@ impl EventRing {
         self.events
             .iter()
             .skip(skip)
-            .map(|(event, _)| event.clone())
+            .map(|entry| entry.event.clone())
             .collect()
+    }
+
+    fn check_fits(&self, event: &Event) -> Result<(), StoreError> {
+        let bytes = event.bytes();
+        if bytes > self.capacity {
+            return Err(StoreError::JobTooLarge {
+                len: bytes,
+                max: self.capacity,
+            });
+        }
+        Ok(())
+    }
+
+    fn push_fitting(&mut self, event: Event) -> Vec<EvictedEvent> {
+        let bytes = event.bytes();
+        let mut evicted = Vec::new();
+        while self.bytes.saturating_add(bytes) > self.capacity {
+            let Some(old) = self.events.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            self.displaced = self.displaced.saturating_add(1);
+            self.displaced_bytes = self.displaced_bytes.saturating_add(old.bytes);
+            evicted.push(EvictedEvent {
+                event: old.event,
+                bytes: old.bytes,
+            });
+        }
+        let ordinal = self.accepted;
+        self.events.push_back(RingEntry {
+            event,
+            bytes,
+            ordinal,
+        });
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.accepted = self.accepted.saturating_add(1);
+        evicted
     }
 
     /// The displacements so far.
@@ -499,30 +865,8 @@ impl EventRing {
     /// [`StoreError::JobTooLarge`] when the event alone is larger than the whole ring (a
     /// `VecDeque` that accepted it would have to be over its bound to be honest about it).
     pub fn push(&mut self, event: Event) -> Result<Vec<EvictedEvent>, StoreError> {
-        let bytes = event.bytes();
-        if bytes > self.capacity {
-            return Err(StoreError::JobTooLarge {
-                len: bytes,
-                max: self.capacity,
-            });
-        }
-        let mut evicted = Vec::new();
-        while self.bytes.saturating_add(bytes) > self.capacity {
-            let Some((old, old_bytes)) = self.events.pop_front() else {
-                break;
-            };
-            self.bytes = self.bytes.saturating_sub(old_bytes);
-            self.displaced = self.displaced.saturating_add(1);
-            self.displaced_bytes = self.displaced_bytes.saturating_add(old_bytes);
-            evicted.push(EvictedEvent {
-                event: old,
-                bytes: old_bytes,
-            });
-        }
-        self.events.push_back((event, bytes));
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.accepted = self.accepted.saturating_add(1);
-        Ok(evicted)
+        self.check_fits(&event)?;
+        Ok(self.push_fitting(event))
     }
 }
 
@@ -531,10 +875,46 @@ impl EventRing {
 pub struct OpenSpan {
     /// The span's name.
     pub name: String,
+    /// The effective key supplied by the opener.
+    pub key: String,
     /// The issuer that opened it.
     pub issuer: String,
+    /// The event/1 span id from the opening event.
+    pub span: u64,
+    /// The uid from the opening event.
+    pub uid: u32,
     /// The monotonic start time the probe stamped.
     pub t_mono_ns: i64,
+    /// The advisory peer label from the opening event.
+    pub peer: Option<EventPeer>,
+    /// The context from the opening event.
+    pub ctx: BTreeMap<CtxKey, String>,
+    /// The attributes from the opening event.
+    pub attrs: BTreeMap<String, String>,
+}
+
+impl OpenSpan {
+    /// Build an inferred abandoned end from the opening event's identity and event/1 fields.
+    pub fn inferred_end(&self, t_mono_ns: i64, real_ns: i64) -> Result<Event, StoreError> {
+        let mut event = Event::new(
+            EventKind::End,
+            &self.name,
+            Some(&self.key),
+            &self.issuer,
+            t_mono_ns,
+            Some(Outcome::Abandoned),
+        )?;
+        if real_ns < 0 {
+            return Err(StoreError::NegativeTime { ns: real_ns });
+        }
+        event.span = self.span;
+        event.uid = self.uid;
+        event.real_ns = real_ns;
+        event.peer = self.peer.clone();
+        event.ctx = self.ctx.clone();
+        event.attrs = self.attrs.clone();
+        Ok(event.inferred())
+    }
 }
 
 /// What closing a span produced: the span and the event describing its end.
@@ -634,8 +1014,14 @@ impl SpanTable {
             .or_default()
             .push(OpenSpan {
                 name: event.name.clone(),
+                key: event.key.clone(),
                 issuer: event.issuer.clone(),
+                span: event.span,
+                uid: event.uid,
                 t_mono_ns: event.t_mono_ns,
+                peer: event.peer.clone(),
+                ctx: event.ctx.clone(),
+                attrs: event.attrs.clone(),
             });
         *self.per_issuer.entry(event.issuer.clone()).or_insert(0) += 1;
         self.total += 1;
@@ -695,7 +1081,7 @@ impl SpanTable {
     ///
     /// Returns one inferred `end` event per span, in open order (outermost first).
     #[must_use]
-    pub fn abandon_issuer(&mut self, issuer: &str, t_mono_ns: i64) -> Vec<Event> {
+    pub fn abandon_issuer(&mut self, issuer: &str, t_mono_ns: i64, real_ns: i64) -> Vec<Event> {
         let mut keys: Vec<(String, String)> = self
             .open
             .keys()
@@ -712,15 +1098,8 @@ impl SpanTable {
                         *count = count.saturating_sub(1);
                     }
                     self.abandoned = self.abandoned.saturating_add(1);
-                    if let Ok(event) = Event::new(
-                        EventKind::End,
-                        &span.name,
-                        Some(&key.1),
-                        issuer,
-                        t_mono_ns.max(span.t_mono_ns),
-                        Some(Outcome::Abandoned),
-                    ) {
-                        out.push(event.inferred());
+                    if let Ok(event) = span.inferred_end(t_mono_ns.max(span.t_mono_ns), real_ns) {
+                        out.push(event);
                     }
                 }
                 self.open.remove(&key);
@@ -730,6 +1109,142 @@ impl SpanTable {
             self.per_issuer.remove(issuer);
         }
         out
+    }
+}
+
+/// Connection-owned open spans used by the observer annotation engine.
+///
+/// Unlike [`SpanTable`], this table keys ownership by the accepted connection and the
+/// effective event key. Per-uid counts are shared across all of that uid's connections.
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionSpanTable {
+    open: BTreeMap<(u64, String), Vec<OpenSpan>>,
+    per_uid: BTreeMap<u32, usize>,
+    total: usize,
+}
+
+impl ConnectionSpanTable {
+    /// An empty connection-keyed table.
+    #[must_use]
+    pub fn new() -> ConnectionSpanTable {
+        ConnectionSpanTable::default()
+    }
+
+    /// The number of spans open across the probe.
+    #[must_use]
+    pub const fn open_count(&self) -> usize {
+        self.total
+    }
+
+    /// The number of spans one uid holds open across its connections.
+    #[must_use]
+    pub fn open_for_uid(&self, uid: u32) -> usize {
+        self.per_uid.get(&uid).copied().unwrap_or(0)
+    }
+
+    /// The innermost span for this connection and effective key, without removing it.
+    #[must_use]
+    pub fn peek(&self, conn: u64, key: &str) -> Option<&OpenSpan> {
+        self.open
+            .get(&(conn, key.to_string()))
+            .and_then(|stack| stack.last())
+    }
+
+    /// Check whether a begin for `uid` can fit without changing the table.
+    pub fn can_open(&self, uid: u32, issuer: &str) -> Result<(), StoreError> {
+        let open = self.open_for_uid(uid);
+        if open >= MAX_OPEN_SPANS_PER_ISSUER {
+            return Err(StoreError::SpanLimit {
+                issuer: issuer.to_string(),
+                open,
+                max: MAX_OPEN_SPANS_PER_ISSUER,
+                global: false,
+            });
+        }
+        if self.total >= MAX_OPEN_SPANS {
+            return Err(StoreError::SpanLimit {
+                issuer: issuer.to_string(),
+                open: self.total,
+                max: MAX_OPEN_SPANS,
+                global: true,
+            });
+        }
+        Ok(())
+    }
+
+    /// Add an already validated begin event, enforcing the uid and probe bounds.
+    pub fn begin(&mut self, conn: u64, event: &Event) -> Result<(), StoreError> {
+        if event.kind != EventKind::Begin {
+            return Err(StoreError::EventVocabulary {
+                field: "kind",
+                found: event.kind.code(),
+            });
+        }
+        self.can_open(event.uid, &event.issuer)?;
+        self.open_after_append(conn, event);
+        Ok(())
+    }
+
+    /// Insert a begin whose append has succeeded and whose capacity was checked first.
+    pub fn open_after_append(&mut self, conn: u64, event: &Event) {
+        self.open
+            .entry((conn, event.key.clone()))
+            .or_default()
+            .push(OpenSpan {
+                name: event.name.clone(),
+                key: event.key.clone(),
+                issuer: event.issuer.clone(),
+                span: event.span,
+                uid: event.uid,
+                t_mono_ns: event.t_mono_ns,
+                peer: event.peer.clone(),
+                ctx: event.ctx.clone(),
+                attrs: event.attrs.clone(),
+            });
+        *self.per_uid.entry(event.uid).or_insert(0) += 1;
+        self.total += 1;
+    }
+
+    /// Remove the innermost span for this connection and key after its end was appended.
+    pub fn close(&mut self, conn: u64, key: &str) -> Option<OpenSpan> {
+        let map_key = (conn, key.to_string());
+        let span = self.open.get_mut(&map_key).and_then(Vec::pop)?;
+        if self.open.get(&map_key).is_some_and(Vec::is_empty) {
+            self.open.remove(&map_key);
+        }
+        self.release_uid(span.uid);
+        Some(span)
+    }
+
+    /// Remove and return every span owned by this connection, ordered by span id.
+    pub fn take_connection(&mut self, conn: u64) -> Vec<OpenSpan> {
+        let keys: Vec<(u64, String)> = self
+            .open
+            .keys()
+            .filter(|(owner, _)| *owner == conn)
+            .cloned()
+            .collect();
+        let mut spans = Vec::new();
+        for key in keys {
+            if let Some(mut stack) = self.open.remove(&key) {
+                while let Some(span) = stack.pop() {
+                    self.release_uid(span.uid);
+                    spans.push(span);
+                }
+            }
+        }
+        spans.sort_by_key(|span| span.span);
+        spans
+    }
+
+    fn release_uid(&mut self, uid: u32) {
+        if let Some(count) = self.per_uid.get_mut(&uid) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.per_uid.remove(&uid);
+            }
+        }
+        self.total = self.total.saturating_sub(1);
     }
 }
 
@@ -809,7 +1324,10 @@ impl EventsStore {
         }
     }
 
-    /// Record one event: validate it, push it into the ring, and append its payload.
+    /// Record one event: preflight its ring charge, append its payload, then commit it to RAM.
+    ///
+    /// This compatibility entry point keeps the historical `t_mono_ns` segment timestamp;
+    /// callers with a serve-side wall timestamp use [`EventsStore::record_at`].
     ///
     /// The *payload* is what makes the event durable; it must be a `proto` EVT frame (the
     /// store checks the four frame-header facts, and the consumer's decoder checks the
@@ -820,6 +1338,7 @@ impl EventsStore {
     ///
     /// The vocabulary refusals of [`Event::new`] ([`StoreError::EventVocabulary`],
     /// [`StoreError::EventVocabularyName`], [`StoreError::EventFieldTooLong`]),
+    /// [`StoreError::JobTooLarge`] when the event cannot fit the RAM ring,
     /// [`StoreError::PayloadFrameType`] for a payload that is not an EVT frame, and every
     /// append refusal.
     pub fn record(
@@ -829,9 +1348,30 @@ impl EventsStore {
         epoch: u64,
         dict_generation: u32,
     ) -> Result<AppendOutcome, StoreError> {
-        let job = Job::new(payload.to_vec(), event.t_mono_ns, Vec::new());
+        self.record_at(event, payload, event.t_mono_ns, epoch, dict_generation)
+    }
+
+    /// Record one event using the real timestamp assigned at the serving boundary.
+    ///
+    /// `t_mono_ns` stays on the event for event/1 and in-memory ordering; `real_ns` names,
+    /// buckets and evicts the stored segment.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::JobTooLarge`] when the event cannot fit the RAM ring,
+    /// [`StoreError::PayloadFrameType`] for a non-EVT payload, and every append refusal.
+    pub fn record_at(
+        &mut self,
+        event: &Event,
+        payload: &[u8],
+        real_ns: i64,
+        epoch: u64,
+        dict_generation: u32,
+    ) -> Result<AppendOutcome, StoreError> {
+        self.ring.check_fits(event)?;
+        let job = Job::new(payload.to_vec(), real_ns, Vec::new());
         let outcome = self.tier.append(&job, epoch, dict_generation)?;
-        self.ring.push(event.clone())?;
+        self.ring.push_fitting(event.clone());
         self.stored = self.stored.saturating_add(1);
         Ok(outcome)
     }
@@ -885,15 +1425,17 @@ impl EventsStore {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_bounded, check_name, Event, EventKind, EventRing, EventsStore, Outcome, SpanTable,
-        EVENT_OVERHEAD, MAX_ATTRS, MAX_CODE, MAX_KEY, MAX_NAME, MAX_OPEN_SPANS,
-        MAX_OPEN_SPANS_PER_ISSUER, MAX_RING_BYTES,
+        check_bounded, check_name, CtxKey, Event, EventCgroupKey, EventKind, EventPeer, EventRing,
+        EventsStore, Outcome, SpanTable, EVENT_OVERHEAD, MAX_ATTRS, MAX_CODE, MAX_KEY, MAX_NAME,
+        MAX_OPEN_SPANS, MAX_OPEN_SPANS_PER_ISSUER, MAX_RING_BYTES,
     };
     use crate::error::StoreError;
     use crate::format::{TierKind, EVT_FRAME_TYPE, FRAME_FLAG_SECTIONED};
     use crate::fsio::testdir::TempDir;
     use crate::fsio::StoreDir;
     use crate::tier::TierConfig;
+    use hostobs_proto::event::{decode_event_frame, encode_event_frame};
+    use std::collections::BTreeMap;
 
     /// A minimal `proto` EVT frame: a 12-byte header and `data` zero bytes.
     fn evt(extra: usize) -> Vec<u8> {
@@ -911,8 +1453,42 @@ mod tests {
         Event::new(EventKind::Begin, name, Some(key), issuer, t, None).expect("begin")
     }
 
+    fn point_at(real_ns: i64) -> Event {
+        Event::new_record(
+            EventKind::Point,
+            "probe.point",
+            None,
+            1,
+            real_ns,
+            real_ns,
+            None,
+            0,
+            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .expect("point event")
+    }
+
     fn end(name: &str, key: &str, issuer: &str, t: i64, outcome: Outcome) -> Event {
         Event::new(EventKind::End, name, Some(key), issuer, t, Some(outcome)).expect("end")
+    }
+
+    fn point_record(name: &str, key: Option<&str>) -> Event {
+        Event::new_record(
+            EventKind::Point,
+            name,
+            key,
+            7,
+            10,
+            20,
+            None,
+            0,
+            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .expect("point event")
     }
 
     #[test]
@@ -1053,6 +1629,549 @@ mod tests {
     }
 
     #[test]
+    fn production_events_enforce_event_one_bounds_and_text_rules() {
+        let eight_attrs = (0..8)
+            .map(|index| (format!("a{index}"), String::from("value")))
+            .collect::<BTreeMap<_, _>>();
+        assert!(Event::new_record(
+            EventKind::Point,
+            "run",
+            None,
+            7,
+            10,
+            20,
+            None,
+            0,
+            None,
+            BTreeMap::new(),
+            eight_attrs,
+        )
+        .is_ok());
+        let mut attrs = BTreeMap::new();
+        attrs.insert(String::from("value"), "x".repeat(256));
+        assert!(Event::new_record(
+            EventKind::Point,
+            "run",
+            None,
+            7,
+            10,
+            20,
+            None,
+            0,
+            None,
+            BTreeMap::new(),
+            attrs,
+        )
+        .is_ok());
+        let nine_attrs = (0..9)
+            .map(|index| (format!("a{index}"), String::from("value")))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                None,
+                BTreeMap::new(),
+                nine_attrs,
+            ),
+            Err(StoreError::EventFieldTooLong {
+                field: "attrs",
+                len: 9,
+                max: 8,
+            })
+        );
+
+        let mut ctx = BTreeMap::new();
+        ctx.insert(CtxKey::Run, "x".repeat(128));
+        assert!(Event::new_record(
+            EventKind::Point,
+            "run",
+            None,
+            7,
+            10,
+            20,
+            None,
+            0,
+            None,
+            ctx,
+            BTreeMap::new(),
+        )
+        .is_ok());
+        let mut ctx = BTreeMap::new();
+        ctx.insert(CtxKey::Run, "x".repeat(129));
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                None,
+                ctx,
+                BTreeMap::new(),
+            ),
+            Err(StoreError::EventFieldTooLong {
+                field: "ctx.value",
+                len: 129,
+                max: 128,
+            })
+        );
+        let mut ctx = BTreeMap::new();
+        ctx.insert(CtxKey::Run, String::new());
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                None,
+                ctx,
+                BTreeMap::new(),
+            ),
+            Err(StoreError::EventVocabularyName {
+                field: "ctx.value",
+                found: String::new(),
+            })
+        );
+        let mut ctx = BTreeMap::new();
+        ctx.insert(CtxKey::Run, String::from("bad\u{1f}text"));
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                None,
+                ctx,
+                BTreeMap::new(),
+            ),
+            Err(StoreError::EventVocabularyName {
+                field: "ctx.value",
+                found: String::from("bad\u{1f}text"),
+            })
+        );
+
+        for (key, value, expected) in [
+            (
+                String::from("Bad"),
+                String::from("value"),
+                StoreError::EventVocabularyName {
+                    field: "attrs.key",
+                    found: String::from("Bad"),
+                },
+            ),
+            (
+                String::from("good"),
+                String::from("line\nfeed"),
+                StoreError::EventVocabularyName {
+                    field: "attrs.value",
+                    found: String::from("line\nfeed"),
+                },
+            ),
+            (
+                String::from("good"),
+                "v".repeat(257),
+                StoreError::EventFieldTooLong {
+                    field: "attrs.value",
+                    len: 257,
+                    max: 256,
+                },
+            ),
+        ] {
+            let mut attrs = BTreeMap::new();
+            attrs.insert(key, value);
+            assert_eq!(
+                Event::new_record(
+                    EventKind::Point,
+                    "run",
+                    None,
+                    7,
+                    10,
+                    20,
+                    None,
+                    0,
+                    None,
+                    BTreeMap::new(),
+                    attrs,
+                ),
+                Err(expected)
+            );
+        }
+
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                None,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            )
+            .expect("point")
+            .with_code(""),
+            Err(StoreError::EventVocabularyName {
+                field: "code",
+                found: String::new(),
+            })
+        );
+        assert_eq!(
+            point_record("run", None).with_code("bad\u{7f}code"),
+            Err(StoreError::EventVocabularyName {
+                field: "code",
+                found: String::from("bad\u{7f}code"),
+            })
+        );
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                Some("key\n"),
+                7,
+                10,
+                20,
+                None,
+                0,
+                None,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+            Err(StoreError::EventVocabularyName {
+                field: "key",
+                found: String::from("key\n"),
+            })
+        );
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                Some(EventPeer {
+                    pid: None,
+                    comm: Some("c".repeat(16)),
+                    cgroup: None,
+                }),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+            Err(StoreError::EventFieldTooLong {
+                field: "comm",
+                len: 16,
+                max: 15,
+            })
+        );
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                Some(EventPeer {
+                    pid: None,
+                    comm: Some(String::from("bad\tcomm")),
+                    cgroup: None,
+                }),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+            Err(StoreError::EventVocabularyName {
+                field: "comm",
+                found: String::from("bad\tcomm"),
+            })
+        );
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                -1,
+                None,
+                0,
+                None,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+            Err(StoreError::NegativeTime { ns: -1 })
+        );
+        for (kind, span, found) in [
+            (EventKind::Begin, 0, 0),
+            (EventKind::End, 0, 0),
+            (EventKind::Point, 1, 1),
+        ] {
+            let outcome = (kind == EventKind::End).then_some(Outcome::Ok);
+            assert_eq!(
+                Event::new_record(
+                    kind,
+                    "run",
+                    None,
+                    7,
+                    10,
+                    20,
+                    outcome,
+                    span,
+                    None,
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                ),
+                Err(StoreError::EventVocabulary {
+                    field: "span",
+                    found,
+                })
+            );
+        }
+        let peer = EventPeer {
+            pid: None,
+            comm: None,
+            cgroup: Some(EventCgroupKey { dev: 0, inode: 4 }),
+        };
+        assert_eq!(
+            Event::new_record(
+                EventKind::Point,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                None,
+                0,
+                Some(peer),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+            Err(StoreError::EventVocabulary {
+                field: "peer.cgroup",
+                found: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn production_conversion_pins_event_one_kind_outcome_context_and_peer_codes() {
+        let kinds = [
+            (EventKind::Begin, 1),
+            (EventKind::End, 2),
+            (EventKind::Point, 3),
+        ];
+        for (kind, code) in kinds {
+            let outcome = (kind == EventKind::End).then_some(Outcome::Ok);
+            let span = if kind == EventKind::Point { 0 } else { 9 };
+            let event = Event::new_record(
+                kind,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                outcome,
+                span,
+                None,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            )
+            .expect("typed event");
+            let payload = event.to_payload().expect("payload");
+            assert_eq!(payload.kind, code);
+            assert_eq!(payload.outcome, if kind == EventKind::End { 1 } else { 0 });
+            assert_eq!(payload.uid, 7);
+            assert_eq!(payload.span, span);
+            assert_eq!(event.issuer, "uid:7");
+        }
+        let outcomes = [
+            (Outcome::Ok, 1),
+            (Outcome::Fail, 2),
+            (Outcome::Error, 3),
+            (Outcome::Skipped, 4),
+            (Outcome::Cancelled, 5),
+            (Outcome::Timeout, 6),
+            (Outcome::Abandoned, 7),
+        ];
+        for (outcome, code) in outcomes {
+            let event = Event::new_record(
+                EventKind::End,
+                "run",
+                None,
+                7,
+                10,
+                20,
+                Some(outcome),
+                9,
+                None,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            )
+            .expect("end event");
+            assert_eq!(event.to_payload().expect("payload").outcome, code);
+        }
+        let mut ctx = BTreeMap::new();
+        for key in [
+            CtxKey::Run,
+            CtxKey::Lane,
+            CtxKey::Candidate,
+            CtxKey::Txn,
+            CtxKey::Session,
+        ] {
+            ctx.insert(key, key.name().to_string());
+        }
+        let payload = Event::new_record(
+            EventKind::Point,
+            "run",
+            None,
+            7,
+            10,
+            20,
+            None,
+            0,
+            None,
+            ctx,
+            BTreeMap::new(),
+        )
+        .expect("point")
+        .to_payload()
+        .expect("payload");
+        assert_eq!(
+            payload
+                .ctx
+                .iter()
+                .map(|entry| entry.key)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            (payload.peer_pid, payload.peer_dev, payload.peer_inode),
+            (0, 0, 0)
+        );
+
+        let legacy_begin =
+            Event::new(EventKind::Begin, "run", None, "legacy", 10, None).expect("legacy begin");
+        let legacy_payload = legacy_begin.to_payload().expect("legacy payload");
+        assert!(hostobs_proto::event::encode_event_frame(&legacy_payload).is_err());
+    }
+
+    #[test]
+    fn event_bytes_charge_each_string_and_map_entry_with_saturating_envelope_math() {
+        let event = point_record("run", None);
+        let base = event.bytes();
+        let mut with_ctx = event.clone();
+        with_ctx.ctx.insert(CtxKey::Run, String::from("abc"));
+        assert_eq!(with_ctx.bytes(), base + 38);
+        let mut with_attrs = event.clone();
+        with_attrs
+            .attrs
+            .insert(String::from("x"), String::from("yz"));
+        assert_eq!(with_attrs.bytes(), base + 35);
+        assert_eq!(
+            event.clone().with_code("abc").expect("code").bytes(),
+            base + 3
+        );
+        let mut with_peer = event;
+        with_peer.peer = Some(EventPeer {
+            pid: Some(42),
+            comm: Some(String::from("cmd")),
+            cgroup: None,
+        });
+        assert_eq!(with_peer.bytes(), base + 3);
+
+        let mut maximum = Event::new(
+            EventKind::Point,
+            &"a".repeat(64),
+            Some(&"k".repeat(64)),
+            &"i".repeat(128),
+            0,
+            None,
+        )
+        .expect("legacy-compatible maximum envelope")
+        .with_code(&"c".repeat(64))
+        .expect("maximum code");
+        maximum.peer = Some(EventPeer {
+            pid: None,
+            comm: Some("m".repeat(15)),
+            cgroup: None,
+        });
+        for key in [
+            CtxKey::Run,
+            CtxKey::Lane,
+            CtxKey::Candidate,
+            CtxKey::Txn,
+            CtxKey::Session,
+        ] {
+            maximum.ctx.insert(key, "v".repeat(128));
+        }
+        for letter in b'a'..=b'h' {
+            let first = char::from(letter);
+            maximum
+                .attrs
+                .insert(format!("{first}{}", "a".repeat(63)), "v".repeat(256));
+        }
+        assert_eq!(maximum.bytes(), 4_057);
+    }
+
+    #[test]
+    fn an_open_span_copies_the_start_event_payload_facts() {
+        let mut ctx = BTreeMap::new();
+        ctx.insert(CtxKey::Run, String::from("run-1"));
+        let mut attrs = BTreeMap::new();
+        attrs.insert(String::from("subject"), String::from("worker"));
+        let event = Event::new_record(
+            EventKind::Begin,
+            "candidate.build",
+            Some("build-1"),
+            17,
+            100,
+            200,
+            None,
+            42,
+            Some(EventPeer {
+                pid: Some(5),
+                comm: Some(String::from("builder")),
+                cgroup: Some(EventCgroupKey { dev: 4, inode: 9 }),
+            }),
+            ctx,
+            attrs,
+        )
+        .expect("begin event");
+        let mut spans = SpanTable::new();
+        spans.begin(&event).expect("open");
+        let opened = spans.peek(&event.issuer, "build-1").expect("span");
+        assert_eq!(opened.span, 42);
+        assert_eq!(opened.uid, 17);
+        assert_eq!(opened.peer, event.peer);
+        assert_eq!(opened.ctx, event.ctx);
+        assert_eq!(opened.attrs, event.attrs);
+    }
+
+    #[test]
     fn the_ring_is_bounded_and_reports_exactly_what_it_displaced() {
         let mut ring = EventRing::new(4 * (EVENT_OVERHEAD + 16)).expect("ring");
         assert!(ring.is_empty());
@@ -1105,6 +2224,28 @@ mod tests {
             })
         );
         assert!(small.is_empty(), "a refused push changed nothing");
+    }
+
+    #[test]
+    fn ring_ordinals_survive_displacement_and_oldest_time_tracks_the_floor() {
+        let sample = point_at(10);
+        let mut ring = EventRing::new(sample.bytes() * 2).expect("ring");
+        assert_eq!(ring.oldest_real_ns(), None);
+        ring.push(point_at(10)).expect("first");
+        ring.push(point_at(20)).expect("second");
+        let first: Vec<_> = ring.with_ordinals().map(|(ordinal, _)| ordinal).collect();
+        assert_eq!(first, [0, 1]);
+        assert_eq!(ring.oldest_real_ns(), Some(10));
+        ring.push(point_at(30)).expect("third");
+        ring.push(point_at(40)).expect("fourth");
+        let displaced: Vec<_> = ring.with_ordinals().map(|(ordinal, _)| ordinal).collect();
+        assert_eq!(displaced, [2, 3]);
+        assert_eq!(ring.accepted(), 4);
+        assert_eq!(ring.displaced(), 2);
+        assert_eq!(ring.oldest_real_ns(), Some(30));
+        let started_real_ns = 5;
+        assert!(ring.displaced() > 0);
+        assert!(ring.oldest_real_ns().expect("nonempty") > started_real_ns);
     }
 
     #[test]
@@ -1238,7 +2379,7 @@ mod tests {
             .begin(&begin("lane", "lane", "u1", 200))
             .expect("open");
         spans.begin(&begin("txn", "txn", "u2", 300)).expect("open");
-        let inferred = spans.abandon_issuer("u1", 1_000);
+        let inferred = spans.abandon_issuer("u1", 1_000, 5_000);
         assert_eq!(inferred.len(), 2, "both of u1's spans close");
         for event in &inferred {
             assert!(event.inferred);
@@ -1253,8 +2394,58 @@ mod tests {
         assert_eq!(spans.len(), 1, "u2's span is untouched");
         assert_eq!(spans.open_for("u1"), 0);
         assert_eq!(spans.open_for("u2"), 1);
-        assert!(spans.abandon_issuer("u1", 5).is_empty());
-        assert!(spans.abandon_issuer("nobody", 5).is_empty());
+        assert!(spans.abandon_issuer("u1", 5, 6).is_empty());
+        assert!(spans.abandon_issuer("nobody", 5, 6).is_empty());
+    }
+
+    #[test]
+    fn inferred_end_payload_copies_open_identity_and_uses_the_callers_real_time() {
+        let peer = EventPeer {
+            pid: Some(17),
+            comm: Some(String::from("hostobs")),
+            cgroup: Some(EventCgroupKey { dev: 4, inode: 9 }),
+        };
+        let mut ctx = BTreeMap::new();
+        ctx.insert(CtxKey::Run, String::from("run-7"));
+        let mut attrs = BTreeMap::new();
+        attrs.insert(String::from("txn"), String::from("txn-9"));
+        let begin = Event::new_record(
+            EventKind::Begin,
+            "thrashguard.freeze",
+            Some("machine-4"),
+            7,
+            200,
+            700,
+            None,
+            44,
+            Some(peer),
+            ctx,
+            attrs,
+        )
+        .expect("record begin");
+        let mut spans = SpanTable::new();
+        spans.begin(&begin).expect("open span");
+
+        let inferred = spans.abandon_issuer("uid:7", 250, 9_000);
+        assert_eq!(inferred.len(), 1);
+        let event = &inferred[0];
+        assert_eq!(event.real_ns, 9_000);
+        assert_eq!(event.issuer, "uid:7");
+
+        let frame = encode_event_frame(&event.to_payload().expect("event/1 payload"))
+            .expect("event/1 frame");
+        let payload = decode_event_frame(&frame).expect("decode event/1");
+        assert_eq!(payload.span, 44);
+        assert_eq!(payload.uid, 7);
+        assert_eq!(
+            (payload.peer_pid, payload.peer_dev, payload.peer_inode),
+            (17, 4, 9)
+        );
+        assert_eq!(payload.name, "thrashguard.freeze");
+        assert_eq!(payload.key, "machine-4");
+        assert!(payload.inferred);
+        assert_eq!(payload.ctx.len(), 1);
+        assert_eq!(payload.attrs.len(), 1);
     }
 
     #[test]
@@ -1326,6 +2517,73 @@ mod tests {
             .is_ok(),
             "one events tier per directory is enough"
         );
+    }
+
+    #[test]
+    fn event_frame_is_accepted_and_record_at_uses_real_time_for_its_segment() {
+        let temp = TempDir::new("events-real-time");
+        let config =
+            TierConfig::new("events", TierKind::Events, 60, 3600, 1 << 20, false).expect("config");
+        let mut store = EventsStore::open(
+            config,
+            EVENT_OVERHEAD * 16,
+            StoreDir::open(temp.path(), false).expect("dir"),
+            1 << 22,
+        )
+        .expect("events store");
+        let event = Event::new_record(
+            EventKind::Point,
+            "probe.point",
+            Some("point-1"),
+            7,
+            10,
+            65_000_000_000,
+            None,
+            0,
+            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .expect("event");
+        let frame =
+            hostobs_proto::event::encode_event_frame(&event.to_payload().expect("event payload"))
+                .expect("event/1 frame");
+        let outcome = store
+            .record_at(&event, &frame, 125_000_000_000, 3, 1)
+            .expect("record event");
+        assert_eq!(outcome.segment, "events-120-0.seg.open");
+        let dir = StoreDir::open(temp.path(), false).expect("dir");
+        let scanned = crate::segment::scan(&dir, &outcome.segment, 1 << 22, 1024)
+            .expect("scan event segment");
+        assert_eq!(scanned.header.epoch, 3);
+        assert_eq!(scanned.header.dict_generation, 1);
+        assert_eq!(scanned.header.start_real_ns, 120_000_000_000);
+        assert_eq!(scanned.records[0].real_ns, 125_000_000_000);
+        assert_eq!(scanned.records[0].payload, frame);
+        assert_eq!(event.real_ns, 65_000_000_000);
+        assert_eq!(
+            event.t_mono_ns, 10,
+            "monotonic event time stays independent"
+        );
+    }
+
+    #[test]
+    fn record_at_rejects_a_ring_oversize_event_before_writing_the_segment() {
+        let temp = TempDir::new("event-ring-preflight");
+        let config =
+            TierConfig::new("events", TierKind::Events, 60, 3600, 1 << 20, false).expect("config");
+        let mut store = EventsStore::open(
+            config,
+            1,
+            StoreDir::open(temp.path(), false).expect("dir"),
+            1 << 22,
+        )
+        .expect("events store");
+        let event = point_record("run", None);
+        let error = store.record_at(&event, &evt(8), 10, 1, 1);
+        assert!(matches!(error, Err(StoreError::JobTooLarge { max: 1, .. })));
+        assert!(store.ring().is_empty());
+        assert!(store.tier().scan().segments.is_empty());
     }
 
     #[test]

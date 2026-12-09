@@ -11,6 +11,8 @@ provenance: "RG-55 P3 live probe, 2026-10-04"
 filed_by: "RG-55 controller"
 spec_owner: "cgroup-profiler DAMON sysfs lifecycle"
 filed_date: "2026-10-04"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (fix-cgp-2-20261104, hygiene; stale entry). The code is on main: `lib/damon.py` ~890-900 writes the initial context while the kdamond is off and starts it with `state=on`, no commit before first start …"
 ---
 
 ## Observed mechanism and reproduction

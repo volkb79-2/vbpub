@@ -8,16 +8,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IoSlice, Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 
+use hostobs_kernel::activation::peer_credentials_raw;
 use hostobs_serve::backend::Turn;
-use hostobs_serve::conn::Peer;
+use hostobs_serve::conn::{CgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
 use hostobs_serve::limits::Level;
+use hostobs_serve::query::QueryBackend;
 use hostobs_serve::server::{Accept, Server};
 
 /// The longest one poll call waits, in milliseconds.
@@ -31,6 +35,10 @@ const WRITE_BUDGET: usize = 256 * 1024;
 
 const EVENTFD_BYTES: usize = 8;
 const NS_PER_MS: u64 = 1_000_000;
+const UCRED_LEN: usize = 12;
+const MAX_COMM_BYTES: usize = 16;
+const MAX_CGROUP_BYTES: usize = 4 * 1024;
+const MAX_CGROUP_DEPTH: usize = 64;
 
 struct Open {
     stream: UnixStream,
@@ -56,20 +64,175 @@ fn io_error(error: rustix::io::Errno) -> io::Error {
     io::Error::from_raw_os_error(error.raw_os_error())
 }
 
-fn peer(stream: &UnixStream) -> Option<Peer> {
-    let credentials = rustix::net::sockopt::socket_peercred(stream).ok()?;
-    Some(Peer {
-        uid: credentials.uid.as_raw(),
-        pid: u32::try_from(credentials.pid.as_raw_pid()).ok()?,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PeerCredentialError {
+    InvalidLength,
+    NegativePid,
+}
+
+fn decode_ucred(
+    bytes: &[u8],
+    returned_len: usize,
+) -> Result<(u32, Option<u32>), PeerCredentialError> {
+    if returned_len != UCRED_LEN || bytes.len() != UCRED_LEN {
+        return Err(PeerCredentialError::InvalidLength);
+    }
+
+    let pid = i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if pid < 0 {
+        return Err(PeerCredentialError::NegativePid);
+    }
+    let uid = u32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let pid = if pid == 0 {
+        None
+    } else {
+        Some(u32::try_from(pid).map_err(|_| PeerCredentialError::NegativePid)?)
+    };
+    Ok((uid, pid))
+}
+
+fn read_bounded(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    read_bounded_from(file, max_bytes)
+}
+
+fn read_bounded_from(reader: impl Read, max_bytes: usize) -> Option<Vec<u8>> {
+    let read_limit = u64::try_from(max_bytes).ok()?.checked_add(1)?;
+    let mut bytes = Vec::with_capacity(max_bytes.min(4096));
+    reader.take(read_limit).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= max_bytes).then_some(bytes)
+}
+
+fn parse_comm(bytes: &[u8]) -> Option<String> {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let comm = std::str::from_utf8(bytes).ok()?;
+    (!comm.chars().any(char::is_control)).then(|| comm.to_owned())
+}
+
+fn unified_cgroup_path(contents: &str) -> Option<PathBuf> {
+    let mut paths = contents
+        .lines()
+        .filter_map(|line| line.strip_prefix("0::/"));
+    let relative = Path::new(paths.next()?);
+    if paths.next().is_some()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return None;
+    }
+    if relative.components().count() > MAX_CGROUP_DEPTH {
+        return None;
+    }
+    Some(relative.to_path_buf())
+}
+
+fn read_cgroup_key(
+    proc_cgroup: &Path,
+    cgroup_root: &Path,
+    file_identity: impl FnMut(&Path) -> io::Result<(u64, u64, bool)>,
+) -> Option<CgroupKey> {
+    let file = std::fs::File::open(proc_cgroup).ok()?;
+    read_cgroup_key_from(file, cgroup_root, file_identity)
+}
+
+fn read_cgroup_key_from(
+    proc_cgroup: impl Read,
+    cgroup_root: &Path,
+    mut file_identity: impl FnMut(&Path) -> io::Result<(u64, u64, bool)>,
+) -> Option<CgroupKey> {
+    let bytes = read_bounded_from(proc_cgroup, MAX_CGROUP_BYTES)?;
+    let contents = std::str::from_utf8(&bytes).ok()?;
+    let relative = unified_cgroup_path(contents)?;
+    if relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    let (root_dev, root_inode, root_is_dir) = file_identity(cgroup_root).ok()?;
+    if !root_is_dir {
+        return None;
+    }
+    let mut target = cgroup_root.to_path_buf();
+    let mut identity = (root_dev, root_inode, true);
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        target.push(name);
+        identity = file_identity(&target).ok()?;
+        if !identity.2 {
+            return None;
+        }
+    }
+    let (target_dev, inode, _) = identity;
+    (target_dev != 0 && inode != 0 && target_dev == root_dev).then_some(CgroupKey {
+        dev: target_dev,
+        inode,
     })
 }
 
-fn accept_ready<B: Turn>(
+fn cgroup_path_identity(path: &Path) -> io::Result<(u64, u64, bool)> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    Ok((metadata.dev(), metadata.ino(), metadata.is_dir()))
+}
+
+fn peer_labels(
+    pid: u32,
+    proc_root: &Path,
+    cgroup_root: &Path,
+) -> (Option<String>, Option<CgroupKey>) {
+    let pid_root = proc_root.join(pid.to_string());
+    let comm =
+        read_bounded(&pid_root.join("comm"), MAX_COMM_BYTES).and_then(|bytes| parse_comm(&bytes));
+    let cgroup = read_cgroup_key(&pid_root.join("cgroup"), cgroup_root, cgroup_path_identity);
+    (comm, cgroup)
+}
+
+fn peer_from_ucred(
+    bytes: &[u8],
+    returned_len: usize,
+    proc_root: &Path,
+    cgroup_root: &Path,
+) -> Option<Peer> {
+    let (uid, pid) = decode_ucred(bytes, returned_len).ok()?;
+    let (comm, cgroup) = pid
+        .map(|pid| peer_labels(pid, proc_root, cgroup_root))
+        .unwrap_or_default();
+    Some(Peer {
+        uid,
+        pid,
+        comm,
+        cgroup,
+    })
+}
+
+fn peer(stream: &UnixStream, proc_root: &Path, cgroup_root: &Path) -> Option<Peer> {
+    let (bytes, returned_len) = peer_credentials_raw(stream).ok()?;
+    peer_from_ucred(
+        &bytes,
+        usize::try_from(returned_len).ok()?,
+        proc_root,
+        cgroup_root,
+    )
+}
+
+/// Where the advisory peer label is read from.
+#[derive(Clone, Copy)]
+struct PeerRoots<'a> {
+    proc: &'a Path,
+    cgroup: &'a Path,
+}
+
+fn accept_ready<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     listeners: &mut [(Level, UnixListener)],
     sockets: &mut BTreeMap<ConnId, Open>,
     ready: &BTreeSet<usize>,
     skip_next: &mut BTreeSet<usize>,
+    roots: PeerRoots<'_>,
     now_ns: u64,
 ) {
     for &index in ready {
@@ -82,7 +245,7 @@ fn accept_ready<B: Turn>(
                     if stream.set_nonblocking(true).is_err() {
                         continue;
                     }
-                    let peer = peer(&stream);
+                    let peer = peer(&stream, roots.proc, roots.cgroup);
                     match server.accept(*level, peer, now_ns) {
                         Accept::Accepted(id) => {
                             sockets.insert(
@@ -139,7 +302,7 @@ fn drain_wake(wake: &OwnedFd) -> io::Result<()> {
     }
 }
 
-fn read_ready<B: Turn>(
+fn read_ready<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     ready: &BTreeSet<ConnId>,
@@ -178,7 +341,7 @@ fn write_final(sockets: &mut BTreeMap<ConnId, Open>, id: ConnId, bytes: &[u8]) {
     }
 }
 
-fn finish_if_closed<B: Turn>(
+fn finish_if_closed<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     id: ConnId,
@@ -194,7 +357,11 @@ fn finish_if_closed<B: Turn>(
     true
 }
 
-fn write_ready<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>, now_ns: u64) {
+fn write_ready<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+    now_ns: u64,
+) {
     let ids: Vec<ConnId> = sockets.keys().copied().collect();
     for id in ids {
         if finish_if_closed(server, sockets, id) {
@@ -243,7 +410,7 @@ fn write_ready<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, O
     }
 }
 
-fn finish_broken<B: Turn>(
+fn finish_broken<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     broken: &BTreeSet<ConnId>,
@@ -256,7 +423,10 @@ fn finish_broken<B: Turn>(
     }
 }
 
-fn graceful_stop<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>) {
+fn graceful_stop<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+) {
     let swept = server.shutdown();
     drop_finished(sockets, &swept);
     for id in server.ids() {
@@ -270,19 +440,21 @@ fn graceful_stop<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId,
 
 /// Serve the activated listeners until `stop` is set.
 ///
-/// `now_ns` is called exactly once for a turn that is served. A stop observed at the top of
-/// a turn closes every connection with `shutting-down`, gives each held final frame one
+/// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
+/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final frame one
 /// non-blocking write, releases every socket and returns `Ok(())`.
 ///
 /// # Errors
 ///
 /// An error polling the wake descriptor. Socket errors are local to the connection and
 /// finish it without stopping the process.
-pub(crate) fn run<B: Turn>(
+pub(crate) fn run<B: Turn + QueryBackend>(
     mut server: Server<B>,
     mut listeners: Vec<(Level, UnixListener)>,
     wake: OwnedFd,
     stop: Arc<AtomicBool>,
+    proc_root: &Path,
+    cgroup_root: &Path,
     now_ns: &mut dyn FnMut() -> u64,
 ) -> io::Result<()> {
     let timeout = Timespec {
@@ -372,6 +544,8 @@ pub(crate) fn run<B: Turn>(
         }
 
         if stop.load(Ordering::SeqCst) {
+            let stop_now_ns = now_ns();
+            server.backend_mut().begin_turn(stop_now_ns);
             graceful_stop(&mut server, &mut sockets);
             return Ok(());
         }
@@ -391,6 +565,10 @@ pub(crate) fn run<B: Turn>(
             &mut sockets,
             &ready.listeners,
             &mut skip_next,
+            PeerRoots {
+                proc: proc_root,
+                cgroup: cgroup_root,
+            },
             now_ns,
         );
 
@@ -413,50 +591,98 @@ pub(crate) fn run<B: Turn>(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Read, Write};
+    use std::io::{self, BufRead, BufReader, Read, Write};
     use std::net::Shutdown;
     use std::os::fd::OwnedFd;
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
+    use hostobs_probe::live::ProbeBackend;
     use hostobs_proto::envelope::{check_end, check_evt, check_rep};
+    use hostobs_proto::event::decode_event_frame;
     use hostobs_proto::frame::{decode_block, FrameHeader, FrameType};
     use rustix::event::{eventfd, EventfdFlags};
 
-    use super::run;
-    use hostobs_serve::backend::{
-        Backend, BackendError, FixedBackend, Identity, StatusInfo, TickData, Turn,
+    use super::{
+        cgroup_path_identity, parse_comm, peer_from_ucred, read_bounded, read_cgroup_key,
+        read_cgroup_key_from, run, MAX_CGROUP_BYTES,
     };
+    use hostobs_serve::backend::{
+        AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, FixedBackend,
+        Identity, StatusInfo, TickData, Turn,
+    };
+    use hostobs_serve::conn::{CgroupKey, Peer};
     use hostobs_serve::encode::{control_frame, server_prefix};
     use hostobs_serve::limits::Level;
+    use hostobs_serve::query::QueryBackend;
     use hostobs_serve::selection::Selection;
     use hostobs_serve::server::{Server, ServerLimits};
     use hostobs_serve::tick::{query_block, BlockBounds};
+    use hostobs_store::annotate::Annotator;
+    use hostobs_store::events::EventKind;
+    use hostobs_store::fsio::testdir::TempDir;
+    use hostobs_store::store::{Store, StoreConfig};
+
+    use crate::sampler::Published;
 
     const CLIENT_WAIT: Duration = Duration::from_secs(30);
-    const HELLO_ARGS: &str = r#"{"client":"driver-test","proto":{"major":1,"minor":1}}"#;
+    const HELLO_ARGS: &str = r#"{"client":"driver-test","proto":{"major":1,"minor":2}}"#;
     const CURRENT_ARGS: &str = r#"{"selection":{"entities":[{"inc":1}],"metrics":["m"]}}"#;
 
     static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
+
+    fn peer_fixture_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/peer-label")
+    }
+
+    fn raw_ucred(pid: i32, uid: u32) -> [u8; 12] {
+        let mut bytes = [0_u8; 12];
+        bytes[..4].copy_from_slice(&pid.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&uid.to_ne_bytes());
+        bytes[8..12].copy_from_slice(&0_u32.to_ne_bytes());
+        bytes
+    }
 
     struct TestBackend {
         fixed: FixedBackend,
         seq: Arc<AtomicU64>,
         data: TickData,
+        annotate_wake: OwnedFd,
+        closed: Arc<AtomicU64>,
     }
 
     impl TestBackend {
-        fn new(seq: Arc<AtomicU64>, data: TickData) -> TestBackend {
+        fn new(
+            seq: Arc<AtomicU64>,
+            data: TickData,
+            annotate_wake: OwnedFd,
+            closed: Arc<AtomicU64>,
+        ) -> TestBackend {
             let mut fixed = FixedBackend::new();
             fixed.identity.boot_id = String::from("00000000-0000-4000-8000-000000000009");
-            TestBackend { fixed, seq, data }
+            TestBackend {
+                fixed,
+                seq,
+                data,
+                annotate_wake,
+                closed,
+            }
         }
     }
 
+    #[cfg(test)]
+    hostobs_serve::unavailable_query_backend!(
+        TestBackend,
+        hostobs_serve::codes::Pool::Rows,
+        hostobs_serve::codes::Pool::Procs
+    );
+
+    #[cfg(test)]
     impl Backend for TestBackend {
         fn identity(&self) -> Identity {
             self.fixed.identity()
@@ -475,6 +701,45 @@ mod tests {
             data.header.seq = self.fixed.seen;
             Ok(data)
         }
+
+        fn annotate(
+            &mut self,
+            _conn: hostobs_serve::hub::ConnId,
+            _peer: &hostobs_serve::conn::Peer,
+            args: &hostobs_serve::backend::AnnotateArgs,
+        ) -> Result<hostobs_serve::backend::AnnotateReply, hostobs_serve::backend::AnnotateRefusal>
+        {
+            assert_eq!(args.kind, hostobs_serve::backend::AnnotateKind::Point);
+            assert_eq!(args.name, "driver.window");
+            self.seq.fetch_add(1, Ordering::SeqCst);
+            rustix::io::write(&self.annotate_wake, &1u64.to_le_bytes())
+                .expect("annotate wakes the server for the next turn");
+            Ok(hostobs_serve::backend::AnnotateReply {
+                t_mono_ns: 17,
+                span: None,
+            })
+        }
+
+        fn events(
+            &mut self,
+            args: &hostobs_serve::backend::EventsArgs,
+        ) -> Result<hostobs_serve::backend::EventWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.fixed.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &hostobs_serve::backend::SpansArgs,
+        ) -> Result<hostobs_serve::backend::SpanWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.fixed.spans(args)
+        }
+
+        fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+            self.fixed.connection_closed(conn);
+        }
     }
 
     impl Turn for TestBackend {
@@ -486,20 +751,100 @@ mod tests {
         }
     }
 
+    struct ProbeCloseBackend {
+        inner: ProbeBackend,
+        closed: OwnedFd,
+    }
+
+    #[cfg(test)]
+    hostobs_serve::unavailable_query_backend!(
+        ProbeCloseBackend,
+        hostobs_serve::codes::Pool::Rows,
+        hostobs_serve::codes::Pool::Procs
+    );
+
+    #[cfg(test)]
+    impl Backend for ProbeCloseBackend {
+        fn identity(&self) -> Identity {
+            self.inner.identity()
+        }
+
+        fn status(&self) -> StatusInfo {
+            self.inner.status()
+        }
+
+        fn current(&self, selection: &Selection, max_rows: u32) -> Result<TickData, BackendError> {
+            self.inner.current(selection, max_rows)
+        }
+
+        fn annotate(
+            &mut self,
+            conn: hostobs_serve::hub::ConnId,
+            peer: &Peer,
+            args: &AnnotateArgs,
+        ) -> Result<AnnotateReply, AnnotateRefusal> {
+            self.inner.annotate(conn, peer, args)
+        }
+
+        fn events(
+            &mut self,
+            args: &hostobs_serve::backend::EventsArgs,
+        ) -> Result<hostobs_serve::backend::EventWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.inner.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &hostobs_serve::backend::SpansArgs,
+        ) -> Result<hostobs_serve::backend::SpanWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.inner.spans(args)
+        }
+
+        fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {
+            self.inner.connection_closed(conn);
+            rustix::io::write(&self.closed, &1_u64.to_le_bytes())
+                .expect("connection close signals the test");
+        }
+    }
+
+    impl Turn for ProbeCloseBackend {
+        fn begin_turn(&mut self, now_ns: u64) -> bool {
+            self.inner.begin_turn(now_ns)
+        }
+    }
+
     struct Rig {
         addresses: Vec<(Level, SocketAddr)>,
         wake: OwnedFd,
         stop: Arc<AtomicBool>,
         seq: Arc<AtomicU64>,
         now: Arc<AtomicU64>,
+        closed: Arc<AtomicU64>,
         join: Option<JoinHandle<io::Result<()>>>,
     }
 
     impl Rig {
         fn new(limits: ServerLimits, levels: &[Level], data: TickData) -> Rig {
+            Self::with_backend(limits, levels, move |annotate_wake, seq, closed| {
+                TestBackend::new(seq, data, annotate_wake, closed)
+            })
+        }
+
+        fn with_backend<B>(
+            limits: ServerLimits,
+            levels: &[Level],
+            build_backend: impl FnOnce(OwnedFd, Arc<AtomicU64>, Arc<AtomicU64>) -> B,
+        ) -> Rig
+        where
+            B: Backend + Turn + QueryBackend + Send + 'static,
+        {
             let wake =
                 eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("wake eventfd");
             let sampler_wake = wake.try_clone().expect("clone wake fd");
+            let annotate_wake = wake.try_clone().expect("clone annotate wake fd");
+            let closed = Arc::new(AtomicU64::new(0));
             let stop = Arc::new(AtomicBool::new(false));
             let sampler_stop = Arc::clone(&stop);
             let seq = Arc::new(AtomicU64::new(0));
@@ -525,11 +870,22 @@ mod tests {
                 listeners.push((*level, listener));
             }
 
-            let backend = TestBackend::new(Arc::clone(&seq), data);
+            let backend = build_backend(annotate_wake, Arc::clone(&seq), Arc::clone(&closed));
             let server = Server::new(limits, backend);
+            let proc_root = peer_fixture_root().join("proc");
+            let cgroup_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../crates/kernel/tests/fixtures/cgroupfs");
             let join = thread::spawn(move || {
                 let mut clock = move || thread_now.load(Ordering::SeqCst);
-                run(server, listeners, wake, sampler_stop, &mut clock)
+                run(
+                    server,
+                    listeners,
+                    wake,
+                    sampler_stop,
+                    &proc_root,
+                    &cgroup_root,
+                    &mut clock,
+                )
             });
 
             Rig {
@@ -538,6 +894,7 @@ mod tests {
                 stop,
                 seq,
                 now,
+                closed,
                 join: Some(join),
             }
         }
@@ -556,6 +913,24 @@ mod tests {
                 .set_write_timeout(Some(CLIENT_WAIT))
                 .expect("write timeout");
             Client { stream }
+        }
+
+        fn connect_json(&self, level: Level) -> JsonClient {
+            let address = self
+                .addresses
+                .iter()
+                .find_map(|(held, address)| (*held == level).then_some(address))
+                .expect("configured level");
+            let stream = UnixStream::connect_addr(address).expect("connect JSON client");
+            stream
+                .set_read_timeout(Some(CLIENT_WAIT))
+                .expect("read timeout");
+            stream
+                .set_write_timeout(Some(CLIENT_WAIT))
+                .expect("write timeout");
+            JsonClient {
+                reader: BufReader::new(stream),
+            }
         }
 
         fn tick(&self) {
@@ -590,6 +965,25 @@ mod tests {
         stream: UnixStream,
     }
 
+    struct JsonClient {
+        reader: BufReader<UnixStream>,
+    }
+
+    impl JsonClient {
+        fn request(&mut self, body: &str) -> String {
+            let stream = self.reader.get_mut();
+            stream
+                .write_all(body.as_bytes())
+                .expect("write JSON request");
+            stream.write_all(b"\n").expect("write JSON newline");
+            let mut line = String::new();
+            self.reader
+                .read_line(&mut line)
+                .expect("read JSON reply line");
+            line
+        }
+    }
+
     fn request_frame(corr: u32, verb: &str, args: &str) -> Vec<u8> {
         let body = format!(r#"{{"verb":"{verb}","args":{args}}}"#);
         control_frame(FrameType::Req, corr, body.as_bytes())
@@ -604,7 +998,7 @@ mod tests {
         fn read_prefix(&mut self) {
             let mut prefix = [0u8; 8];
             self.stream.read_exact(&mut prefix).expect("server prefix");
-            assert_eq!(prefix, server_prefix(1, 1));
+            assert_eq!(prefix, server_prefix(1, 2));
         }
 
         fn frame(&mut self) -> Option<Vec<u8>> {
@@ -636,7 +1030,7 @@ mod tests {
 
         fn hello(&mut self) -> String {
             self.stream
-                .write_all(&server_prefix(1, 1))
+                .write_all(&server_prefix(1, 2))
                 .expect("client prefix");
             self.send_request(1, "hello", HELLO_ARGS);
             self.read_prefix();
@@ -734,7 +1128,7 @@ mod tests {
             let mut client = rig.connect(level);
             let wrote = client
                 .stream
-                .write_all(&server_prefix(1, 1))
+                .write_all(&server_prefix(1, 2))
                 .and_then(|()| {
                     client
                         .stream
@@ -744,7 +1138,7 @@ mod tests {
             if wrote {
                 let mut prefix = [0u8; 8];
                 if client.stream.read_exact(&mut prefix).is_ok() {
-                    assert_eq!(prefix, server_prefix(1, 1));
+                    assert_eq!(prefix, server_prefix(1, 2));
                     let frame = client.frame().expect("retried hello REP");
                     assert_frame(&frame, FrameType::Rep, 1);
                     return client;
@@ -799,6 +1193,115 @@ mod tests {
         assert_eq!(client.block_seq(2), 1);
         rig.tick();
         assert_eq!(client.block_seq(2), 2);
+    }
+
+    #[test]
+    fn an_annotate_tick_published_during_a_request_reaches_subscribers_next_turn() {
+        let mut limits = ServerLimits::new();
+        limits.probe.tick_ms = 1_000;
+        let rig = Rig::new(limits, &[Level::Observe, Level::Observer], small_data());
+        let mut subscriber = rig.connect(Level::Observe);
+        subscriber.hello();
+        subscriber.subscribe(2, &selection_args(&[String::from("m")]));
+        rig.tick();
+        assert_eq!(subscriber.block_seq(2), 1);
+
+        let mut emitter = rig.connect_json(Level::Observer);
+        let reply = emitter.request(
+            r#"{"corr":1,"verb":"annotate","args":{"kind":"point","name":"driver.window","key":null,"ctx":{},"outcome":null,"code":null,"attrs":{}}}"#,
+        );
+        assert!(reply.contains(r#""ok":true"#), "{reply}");
+        assert!(reply.contains(r#""t_mono_ns":17"#), "{reply}");
+        assert_eq!(subscriber.block_seq(2), 2);
+    }
+
+    #[test]
+    fn observer_eof_after_idle_window_stores_the_inferred_end_at_close_time() {
+        let temp = TempDir::new("driver-span-close");
+        let mut store_config = StoreConfig::plan_v4(temp.path(), 4242, 1).expect("store config");
+        for tier in &mut store_config.tiers {
+            tier.require_tmpfs = false;
+        }
+        let store = Store::open(store_config.clone()).expect("store");
+        let fixed = FixedBackend::new();
+        let started_mono_ns = 1;
+        let started_real_ns = 1_000;
+        let probe = ProbeBackend::new(
+            fixed.identity(),
+            Arc::new(Published::new(started_mono_ns, started_real_ns)),
+            store,
+            Annotator::new(50, 64).expect("annotator"),
+            || 0,
+        );
+        let close_signal = eventfd(0, EventfdFlags::CLOEXEC).expect("close eventfd");
+        let backend_signal = close_signal.try_clone().expect("clone close eventfd");
+        let mut rig = Rig::with_backend(
+            ServerLimits::new(),
+            &[Level::Observer],
+            move |_annotate_wake, _seq, _closed| ProbeCloseBackend {
+                inner: probe,
+                closed: backend_signal,
+            },
+        );
+
+        let mut client = rig.connect_json(Level::Observer);
+        let hello = format!("{{\"corr\":1,\"verb\":\"hello\",\"args\":{HELLO_ARGS}}}");
+        assert!(client.request(&hello).contains(r#""ok":true"#));
+        let begin = concat!(
+            r#"{"corr":2,"verb":"annotate","args":{"kind":"begin","name":"run","#,
+            r#""key":null,"ctx":{},"outcome":null,"code":null,"attrs":{}}}"#,
+        );
+        assert!(client.request(begin).contains(r#""span":1"#));
+
+        let close_ns = 400_000_000_001_u64;
+        assert!(close_ns > 300_000_000_000, "close is beyond idle_ms");
+        rig.now.store(close_ns, Ordering::SeqCst);
+        drop(client);
+        let mut signal = [0_u8; 8];
+        assert_eq!(
+            rustix::io::read(&close_signal, &mut signal).expect("peer EOF closes the span"),
+            signal.len()
+        );
+        rig.stop_and_join().expect("driver stops cleanly");
+
+        let expected_real_ns = started_real_ns
+            .checked_add(i64::try_from(close_ns - started_mono_ns).expect("elapsed fits"))
+            .expect("real time fits");
+        let store = Store::open(store_config).expect("reopen store");
+        let disk = store
+            .events()
+            .range(0, i64::MAX, 8, 1 << 16)
+            .expect("read event records");
+        assert_eq!(disk.len(), 2, "begin and inferred end are on disk");
+        let ends: Vec<_> = disk
+            .records
+            .iter()
+            .filter_map(|record| {
+                decode_event_frame(&record.payload)
+                    .ok()
+                    .filter(|payload| payload.kind == EventKind::End.code())
+                    .map(|payload| (record.real_ns, payload))
+            })
+            .collect();
+        assert_eq!(ends.len(), 1);
+        let (real_ns, payload) = &ends[0];
+        assert_eq!(*real_ns, expected_real_ns);
+        assert_eq!(
+            payload.t_mono_ns,
+            i64::try_from(close_ns).expect("monotonic time fits")
+        );
+        assert_eq!(payload.span, 1);
+        assert!(payload.inferred);
+    }
+
+    #[test]
+    fn internal_shutdown_finishes_a_live_connection_once() {
+        let mut rig = Rig::new(ServerLimits::new(), &[Level::Observer], small_data());
+        let mut client = rig.connect(Level::Observer);
+        client.hello();
+
+        rig.stop_and_join().expect("internal shutdown succeeds");
+        assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -919,6 +1422,227 @@ mod tests {
         drop(disconnected);
         let mut replacement = wait_for_served(&rig, Level::Observe);
         replacement.current(3);
+    }
+
+    #[test]
+    fn pid_zero_is_invisible_without_constructing_a_rustix_pid() {
+        let fixture = peer_fixture_root();
+        let credentials = raw_ucred(0, 1000);
+        let peer = peer_from_ucred(
+            &credentials,
+            credentials.len(),
+            &fixture.join("proc"),
+            &fixture.join("proc"),
+        )
+        .expect("pid zero still has valid credentials");
+        assert_eq!(peer.uid, 1000);
+        assert_eq!(peer.pid, None);
+        assert_eq!(peer.comm, None);
+        assert_eq!(peer.cgroup, None);
+    }
+
+    #[test]
+    fn positive_pid_is_visible() {
+        let fixture = peer_fixture_root();
+        let credentials = raw_ucred(42, 1000);
+        let peer = peer_from_ucred(
+            &credentials,
+            credentials.len(),
+            &fixture.join("proc"),
+            &fixture.join("proc"),
+        )
+        .expect("pid 42 credentials");
+        assert_eq!(peer.pid, Some(42));
+        assert_eq!(peer.comm, Some(String::from("probe")));
+        assert_eq!(parse_comm(b"probe\n"), Some(String::from("probe")));
+    }
+
+    #[test]
+    fn read_bounded_refuses_content_over_limit() {
+        let fixture = peer_fixture_root();
+        assert_eq!(read_bounded(&fixture.join("proc/42/comm"), 5), None);
+        assert_eq!(read_bounded(&fixture.join("proc/18/cgroup"), 8), None);
+    }
+
+    #[test]
+    fn truncated_and_negative_peer_credentials_are_refused() {
+        let fixture = peer_fixture_root();
+        let credentials = raw_ucred(42, 1000);
+        assert!(peer_from_ucred(
+            &credentials,
+            8,
+            &fixture.join("proc"),
+            &fixture.join("proc"),
+        )
+        .is_none());
+
+        let credentials = raw_ucred(-1, 1000);
+        assert!(peer_from_ucred(
+            &credentials,
+            credentials.len(),
+            &fixture.join("proc"),
+            &fixture.join("proc"),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn gone_peer_has_no_comm() {
+        let fixture = peer_fixture_root();
+        // The fixture proc tree has no entry for pid 43: the peer has gone.
+        let credentials = raw_ucred(43, 1000);
+        let peer = peer_from_ucred(
+            &credentials,
+            credentials.len(),
+            &fixture.join("proc"),
+            &fixture.join("proc"),
+        )
+        .expect("pid 43 credentials");
+        assert_eq!(peer.comm, None);
+    }
+
+    #[test]
+    fn non_utf8_comm_is_omitted() {
+        assert_eq!(parse_comm(&[0xff, b'\n']), None);
+    }
+
+    #[test]
+    fn control_character_comm_is_omitted_but_non_ascii_utf8_is_kept() {
+        assert_eq!(parse_comm(b"\x1b]0;x\x07\n"), None);
+        assert_eq!(parse_comm(b"a\nb"), None);
+        assert_eq!(parse_comm("café\n".as_bytes()), Some(String::from("café")));
+    }
+
+    #[test]
+    fn parent_component_in_peer_cgroup_path_is_omitted() {
+        let fixture = peer_fixture_root().join("proc/17/cgroup");
+        let key = read_cgroup_key(&fixture, Path::new("unused-root"), |_| {
+            panic!("invalid cgroup path must be rejected before stat")
+        });
+        assert_eq!(key, None);
+    }
+
+    #[test]
+    fn peer_cgroup_depth_is_capped_before_identity_lookup() {
+        let root = Path::new("fixture-cgroup-root");
+        let sixty_four = format!("0::/{}", vec!["x"; 64].join("/"));
+        let mut identity_calls = 0;
+        let key = read_cgroup_key_from(sixty_four.as_bytes(), root, |_| {
+            identity_calls += 1;
+            Ok((10, 23, true))
+        });
+        assert_eq!(key, Some(CgroupKey { dev: 10, inode: 23 }));
+        assert_eq!(identity_calls, 65, "root plus 64 membership components");
+
+        let sixty_five = format!("0::/{}", vec!["x"; 65].join("/"));
+        identity_calls = 0;
+        let key = read_cgroup_key_from(sixty_five.as_bytes(), root, |_| {
+            identity_calls += 1;
+            Ok((10, 23, true))
+        });
+        assert_eq!(key, None);
+        assert_eq!(
+            identity_calls, 0,
+            "over-depth paths are refused before stat"
+        );
+    }
+
+    #[test]
+    fn peer_cgroup_read_accepts_four_kibibytes_and_refuses_more() {
+        let mut components = Vec::new();
+        for index in 0..64 {
+            components.push("x".repeat(if index < 3 { 62 } else { 63 }));
+        }
+        let contents = format!("0::/{}", components.join("/"));
+        assert_eq!(contents.len(), MAX_CGROUP_BYTES);
+
+        let root = Path::new("fixture-cgroup-root");
+        let mut identity_calls = 0;
+        let key = read_cgroup_key_from(contents.as_bytes(), root, |_| {
+            identity_calls += 1;
+            Ok((10, 23, true))
+        });
+        assert_eq!(key, Some(CgroupKey { dev: 10, inode: 23 }));
+        assert_eq!(identity_calls, 65);
+
+        let too_long = format!("{contents}x");
+        identity_calls = 0;
+        let key = read_cgroup_key_from(too_long.as_bytes(), root, |_| {
+            identity_calls += 1;
+            Ok((10, 23, true))
+        });
+        assert_eq!(key, None);
+        assert_eq!(identity_calls, 0, "oversized reads are refused before stat");
+    }
+
+    #[test]
+    fn peer_cgroup_on_a_different_device_is_omitted() {
+        let fixture = peer_fixture_root().join("proc/18/cgroup");
+        let root = Path::new("fixture-cgroup-root");
+        let key = read_cgroup_key(&fixture, root, |path| {
+            if path == root {
+                Ok((10, 1, true))
+            } else {
+                assert_eq!(path, root.join("child"));
+                Ok((11, 2, true))
+            }
+        });
+        assert_eq!(key, None);
+
+        let key = read_cgroup_key(&fixture, root, |path| {
+            if path == root {
+                Ok((10, 1, true))
+            } else {
+                assert_eq!(path, root.join("child"));
+                Ok((10, 23, true))
+            }
+        });
+        assert_eq!(key, Some(CgroupKey { dev: 10, inode: 23 }));
+    }
+
+    #[test]
+    fn zero_peer_cgroup_device_or_inode_is_omitted() {
+        let fixture = peer_fixture_root().join("proc/18/cgroup");
+        let root = Path::new("fixture-cgroup-root");
+
+        for target_identity in [(0, 23, true), (10, 0, true)] {
+            // The root shares the target's device, so only the zero checks can refuse the label.
+            let key = read_cgroup_key(&fixture, root, |path| {
+                if path == root {
+                    Ok((target_identity.0, 1, true))
+                } else {
+                    assert_eq!(path, root.join("child"));
+                    Ok(target_identity)
+                }
+            });
+            assert_eq!(key, None);
+        }
+    }
+
+    #[test]
+    fn symlinked_or_non_directory_peer_cgroup_path_is_omitted() {
+        // Committed trees: writes are not allowed in this crate, test code included.
+        let paths = peer_fixture_root().join("cgroup-paths");
+        let nested = paths.join("grandchild.cgroup");
+
+        // Positive control: the same membership resolves where `child` is a real directory.
+        assert!(read_cgroup_key(&nested, &paths.join("directory"), cgroup_path_identity).is_some());
+
+        let linked = paths.join("linked");
+        // The committed link must still be a link to a real tree, or the refusal proves nothing.
+        assert!(linked.join("child").is_symlink());
+        assert!(linked.join("child/grandchild").is_dir());
+        assert_eq!(
+            read_cgroup_key(&nested, &linked, cgroup_path_identity),
+            None
+        );
+
+        let file = paths.join("file");
+        assert!(file.join("child").is_file());
+        assert_eq!(
+            read_cgroup_key(&paths.join("child.cgroup"), &file, cgroup_path_identity),
+            None
+        );
     }
 
     #[test]

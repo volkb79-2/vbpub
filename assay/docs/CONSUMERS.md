@@ -13,26 +13,16 @@ has Python.
 
 ## Capability document
 
-`assay capabilities --json` prints one closed JSON object without reading any project
-file, so it also works outside a repository. `--json` is accepted for explicitness;
-the same document is the default output. It requires the `assay_analysis` package
-shipped in the complete assay wheel and zipapp, and has no degraded mode. The fields are:
+`assay capabilities --json` prints the closed capability document without reading a
+project file; `--json` is accepted for explicitness and the same document is the
+default output. It requires the `assay_analysis` package in the complete wheel or
+zipapp. The capability and lane-inventory contracts are **SPEC CON-030** and
+**SPEC CON-040**. Consumers must recognize the schema they accept and refuse an
+unknown schema.
 
-- `schema`: the document schema, currently `"assay-capabilities/2"`.
-- `assay_version`: the running assay version.
-- `verdict_schema_version`: the verdict schema version this build emits and verifies.
-- `commands`: long options for `run`, `plan`, `verify`, `lanes`, and `analyze campaign`,
-  derived from the live argparse parsers and sorted (`--help` included).
-- `mutation_store_policies`: mutation-store flags present on the live `run`
-  parser, mapped to `same-judge`, `strict-shard`, `owner-manifest`,
-  `import-unverified`, `carry-forward`, or `hint` semantics.
-- `combine_policies`: the five policy names in their fixed per-candidate
-  precedence order: `same-judge`, `strict-shard`, `owner-manifest`,
-  `import-unverified`, `carry-forward`.
-
-The document is closed. A new key, dropped key, or changed meaning requires a new
-`schema` value. Consumers must know every key they accept instead of silently ignoring
-unknown keys, and must refuse an unrecognized `schema`.
+For verdict outcomes and their exit codes, use **SPEC VER-010**, **SPEC VER-020**
+and **SPEC VER-030**. `assay verify` has a separate validity exit contract; consumers
+must still read the verdict outcome. See **SPEC CLI-050**.
 
 ## What `assay.toml` is, and what it is not (B009)
 
@@ -231,6 +221,48 @@ That lane runs the hung-client test 20 times with a parallel CPU burner inside
 the same tester-unified container. It does not qualify Assay or create a
 release receipt.
 
+### Changed test files B573
+
+A test file the branch adds is in no `tooling-tests` selection at all: that lane
+runs a fixed list, and the lanes that run whole suites are the release-sized
+`tester-unified` (`assay/assay.toml` runs `pytest tests gate/tests`) and the host
+qualification lanes. So a new file was already exercised somewhere, but not by
+any short pre-merge lane. Run the selected files instead of guessing at a list:
+
+```sh
+run-gate changed-tests --base origin/main
+run-gate changed-tests --base origin/main -- -k test_cancel
+```
+
+The lane asks git for every file added or changed between the merge base of
+`--base` and `HEAD` (`<base>...HEAD`) whose name matches `test_*.py` under
+`assay/tests/`, `assay/gate/tests/` or `assay/analysis/tests/`, excluding
+`assay/tests/fixtures/`, and runs those files in `tester-unified`. Deletions are
+never selected and a rename is selected under its new path. The current head is
+what gets tested, so commit first; the lane keeps run-gate's default clean-tree
+check. Selectors after `--` are passed to pytest as well.
+
+An empty selection is a pass that ran nothing, and the lane says so
+(`changed-tests: no test file added or changed since <base>; nothing was run`).
+A git failure — an unknown `--base`, an unrelated history, a tree that is not a
+repository — fails the lane with no selection rather than reporting an empty one.
+Like `tooling-tests`, this is diagnostic pre-merge evidence: it creates no Assay
+verdict, coverage claim, or registered-gate receipt.
+
+Its limits are worth knowing before you rely on it:
+
+- It selects test FILES by name, so a change to a `conftest.py`, a helper module,
+a fixture, or any `src/assay` file selects nothing. Those stay with
+`tooling-tests` and the registered release lanes.
+- An empty selection passes having run nothing: a green `changed-tests` run on a
+branch that added no test file proves nothing about that branch.
+- It runs in `tester-unified`. A test that needs the host qualification
+environment (the real host filesystem, its slices, or its Docker socket) can
+behave differently there; the host qualification lanes remain the authority.
+- It does not replace `tooling-tests`: a branch that only edits a fixed-list test
+still needs that lane, and a branch edit can break a contract test in another
+file.
+
 ### Provisional release qualification B169 B170
 
 For any release, CMRU's isolated `run-tests` step runs `tester-unified` first and then
@@ -345,7 +377,7 @@ fragment without them reads as "no level above R0 is judged, no declared paths")
 | Fragment field | Source |
 |---|---|
 | `claims` | the verified claim set: `[{rigor, outcome}]`, one per computed claim of the verdict that `verified_by_assay` marks, ordered R0..R3, `outcome` mapped as above. **The only source of R1, R2 and R3 for a consumer:** a section (`coverage`, `canary`, `r2`) is never evidence of a level on its own, and a claim whose level was not measured is listed with outcome `ERROR` while its section is `null`. An unverified claim is absent. R4 is outside this vocabulary and not carried. A consumer reads "the verdict proves level L" as: `L` is in `claims` with outcome `PASS` |
-| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Names only: the linked content is outside the verdict's identity, so a consumer that matches results by tree identity adds these paths to the judged targets |
+| `inputs` | the lane's declared out-of-project inputs: `isolation.link_paths`, repository-top-relative, sorted (`[]` when none). Their directory contents are included in native-R2 judge identity. Symlinks that leave a linked directory are not followed. A linked directory the tests write into changes identity and makes the next resume miss. Content can change during the digest scan, producing a digest of a state that never existed (possibly a prior state), so a stored kill or survivor can be reused. |
 | `judged_paths` | the project-relative paths the lane judges: `judge.source_roots`, sorted (`[]` for a lane without a judge) |
 
 This section and `analysis/tests/fixtures/rigor/schemas/rigor-fragment-1.json` are the normative text and the canonical
@@ -407,11 +439,13 @@ Assay's own generated receipt hooks and their code objects are captured before
 candidate conftests load as well. The reviewed Hypothesis and pytest-cov code
 objects are pinned too; replacing one in place makes the attempt unsupported,
 even when its visible fingerprint stays the same.
-When liveness is active, the materialized liveness plugin's
-`pytest_configure`, `pytest_runtest_logreport`, `pytest_sessionfinish` and
-`pytest_unconfigure` HookImpls, functions, code objects and globals are pinned
-to the selected plugin path too. A candidate that replaces one while
-preserving its visible fingerprint cannot certify a cold kill or survivor.
+When liveness is active, six pinned hooks from the materialized liveness
+plugin are tied to the selected plugin path: `pytest_configure`,
+`pytest_runtest_logstart`, `pytest_runtest_logreport`,
+`pytest_runtest_logfinish`, `pytest_sessionfinish` and `pytest_unconfigure`.
+Their HookImpls, functions, code objects and globals are checked. A candidate
+that replaces one while preserving its visible fingerprint cannot certify a
+cold kill or survivor.
 
 There is one compatibility exception for
 `tests/conftest.py::pytest_sessionfinish`: Assay accepts that hook only when
@@ -685,7 +719,10 @@ the first source that supplies it:
 3. `remote-gate.py`'s own defaults, unchanged from before.
 
 A value you set is never silently replaced when it is unusable: the wrapper
-refuses. A `controller.local.env` it cannot read is likewise a refusal, not a
+refuses. One exception: a `CONTROLLER_HOSTS_FILE` that resolves to
+`$CONTROLLER_HOME/hosts.local.json` (the controller's default, also when written
+relative) and does not exist means the controller configures no host table, even
+when you stated it. `remote-gate.py`'s default then applies. A `controller.local.env` it cannot read is likewise a refusal, not a
 fall-through, and the refusal quotes that file's own last error line. The
 controller configuration is read only while one of `REMOTE_GATE_HOSTS` and
 `REMOTE_GATE_OUT` is unset, so an explicit pair still runs on a machine whose
@@ -705,11 +742,26 @@ a decision, not a fallback.
 The combined refusal covers the remote host's settings only: the host selector,
 `ASSAY_RELEASE_GATE_HEARTBEAT_S`, the host table, the output directory and
 `HOME`. A local host (`ASSAY_RELEASE_GATE_HOST=local`) execs the ordinary local
-lane and never reads or validates any of them. The CMRU binding
-(`CMRU_RELEASE_GATE_COMMIT` unset or malformed, and a commit that does not match
-the worktree `HEAD`) and a missing `remote-gate.py` stay separate refusals with
-their own exit codes, because they can only be judged after the settings are
-known and they are not one of them.
+lane and never reads or validates any of them. Two checks stay separate refusals
+with their own exit codes, and they are judged at different points: a missing
+`remote-gate.py` is checked BEFORE the settings (exit 3 -- the wrapper cannot
+locate the module whose defaults it would import), while the CMRU binding
+(`CMRU_RELEASE_GATE_COMMIT` unset or malformed, and a commit that does not
+match the worktree `HEAD`) is judged AFTER them, so a run outside CMRU hears
+what is wrong with its settings first.
+
+One cause reaches two exit codes, and deliberately so: if `mktemp` cannot create
+its temporary file, the controller-configuration reader deliberately stops at
+once with exit 3 (`cannot create a temporary file to read the controller
+configuration`), because it cannot resolve a source the run may depend on; the
+`remote-gate.py` defaults loader instead adds
+`cannot create a temporary file for the remote-gate.py defaults import` to the
+combined refusal (exit 2), because it supplies only a fallback and the run can
+still report every other unusable setting in the same attempt. Read the message,
+not only the number: both name the temporary file, and neither reports a path
+nothing supplied. A broken `TMPDIR` therefore costs one exit 3 attempt when the
+controller configuration is needed and one exit 2 attempt when only the module
+defaults are left, and an operator who fixes `TMPDIR` fixes both.
 
 While a remote lane runs, the wrapper prints one progress line per interval to
 stderr,
@@ -887,6 +939,25 @@ planned as ordinary assay lanes with large budgets, triggered remotely and
 invoked through the same project gate script; the bounded-long-judgment
 shape is the multi-target canary, which ships — see
 [Declare more than one canary probe](#declare-more-than-one-canary-probe-targets-and-aggregation-b007).
+
+## Leftover judge temporary directories (B571)
+
+A judge creates temporary directories under the system temporary root (`TMPDIR`,
+which run-gate usually points into the repository's `.run-gate/`) with these
+prefixes: `assay-ff-preflight-`, `assay-liveness-`, `assay-mutation-witness-`,
+`assay-p23-`, `assay-plan-seed-`, `assay-stmtpos-` and `assay-witness-`. Assay
+writes `.assay-owner.json` into each and keeps a lock on that file; if it cannot,
+or the judge is killed before the file is in place, the directory is never
+removed. A
+judge that ends normally removes its directories; a killed one leaves them
+behind. At the start of a later run or plan with the same temporary root, assay
+removes a directory directly under that root only when it has one of these
+prefixes and a readable marker, no process holds the lock, and it is older than
+the lane budget its owner recorded. Everything else stays: directories without a
+marker (including those left by earlier releases), directories of lanes without a
+budget, symbolic links, and directories of other users. A line on stderr reports
+any removals or failures. One sweep starts no new removal after 30 seconds; a
+later run continues. A failed removal does not change a verdict.
 
 ## Automatic Git maintenance in Assay's own Git commands (B147)
 
@@ -1874,6 +1945,13 @@ with its bucket; missing or contradictory legacy records are re-executed. See th
 
 ## Resume and shard a long mutation lane
 
+The normative mutation-store, resume, merge, carry-over and shard rules are
+**SPEC STO-010**, **SPEC STO-020**, **SPEC STO-030**, **SPEC STO-040**,
+**SPEC STO-050**, **SPEC STO-060**, **SPEC STO-070**, **SPEC STO-080**,
+**SPEC STO-090**, **SPEC STO-100**, **SPEC STO-110** and **SPEC STO-120**.
+The commands and examples below show how to apply those rules in a consumer
+workflow.
+
 Assay-managed candidate resume and rejudge apply to **native R2** (currently
 Python and SQL). JavaScript/TypeScript's ingested R2 path has no Assay-owned
 candidate state; see [R2 for JavaScript](#r2-for-javascript-by-ingesting-strykers-report-b046).
@@ -1901,12 +1979,48 @@ The retry uses the same classification rules and updates the candidate's saved
 state. Progress emits
 `candidate_retry` with the candidate ID and its first and final buckets.
 
+**Which retries are admitted (B583/B595, decided 2026-11-29; no behaviour
+change).** The retry phase spends only lane time that is still left, and the
+lane remainder is the only gate in two cases: `budget_per_candidate_seconds` is
+unset, or the liveness watch is ARMED (an armed attempt receives the whole lane
+remainder as its command deadline, so the per-candidate budget is advisory
+there). Only with a budget set and the watch NOT armed does the retry need
+`remaining >= budget`. There is no reserve constant: the lane deadline already
+bounds the attempt, and any reserve would be a guessed host-specific number.
+
+**What a retry cut off by the lane remainder reports.** It is never a kill and
+never a survivor. When the lane remainder stops the attempt, the sweep raises
+the lane-deadline error (`BUDGET_EXCEEDED`/`LANE_TIMEOUT`) and writes no record
+for that attempt, so the first attempt's record is what stays on disk. This
+holds with and without an armed watch. An attempt with no per-candidate budget,
+or with a budget at least as large as the remainder, is raised where its timeout
+is first seen. An armed attempt with a smaller budget also receives the whole
+remainder as its command deadline, so the lane is spent when that command times
+out and the next deadline check raises the same outcome and reason. Where the
+watch is not armed and the budget is smaller than the remainder, the command
+deadline is the budget, so that timeout is the candidate's own
+`budget_exceeded`, not a lane cut-off.
+
+**On resume**, a saved record is reused as it stands unless `--rejudge-outcome`
+selects its bucket or the resource settings changed (B529 re-executes
+`crashed`, `hung` and `budget_exceeded` when `resource_sha256` differs).
+A first attempt cut off by the lane has no record, so resume executes that
+candidate again. A cut-off retry that wrote no record leaves the first attempt's
+record in place, so resume reuses it and starts no new retry.
+The lane-cut-off error says this (B637): the attempt saves no record, a
+candidate with no saved record runs again, and a record saved by an earlier
+attempt is kept and treated by these rules. Decided 2026-11-29 (B638): no
+record is written for a cut-off attempt, not even a `budget_exceeded` one,
+armed watch or not, because resume reuses a saved record and the candidate
+never produced that result. The lane result still lists a cut-off first
+attempt under `budget_exceeded`.
+
 `--resume` reuses matching saved records, including records bucketed
 `crashed`; those records do not receive an automatic tail retry. To explicitly
-execute cached crashes again, pass `--rejudge crashed` with `--resume`:
+execute cached crashes again, pass `--resume --rejudge-outcome crashed`:
 
 ```sh
-assay run <lane> --resume --rejudge crashed \
+assay run <lane> --resume --rejudge-outcome crashed \
   --progress .assay/progress-<lane>.jsonl
 ```
 
@@ -1968,8 +2082,16 @@ mutant was never re-executed against the assertion that kills it.
   a SHA-256 fingerprint of its value are folded in; B142 emits the same
   fingerprint in the verdict without exposing the value. A changed DSN,
   credential, worktree path or `TERM` therefore makes saved candidate results
-  stale and they run again. Infrastructure facts remain name-only under
-  B088's existing rule;
+  stale and they run again. For `PYTHONPATH`, Assay fingerprints the resolved
+  value before adding its per-run liveness and cold-witness plugin paths only
+  when the recorded insertions exactly reproduce the current effective value;
+  otherwise it fingerprints the current value. The child still receives the
+  injected paths, and a consumer's own `PYTHONPATH` value remains part of the
+  judge identity. For resume diagnostics, the limit is: “Only `PATH` and
+  `PYTHONPATH` receive per-name passthrough value digests.” All other present passthrough
+  variables share one aggregate digest over their names and values, with the
+  names retained for candidate diagnostics.
+  Resolved infrastructure fact values are SHA-256 hashed into judge identity by default. A fact may opt out in `assay.toml` with `NAME = { source = "required-env:NAME", identity = false, reason = "..." }`; the non-empty single-line reason is required. A name also present in `env_passthrough` remains hashed by the passthrough rule.
 * **`cwd` and the project prefix** — which decide what the relative paths in
   `argv` resolve to;
 * **the declared `link_paths`** — declaring, dropping or re-pointing one
@@ -1978,10 +2100,43 @@ mutant was never re-executed against the assertion that kills it.
   judge, so an assay upgrade re-executes rather than replaying verdicts
   produced by different classification logic.
 
+When resume rejects records for a judge mismatch, the store keeps the
+component digests in `.diagnostics/judge-components/<judge>.json` inside the
+state-store directory, outside candidate records and judge generations. The
+sidecar stays with a collected or seeded store; a merged target store writes
+the current judge's metadata after record and deadline work completes. The
+`resume` progress event and stderr name the differing components. For
+passthrough changes they report variable names only; they never print an
+environment value or its fingerprint. When the aggregate digest changes, the
+diagnostic names “one or more of” its shared candidate variables; variables
+that appear or disappear are named exactly. Older stores without usable
+component metadata still use the same resume rules and report that component
+digests are unavailable. The sidecar also carries a checksum binding its
+components to the judge it is named for. A sidecar that is damaged, copied
+from another judge, written by an older assay (schema
+`assay-judge-components/2`) or lacking the checksum is read as absent, so its
+component digests are reported unavailable rather than trusted; the checksum
+is against damage and mix-up, not protection against a writer that recomputes
+it, and record acceptance never depends on it.
+
+**Resume migration.** On the first resume using the pre-injection identity,
+records whose old judge included run-local assay-injected `PYTHONPATH` entries
+re-execute once. This covers a passthrough `PYTHONPATH`, whose old value
+fingerprint included the plugin paths. It also covers the earlier identity's
+injected ambient name, including when `PYTHONPATH` was absent before injection
+and was not passed through. It does not change the identity of a present,
+non-passthrough consumer `PYTHONPATH` by itself: that name remains present
+before and after. Plans with no assay `PYTHONPATH` insertion are also
+unchanged by this rule. A plan whose effective `PYTHONPATH` was rewritten
+after resolution now fingerprints that current value unless the recorded
+insertions exactly reproduce it, so records made under the earlier stale
+snapshot are rejected and re-executed. Normal Assay-version invalidation is
+independent of these cases.
+
 A new Assay build re-executes resumed campaign state because the Assay version
 is part of the judge identity. A matching cached `crashed` record is reused by
 `--resume`; see [B179](#retry-unresolved-native-r2-candidates-at-sweep-end-b179)
-for the explicit `--rejudge crashed` command.
+for the explicit `--resume --rejudge-outcome crashed` command.
 
 Every native R2 `candidate` progress event includes `resource_limit_changes`,
 with an empty list when no configured limit values changed.
@@ -2012,10 +2167,14 @@ Three consequences worth planning around:
   fingerprints all match.
 * **An assay upgrade re-executes.** Records produced by an earlier version
   are not replayed by a later one.
-* **A `link_paths` directory's contents are still outside the identity.**
-  Only its declaration is folded in. This is the same limit already stated
-  above: a lane declaring `link_paths` is only as reproducible as the linked
-  directory, and that now applies to its resume records too.
+* **Linked content is identity-bound for native R2.** A content change in a
+  declared `link_paths` directory makes resume miss. Symlinks that leave that
+  directory are not followed, and tests that write into the linked directory
+  make the next resume miss as well. Content can change during the digest scan,
+  yielding a digest of a state that never existed, including a prior state, so
+  a stored kill or survivor can be reused. Run-Gate's R2 lane hashes
+  `GIT_CEILING_DIRECTORIES` (the host scratch path) through `env_passthrough`;
+  shard workers need the same effective value or cross-host merge refuses.
 
 ### Resource settings are not judge identity (B529)
 
@@ -2184,9 +2343,12 @@ format still lets the annotated lines feed `--only-candidates`.
 
 A carried survivor can be carried again from the old generation even after a
 new test would kill it. When at least one survivor is carried, the run's text
-output says once that carried survivors stay carried until `--rejudge-carried`
-(or a WP4 replay) runs. Until that flag lands, `--rejudge-outcome survived`
-forces the full re-run now.
+output says once that carried survivors stay carried. It prints a rejudge
+command using the actual lane name and, when supplied to this run, its
+shell-quoted `--state-dir`. The resume path drops matching `survived` records
+before it resumes candidates. Repeat this run's `--file`, `--shard` and
+appended arguments when they change what it selects; those selection options
+are not included in the printed command.
 
 `--merge-state DIR` (repeatable) copies records of the SAME judge from another
 store -- the way shard stores are merged (below). It needs no reason; records
@@ -2426,6 +2588,115 @@ keeps its coverage and runs the whole suite.
   `-x` and omits the key still gets the fail-fast effect, but pays for coverage in
   every candidate and has no witness.
 
+### An explicit test-file list that omits tests of the mutated code (B525)
+
+```toml
+schema_version = 2
+
+[lanes.package]
+scope = "S1"
+rigor = ["R0", "R2"]
+enforcement = "gate"
+argv = ["pytest", "tests/test_a.py", "tests/test_b.py::test_x", "-q"]
+env = {}
+env_passthrough = ["PATH"]
+budget = "30m"
+allow_argv_append = false
+
+[lanes.package.isolation]
+snapshot_selection = "repository"
+
+[lanes.package.judge]
+language = "python"
+source_roots = ["src"]
+base = "main"
+
+[lanes.package.judge.mutation]
+jobs = 1
+max_mutants = 500
+operators = ["python:compare-swap"]
+strict_test_selection = true   # optional; absent means only a warning
+```
+
+A native Python R2 lane may name test FILES in its argv
+(`argv = ["pytest", "tests/test_a.py", "tests/test_b.py::test_x", "-q"]`).
+That list is exactly what runs against every mutant, so a test added later
+outside it never runs and the lane reports false survivors -- after hours of
+work, with no warning. Assay now reads the judged commit and, BEFORE the first
+mutant is discovered or executed, writes a warning to its diagnostics stream
+(stderr) naming every omitted file and the target it reaches:
+
+```
+R2 test selection is narrower than the mutated code: 2 test file(s) in the
+judged commit import a mutated target that no explicit file selector in the
+lane argv names
+  tests/test_c.py -> src/pkg/mod.py
+  tests/test_d.py -> unreadable test file (Python syntax error)
+add each file to the lane argv, or declare --ignore=<file> for a test you
+deliberately leave out (a per-file --ignore, resolved from the lane command's
+working directory; a directory --ignore, --ignore-glob and --deselect do not
+count)
+```
+
+A test file that cannot be inspected is reported with one of three fixed
+reasons: `unreadable test file (the blob could not be read)`, `unreadable test
+file (Python syntax error)`, or `unreadable test file (Python could not parse
+it)`. The bytes are parsed the way Python itself reads a file, so a UTF-8 BOM
+and a `coding` cookie are honoured.
+
+The run then proceeds unchanged: outcomes, reason codes and exit codes are
+those of today. The same text (count first) is also appended to the final R2
+claim's `detail` whenever that claim is not a `PASS` -- most useful beside
+`FAIL`/`MUTANTS_SURVIVED`, which is what an omitted test produces. If the claim
+already had a detail it stays first and the warning follows it, under the
+existing 2048-byte bound and its `detail_dropped_bytes` accounting. **A passing
+run warns on the diagnostics stream only**: a `PASS` claim cannot carry a
+detail, and that does not change.
+
+To refuse instead of merely warning, set
+`judge.mutation.strict_test_selection = true`. That turns an omission into
+`ERROR`/`BAD_LANE_CONFIG` with the same text in `detail`, before any mutant is
+discovered or executed. The loader refuses the key where the check cannot run
+(not `judge.language = "python"`, argv that does not literally invoke pytest,
+an ingested R2 lane, or an option after `pytest` that assay does not know, such
+as `--timeout=5`, or `--rootdir`, `--confcutdir`, `--pyargs`: without knowing
+whether an option takes a value it cannot tell which tokens are test files). An
+appended (`--` command line) argument that makes the options unreadable refuses
+the strict lane the same way at run time. On a readable pytest argv with no
+positional test file the key is accepted and has nothing to check. Without the
+key, an unreadable argv is not checked and prints no warning.
+
+A test you leave out on purpose is declared by naming exactly that file:
+`--ignore=tests/test_c.py` or `--ignore tests/test_c.py` in the lane argv. The
+value is resolved the way pytest resolves it from the command's own working
+directory (the lane's `cwd`). A directory `--ignore`, `--ignore-glob` and
+`--deselect` do NOT silence the warning. A test file that one of them keeps out
+of a selected directory is reported like any other omitted file (a `--deselect`
+counts only without `::`); a file the argv names itself stays selected. The
+declaration is already visible on the verdict in `argv_declared`, so there is no
+new key and no new field.
+
+What the check CANNOT see, and does not claim to: indirect (transitive)
+imports, relative imports (`from . import x`), shell- or script-wrapped argv
+(the argv must invoke pytest directly), an argv with a pytest option assay does
+not know, a test file named by an absolute path (it is reported as omitted),
+JavaScript/TypeScript/SQL/Rust/Go, ingested R2 lanes, directory-only selections, `-k`/`-m` filters, a passing
+verdict (the warning is on the stream only) and merged shard results (each
+shard's own stream carries its own warning). It also cannot see file lists and
+ignores in `addopts`, `PYTEST_ADDOPTS`, `testpaths` and `collect_ignore`;
+`pytest.importorskip` and imports through an aliased or bare `import_module`; the
+other tests of a file selected by `::node` (the whole file counts as selected); a
+symlinked directory; and an absolute `--ignore`, `--ignore-glob` or `--deselect`
+value. It does not match the real import name of a module in a namespace
+package (a directory without `__init__.py`) under a nested or `"."` source root;
+point the source root at the directory the import path starts in. It does not
+see a `--deselect` of a file the argv names itself, or a `--deselect` value
+written relative to a rootdir other than the lane's `cwd` or without the `.py`
+suffix. Test files are `test_*.py` and
+`*_test.py` anywhere under the lane's project directory in the judged commit;
+dot-directories are skipped below the project directory, and no `tests/` layout
+is assumed.
+
 ### Native mutation score vocabulary (B098)
 
 For every mutation payload, the score is `killed / (killed + survived)`.
@@ -2440,6 +2711,12 @@ canonical `MUTATION_BUCKETS` values.
 carries `rejected_total` alongside `resumed_total` and is emitted whenever
 records were found *or refused* — so a store that is being rejected on every
 run is visible, rather than looking exactly like an empty one.
+
+A record whose diagnostic `resources` value is malformed is a cache miss too: on
+a resume it is counted in `rejected_total` and the candidate is re-executed. A
+carry-over import does not take such a record, and a shard-store or
+owner-manifest merge refuses it. A record that contradicts the identity it is
+filed under still fails the lane, also when its `resources` value is malformed.
 
 A judge mismatch is a **cache miss, not an error**: the candidate is
 re-executed silently and the lane is not failed. The same applies to a
@@ -2576,6 +2853,14 @@ late and opaquely at `E2BIG` on exec. An infrastructure name colliding with a
 declared `env` or `env_passthrough` name refuses at load time; the same
 collision is refused again at run time as defence-in-depth, so a `Lane`
 constructed directly (bypassing the loader) cannot reach it unprotected.
+
+Resolved values are SHA-256 hashed into native-R2 judge identity by default.
+To opt a fact out, use the table declaration
+`NAME = { source = "required-env:NAME", identity = false, reason = "..." }`;
+`reason` must be a non-empty single line. The legacy string declaration keeps
+the default hashed behavior. If the same name is also in `env_passthrough`,
+the passthrough value remains hashed even when the infrastructure declaration
+opts out.
 
 **An R3 canary's side-run sees the same facts.** A lane may declare
 `[lanes.<name>.infrastructure]` alongside `rigor = [..., "R3"]`; both halves
@@ -3070,9 +3355,9 @@ run-gate assay-r1      # command lane: no install, no pip needed (B549 / HOB-44)
 Rust R2 is not adopted yet; this is a known issue, not a per-release waiver.
 Assay's side of it (B245 U0-U5c: the `cargo-mutants-outcomes` ingestion, the
 changed-lines diff and the zero-mutant verdict) is implemented and documented
-in [Rust R2 lanes (cargo-mutants)](#rust-r2-lanes-cargo-mutants); what is still
-open is the consumer lane itself (hostobs, B245 U8) and the real-run
-qualification (U7). Its
+in [Rust R2 lanes (cargo-mutants)](#rust-r2-lanes-cargo-mutants). Real Rust R2
+qualification passed and hostobs has a hand-run consumer lane; what is still
+open is adoption, since no release gate runs Rust R2. Its
 target is a diff-scoped, 100%-killed cargo-mutants campaign at T3, run
 asynchronously against the latest release with `--base <previous release
 tag>`. It never gates a merge or release, and survivors become backlog items.
@@ -3118,7 +3403,7 @@ argv = [
   "--test-workspace=true",
   "--jobs", "1",
   "--timeout-multiplier", "10",
-  "--minimum-test-timeout", "120",
+  "--minimum-test-timeout", "25",
   "--cargo-arg=--locked",
   "--cargo-arg=--offline",
   "--in-diff", "{assay.changed_diff}",
@@ -3176,16 +3461,41 @@ above, with the comparison base from the gate request (`base_source =
   `--jobs` and `budget` only after measuring your workspace.
 - `--cargo-arg=--locked --cargo-arg=--offline`: the gate has no network and the
   lock file is the contract.
-- `--timeout-multiplier 10 --minimum-test-timeout 120` is the decided timeout
-  set (D8, `RUST-R3A-SPIKES.md`): the per-mutant limit scales with the baseline
-  test time, with a floor. Which flag sets were MEASURED: the D8 set was accepted
-  by cargo-mutants 27.1.0 in spike 5b (with `--jobs 2`); a fixed `--timeout 20
+- `--timeout-multiplier 10` is the decided timeout scaling (D8,
+  `RUST-R3A-SPIKES.md`): the per-mutant limit is ten times the unmutated
+  baseline's test time, so a slow suite keeps a proportionate limit with no
+  fixed constant. `--minimum-test-timeout 25` is the floor under that scaling,
+  lowered from 120 s for B560. Why the floor was lowered: the first real hostobs
+  run had a 2 s baseline, and its 6 timed-out mutants at the 120 s floor cost
+  6 x 120 s = 12 of the run's 17 minutes (`RUST-B245-U0-MEASUREMENTS.md`, "Cost");
+  six mutants at 25 s cost about 150 s (arithmetic, not measured). A suite whose
+  baseline takes 12 s or more gets the same limit as before; one below that now
+  gets a shorter limit (10 x baseline, at least 25 s). Which flag sets were MEASURED: the D8
+  set was accepted by cargo-mutants 27.1.0 in spike 5b (with `--jobs 2`), and it
+  used a 120 s floor; a floor of 25 s was NOT measured. A fixed `--timeout 20
   --jobs 1` was the set of the U0 capture (`rust-b245-u0/scripts/run-u0.sh`). A
   fixed `--timeout 120` was measured nowhere. A fixed `--timeout <seconds>` under
   `--test-workspace=true` is risky: if it is shorter than the workspace's test
   time every mutant becomes a `Timeout`, and `Timeout` outranks survivors, so the
   lane ends `BUDGET_EXCEEDED` (see the terminals below). A mutant that exceeds
   the limit is a `Timeout`.
+- The floor is a knob for your host, not a measurement of it. On a contended or
+  slow host, raise the floor with `--minimum-test-timeout <seconds>` in the lane
+  argv, or raise `--timeout-multiplier`, to make a load-induced `Timeout` less
+  likely. The classification is these facts in the code: a cargo-mutants
+  `Timeout` normalises to the `budget_exceeded` bucket and is never a kill
+  (`src/assay/mutation_parsers/cargo_mutants_outcomes.py`, `_STATUS_BUCKETS`); a
+  `CaughtMutant` whose test phase timed out is refused as unreadable rather than
+  read as a kill (same file, near line 488); `judge_mutation`
+  (`src/assay/mutation.py`) returns `BUDGET_EXCEEDED`/`LANE_TIMEOUT` for a
+  non-empty `budget_exceeded` bucket AHEAD of the survivor branch and of any
+  PASS, and a non-empty `crashed` ranks higher still and returns `ERROR`; and the
+  kill percentage counts only killed and survived (`mutation_pct`, same file). So
+  a timeout caused by host contention can make the lane `BUDGET_EXCEEDED`, never
+  PASS and never a kill. One caveat, independent of this floor: a test with its
+  own wall-clock deadline (or a nextest `slow-timeout` with `terminate-after`, if
+  your consumer configures one) that fails under load is a test failure, and a
+  test failure counts as killed.
 - `--in-diff {assay.changed_diff}` is the changed-lines restriction.
 - `--output <out>` is the directory assay reserves and reads; see below.
 
@@ -4171,7 +4481,9 @@ with their own message. **Assay reads `mutation-testing-report-schema` major
 as unproven rather than as broken: assay has no report in that shape to have
 been measured against, and reading one as if the shape had held is the
 assumption the version field exists to prevent. And a command that writes no report at all is
-`NO_MEASUREMENT`, never a pass.
+`ERROR`/`UNREADABLE_ARTIFACT`, never a pass. A report file that is empty, is `{}` or otherwise
+does not match the declared format's signature is `ERROR`/`FORMAT_MISMATCH`, never a pass, and
+`assay verify` accepts that verdict.
 
 **And, new in this release: the report's embedded `source` must be the text
 the judged commit actually carries.** For every measured file, assay reads the
@@ -4438,6 +4750,10 @@ the text form of `assay lanes`.
 
 ## Size a native mutation lane before running it
 
+The normative lane and per-candidate budget rules are **SPEC LIV-010**,
+**SPEC LIV-020** and **SPEC LIV-030**. The sizing guidance below explains
+how to choose a useful bound for a consumer's workload.
+
 For a native R2 mutation lane, inspect the workload without executing its
 command or creating mutant snapshots:
 
@@ -4543,13 +4859,12 @@ mutation sweep's own `plan` progress event (below) and recorded in the verdict a
 present when the lane declared an explicit duration (that duration is already on the wire, as the lane
 file itself) or the `"none"` opt-out below.
 
-`budget_per_candidate = "none"` is the explicit, written-down opt-out: every mutant command genuinely
-runs unbounded, exactly as an OMITTED key used to behave before B091. Declaring it prints a WARN
-(`assay: WARN: lane ... declares judge.mutation.budget_per_candidate = 'none' ...`) naming the B090
-incident, because the whole point of B091 is that this shape should be a deliberate choice a human can
-see, not a silent default. `budget = "unbounded"` (below) still refuses a lane that declares `"none"`
-for this reason — genuinely no per-mutant bound is exactly what that admission rule exists to catch —
-but admits an omitted key or an explicit `"auto"` on the same terms as an explicit duration.
+`budget_per_candidate = "none"` is the explicit, written-down opt-out: there is no per-candidate
+wall timeout. A finite lane still passes its remaining lane time as the command timeout, so without
+an armed progress watch one candidate may consume that remainder. Declaring it prints a WARN
+(`assay: WARN: lane ... declares judge.mutation.budget_per_candidate = 'none' ...`) naming why no
+per-candidate wall timeout exists. `budget = "unbounded"` (below) still refuses a lane that declares
+`"none"`; it admits an omitted key or an explicit `"auto"` on the same terms as an explicit duration.
 
 `python:uuid-equality-swap` and `python:enum-comparison-swap` are **withdrawn**
 (A-326). They shipped in 2.3.0 and were measured to produce a byte-identical
@@ -4576,7 +4891,129 @@ but note two consequences:
 A candidate that exceeds this bound is recorded in `budget_exceeded`; the lane continues with other
 candidates.
 
+### Migration: the per-candidate budget is ADVISORY when a progress watch is armed (P4/S3)
+
+P4 replaced "a wall budget ends every candidate" with "a progress watch ends it,
+and the wall budget is advice", on exactly the lanes where a watch really
+exists. **Nothing you declare changes**; what changes is what the declaration
+does on one class of lane.
+
+**Plan-time eligibility.** `assay run` prints `progress_bound` on the `plan`
+progress event only; it is not included in the verdict. At plan time, `armed`
+means liveness was injected and the baseline produced at least one plugin
+record. Candidate CPU readability is only known after the candidate starts:
+if its first CPU reads all fail, its wall budget becomes binding at runtime
+and the evidence decision is `budget-expired-watch-unarmed`.
+
+| `progress_bound.armed` | When | What `judge.mutation.budget_per_candidate` does |
+| --- | --- | --- |
+| `true` | liveness was injected for a native Python lane whose argv invokes pytest, and the BASELINE's own events file carries at least one plugin record | **advisory** once that candidate's process-tree CPU is readable and its event stream remains intact: the wall budget never ends it. If CPU remains unreadable or the candidate event stream breaks, the runtime demotes the candidate to a binding budget and writes the evidence decision above. One `assay: WARN: candidate overran judge.mutation.budget_per_candidate ...` line is printed the first time a candidate passes an advisory budget |
+| `false` | every other run: a non-pytest argv, a non-Python language, an ingested R2 lane, or a plugin that wrote nothing | **binding**, exactly as before: a candidate that reaches it is `budget_exceeded` and the lane continues with the next one |
+
+`progress_bound.reason` describes the plan-time state (`armed`,
+`liveness-not-injected:<reason>`, or `baseline-produced-no-plugin-events`).
+`candidate-cpu-unreadable` is not a `progress_bound.reason`; the runtime
+fallback appears on that candidate's evidence as
+`budget-expired-watch-unarmed`. The two CPU bounds and their bucket are in
+[what each runtime actually watches](../README.md#mutation-runtime-matrix);
+`hung` remains native-Python-only.
+
+**No-progress wall stop.** An armed watch also stops a candidate if no
+completed `test` or `phase` event arrives for four times the calibrated
+bound. Its window starts at spawn and is re-dated by each completed event and
+once at the first `session_finish`. Before the first comparable pressure
+interval (`clear` or `stalled` from the resource comparator), it uses plain
+wall time. Thereafter it uses `LivenessRunner`'s existing `liveness_clock`,
+the idle rule's pressure-credited clock: only `clear` intervals advance it.
+Positive deltas in host or cgroup CPU PSI (`some`), memory or I/O PSI
+(`some`/`full`), or cgroup CPU throttle counters (`nr_throttled`,
+`throttled_usec`) make an interval `stalled`; missing, incomplete, reset, or
+mismatched snapshots are `unknown`. Both `stalled` and `unknown` intervals
+are ineligible. If pressure data is never comparable, the wall-time fallback
+keeps the stop active. Once one interval is comparable, later unreadable
+intervals are `unknown` and pause the eligible clock without restoring the
+wall fallback. Continuous pressure can delay or prevent the stop. Candidate
+CPU readability is not required. **False-stop case:** if pressure data is
+never comparable, a candidate starved by host load can still be stopped after
+four times the bound when its CPU is readable but no completed event arrives.
+The stop ends the sweep as an unclassified lane timeout and cannot distinguish
+host starvation from a candidate stall. The CPU and per-test `hung` bounds and the
+lane deadline still win if they fire first. This stop is an unclassified fatal
+`BUDGET_EXCEEDED`/`LANE_TIMEOUT`: it writes no candidate result or mutation
+bucket, and `assay run` ends so `--resume` retries the missing candidate. It
+is never reported as `hung` or placed in the `budget_exceeded` bucket. If CPU
+remains unreadable, the existing binding candidate budget can still expire
+first.
+
+**Broken event stream.** An event stream breaks after at least one record has
+been read if the file is replaced (device/inode change), truncated, vanishes,
+or cannot be read; its first appearance is not a break. From the poll that
+detects the break, the CPU-without-progress `hung` bound, the per-test bound,
+and the no-progress wall stop are disarmed for the rest of that candidate run,
+even if the file returns. The candidate budget then binds through the same
+path used when candidate CPU is unreadable. With
+`budget_per_candidate = "none"`, only the lane deadline remains. The idle rule
+keeps its origin/main current-file counting: a vanished file reads as zero,
+and an empty return is not progress. Detection uses device/inode and length,
+not content comparison; a same-inode rewrite that is not shorter than the
+reader's offset between polls looks like an append, so candidate code can
+forge progress (B585).
+
+For `jobs > 1`, candidates already in flight are allowed to finish and persist
+their results before the fatal error is raised; no additional candidates are
+submitted. Unstarted candidates remain for the normal scheduler on resume.
+
+The stop is remembered in `.wall-stops.v1` in the state directory. The next
+resume, serial or parallel, dispatches every remembered candidate after the
+other pending ones (fewer stops first), so one stalling candidate does not keep
+later candidates from running. The run that reaches it still ends there, and
+each further stall needs another resume. A remembered candidate that already has
+a saved record, as after a stop during a retry, is not made pending by the file:
+the usual resume rules decide whether it runs. The file only orders work: it is not a
+result, changes no total, is ignored by a run without resume, and is ignored
+with an advisory when it cannot be read. If it cannot be written, the next
+resume uses the normal order.
+
+**Known false-stop cases.** The CPU-without-progress threshold is derived
+from baseline wall seconds (`max(3 x baseline wall, baseline wall + 60s)`) but
+compared with process-tree CPU, so the time to a `hung` stop is about that
+bound divided by the candidate's average process-tree CPU share. It is lenient
+for a serial suite. A parallel
+suite whose baseline tree CPU exceeds wall time can stop a healthy candidate
+as `hung`, never `killed`. The per-test bound is
+`max(10 x that test's baseline seconds, 60s)`, also compared with process-tree
+CPU. Background processes, tests that fan out far beyond 10x, and session or
+module fixture cost moving to another nodeid under randomized order can stop a
+healthy candidate as `hung`. The first `session_finish` closes the per-test
+window and re-dates the CPU-without-progress window once, giving teardown and
+cleanup one full CPU bound from that event.
+
+If a lane has these conditions and needs a finite candidate wall timeout to
+remain the stop, `judge.mutation.liveness = false` is supported; it disables
+all P4 watches and restores the binding per-candidate budget. A smaller
+`budget_per_candidate` does not protect candidates while the watch is armed.
+
+With `budget_per_candidate = "none"`, there is no per-candidate wall timeout.
+When the progress watch is not armed, one candidate can use the lane's
+remaining budget; the run prints one WARN with the reason the watch is
+unavailable. The command still receives the lane's remaining time as its
+timeout, and config refuses `budget = "unbounded"` together with `"none"`.
+
+**What to do about it.** If a `budget_per_candidate` you declared was really a
+ceiling on a slow-but-progressing suite, expect it to stop binding on a
+Python/pytest lane and to keep binding everywhere else; the WARN is the signal
+that your number was passed, not that the run stopped. If you *want* a wall
+ceiling to end candidates there, `judge.mutation.liveness = false` restores the
+old behaviour exactly (no watch, no advisory budget), at the cost of all hang
+detection. `budget_per_candidate = "none"` and the `budget = "unbounded"`
+admission rule are untouched.
+
 ### Liveness for a native R2 python/pytest lane: the `hung` bucket (B091/RW-33)
+
+The normative activation, hang, timeout and progress behavior is defined by
+**SPEC LIV-040**, **SPEC LIV-050**, **SPEC LIV-060**, **SPEC LIV-070**,
+**SPEC LIV-090** and **SPEC LIV-100**. The details below give the consumer
+command shape and operational rationale.
 
 `budget_per_candidate` (above) only catches a candidate that eventually
 returns — a mutant that leaks a non-daemon thread and idles at interpreter
@@ -4654,8 +5091,9 @@ writes the verdict. **Known issue (B554):** the packaged JSON Schema
 `comm` for a descendant, so a consumer that validates a verdict against that
 schema refuses a real leaked-descendant argv even though `assay verify` accepts
 it. Declaring the property is an in-version change to a released schema (operator
-decision D2, `_VERDICT_SCHEMA_SHA256`), so it waits for verdict schema v20 with
-B234's `state` letter. For a baseline (R0) leak the same list is rendered into
+decision D2, `_VERDICT_SCHEMA_SHA256`), so it waits for verdict schema v21 with
+B234's `state` letter (v20 shipped without it; see
+[`VERDICT-V21-DELTA.md`](VERDICT-V21-DELTA.md)). For a baseline (R0) leak the same list is rendered into
 the R0 claim detail as `leaked-process-tree: pid=N ppid=M comm=C argv=...`.
 
 #### Native R2's process-tree boundary
@@ -4706,7 +5144,8 @@ making progress, on EITHER of two branches:
 - a `session_finish` event was seen but the process is still alive 30 s
   later AND no new event or stdout/stderr growth has occurred for a full
   30 s grace AND process-tree CPU has stayed below the quiet threshold over
-  the complete trailing 30 s CPU window (P7 round-2 B6, RW-57). If CPU keeps
+  the complete trailing 30 s CPU window (P7 round-2 B6, RW-57). Where the
+  progress watch is not armed (see the P4 migration note), if CPU keeps
   growing, the candidate remains incomplete until its configured budget
   rather than being classified `hung`.
 
@@ -4735,7 +5174,8 @@ window exists, the result is `budget_exceeded` and the mutation lane remains
 incomplete. It is not evidence that the mutant was killed, survived, or hung.
 The candidate's `liveness_resource_evidence` is retained in the mutation
 progress record and resumable state record. Its top-level `decision` is
-`idle-hang`, `session-finish-hang`, or `configured-budget-expired`; each sample
+`idle-hang`, `session-finish-hang`, `configured-budget-expired`, or
+`budget-expired-watch-unarmed`; each sample
 has wall/eligible time, candidate-tree CPU, resource-counter deltas, and the
 observed snapshots. `trace_complete = false` or `trace_truncated = true`
 cannot support a `hung` bucket. A cached `hung` record without valid complete
@@ -4754,7 +5194,9 @@ wrote the first `session_start` (the controller), so worker reports forwarded
 to that controller do not duplicate the count; repeated records with an equal
 `nodeid` remain separate events. The monitor recognizes only its candidate
 process's stamped `session_finish`, so a worker finish cannot arm the
-post-finish grace while the candidate is still progressing.
+post-finish grace while the candidate is still progressing. After a stream
+break, `tests_completed` covers only the current event file; the reader does
+not carry the previous file's count across reset.
 
 When all timestamped baseline records carry usable pids, gap calibration orders
 each pid's records by event timestamp, computes that process's own gaps, and
@@ -4896,6 +5338,10 @@ phase that did not happen is never emitted: the direct R0-only path takes no
 snapshot, so it never says `snapshot_materialized`, and a lane with no R1
 never says `coverage_parsed`.
 
+Progress readers require the producer's event vocabulary. A reader older than
+the producer may reject the entire stream when it sees an unknown event; update
+the reader before consuming streams that contain newly added vocabulary.
+
 | `event` | when | notable fields |
 | --- | --- | --- |
 | `run` | first record of the run, at stream open | `lane`, `commit`, `rigor`, `budget_s`, `budget_per_candidate_s`, `candidate_total`, `started` |
@@ -4904,14 +5350,15 @@ never says `coverage_parsed`.
 | `command_running` | the heartbeat tick, while it runs | `command_elapsed_s`, `phase` |
 | `command_finished` | the command returned | `outcome`, `reason_code`, `returncode`, `started`, `ended`; when processes outlived the command leader (`leaked-process-tree`), also `leaked_descendants` (at most the first 20 of `{pid, ppid, comm}` plus an optional `cmdline` list of strings; `ppid` and `comm` are `null` when the process vanished before it was read; a zombie has no `cmdline`) and `leaked_descendants_total` (the full count). Additive (B233) |
 | `coverage_parsed` | the R1 artifact was read (R1 lanes only) | `parsed`, `reason_code` |
-| `plan` | the mutation sweep's own first record, right after the baseline PASSes (B091/D-23) | `baseline_s`, `budget_per_candidate_s`, `derived`, `liveness` (`{active, reason, plugin}`, B091/RW-36), `slowest_test_s`, `worst_gap_s`, `expect_next_event_within_s`, `pre_first_event_within_s` (B091 A4 + round-1 B2 — all `None` whenever `liveness.active` is `false`) |
+| `plan` | the mutation sweep's own first record, right after the baseline PASSes (B091/D-23) | `baseline_s`, `budget_per_candidate_s`, `derived`, `liveness` (`{active, reason, plugin}`, B091/RW-36), `slowest_test_s`, `worst_gap_s`, `expect_next_event_within_s`, `pre_first_event_within_s` (B091 A4 + round-1 B2 — all `None` whenever `liveness.active` is `false`), `cpu_window_s`, `idle_floor_s`, and (P4/S3) `progress_bound` (`{armed, reason, cpu_without_progress_s, per_test_baseline_tests, budget_per_candidate_role}` — plan-time watch eligibility and budget role; candidate CPU readability can still demote the watch at runtime. This field appears on the plan event only, not in the verdict.) |
 | `test` | one BASELINE test's own outcome, forwarded verbatim, right after `plan` and before any `candidate` line (B091 A4) — **never emitted for a candidate**, and never emitted at all unless liveness is active for this lane | `phase: "baseline"`, `nodeid`, `outcome`, `duration_s`, `setup_s`, `teardown_s` (the test's own setup and teardown durations; `None` when the test reported none) |
 | `candidates` | the mutation sweep's sizes are known | `candidate_total`, `selected_total`, `pending_total`, `judge_sha256` (the digest of the judge that runs the sweep; additive, B108) |
 | `shard` / `resume` | a shard was selected / records were resumed **or refused** (`resume` also gains `rejudged_total`, B091 A5, and `locus_unavailable_total` from advisory locus metadata dropped on load) | `selected_total` / `resumed_total` + `rejected_total` (+ `rejudged_total`, `locus_unavailable_total`) |
 | `carry_forward` | all earlier-judge carry-forward sources were checked, once before candidate dispatch | `exact_id`, `locus`, `window`, `survivors_carried`, `kills_requeued`, `ambiguous_loci_ignored`, `unmatched`, `from_judges`, `same_judge_resume`, `invalid_records`, `sources`, `reason` |
 | `baseline` | the sweep's baseline record | `candidate_total` |
 | `candidate` | one candidate completed | `candidate_id`, `candidate_index`, `path`, `operator`, `outcome_bucket` (including `hung`, B091/RW-33 — see below), `elapsed_seconds`, and `tests_completed` (B091 A4/B097 — owner-process `test` count; `None` when liveness never ran, `0` when it ran and saw no owner event). B561 adds optional `locus` and `window_key`, both absent for the exact-id fallback. `phase_seconds` (`materialize`/`command`/`integrity`/`teardown`) and `startup_seconds` (`to_session_start`/`to_first_test`) are Assay's own clock. Assay 12 (B206) removed the sampled `cpu_seconds`, `peak_rss_bytes`, `write_bytes`, `judge_rss_bytes` and the `resources` object: every resource number now comes from the cgprofile observer as `profile` (a `resource-profile/1` object: `status` `MEASURED`/`PARTIAL`/`NO_MEASUREMENT`, one `reason` when there is no measurement, `wall_seconds` from Assay's clock, `metrics`, `missing`, `observer`; see [the v17-to-v18 migration notes](#migration-notes-v17-to-v18)). `worker_count` is the workers of the invocation that ran the candidate (B203), and a `killed` candidate carries `first_failing_test` (B205; null when unknown). Profiles are diagnostic and never classify a candidate; they are also stored in the candidate state record and as one line in `profile-<lane>.jsonl` beside the progress file. A witness replay that did not kill counts only in `elapsed_seconds`. Liveness lanes also write a `<events>.resources.json` sidecar next to each candidate's events file (`format`, `spawned_at`) |
-| `end` | the mutation sweep ended, on every path out | `buckets` (per-bucket counts, now including `hung`), `reason`, `budget_exceeded_dispatched`, `budget_exceeded_unstarted` (B524 — see below; both additive, and both `0` on the three early-return `reason`s, where nothing was attempted) |
+| `end` | the mutation sweep ended, on every path out | `candidate_total` (the measured inventory on `"over_candidate_cap"`, otherwise the sweep's own total), `buckets` (per-bucket counts, now including `hung`), `reason`, `candidate_total_exact` (additive, present only on `"over_candidate_cap"` — see below), `budget_exceeded_dispatched`, `budget_exceeded_unstarted` (B524 — see below; both additive, and both `0` on the three early-return `reason`s, where nothing was attempted) |
+| `canary_attempt` | a control or transformed R3 half started or finished; emitted after the mutation `end` when R2 and R3 run together | `target`, `target_index`, `phase` (`control` or `transform`), `state` (`started` or `finished`), `watched: false`, `effective_deadline_s`, and on finished records `duration_s`; non-PASS control completion may include `control_termination`, `control_reason_code`, `control_first_failing_test`, and bounded, redacted output tails. Passing control records have no failure details. If a half raises after `started`, it has no `finished` record and the error remains the run's terminal result. This event never uses `candidate_index`. |
 | `verdict_written` | terminal, for every tier | `outcome`, `reason_code`, `exit_code`, `destination` |
 
 **Every record** additionally carries `emitted_at` (UTC ISO 8601) and
@@ -4963,6 +5410,25 @@ why none did: `"unsupported"` (the adapter has no mutation implementation),
 `"no_candidates"`. It is emitted on every path out of the sweep, so a reader
 of a direct-library run — which has no `verdict_written` — can still tell a
 finished run from a dead process.
+
+On `"over_candidate_cap"` the two counts differ on purpose. The progress `end`
+record's `candidate_total` is the **measured inventory**: the candidate sites
+assay discovered in the selected targets. The verdict's `candidate_count` stays
+the **refusal sentinel**, exactly `max_mutants + 1`, which says only that the
+cap was exceeded. `candidate_total_exact` is `true` when the count is complete;
+`false` means it is a lower bound, and any one of these is enough:
+
+* one file reached the per-call ceiling of 10001 sites;
+* discovery answered `UNSUPPORTED`, or failed;
+* the count's own time slice or the lane deadline ran out;
+* a direct library caller passed one-shot context sources, which the
+  collection pass had already consumed.
+
+Counting runs only when a progress stream is written, and it is bounded to a
+tenth of the remaining lane time and at most 60 seconds, checked between files
+(and by adapters that check the deadline inside one). A failure of the count
+never changes the run's outcome; the time it spends still comes out of the
+lane's budget.
 
 Two `null`s are meaningful rather than missing. `budget_s` is `null` exactly
 when the lane declares `budget = "unbounded"`, in which case
@@ -5399,11 +5865,18 @@ A source test pins that no other module reads `/proc/*/io`, `/proc/*/statm`,
   wall_ratio: {p50, p95}, class_confusion, admission_overshoots} | null}`.
   A serial run reports `canonical`, with null thresholds and error.
 
-Every native `killed` mutant carries `first_failing_test` (B205): the node id of
-the first test the plugin reported as failed, or `null` when unknown (no plugin
-events, a collection error, a reused witness). It is also in the progress event
-and the state record, so a false kill can be attributed afterwards. It is
-forbidden on every other bucket and on ingested entries.
+Every native `killed` mutant carries `first_failing_test` (B205, B578): the node
+id of the first test the plugin reported as failed in its `setup`, `call` or
+`teardown` phase, in the order the plugin reported them, or `null` when unknown
+(no plugin events, a collection error, a crash before any report, a reused
+witness). It is also in the progress event and the state record, so a false
+kill can be attributed afterwards. When the candidate runs fail-fast
+(`judge.mutation.candidate_fail_fast`, or a fail-fast option in the lane argv)
+the name is also the failure that stopped the run; otherwise the suite may
+report further failures after it. A name from a `setup` or `teardown`
+phase says which test failed first, not that the mutant caused that failure --
+unattributed kills are B578's open question. It is forbidden on every other
+bucket and on ingested entries.
 
 A fragment of a parallel campaign that resumed at a different worker count:
 
@@ -6862,14 +7335,17 @@ Use the same installed wheel or zipapp that provides `assay run`. Internal
 vbpub lanes normally install Assay from the selected bind-mounted worktree at
 lane time; Assay's own self-hosting gate builds and installs an exact-OID wheel
 in temporary container environments. `analyze` is part of that CLI, not a
-separately injected tool. These operations accept explicit files and paths,
-require no lane configuration, and add no runtime dependencies.
+separately injected tool. Analysis verbs read explicit files and paths and
+add no runtime dependencies. `campaign` and `export` also require the declared
+lane file; neither runs the lane command.
 
 The analysis code is a second top-level package, `assay_analysis`, shipped in
-the same wheel and zipapp and loaded only when `assay analyze` runs. The
-`assay analyze` command line, exit codes and schema paths are unchanged. The
-undocumented `import assay.analysis` no longer exists; use the CLI. A source
-checkout needs `analysis/src` on the path as well as `src` for `analyze`.
+the same wheel and zipapp and loaded only when `assay analyze` runs. Its current
+verbs are `campaign`, `check`, `collect`, `export`, `launcher`, `plan-estimate`,
+`progress`, `receipt`, `record`, `report` and `verdict`; the sections below
+document their consumer-facing flags and results. The undocumented
+`import assay.analysis` no longer exists; use the CLI. A source checkout needs
+`analysis/src` on the path as well as `src` for `analyze`.
 
 ### Take one gate snapshot with `assay analyze report` (B100)
 
@@ -6894,8 +7370,9 @@ highest-priority status present. For several lanes,
 repeat the named options; status and exit precedence are
 `evidence_error > fail > running > pass`. Log text is diagnostic only. The
 report hashes the complete supplied files but displays at most the selected
-bounded error lines, so a controller can retrieve the full log by the reported
-path when necessary. See the [B100 design and limits](DESIGN-GUIDE.md#bounded-live-gate-snapshot-b100).
+bounded error lines (`--max-errors` accepts 0–10 and defaults to 5), so a
+controller can retrieve the full log by the reported path when necessary. See
+the [B100 design and limits](DESIGN-GUIDE.md#bounded-live-gate-snapshot-b100).
 
 Set `WORKTREE` to the reviewed project's directory containing `run-gate.toml`
 (for P5, the checkout's `run-gate-project/`) and `REVIEW_HEAD` to the full expected
@@ -6975,11 +7452,15 @@ recorded dropped-byte counts when those fields exist. Read that diagnosis before
 rerunning the judged command; absent capture fields are not invented.
 Assay's self-hosting gate prints this view on failure and keeps the gate red
 without repeating the failed suite.
-The inspection/check/receipt commands exit 0 when their stated validation
-succeeds, including for a valid FAIL or ERROR verdict or recorded failed job.
-Read the preserved outcome and exits to decide whether the job passed. Exit 1
-with a diagnostic on stderr means analysis could not validate the input;
-argparse syntax errors exit 2. `record` returns the actual job exit instead.
+`collect`, `check`, `launcher`, `receipt`, `verdict`, `progress`, `export` and
+`plan-estimate` exit 0 when their stated operation succeeds; a valid FAIL or
+ERROR verdict still makes `verdict` exit 0. `report` exits 0 for pass, 1 for
+fail, 2 for an evidence error and 3 for running. `campaign` exits 0 for a
+complete PASS, 1 for complete non-PASS, 2 for an evidence error and 3 for an
+incomplete campaign. For other validation verbs, exit 1 with a diagnostic
+means the input was refused; `plan-estimate` uses exit 2 for input errors.
+Argparse syntax errors exit 2. `record` returns the actual job exit instead.
+Read each preserved outcome and exit to decide whether the job passed.
 Existing archives and receipt paths refuse overwrite: choose a new generation
 rather than refresh frozen evidence. A partial progress stream containing
 complete JSONL events is inspectable, but a truncated JSON event refuses.

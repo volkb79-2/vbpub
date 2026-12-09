@@ -1,12 +1,55 @@
+# Python client: `hostobs-mark`
+
+The standard-library `hostobs-client` distribution provides `hostobs-mark`, a
+command that sends one `annotate` line to the observer socket. Packaging details
+are in [`PACKAGING.md`](PACKAGING.md).
+
+**No release exists yet**, so there is no released wheel to install. When an
+approved wheel is provided, set `HOSTOBS_CLIENT_WHEEL` to that wheel's full path
+and install that file directly. On Debian 13, use a virtual environment because
+the system Python is externally managed. The package has no runtime dependencies,
+and `--no-index` avoids resolving the distribution name from a package index:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --no-index --no-deps "$HOSTOBS_CLIENT_WHEEL"
+```
+
+The command is installed at `.venv/bin/hostobs-mark` and is available as
+`hostobs-mark` while the environment is active. Its target is
+`hostobs_client.mark:main`.
+
+**Current server and deployment status:** The probe serves `annotate` on the
+observer socket. `deploy/` installs the observer socket
+(`hostobs-observer.socket`), and connecting to it needs membership in the
+`hostobs-observer` group. `hostobs-mark` exits 0 once the probe accepts the
+annotation. When the annotation cannot be written (variable unset, socket
+unreachable, error reply or bad reply), `hostobs-mark` prints a notice and exits
+0; adding `--require` makes it exit 1.
+
+Set the socket path and pass an annotation name accepted by WIRE §4.12:
+
+```sh
+HOSTOBS_OBSERVER_SOCKET=/run/hostobs/observer/hostobs.sock \
+  hostobs-mark point hostobs.consumer-check --require
+```
+
+Usage errors exit 2 (WIRE §8.5 and `hostobs/python/hostobs_client/mark.py`).
+
 # Using the hostobs Rust lanes
 
 `model`, `proto`, `serve`, `kernel`, `store`, `client` and `bins/probe` are functional;
-`eval`, `act` and `bins/act` are still the M0 scaffold. The registered lanes are `lint`, `selftest`, `assay-r1`
+`eval`, `act` and `bins/act` are still the M0 scaffold. The registered default lanes are `lint`, `selftest`, `assay-r1`
 and `conformance` (the Python tests). The estate wraps every lane run in the controller's gate wrappers, which take the
 shared gate slots and the lane's lock (see `scripts/controller/README.md`, "Running the
 registered gate" and "Run one lane on a remote gate worker"); a bare `run-gate <lane>` skips
 that admission and `run-gate` refuses container lanes on the main checkout, so do not use it
 as the way to run these.
+
+The separately registered `assay-r2` command lane is hand-run only. `assay.toml` scopes its
+changed-line mutation judge to six crate `src` roots; registration does not establish a passing
+run (HOB-45/K15).
 
 **Locally**, from the project directory `hostobs/` of a *linked worktree* (never the main
 checkout):
@@ -18,6 +61,7 @@ scripts_dir=<repo>/scripts/controller
 "$scripts_dir/gate-run.sh" lint
 "$scripts_dir/gate-run.sh" selftest
 "$scripts_dir/gate-run.sh" assay-r1
+"$scripts_dir/gate-run.sh" conformance
 ```
 
 **Remotely**, on a remote gate worker (needs `CONTROLLER_REMOTE_GATE_HOSTS=v1001`, or the
@@ -38,7 +82,8 @@ docker run failed (exit 125)` and `Unable to find image 'tester-unified-rust:rs-
 (the image named by the `tester-unified-rust` environment in `run-gate.root.toml`); that is
 an environment fault, not a verdict on the code.
 
-All three use `tester-unified-rust` with Docker networking disabled. The image contains the
+The registered Rust lanes (`lint`, `selftest`, `assay-r1` and hand-run `assay-r2`) use
+`tester-unified-rust` with Docker networking disabled. The image contains the
 stable Rust toolchain, the cargo tools, Python for the cache/floor helpers, and the crate
 archive closure for this exact `Cargo.lock`. Do not run Cargo from the cockpit or use a
 network fallback. The lane image (`tester-unified-rust:rs-20261124b`) has a Cargo wrapper that refuses before
@@ -63,7 +108,10 @@ is who renders the coverage verdict. The artifacts are `lcov.info` and `cov-summ
 this directory (git-ignored), and the verdict is
 `hostobs/.assay/verdict-assay-r1.json`.
 
-The verdict's R1 claim carries measured totals, not a restated floor:
+The verdict's R1 claim carries measured totals, not a restated floor. The current declaration
+in `assay.toml` judges 61 `src` files across the six functional crates and `bins/probe`. The
+example below is a historical verdict from head `3b46df06`, when the declaration had 33 files;
+it shows the shape, not the current file count or a current-head result:
 
 ```json
 {"covered": 15100, "executable": 15723, "considered": 33,
@@ -71,7 +119,7 @@ The verdict's R1 claim carries measured totals, not a restated floor:
  "missing_lines": {"hostobs/crates/kernel/src/cgroup.rs": [270, 319, ...], ...}}
 ```
 
-Read it as: 33 declared `src` files of `model`, `proto`, `kernel` and `store` were judged,
+Read it as: at that historical head, 33 declared `src` files of `model`, `proto`, `kernel` and `store` were judged,
 15100 of their 15723 executable lines ran (96.04 %), the floor in the lane file is 95.0 %,
 and every uncovered executable line is listed by file as a finding (`missing_lines`).
 `branch_capability: "unavailable"` and `branches_total: 0` are the honest answer for stable
@@ -96,13 +144,13 @@ not part of Assay's R1 claim.
 
 ### Proof it is a real judge, not a renamed floor
 
-Proven through Run-Gate in this workspace's own lane (no throwaway copies), the same 33
-targets returned:
+At head `3b46df06`, Run-Gate proved the judge in this workspace's own lane (no throwaway
+copies): the same 33 targets returned:
 
 | run | nextest | assay R1 |
 |---|---|---|
-| `run-gate assay-r1` in this workspace's registered lane | 333 tests pass | `PASS`, 15100/15723 = 96.0377 % |
-| the same lane, one kernel test file deleted, committed in a temporary worktree | 322 tests pass (all green) | `FAIL/UNCOVERED_LINES`, 14777/15723 = 93.9833 % |
+| `run-gate assay-r1` at head `3b46df06` | 333 tests pass | `PASS`, 15100/15723 = 96.0377 % |
+| that historical lane, one kernel test file deleted and committed in a temporary worktree | 322 tests pass (all green) | `FAIL/UNCOVERED_LINES`, 14777/15723 = 93.9833 % |
 
 So the verdict is the measured number and the failure is the coverage claim itself; the
 test command stays green in the negative case, which is exactly the difference between a
@@ -113,8 +161,8 @@ same deletion was also measured in throwaway copies with the lane's crate-floor 
 neutralized (`true` in place of `tools/crate-floors.py`), so nothing but the Assay R1
 claim could have failed it; re-running that step over a negative copy confirms it refuses
 the deletion independently (`ERROR: crate crates/kernel line coverage is 81.24%
-(2364/2910); floor is 92.00%`). The registered lane needs no such neutralization to fire:
-R0 FAILs first (`COMMAND_FAILED`) and R1 FAILs on `UNCOVERED_LINES`, both in one log.
+(2364/2910); floor is 92.00%`). In that historical registered lane no neutralization was
+needed: R0 FAILed first (`COMMAND_FAILED`) and R1 FAILed on `UNCOVERED_LINES`, both in one log.
 
 ### `HOB-44` (closed): the lane's own declaration shape
 
@@ -133,8 +181,11 @@ B549 records the same finding from the judge's side.
 ### What is not covered
 
 - **Branches** — unavailable on stable Rust (see above). A branch number here would be invented.
-- **Mutation (R2)** — Rust R2 needs cargo-mutants report ingestion (assay B245 / design R-3b); no
-  `assay-r2` lane exists for Rust. The hand-mutation campaigns in
+- **Mutation (R2)** — a hand-run `assay-r2` lane is registered. `assay.toml` judges changed
+  lines in `crates/model/src`, `proto/src`, `serve/src`, `kernel/src`, `store/src` and
+  `client/src` by ingesting cargo-mutants' outcomes; `run-gate.toml` declares the command lane
+  and does not put it in a default sequence. The first hostobs-sized campaign is tracked by K15,
+  so lane registration is not a pass. The hand-mutation campaigns in
   [`HAND-MUTANTS-M1.md`](HAND-MUTANTS-M1.md), [`HAND-MUTANTS-M1B.md`](HAND-MUTANTS-M1B.md) and
   [`HAND-MUTANTS-M1C.md`](HAND-MUTANTS-M1C.md) remain the test-quality evidence;
   [`HAND-MUTANTS-M1D.md`](HAND-MUTANTS-M1D.md) holds the stored patches of the P0 bug fold-in,
@@ -145,10 +196,11 @@ B549 records the same finding from the judge's side.
   [`HAND-MUTANTS-M1D.md`](HAND-MUTANTS-M1D.md), "Known limit".
 - **Canaries (R3)** — needs a receipt-writing test-break canary (assay B246 / R-4); not registered.
 - **Inline `#[cfg(test)] mod tests` blocks inside a judged file** are measured (LCOV has no
-  per-region exclusion, assay K5). They are NOT a small effect here: counting from each file's
-  `#[cfg(test)]` line to its end, roughly a third of the four crates' source lines (about 10.5k
-  of 28.7k) are inline test code, whose executable lines sit in the 15723 denominator and are
-  covered whenever the tests run. The 96.04 % therefore overstates product-code coverage, and
+  per-region exclusion, assay K5). They are NOT a small effect: at historical head `3b46df06`,
+  counting from each file's `#[cfg(test)]` line to its end, roughly a third of the four crates'
+  source lines (about 10.5k of 28.7k) were inline test code, whose executable lines sat in the
+  15723 denominator and were covered whenever the tests ran. The 96.04 % therefore overstated
+  product-code coverage for that historical 33-file set, and
   a drop of the 629-line headroom lands almost entirely on product code, so 95.0 % is looser
   on product code than it reads (the sampled uncovered line `store/src/tier.rs:1553` is a test
   `assert!` message argument). The per-crate floors in the lane's argv carry the same bias.
@@ -157,7 +209,7 @@ B549 records the same finding from the judge's side.
   declarations and `//!` documentation only, so cargo-llvm-cov emits no LCOV record for them and
   they are not declared targets; Assay refuses a declared target it cannot measure rather than
   excusing it. `crates/kernel/src/lib.rs` does carry `Bounds` (7 executable lines, all covered),
-  so it is one of the 33 targets.
+  so it is one of the current 61 targets.
 
 ## The independent Python cross-check run
 
@@ -204,6 +256,205 @@ absolute memory bound was measured on: that one test is skipped there (its reaso
 version), while the growth and line-count gates and every other test run. The lane is not judged by
 Assay. Run it the same way as any lane (`scripts/controller/gate-run.sh conformance` in a linked
 worktree, or `remote-gate.sh v1001 hostobs conformance <commit>`).
+
+## Adopting the client: one run, one span, one event read
+
+A consumer writes one `annotate` line per span (rule 2, in the Boundaries section) and reads the events ring for
+the events its own lanes emitted. The package is standard-library only: adopting it adds a distribution to
+the consumer's environment, never a runtime dependency (rule 2a, also in rule 2). `hostobs_client` needs no
+release to be importable from a checkout; the wheel's own story is in [`PACKAGING.md`](PACKAGING.md).
+
+The socket paths come from the environment, one variable per level: `HOSTOBS_OBSERVER_SOCKET`,
+`HOSTOBS_OBSERVE_SOCKET` and `HOSTOBS_OPERATOR_SOCKET`. `HOSTOBS_CTX_RUN`, `HOSTOBS_CTX_LANE`,
+`HOSTOBS_CTX_CANDIDATE`, `HOSTOBS_CTX_TXN` and `HOSTOBS_CTX_SESSION` are the run context
+`context_from_environment()` collects; an unset or empty variable is simply absent from `ctx`.
+
+### One state per run
+
+`require_profiling(level, required)` probes the level's socket once at start and returns the state of plan
+D.2: `absent`, `unconfigured`, `unreachable`, `refused`, `lost`, or `available`. `state.notice` is printed
+verbatim — it is the text an operator reads, and rewording it destroys the diagnosis. `state.refuse` is a
+required run that must not start; `state.connection` is the open connection for the read verbs below and is
+`None` in every other state.
+
+```python
+import os
+import sys
+
+from hostobs_client import require_profiling
+from hostobs_client.mark import build_args, context_from_environment, send_mark
+
+SOCKET = os.environ.get("HOSTOBS_OBSERVER_SOCKET", "/run/hostobs/observer/hostobs.sock")
+REQUIRED = os.environ.get("HOSTOBS_REQUIRED") == "1"
+
+state = require_profiling("observer", REQUIRED)   # access needed: hostobs-observer group
+if state.notice:
+    print(state.notice, file=sys.stderr)          # verbatim, once per run
+if state.refuse:
+    raise SystemExit(2)                           # required profiling is unavailable
+connection = state.connection                     # None unless state.name == "available"
+```
+
+`state.outcome` is `"EVIDENCE_INVALID"` for a required run after `lost`; a consumer that reaches that state
+records it in its own results rather than reporting a profile it no longer has.
+
+### One span: `begin`, `end` and a `point`
+
+`build_args(kind, name, *, key, outcome, code, attrs, ctx)` builds the `annotate` args of WIRE §4.12
+(every key present) and validates them locally; `send_mark(path, args)` sends that one line and returns the
+result, raising `MarkError` when the line could not be written and `ServerError` when the probe refused it.
+Kinds are `begin`, `end` and `point`; `outcome` is only valid on `end`, and is one of `ok`, `fail`,
+`error`, `skipped`, `cancelled`, `timeout` or `abandoned` (with `code` for the reason, `None` for none);
+`ctx` carries `run`, `lane`, `candidate`, `txn` and `session`, and `attrs` at most eight pairs whose keys
+may not be the reserved `uid`, `gid`, `pid`, `comm`, `peer` or `issuer`.
+
+```python
+# Continues the block above: the same socket path and the same imports.
+import os
+
+SOCKET = os.environ.get("HOSTOBS_OBSERVER_SOCKET", "/run/hostobs/observer/hostobs.sock")
+
+# `cgroup_id` is ONE text form: "dev:inode" from stat(2) on the cgroup directory
+# (`st_dev`:`st_ino`). The emitter and every reader compare that same text, and `dev`
+# is not a mount id. See "Select a published cgroup" for the selector, which wants the
+# pair, not this text.
+CGROUP = "/sys/fs/cgroup/run.slice/candidate-7"   # the cgroup directory this run publishes
+CAND = "candidate-7"                              # this run's candidate id
+STEP = "step-1"                                   # this run's step id
+TXN = "txn-1"                                     # the transaction id, if you have one
+SESSION = "session-1"                             # the run-session id, if you have one
+BOOT_ID = open("/proc/sys/kernel/random/boot_id", encoding="utf-8").read().strip()
+SEQ = 1                                           # your own per-run counter, monotonic
+
+st = os.stat(CGROUP)
+CGID = f"{st.st_dev}:{st.st_ino}"                 # the text both sides of the stream use
+
+ctx = context_from_environment(os.environ)
+attrs = {"cgroup_id": CGID}
+
+send_mark(SOCKET, build_args("begin", "candidate.run", key=f"cand-{CAND}", ctx=ctx, attrs=attrs))
+# ... the candidate runs ...
+send_mark(SOCKET, build_args("end", "candidate.run", key=f"cand-{CAND}", outcome="ok", code=None,
+                             ctx=ctx, attrs=attrs))
+
+# A `point`: `key` names the step; `boot_id` and `seq` must be sent together (WIRE §4.12 idempotency).
+send_mark(SOCKET, build_args("point", "txn.step", key=STEP,
+                             ctx=dict(ctx, txn=TXN, session=SESSION),
+                             attrs={"cgroup_id": CGID, "boot_id": BOOT_ID, "seq": str(SEQ)}))
+```
+
+Both sides of the stream use this same `dev:inode` text: the emitter formats it, and a reader that
+compares events to a cgroup (the freeze-state reader below) compares the identical string.
+
+**`send_mark` opens its own short connection for each call.** So a `begin`/`end` pair sent as two
+`send_mark` calls is two connections: the `begin` connection closes first, the probe records its open span
+with `outcome: "abandoned"` and `inferred: true` (WIRE §4.12, "Spans belong to the connection"), and the
+second `end` closes nothing. That is the honest shape for a one-shot emitter — `python3 -m
+hostobs_client.mark begin NAME` is the same thing — but a consumer that needs **one** closed span must keep
+one connection open across both lines (`connection.request("annotate", args)` twice on the same
+connection) or accept the inferred close. `thrashguard.freeze`/`.thaw` are `point`s with `ctx.run`, `key` =
+the unit, `attrs` `cgroup`, `cgroup_id`, `boot_id` and `seq`, `seconds` on the thaw only and `code` as the
+thaw reason (WIRE, "Registered names").
+
+### Reading the events ring for freeze and thaw
+
+`events` args are all required: `from_real_ns` and `to_real_ns` (i64), `names` (0..16 names, here the two
+freeze names), `limit` (1..1000) and `cursor` (`null` or ≤ 256 B — the previous page's `next`). The result
+carries `events`, `next`, `displaced`, `oldest_real_ns` and `started_real_ns`. `ctx` is **not** an `events`
+argument: filter `ctx` and `attrs` client-side (attrs are not filterable in M3).
+
+The completeness rule (WIRE §4.10): a page set covers the window completely only when
+`from_real_ns >= started_real_ns` and (`displaced == 0` or, on the first page,
+`from_real_ns > oldest_real_ns`). Anything else is a gap: restart the read and accept the reported gap.
+Iterate `next` until it is `null`; an item repeated across continuation pages is page overlap, not a
+duplicate event; a displaced continuation is `cursor-invalid` and restarts the read.
+
+```python
+FREEZE_NAMES = ["thrashguard.freeze", "thrashguard.thaw"]
+
+def read_events(connection, t0, t1):
+    """Every freeze/thaw item in [t0, t1), or None when the window is incomplete."""
+    window = {"from_real_ns": t0, "to_real_ns": t1, "names": FREEZE_NAMES,
+              "limit": 1000, "cursor": None}
+    seen = []
+    first = True
+    while True:
+        try:
+            reply = connection.request("events", window)
+        except Exception:
+            return None                       # a failed read is unknown, never an empty window
+        # WIRE §4.10: complete iff `from >= started` and (`displaced == 0` or, on the first
+        # page, `from > oldest`). Anything else is a gap: restart the read and accept it.
+        if t0 < reply["started_real_ns"]:
+            return None
+        if reply["displaced"] != 0:
+            oldest = reply["oldest_real_ns"]
+            if first and oldest is not None and t0 > oldest:
+                pass                          # the first page's displacement is covered
+            else:
+                return None                   # a displaced continuation: restart the read
+        seen.extend(reply["events"])
+        if reply["next"] is None:
+            return seen
+        window["cursor"] = reply["next"]
+        first = False
+```
+
+### A freeze-state reader (fleetd, run-gate, assay)
+
+The question is "was this guard unit frozen at any point in the window, and is it frozen now"; this is the
+shape the freeze-state readers are meant to take, and fleetd, run-gate and assay do not implement it yet.
+The window must cover **at least** the guard's own `max_park_s` — a shorter window cannot see the freeze that
+parked it. The answer is a three-valued state, and an incomplete or failed read is `unknown`, never 0: no
+freeze seen is not the same as no freeze taken.
+
+```python
+def freeze_state(connection, cgid, t0, t1, frozen_now):
+    """True = frozen, False = not frozen in the window, "unknown" = could not tell.
+
+    `frozen_now` is the cgroup's `cgevents.frozen` reading for the same window — a registered State
+    metric (`0`/`1`), which a consumer reads with a `current` selection naming that metric and the
+    cgroup's `cgroup_id` pair (see "Select a published cgroup"); pass `None` when it has no such reading.
+    """
+    items = read_events(connection, t0, t1)
+    if items is None:
+        return "unknown"                        # incomplete or failed read: never 0
+    ours = [i for i in items if i["attrs"].get("cgroup_id") == cgid]   # attrs are matched client-side
+    freezes = [i for i in ours if i["name"] == "thrashguard.freeze"]
+    thaws = [i for i in ours if i["name"] == "thrashguard.thaw"]
+    unmatched = [f for f in freezes if f["key"] not in {t["key"] for t in thaws}]
+    if unmatched:
+        # A lost thaw leaves the freeze unmatched. Cross-check the sampler's cgevents.frozen for the
+        # window; without that sample the honest answer is unknown.
+        return "unknown" if frozen_now is None else bool(frozen_now)
+    return False if thaws else bool(freezes)
+```
+
+A freeze with no matching thaw at the end of the window leaves `unmatched` non-empty: the answer is the
+supplied `cgevents.frozen` sample when there is one, and `"unknown"` when it is `None` — a window that
+ends while the unit is still frozen cannot be decided from the annotation stream alone.
+
+`cgroup.freeze` is the cgroup's own setting and `cgevents.frozen` its effective state (DESIGN-GUIDE,
+"Collecting the host"); the sampler records both, so a consumer reads the sample for the same window rather
+than guessing from the annotation stream alone. A probe restart empties the ring: `from_real_ns <
+started_real_ns`, or `displaced != 0` except a first page whose `from_real_ns > oldest_real_ns`, is exactly
+when the reader must say `unknown, never 0`.
+
+### Provenance: `issuer` is the fact, everything else is a label
+
+The subject of an event — the `ctx` (`run`, `lane`, `candidate`, `txn`, `session`) and the `attrs`
+(`cgroup`, `cgroup_id`) — is written by the client and never verified by the probe. A reader therefore
+accepts a `thrashguard.*` event only when its `issuer` is the expected uid: `uid:0` for the root emitter, or
+the uid the consumer configured for thrashguard. `issuer` comes from `SO_PEERCRED` on the server side and
+is the one field a non-root peer cannot forge. The advisory `peer` label (`pid`, `comm`, `cgroup`, read
+from `/proc` after the connect) may describe another process and carries no authority, dedupe or quota
+weight; no name is authorized by issuer yet (`HOB-106`).
+
+**Root emitters share one bucket.** The annotate rate limit is one token bucket per uid, probe-wide across
+all of that uid's connections (`annotate_rate_per_s` 50, `annotate_burst` 64). Every root emitter — root
+cmru, root run-gate, a root campaign — draws from the same bucket, so a busy root campaign can drain it and
+make another root annotate call `rate-limited` with `retry_after_ms`. A non-root consumer has its own
+bucket; a root consumer must either retry or keep its own emission rate well under the limit.
 
 ## Working with the model in a probe or test
 
@@ -381,6 +632,111 @@ the registry-set identity, so a workspace-only lock edit (a path dependency betw
 needs no image rebuild. An image with the older whole-lock identity rejects ANY lock byte
 change. Which tag a host carries is a fact of that host and is not recorded in this repository.
 
+## Select a published cgroup
+
+A minor-2 `current` request can select a cgroup by its `stat(2)` identity and read its CPU usage and
+CPU limit readings:
+
+```json
+{
+  "verb": "current",
+  "args": {
+    "selection": {
+      "entities": [{"cgroup_id": {"dev": 2049, "inode": 5159}}],
+      "metrics": ["cpu.usage_usec", "limit.cpu.max.period", "limit.cpu.max.quota"]
+    }
+  }
+}
+```
+
+Call `stat(2)` on the cgroup directory and use `st_dev` for `dev` and `st_ino` for `inode`; `dev` is
+not a mount ID. The selector resolves only against the tick served for that request. It is not a
+durable record key, and hostobs does not guarantee that the pair never names a later cgroup,
+including after a reboot or on another host. Keep the reply's `inc` together with `boot_id` and
+`epoch` when recording identity, then compare those fields. `limit.cpu.max.quota` and
+`limit.cpu.max.period` are gauge values in microseconds: quota is `unsupported` for `max` and for an
+absent `cpu.max`; period reports `P` for a readable `Q P` or `max P` line and is `absent` when the
+file is missing.
+
+Send `cgroup_id` only when the negotiated minor is 2 or higher. A pre-minor-2 server refuses the
+member as `bad-request` with `detail.key` `selection.entities.cgroup_id`; a minor-2 server whose
+negotiated minor is below 2 refuses it as `unsupported-feature` with `detail.feature`
+`cgroup_id`. A container has to receive the host key from its launcher; no launcher passes one
+yet (HOB-105). This document makes no claim about a container-local `stat`.
+
+## Status: the live slice
+
+The hostobs live slice is on `main`. It is **not** a versioned release: no tag, package or
+installer. Use it from a checkout (`PYTHONPATH=hostobs/python`; the units in `hostobs/deploy`
+are installed by hand).
+
+**Available:** the observe and operator sockets; observer `hello` and `annotate`; the observe and
+operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `snapshot_at`,
+`series_batch`, `events`, `spans` and `procs` (that is the order of the server's verb table in
+[`crates/serve/src/verbs.rs`](../crates/serve/src/verbs.rs), which is what `hello.verbs` reports);
+fixed-width BLOCK
+frames with a quality byte per value; the Rust client (`hostobs/crates/client`) and the stdlib-only
+Python `hostobs_client`; the `cgroup_id` selector and the `limit.cpu.max.*` metrics (wire minor 2).
+`deploy/` installs the observer socket.
+
+`snapshot_at`, `series_batch` and `procs` are served at observe and operator, but the live probe has
+no production source behind them yet: no history store, `/proc` reader, cgroup-membership or
+provenance reader exists (P5c, `HOB-62`), so on a live probe they answer `budget`
+(`{"pool":"rows"}` for `snapshot_at` and `series_batch`, `{"pool":"procs"}` for `procs`), not data.
+`procs` accepts the field `cmdline` only at operator; observe refuses it as `forbidden`.
+`hostobs-operator` is the level that serves `procs` with `cmdline`; until P5c lands it returns
+the same data as `hostobs-observe`.
+
+**Not available yet:** the control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
+packages are in.
+
+Limits:
+
+1. **Performance is not established.** The only probe CPU figure is a debug build under QEMU
+   emulation (27.3 CPU-s in 59 s, median 434 ms per 1 s tick). No release build was measured on
+   native hardware. The VM result is functional only.
+2. **What the demo exercised.** Only `cpu.usage_usec`, `mem.current` and `pids.current`. It did
+   not exercise PSI, `io.stat`, `memory.stat`, the host `/proc` metrics, `probe.*`, the observer
+   socket, the `cgroup_id` selector, the `limit.cpu.max.*` metrics, a reboot, or a non-root
+   operator-group member. The observer socket did not exist in the recorded run.
+3. **The root cgroup is not a share denominator.** The root's `cpu.usage_usec` is tick-accounted
+   and is not comparable with child cgroups; do not compute shares against `/`. On the root,
+   `mem.current` and `pids.current` are always `absent` (expected — see the table below).
+4. **`current` before the probe's first tick** answers `internal` (HOB-94): retry, or use
+   `subscribe`.
+
+For the live-demo verdict, each `closed` line must keep the exact
+`closed<TAB>blocks=<n><TAB>reason=<reason>` form, and `<n>` must be an integer at least as large
+as the requested tick count (N observe ticks, one operator tick). The count can be higher because
+`unsubscribe` counts blocks that arrive while it waits for its reply
+(`hostobs/crates/client/src/client.rs:550-558`).
+
+### Expected `absent` cells in the recorded Debian 13 guest
+
+`absent` means the file is not there (WIRE's quality vocabulary: only `0` is a measurement, and
+`absent` is "the file or key is not present"). Permission-denied and I/O read failures are
+`unreadable`, never `absent`. For cgroup-v2 controller files, a controller must be enabled in the parent
+cgroup's `cgroup.subtree_control` for its files to be exposed in a child; other delegated trees
+can therefore have additional `absent` cells. The kernel reader maps a missing controller file
+to `absent` and permission/I/O failures to `unreadable`; bounded-overflow cases can be
+`not-sampled` (`crates/kernel/src/cgroup.rs`, `Absence` and `read_file_error`, and
+`crates/kernel/src/fs.rs`, `FsError::quality`). The table below records one guest, not every host.
+
+| cgroup | metric | quality | why |
+|---|---|---|---|
+| `/` (the true cgroup v2 root) | `mem.current`, `pids.current` | `absent` | both files are registered `CFTYPE_NOT_ON_ROOT` in the kernel, so the root has no such file; `cpu.stat` (hence `cpu.usage_usec`) and `*.pressure` exist on every cgroup, root included |
+| `/system.slice/systemd-udevd.service/udev` | `mem.current`, `pids.current` | `absent` | systemd 257 runs udevd under `Delegate=` with `DelegateSubgroup=udev`, and nothing writes `memory`/`pids` into that parent's `cgroup.subtree_control`; the leaf therefore has only core files, while its parent `systemd-udevd.service` still shows `pids.current=1` (hierarchical) |
+| every other entity in this transcript | all three | `ok` | the files exist and are read |
+
+The host `/proc` metrics this slice publishes only appear on the root row (WIRE §4.7). **The model
+table has no host-wide memory metric — there is no `/proc/meminfo` metric** — so a consumer that
+needs host memory cannot get it from a hostobs row today; that is a new-metric item for the
+consumer's own backlog, not something to derive from the root's `mem.current`.
+
+In part (a)'s container run (`.controller-state/hostobs/evidence/live-container-20261124.txt`) the root row is `ok` for all
+three metrics, and that is consistent: `/sys/fs/cgroup` there is the container's
+cgroup-namespace root, a non-root cgroup of the real hierarchy, so `memory.current` exists.
+
 ## Boundaries
 
 These four rules say where hostobs ends and its neighbours begin; later packages and other tools
@@ -392,11 +748,61 @@ follow them.
    observer features are built in hostobs.
 2. **A span is one JSON line on the observer socket.** The line is a JSON-mode request
    (WIRE §8.1, §8.2) with verb `annotate` and the args of WIRE §4.12 (typed span fields in plan v4
-   §C.4). WIRE §4.12 fixes its args and result; the probe serves it from M3 (WIRE §4.3). A control
-   client sends the same line to act on the control socket. The judges, assay and run-gate, stay
-   dependency-free and write that line themselves. `hostobs_client` (WIRE §7) and `hostobs-mark`
-   (WIRE §8.5) serve importers such as cmru, iobench and `cgprofile mark`: programs and scripts
-   that would rather call a helper than speak the wire.
+   §C.4). WIRE §4.12 fixes its args and result, and the probe serves `annotate` on the observer
+   socket. The future control client sends
+   the same line to act on the control socket. The intended integration keeps the judges, assay and
+   run-gate dependency-free; they write that line themselves. `hostobs_client` (WIRE §7) and
+   `hostobs-mark` (WIRE §8.5) serve importers such as cmru, iobench and `cgprofile mark`:
+   programs and scripts that would rather call a helper than speak the wire.
+
+   **Rule 2a.**
+
+   assay and run-gate may import `hostobs_client` for read verbs (`current`, `subscribe`, `events`) behind an
+   optional resource source whose default is off. The import is lazy and its absence changes no verdict. Spans
+   are still written as raw lines (rule 2).
+
+   Rule 2 still holds for `annotate` itself: a judge writes its span line itself, and `hostobs_client` is an
+   optional import for a consumer that would rather call a helper — never a new dependency of assay or run-gate.
+
+   The server takes `t_mono_ns` from the current turn's monotonic clock. It derives `real_ns` from
+   the startup wall-clock and monotonic-clock pair, so a wall-clock step after startup does not move
+   event time. Peer `uid` comes from `SO_PEERCRED`; pid, comm and cgroup are advisory labels. Every
+   observer member may emit any grammar-valid event name, so a reader trusts `thrashguard.*` only
+   when `issuer` is the expected uid. All root emitters share one uid rate bucket across connections.
+
+   A span belongs to its connection. It may stay quiet longer than `idle_ms`, and it ends when its
+   connection closes; until then it holds one connection slot. The observer caps remain 128 open
+   connections total and 64 per peer uid. A one-shot `hostobs-mark begin` connection closes when
+   the command exits, so its open span is recorded as `abandoned`. A normal connection close also
+   writes inferred abandoned ends. `SIGTERM` keeps its default action under HOB-92: a stopped probe
+   writes no inferred ends, and open spans remain open just as they do after a crash. Only the
+   internal `Server::shutdown` stop path closes connections and records their inferred ends.
+
+   Appends run synchronously on the server thread and do not fsync for an ordinary record. Sealing
+   a segment (and any eviction during that append) can fsync and stall the turn. All clients' replies
+   and subscription ticks wait for it. A stall shorter than a tick interval delays the tick; a longer
+   stall lets the sampler publish several ticks while the server is blocked, then the next
+   `begin_turn` reads the newest published tick and delivers only that one. A new epoch or bucket
+   seal that keeps failing (for example, a full disk) makes every append return `internal` until an
+   append succeeds again. Appends are unsynced and can be lost on a host crash.
+
+   A probe restart empties the events ring, spans and idempotency cache. For an idempotent point,
+   readers may dedupe by `(name, boot_id, seq)` using the `attrs` carried by that point; generic
+   event items do not carry that identity. `annotate_rate_per_s` and `annotate_burst` are
+   required `[limits]` keys; installed configurations must add both.
+
+   **Reading the event ring.** `events` is a process-local RAM window. Treat any request with
+   `from_real_ns < started_real_ns` as incomplete; `displaced` resets to zero at restart, so it
+   cannot identify events lost before that process started. A page set is complete only under the
+   WIRE §4.10 completeness rule; restart the read when a gap appears. Order generic items by
+   `(t_mono_ns, ordinal)`. A repeated item across continuation pages is overlap, not a duplicate
+   event; a displaced window means restart the read and accept the reported gap. Size `events_ring_bytes` for the consumer's expected lane
+   length: at the roughly 9.5 KB worst item, a 4 MiB ring holds about 440 events, and one observer
+   member emitting at the 64-event burst plus 50/s rate can fill it in about 8 seconds. `attrs`
+   are not filterable in M3; readers match them client-side.
+   **Reading intervals.** `spans` returns closed and open spans with `duration_ns`; an open span
+   may remain open forever, so a reader must not assume it will close. A displaced span window
+   must be restarted, and the required `ctx` filter may be `{}` to match every span.
 3. **act never writes `io.cost`, `io.weight` or sysctl.** `hostobs-act` serves only the verbs
    of plan v4 §A.2, and iogovmon owns `io.cost.*`, `io.weight` and the sysctls (plan v4 §A.1,
    "Never does" column for `hostobs-act`).

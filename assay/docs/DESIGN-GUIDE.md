@@ -85,6 +85,10 @@ parameters (`ext`, `isTestFile`, `hasCode`, `sourcePrefix`) that a
 
 ## 3. The three tiers of evidence
 
+The current rigor ladder and which levels are reachable per language are
+defined by **SPEC RIG-010**, **SPEC RIG-020** and **SPEC RIG-040**. The
+discussion here explains why those levels ask different questions.
+
 assay carries evidence in three tiers. Conflating them is how a testing tool
 grows into a policy engine or an LLM harness.
 
@@ -472,10 +476,11 @@ shows the invocation.
 
 ## 6. The verdict contract
 
-**Three channels, none duplicating another's authority.** The **exit code is
-the verdict** — a consumer checking only the exit code must never be wrong.
-The **artifact is for machines**. **stdout is for humans.** The artifact adds
-diagnosis; it never changes the outcome.
+The current outcome and exit mapping, reason vocabulary and rollup are defined
+by **SPEC VER-010**, **SPEC VER-020** and **SPEC VER-030**. A consumer applies
+the lane's enforcement policy (**SPEC VER-100**) and the dirty-path rule
+(**SPEC CON-075**). The rationale below explains why the verdict has separate
+machine-readable and human-readable channels.
 
 ### Six outcomes
 
@@ -490,9 +495,9 @@ diagnosis; it never changes the outcome.
 
 The six outcome categories were not invented—each already existed as a concept
 somewhere in the estate. V4 adds reason names only where a now-reachable fact
-would otherwise collapse into a different category. **2–5 are all not-a-pass
-and all block a merge**; the split drives diagnosis and retry policy (a CI
-system may retry 4; it must never retry 3).
+would otherwise collapse into a different category. Every non-zero outcome is
+not a pass; whether it blocks is the consumer's application of enforcement.
+The split drives diagnosis and retry policy.
 
 A required `reason_code` names the cause without proliferating exit codes. The
 enumeration is **closed** — an implementer that needs a code not listed here
@@ -666,6 +671,44 @@ failure is not scored as a mutant kill. They are not a resource-usage profile;
 CPU time, peak memory, and pressure measurements belong to separate runtime
 and liveness evidence.
 
+#### The check reads the commit, never the checkout (B525)
+
+An explicit test-file argv is a promise R2 has no way to keep: the list is
+what runs against every mutant, and a test added later outside it silently
+contributes nothing. B525 makes that visible, and three choices are worth
+stating rather than rediscovering.
+
+**Why the judged commit's manifest, not the working tree.** The question is
+"which tests COULD notice this line", and the honest source is the tree R2
+measures. The prepared snapshot's manifest answers it from committed objects,
+so a test file the lane's own command created during the run cannot enter the
+answer -- which is exactly the file that would make the check meaningless.
+Reading a test file goes through the same fail-closed blob reader the mutation
+targets already use.
+
+**Why warn by default, refuse only on request.** A lane may deliberately run
+one file against one target class, and a check that refused would break a
+healthy, intentional lane. The warning names the file, the target it reaches
+and the two remedies, and changes no outcome by itself (the check does spend
+lane time, so a lane deadline can end inside it).
+`strict_test_selection` exists for the lane author who wants the omission to be
+a hard error. The loader refuses the key where assay cannot run the check at
+all; on a readable pytest argv with no positional test file it accepts the key,
+and there is nothing to check.
+
+**Why static AST imports and only the four documented forms.** A transitive
+walk would need the whole import graph of the repository and would still miss
+dynamic imports; a name-based scan would match comments and strings. Static
+syntax is the strongest claim the check makes without pretending to know more
+than it does, and the consumer guide lists what it cannot see:
+indirect and relative imports, wrapped argv, other languages, ingested lanes,
+filters, and merged shard results.
+
+The message text is pinned in one module
+(:mod:`assay.selection_check`), and both the tests and the consumer guide
+quote it, so the wording a consumer greps for cannot drift from the wording a
+run prints.
+
 #### Native and ingested R2 campaign features
 
 Language support does not by itself determine who owns a mutation campaign;
@@ -758,7 +801,8 @@ abort. Validate the final candidate outcome before its first mutation-state
 write, so the crashed bucket and error evidence are committed together; resume
 never trusts a pre-projection bucket. Judge identity `/15` makes the known
 pre-fix `/14` completed-leak record a cache miss; current malformed records
-still fail structural checks.
+still fail structural checks. The one exception is a malformed diagnostic
+`resources` value, which alone makes a record a cache miss (B186).
 
 Assay samples `pids.events` and `memory.events` at the candidate cgroup, and
 samples `pids.events.local` and `memory.events.local` at every visible active
@@ -972,12 +1016,37 @@ heartbeat `sleep` holding the caller's pipe for up to one interval (cmru's
 procio waits 2 s for the drain and then logs an abandoned holder): between the
 heartbeat's `sleep ... &` fork and the `sleep_pid=$!` that records it, and
 between the wrapper's fork of the heartbeat subshell and the `heartbeat_pid=$!`
-that records it. The trap names `${!:-}` beside `$sleep_pid` so the first one
-kills the fork itself, and the wrapper records the pid while the two signals
-are deferred through a `heartbeat_starting` flag the handler already uses for
-the launch window, so no signal is dropped either. A test that cancels while
-the remote `cancel` call is held open pins that no beat survives the cancel:
-with the heartbeat stopped, the wrapper prints nothing at all during that hold.
+that records it. The first one is closed from inside the subshell, and what
+closed it had to be corrected twice. The trap first named `${!:-}`, but a
+subshell INHERITS `$!` from its parent, and the pid the wrapper had just recorded
+was the `remote-gate.py` child (`remote_gate_pid`), so a TERM in the very first
+window would have signalled the run the trap exists to protect. Consuming the
+inherited pid with a placeholder child closed that window, and still left `${!:-}`
+naming the sleep a finished iteration had already reaped: a freed number the
+kernel may by then have handed to an unrelated process. The trap now takes its
+targets from the subshell's own job table (`jobs -p`), never from `$!`. That table
+is empty before the loop's first fork, names the sleep while it is a live job
+(including the window before `sleep_pid=$!` records it), and is empty again once
+`wait` has reaped it, so the trap can signal a job this loop still owns or nothing
+at all -- and, when the loop is waiting on its sleep, exactly that sleep, which a
+test proves by watching it go. The second race is closed by the wrapper: it records
+`heartbeat_pid` while the two signals are deferred
+through a `heartbeat_starting` flag the handler already uses for the launch
+window, so no signal is dropped either. A test that cancels while the remote
+`cancel` call is held open pins that no beat survives the cancel: with the
+heartbeat stopped, the wrapper prints nothing at all during that hold. A second
+test pins the pre-first-fork window by holding the heartbeat inside its own
+trap builtin, and a third pins the opposite direction: the trap still kills the
+live sleep the loop is waiting on, so the pipe is not held for an interval.
+
+The trap reads `jobs -p` through process substitution and has no fork-free fallback
+or cleanup path if that fork cannot start. In that case, a live `sleep` can survive
+until its current interval ends (up to 1500 s).
+
+A wrapper killed by `SIGKILL` cannot stop that heartbeat, so the loop's own
+`kill -0 "$parent_pid"` guard is the fallback: it ends the loop within one
+iteration, which means at most one more line can reach the caller's still-open
+pipe before the subshell exits.
 
 The two non-load settings, the host table and the output directory, had no
 source at all: the wrapper inherited `remote-gate.py`'s cockpit-specific
@@ -1002,13 +1071,21 @@ default for the different reason that it is a load decision. All findings are
 reported in one refusal because the earlier behaviour (one refusal per attempt)
 made every missing setting cost a full release attempt, and each line names the
 source that supplied the value (a problem without its source is a refusal that
-sends the operator to the wrong file). `remote-gate.py`'s defaults are loaded
+sends the operator to the wrong file). A temporary file that cannot be created
+while the defaults are read is reported as its own reason too
+(`cannot create a temporary file for the remote-gate.py defaults import`),
+because the module was never imported and naming an empty default would send
+the operator to `DEFAULT_HOSTS` for a failure that has nothing to do with it.
+`remote-gate.py`'s defaults are loaded
 once, in the main shell, instead of once per value in a `$(...)` that can never
 keep its loaded flag. The combined refusal covers the remote host's settings
 only -- host selector, interval, host table, output directory and `HOME`; a
-`local` host execs the local lane and never reads them, and the CMRU commit
-binding and a missing `remote-gate.py` remain separate refusals with their own
-exit codes.
+`local` host execs the local lane and never reads them. The CMRU commit binding
+and a missing `remote-gate.py` stay separate refusals with their own exit codes,
+but the two are judged at different points: the missing file is checked before
+the settings (the wrapper cannot even locate the module it would import
+defaults from), while the CMRU commit binding is judged after them, so a run
+outside CMRU hears about its settings first.
 
 #### Native R2 cgroup observation (B148/A-494)
 
@@ -1145,15 +1222,27 @@ unchanged function identity or fingerprint. A candidate-only `pytest_configure`
 replacement of the receipt hook is therefore unsupported before a cold result
 can be classified.
 
-When liveness is active, Assay also captures the exact materialized
-`assay_liveness_plugin` registrations for `pytest_configure`,
-`pytest_runtest_logreport`, `pytest_sessionfinish` and `pytest_unconfigure`.
+When liveness is active, Assay captures six pinned hooks from the exact
+materialized `assay_liveness_plugin` registrations: `pytest_configure`,
+`pytest_runtest_logstart`, `pytest_runtest_logreport`,
+`pytest_runtest_logfinish`, `pytest_sessionfinish` and `pytest_unconfigure`.
 They must come from the selected plugin path and retain the same HookImpl,
 function, code object and globals. This closes a same-module/path substitution
 that could otherwise alter a test report before the witness hook sees it while
 leaving the displayed hook fingerprint unchanged. Collection compares all
-four registrations; the registry monitor then checks each hook as pytest calls
+six registrations; the registry monitor then checks each hook as pytest calls
 it. A mismatch disables both cold and replay proof.
+
+`pytest_runtest_logstart` is on that list because of P4/S2, and the failure it
+would cause without being there is worth stating: the liveness plugin's
+`test_start` record dates the per-test CPU bound's window, but the hook itself
+lives in `HOOK_FINGERPRINT_HOOKS`, where an untrusted implementation marks the
+BASELINE unsupported. The visible result was not "one hook is ignored" but
+"cold witness: coverage baseline unsupported pytest hooks:
+pytest_runtest_logstart", refusing the whole lane. A hook the plugin registers
+must therefore be in the pin set, and
+`tests/core/test_mutation_witness_unit.py` now derives the set from the plugin
+itself so the two cannot drift apart again.
 
 The private receipt travels over a per-attempt bounded, length-framed pipe.
 The parent drains it while pytest runs and accepts exactly one complete
@@ -1794,6 +1883,16 @@ both its absence (a pre-B088 record) and a mismatch are cache misses, checked
 A new Assay build re-executes resumed campaign state because the Assay version
 is part of the judge identity. Each `candidate` progress event also carries
 `resource_limit_changes`, including an empty list when unchanged.
+
+The judge-component sidecar at `.diagnostics/judge-components/<judge>.json`
+only explains a judge mismatch; a missing, unreadable or malformed sidecar
+never decides record acceptance, and only degrades that explanation. Schema
+`/3` binds the stored components to the judge with a checksum, so damage or a
+sidecar copied from another judge cannot name a false cause. It is a checksum,
+not a recomputation of the judge identity, because that would need the
+environment values the sidecar deliberately never stores (B602, B603).
+Older sidecars -- a `/2` document, or a `/1` file at the legacy
+`judges/<judge>/judge-components.json` path -- are read as absent.
 The decoded JSON root is validated before required fields are read: only an
 object can be a state record. A present `null`, scalar, or array is an
 `ERROR`/`UNREADABLE_ARTIFACT`, preserving a structured refusal instead of
@@ -1851,9 +1950,19 @@ existing schema. The additive `candidate_retry` progress event records
 This ordering reserves the initial campaign budget for full candidate coverage
 and keeps resource-event windows serial. A retry result is evidence from the
 current invocation, so `--resume` reuses a matching cached `crashed` record
-without starting another retry. Use `--resume --rejudge crashed` when an
+without starting another retry. Use `--resume --rejudge-outcome crashed` when an
 operator intends to execute those saved candidates again; a rejudged candidate
 can receive the same one retry if its fresh result remains unresolved.
+
+A tail retry is admitted on the lane remainder, never on a reserve: with
+`budget_per_candidate_seconds` unset, or the liveness watch armed, any positive
+lane remainder admits it, while a set budget with an unarmed watch needs
+`remaining >= budget`. The lane deadline already bounds the attempt; a reserve
+would be a guessed host-specific number. A cut-off retry is never counted killed
+or survived: the sweep raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` and saves no record
+for that attempt, with or without an armed watch (an armed attempt's command
+deadline is the whole remainder, so a command that times out has spent the lane);
+pinned by `tests/core/test_mutation_executor_bound.py`.
 
 ### Non-qualifying candidate pilots (B118)
 
@@ -1988,11 +2097,10 @@ baseline has passed and mutation discovery has run, so the CLI cannot use the
 early `--rejudge` syntax preflight for this check. The check raises
 `ERROR`/`BAD_LANE_CONFIG` through the existing whole-lane refusal, which puts
 the same pair on every declared rigor level and is accepted by `assay verify`.
-That choice deliberately discards any already-measured R0 or R1 result: an
-R2-only `BAD_LANE_CONFIG` beside a passing baseline is not an accepted
-post-baseline terminal. Extending `verify.py`'s accepted reason set would be a
-verification-policy change; this package keeps the existing verifier
-contract. Actual unreadable or corrupt records still report
+That choice deliberately discards any already-measured R0 or R1 result: this is
+an input error. `assay verify` would also accept an R2-only `BAD_LANE_CONFIG`
+beside a passing baseline (the shape B525's `strict_test_selection` refusal
+produces). Actual unreadable or corrupt records still report
 `ERROR`/`UNREADABLE_ARTIFACT`, and a valid id still drops and re-executes
 only its matching record.
 
@@ -2064,6 +2172,127 @@ The names belong in the public score contract even when a particular lane has
 none of those outcomes. `crashed` is not silently folded into an absent
 payload, and `hung` remains its own diagnostic bucket rather than being
 renamed `budget_exceeded`.
+
+### Why a hang is `hung` and never `killed` (P4)
+
+A candidate ended by the idle rule, CPU-without-progress bound, or per-test CPU
+bound is bucketed `hung`. It is never `killed`, however it was stopped. The
+separate no-progress wall backstop is a fatal `BUDGET_EXCEEDED`/`LANE_TIMEOUT`
+with no candidate bucket or stored candidate result; it is not `hung` and does
+not become `budget_exceeded`. It applies to armed watches after four times the
+CPU-without-progress bound without a completed event. Until the resource
+comparator has classified an interval as `clear` or `stalled`, it measures
+plain wall time; after that it uses the idle rule's `liveness_clock`, where
+only `clear` intervals advance. A `stalled` interval (positive host or
+cgroup CPU, memory or I/O pressure, or cgroup CPU-throttle deltas) and an
+`unknown` interval (unavailable, incomplete, reset or mismatched snapshots)
+are ineligible. Later unreadable pressure intervals do not restore the wall
+fallback, so sustained pressure can delay or prevent the stop. Candidate CPU
+readability is not required. If pressure data is never comparable, a candidate
+starved by host load can still be stopped after four times the bound when CPU
+is readable but no completed event arrives. This ends the sweep as an
+unclassified lane timeout and cannot distinguish host starvation from a
+candidate stall.
+The lane deadline and the CPU/per-test bounds
+still win when they fire first. This is a decision, not an artifact of the
+code path, and it is worth stating plainly because the rest of the
+mutation-tooling world reports the opposite.
+
+An event stream breaks after at least one record has been read if the file is
+replaced (device/inode change), truncated, vanishes, or cannot be read; its
+first appearance is not a break. From the detecting poll, the
+CPU-without-progress `hung` bound, the per-test bound, and the no-progress wall
+stop are disarmed for the rest of that candidate run, even if the file returns.
+The candidate budget then binds through the same path used when candidate CPU
+is unreadable. With `budget_per_candidate = "none"`, only the lane deadline
+remains. The idle rule keeps its origin/main current-file counting: a vanished
+file reads as zero and an empty return is not progress. Detection uses
+device/inode and length, not content comparison; a same-inode rewrite that is
+not shorter than the reader's offset between polls looks like an append, so
+candidate code can forge progress (B585).
+
+The reasoning is what each bucket *claims*. `killed` asserts that the suite
+EXERCISED the mutant and failed on it: a specific test observed the changed
+behaviour and objected. A hang proves something weaker and different -- the
+mutant did not finish -- and that claim holds whether or not any test would
+have caught it. Folding a hang into `killed` would let a mutant that loops
+forever collect kill credit without one assertion ever running against it, so
+`killed/(killed+survived)` would rise for exactly the mutants a suite is
+weakest at judging. `hung` is therefore excluded from that denominator, beside
+`crashed`, `budget_exceeded` and `equivalent`.
+
+The comparison to the field is deliberate rather than accidental:
+
+* **PIT (Java)** treats a per-mutant time limit as *detected*: `TIMED_OUT`
+  is reported alongside `KILLED` and counted as caught.
+* **Stryker (JS/TS)** does the same with its `timeoutMS`; a timeout is
+  counted with `Killed`.
+* **cargo-mutants (Rust)** keeps them apart: `Timeout` is its own outcome,
+  separate from `Caught`.
+
+Assay follows cargo-mutants' structure, and the reason is the one above: with
+five buckets and a stated denominator, a consumer can decide for itself how to
+weigh a hang. Folding it into `killed` would take that decision away silently.
+
+**The counter-argument is settled as a v21 rule, and P4 does not implement it.**
+A CPU-based bound that the unmutated BASELINE satisfies is a statement about
+the mutant (a suite that finishes inside the bound, a mutant that does not),
+which is exactly PIT's and Stryker's position. The operator DECIDED on
+2026-11-26 that a load-independent (CPU-based) timeout counts as DETECTED, with
+its own per-candidate `timeout_kind` -- `endless-loop` only with stack
+evidence, otherwise the bound that fired. That is a verdict-schema change (a
+new closed-vocabulary value, a new score rule, a new `assay analyze` reading,
+and a decision about whether `hung` survives beside it), so it belongs to the
+v21 cut and not to P4: P4 changes no schema and no verdict vocabulary, and a
+hang from any bound it adds stays `hung`. B582 records the decided rule and the
+three conditions it applies under (the candidate was ended by a CPU-based
+bound rather than the idle rule, the baseline completed inside the same bound,
+and the bound is assay's derived formula rather than a declared wall clock);
+an idle hang and a wall-budget expiry stay NON-detected. Until v21 lands, this
+package's behaviour is what is described above: `hung`, and nothing else.
+
+#### P4 candidate visibility is not tamper-proof
+
+The liveness events file is writable by the candidate it judges, and the
+materialized pytest plugin lives outside the candidate snapshot. Candidate code
+can read the absolute events path from its environment and append forged
+progress records, which can defeat the CPU bounds while it spins; it can also
+rewrite the plugin file for a later candidate. P4's event stream is a liveness
+signal, not an authenticated boundary against hostile candidate code. Backlog
+B585 records the trust limitation and a future protected-path or authenticated
+record design.
+
+### Why the runtime matrix is generated from code (P4/S4)
+
+The README's language matrix answered "which rigor levels are registered" and
+said nothing about *what watches a candidate while it runs* -- which, after P4,
+is the question a lane author actually has to answer before declaring
+`budget_per_candidate`, `liveness` or a shard. It also carried a cell that had
+become false without anyone noticing: the SQL row claimed SQL shared Python's
+`hung` results, and `hung` is unreachable on a SQL lane because liveness is
+injected only for a Python/pytest adapter (`runner.py:5081`) with a pytest argv
+(`liveness.py:argv_invokes_pytest`). Nothing failed when that cell went stale,
+which is the defect shape this estate treats as the most expensive one: a
+document that certifies a capability no code path can produce.
+
+So the matrix has ONE source, `src/assay/mutation_runtime.py`, and
+`render_markdown()` prints the README block between two marker comments.
+`tests/core/test_mutation_runtime_matrix.py` compares the rendered block against
+the README byte for byte, refuses a missing or duplicated marker, derives the
+set of languages that must have a row from
+`assay.cli._built_in_registry` (so a newly registered R2 language cannot ship
+undocumented), and carries two must-fail controls: an edited README block, and
+a mutated row whose render must differ. The rejected alternative was a
+hand-written README section plus a parallel list in the test -- two sources that
+drift, with a check that could not fail for the right reason.
+
+Two cells are deliberately dull, because the honest answer is that nothing
+exists: an ingested JavaScript or Rust campaign has no assay candidate watch,
+store, resume or shard, and assay sets none of those tools' timeouts. The
+module says so in words rather than leaving a blank a reader would fill with an
+assumption. The matrix is also NOT exported through `assay-capabilities/2`:
+that output is a closed schema, so publishing this table there is a `/3` bump,
+not an additive tweak.
 
 ### Infrastructure fact injection (B013)
 
@@ -2932,9 +3161,22 @@ test enforces that.
 ### Scoped tooling-test lanes
 
 The `tooling-tests` Run-Gate lane runs the B105 checker, release-gate,
-distribution and self-qualification launcher tests plus the public-docs
-waiver-window test in the declared `tester-unified` image, and accepts pytest
-selectors for faster diagnosis. These are the three failure groups that
+distribution, self-qualification and self-lane launcher tests, the cgroup-parent
+probe tests, the changed-tests lane tests, the changelog fold preflight test and
+the lane coverage check itself, plus the public-docs waiver-window test in the
+declared `tester-unified` image, and accepts pytest selectors for faster
+diagnosis. The exact list is the lane's `argv` in `run-gate.toml`; a `gate/tests`
+file (`test_*.py` or `*_test.py`) the lane does not run must be listed in
+`gate/tests/test_gate_lane_coverage.py`, which fails when a file is in neither.
+Only a positional argument of the lane's `-m pytest` line counts as run; any
+other pytest option than `-q` and `-p` (`--ignore` and `--deselect` included)
+or a shell operator on that line fails the check. So does anything that would make
+that reading unreliable: a here-document, a shell block or function,
+`PYTEST_ADDOPTS`, any other form of pytest invocation, pytest `addopts` or an
+extra pytest configuration file, and a collection hook in a gate `conftest.py`. Each exclusion has a reason
+kind from a closed set and a one-line reason, and a file nobody has evaluated
+yet names the open backlog entry that owns the evaluation (B639). These are the
+three failure groups that
 escaped the 12.1.0 pre-merge set and were caught only by the registered release
 gate. The lane emits ordinary pytest output only: it does not create an Assay
 verdict, coverage claim, or registered-gate receipt. This provides a supported
@@ -2944,13 +3186,71 @@ and presenting a partial suite as qualification. The
 a sibling CPU burner in the same container; the readiness handshake makes the
 fixture independent of elapsed host time.
 
+### The changed-tests lane (B573)
+
+`tooling-tests` runs a hand-maintained file list plus the caller's selectors.
+That covers the contract tests a harness edit can break, and it deliberately
+stays a fixed list. What it cannot cover is a file that did not exist when the
+list was written: the file `tests/core/test_mutation_carry_forward.py` (added in
+P-assay-06/WP3a) passed every `tooling-tests` run and failed 8 tests the first
+time the host full-suite qualification lane ran it. Every subsequent fix round
+paid a lane round trip to learn the same thing. No short pre-merge lane selected
+new test files at all: the lanes that run whole suites already did, namely the
+release-sized `tester-unified` (`assay/assay.toml` runs `pytest tests gate/tests`)
+and the host `self-qualification-provisional` lane, which runs the whole suite.
+
+The `changed-tests` lane closes that gap by asking git rather than a list. Its
+`argv` runs `tools/changed-tests-select.sh {worktree} {base}` and feeds the
+result to pytest, which is why the pin test asserts that a `{base}` token is
+present and that no fixed test-file list is: the selection is the lane's whole
+content.
+
+Why the selection is a script and not three lines of lane text:
+
+- **The merge-base, not the base.** `<base>...HEAD` is the question "what did
+  THIS branch change". A commit that landed on the base branch after the fork is
+  not this branch's change, and must not drag its test files into the run.
+- **Deletions and renames.** A deleted test file is not run (it does not exist),
+  and a renamed one is run under its new path: `--no-renames --diff-filter=d`.
+- **Fixtures are input, not tests.** `tests/fixtures/` holds test INPUT; naming a
+  fixture `test_*.py` is legal there and must not make the lane run it.
+- **Failing closed is the whole point.** The lane exists because a selection
+  failure must not read as "nothing to run". The script captures each git call
+  into a variable and checks its status; the lane captures the script's stdout
+  the same way (`selected="$(bash ...)"`) rather than through a process
+  substitution, whose reader's status is what `set -e` would see. An unknown
+  base, an unrelated history, or a tree that is not a repository exits non-zero
+  with NO list, which fails the lane. Only a genuine empty diff is exit 0 with
+  empty output, and the lane prints that it ran nothing.
+- **Path quoting is pinned, not inherited.** `-c core.quotePath=false` keeps a
+  non-ASCII filename as itself instead of git's octal-escaped quoted form, which
+  pytest would then be handed as a filename that does not exist.
+
+Why a `command` lane and not an Assay lane: there is no verdict to judge and
+nothing to mutate. The lane runs files and reports pytest's status. A green run
+creates no verdict, no coverage claim, and no registered-gate receipt, which is
+why it is diagnostic pre-merge evidence rather than a qualification.
+
+Limits, stated rather than papered over. The lane selects FILE PATHS, so a change
+to a `conftest.py`, a shared helper, a fixture, or `src/assay` selects nothing
+and the lane passes having run nothing; those remain `tooling-tests`' and the
+release lanes' job. It runs in `tester-unified`, so a test that depends on the
+host qualification environment can behave differently there. And it does not
+replace `tooling-tests`: a branch that only edits a test already on the fixed
+list still needs that lane, and an edit in one file can break a contract test in
+another.
+
 ### Unprivileged host-slice preflight for tester-unified
 
 The registered outer driver verifies that `CGROUP_PARENT_DEV_GATES` names a
 loaded, instantiated, resource-configured slice before starting gate probes.
 Its short verifier runs in the trusted interactive slice, with a private
-cgroup namespace, a three-CPU cap, no capabilities, no network, and a
-read-only host cgroupfs bind. It queries the host system manager through the
+cgroup namespace, a quarter-CPU and 128 MiB cap, no capabilities, and no
+network. When a RAM
+reservation is requested, it attempts to mount exactly one host `memory.stat`
+file read-only; if that mount fails, it retries without it and admits on the raw
+headroom. It never mounts a cgroupfs tree or changes the cgroup namespace. It
+queries the host system manager through the
 mounted system-bus socket as UID 1003, using only `GetUnit` and
 `GetProperty` calls for `LoadState`, `FragmentPath`, and the slice's
 `ControlGroup`. The driver deliberately does not mount
@@ -3502,7 +3802,7 @@ build actually wires it to (§7 — an adapter existing is not a capability):
 | `sql` | R2 only | a stdlib lexer over DDL; no coverage tool exists for it, so no R1, and A-192 forbids R3 without R1 |
 | `javascript` | R1, R2 by ingestion (B046), R3 canary (B087) | `.js`/`.jsx`/`.ts`/`.tsx` under one name (A-340). The lane runs Stryker and Assay judges its report; native `generate_mutation_sites` remains `UNSUPPORTED`. The existing import-break and uncovered-line injectors use the shared isolated R3 runner and have local real-Vitest oracles; import-break expects a clean `COMMAND_FAILED`, while uncovered-line expects `UNCOVERED_LINES`. Both dstdns canaries were qualified under Assay 9.0.0/schema v15, with retained verdicts and verifier transcripts for that release |
 | `go` | R1 only (A-394) | requires the real Go toolchain for source-derived statement positions (A-217); R2 and R3 have no producer path and are not registered |
-| `rust` | R1 (B243), R2 by ingestion (B245) | changed-line LCOV judgment; the adapter normalizes stable cargo-llvm-cov's marker-only zero branch totals before the shared parser. R2 is only the ingested `cargo-mutants-outcomes` report (mutation format and R0 result-report format; the lane runs cargo-mutants with `--test-tool nextest` and the `{assay.changed_diff}` argv placeholder), with no native `generate_mutation_sites`; no consumer has adopted it yet. R3 is not registered |
+| `rust` | R1 (B243), R2 by ingestion (B245) | changed-line LCOV judgment; the adapter normalizes stable cargo-llvm-cov's marker-only zero branch totals before the shared parser. R2 is only the ingested `cargo-mutants-outcomes` report (mutation format and R0 result-report format; the lane runs cargo-mutants with `--test-tool nextest` and the `{assay.changed_diff}` argv placeholder), with no native `generate_mutation_sites`; hostobs has a hand-run consumer lane, but no release gate runs it. R3 is not registered |
 
 ### R3 import-break receipt attribution
 

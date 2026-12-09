@@ -1,6 +1,6 @@
 //! The strict request-argument reader (design R4, R14 to R17) and the `hello`, `status`,
-//! `current`, `subscribe` and `unsubscribe` argument schemas (WIRE.md sections 4.2, 4.4 to 4.7,
-//! 8.3).
+//! `current`, `subscribe`, `unsubscribe`, snapshot, history and process argument entry points
+//! (WIRE.md sections 4.2, 4.4 to 4.11, 8.3).
 //!
 //! Serde is not used for requests: it accepts duplicate keys in map-typed objects, its
 //! recursion limit is not 8 and `detail.key` would have to be scraped from error text. The
@@ -24,9 +24,13 @@
 
 use core::ops::Range;
 use core::str::Chars;
+use std::collections::BTreeMap;
 
 use hostobs_proto::envelope::{members_up_to, EnvelopeError, Kind, Member};
 
+use crate::backend::{
+    AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, EventCtxKeyView,
+};
 use crate::limits::IntervalRule;
 use crate::selection::{
     Sel, Selection, SelectionError, MAX_ENTITIES, MAX_METRICS, MAX_NAME_BYTES, MAX_PATH_BYTES,
@@ -43,6 +47,38 @@ pub const MAX_CLIENT_BYTES: usize = 64;
 
 /// Longest echoed key (R14).
 pub const MAX_KEY_ECHO: usize = 64;
+
+/// Checked arguments for the `events` window request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EventsArgs {
+    /// Inclusive lower real-time bound.
+    pub from_real_ns: i64,
+    /// Exclusive upper real-time bound.
+    pub to_real_ns: i64,
+    /// Optional event-name filter; empty means every name.
+    pub names: Vec<String>,
+    /// Maximum number of items in this page.
+    pub limit: u32,
+    /// Opaque continuation cursor.
+    pub cursor: Option<String>,
+}
+
+/// Checked arguments for the `spans` window request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpansArgs {
+    /// Inclusive lower real-time bound.
+    pub from_real_ns: i64,
+    /// Exclusive upper real-time bound.
+    pub to_real_ns: i64,
+    /// Optional begin-name filter; empty means every name.
+    pub names: Vec<String>,
+    /// Required begin-context filter; empty matches every span.
+    pub ctx: BTreeMap<EventCtxKeyView, String>,
+    /// Maximum number of items in this page.
+    pub limit: u32,
+    /// Opaque continuation cursor.
+    pub cursor: Option<String>,
+}
 
 /// Most digits of an integer (`u64::MAX` has 20).
 const MAX_DIGITS: usize = 20;
@@ -149,12 +185,25 @@ impl<'a> Obj<'a> {
         self.members.is_empty()
     }
 
+    /// The schema path of this object.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     fn key_of(&self, member: &Member) -> &'a [u8] {
         self.text.get(member.key.clone()).unwrap_or_default()
     }
 
     fn raw(&self, member: &Member) -> &'a [u8] {
         self.text.get(member.value.clone()).unwrap_or_default()
+    }
+
+    fn required(&self, name: &str) -> Result<&Member, ArgError> {
+        self.members
+            .iter()
+            .find(|member| self.key_of(member) == name.as_bytes())
+            .ok_or_else(|| fail(&join(&self.path, name)))
     }
 
     /// Every member's key must be one of `allowed`.
@@ -496,6 +545,306 @@ fn is_control(c: char) -> bool {
     u32::from(c) < 0x20 || u32::from(c) == 0x7F
 }
 
+fn has_control(text: &str) -> bool {
+    text.chars().any(is_control)
+}
+
+fn is_event_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z'))
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+}
+
+struct EventPageParts {
+    from_real_ns: i64,
+    to_real_ns: i64,
+    names: Vec<String>,
+    limit: u32,
+    cursor: Option<String>,
+}
+
+fn event_page_parts(object: &Obj<'_>) -> Result<EventPageParts, ArgError> {
+    let from_real_ns = object.int("from_real_ns")?;
+    let to_real_ns = object.int("to_real_ns")?;
+    if from_real_ns > to_real_ns {
+        return Err(fail("to_real_ns"));
+    }
+    let elements = object.elements("names")?;
+    if elements.len() > 16 {
+        return Err(fail("names"));
+    }
+    let mut names = Vec::with_capacity(elements.len());
+    for (kind, raw) in elements {
+        if kind != Kind::Str {
+            return Err(fail("names"));
+        }
+        let name = unescape(raw, 64).ok_or_else(|| fail("names"))?;
+        if !is_event_name(&name) || names.iter().any(|known| known == &name) {
+            return Err(fail("names"));
+        }
+        names.push(name);
+    }
+    let limit = u32::try_from(object.uint("limit", 1000)?).map_err(|_| fail("limit"))?;
+    if limit == 0 {
+        return Err(fail("limit"));
+    }
+    let cursor_member = object.required("cursor")?;
+    let cursor = if cursor_member.kind == Kind::Null {
+        None
+    } else if cursor_member.kind == Kind::Str {
+        let value = unescape(object.raw(cursor_member), 256).ok_or_else(|| fail("cursor"))?;
+        if has_control(&value) {
+            return Err(fail("cursor"));
+        }
+        Some(value)
+    } else {
+        return Err(fail("cursor"));
+    };
+    Ok(EventPageParts {
+        from_real_ns,
+        to_real_ns,
+        names,
+        limit,
+        cursor,
+    })
+}
+
+/// Read the complete `events` page request schema.
+pub fn events(args: &[u8]) -> Result<EventsArgs, ArgError> {
+    let object = Obj::parse(args, "")?;
+    object.only(&["from_real_ns", "to_real_ns", "names", "limit", "cursor"])?;
+    let page = event_page_parts(&object)?;
+    Ok(EventsArgs {
+        from_real_ns: page.from_real_ns,
+        to_real_ns: page.to_real_ns,
+        names: page.names,
+        limit: page.limit,
+        cursor: page.cursor,
+    })
+}
+
+fn context_key(name: &[u8]) -> Option<EventCtxKeyView> {
+    match name {
+        b"run" => Some(EventCtxKeyView::Run),
+        b"lane" => Some(EventCtxKeyView::Lane),
+        b"candidate" => Some(EventCtxKeyView::Candidate),
+        b"txn" => Some(EventCtxKeyView::Txn),
+        b"session" => Some(EventCtxKeyView::Session),
+        _ => None,
+    }
+}
+
+/// Read the complete `spans` page request schema.
+pub fn spans(args: &[u8]) -> Result<SpansArgs, ArgError> {
+    let object = Obj::parse(args, "")?;
+    object.only(&[
+        "from_real_ns",
+        "to_real_ns",
+        "names",
+        "ctx",
+        "limit",
+        "cursor",
+    ])?;
+    let page = event_page_parts(&object)?;
+    let context = object.object("ctx")?;
+    let mut ctx = BTreeMap::new();
+    for member in &context.members {
+        let raw_key = context.key_of(member);
+        let key = context_key(raw_key).ok_or_else(|| fail(&key_path("ctx", raw_key)))?;
+        if member.kind != Kind::Str {
+            return Err(fail(&join("ctx", key.name())));
+        }
+        let value = unescape(context.raw(member), 128)
+            .filter(|value| !value.is_empty() && !has_control(value))
+            .ok_or_else(|| fail(&join("ctx", key.name())))?;
+        ctx.insert(key, value);
+    }
+    Ok(SpansArgs {
+        from_real_ns: page.from_real_ns,
+        to_real_ns: page.to_real_ns,
+        names: page.names,
+        ctx,
+        limit: page.limit,
+        cursor: page.cursor,
+    })
+}
+
+fn event_string(
+    object: &Obj<'_>,
+    name: &str,
+    max: usize,
+    nonempty: bool,
+) -> Result<String, ArgError> {
+    let value = object.string(name, max)?;
+    if (nonempty && value.is_empty()) || has_control(&value) {
+        return Err(fail(&join(&object.path, name)));
+    }
+    Ok(value)
+}
+
+fn nullable_event_string(
+    object: &Obj<'_>,
+    name: &str,
+    max: usize,
+    nonempty: bool,
+) -> Result<Option<String>, ArgError> {
+    let member = object.required(name)?;
+    if member.kind == Kind::Null {
+        return Ok(None);
+    }
+    if member.kind != Kind::Str {
+        return Err(fail(&join(&object.path, name)));
+    }
+    let value = match unescape(object.raw(member), max) {
+        Some(value) => value,
+        None => return Err(fail(&join(&object.path, name))),
+    };
+    if (nonempty && value.is_empty()) || has_control(&value) {
+        return Err(fail(&join(&object.path, name)));
+    }
+    Ok(Some(value))
+}
+
+fn annotate_kind(object: &Obj<'_>) -> Result<AnnotateKind, ArgError> {
+    match event_string(object, "kind", 5, true)?.as_str() {
+        "begin" => Ok(AnnotateKind::Begin),
+        "end" => Ok(AnnotateKind::End),
+        "point" => Ok(AnnotateKind::Point),
+        _ => Err(fail("kind")),
+    }
+}
+
+fn annotate_ctx(object: &Obj<'_>) -> Result<BTreeMap<AnnotateCtxKey, String>, ArgError> {
+    let ctx = object.object("ctx")?;
+    ctx.only(&["run", "lane", "candidate", "txn", "session"])?;
+    let mut values = BTreeMap::new();
+    for member in &ctx.members {
+        let key = ctx.key_of(member);
+        let name = core::str::from_utf8(key).unwrap_or_default();
+        let key = match name {
+            "run" => AnnotateCtxKey::Run,
+            "lane" => AnnotateCtxKey::Lane,
+            "candidate" => AnnotateCtxKey::Candidate,
+            "txn" => AnnotateCtxKey::Txn,
+            "session" => AnnotateCtxKey::Session,
+            _ => return Err(fail(&key_path("ctx", key))),
+        };
+        if member.kind != Kind::Str {
+            return Err(fail(&join("ctx", name)));
+        }
+        let value = match unescape(ctx.raw(member), 128) {
+            Some(value) if !value.is_empty() && !has_control(&value) => value,
+            _ => return Err(fail(&join("ctx", name))),
+        };
+        values.insert(key, value);
+    }
+    Ok(values)
+}
+
+/// The accepted attributes and, for a keyed point event, its `(boot_id, seq)` identity.
+type AnnotateAttrs = (BTreeMap<String, String>, Option<(String, u64)>);
+
+fn annotate_attrs(object: &Obj<'_>, kind: AnnotateKind) -> Result<AnnotateAttrs, ArgError> {
+    let attrs = object.object("attrs")?;
+    if attrs.len() > 8 {
+        return Err(fail("attrs"));
+    }
+    let mut values = BTreeMap::new();
+    for member in &attrs.members {
+        let raw_key = attrs.key_of(member);
+        let path = key_path("attrs", raw_key);
+        let Some(key) = core::str::from_utf8(raw_key).ok() else {
+            return Err(fail("attrs"));
+        };
+        if key.len() > 64 || !is_event_name(key) {
+            return Err(fail(&path));
+        }
+        if matches!(key, "uid" | "gid" | "pid" | "comm" | "peer" | "issuer") {
+            return Err(fail(&path));
+        }
+        if member.kind != Kind::Str {
+            return Err(fail(&path));
+        }
+        let value = match unescape(attrs.raw(member), 256) {
+            Some(value) if !has_control(&value) => value,
+            _ => return Err(fail(&path)),
+        };
+        values.insert(key.to_string(), value);
+    }
+
+    let boot_id = values.get("boot_id").cloned();
+    let seq = values.get("seq").cloned();
+    if kind != AnnotateKind::Point && (boot_id.is_some() || seq.is_some()) {
+        return Err(fail("attrs.boot_id"));
+    }
+    let idempotency = match (boot_id, seq) {
+        (None, None) => None,
+        (Some(_), None) => return Err(fail("attrs.seq")),
+        (None, Some(_)) => return Err(fail("attrs.boot_id")),
+        (Some(boot_id), Some(seq)) => {
+            if !(1..=128).contains(&boot_id.len()) {
+                return Err(fail("attrs.boot_id"));
+            }
+            let seq = parse_uint(seq.as_bytes()).ok_or_else(|| fail("attrs.seq"))?;
+            Some((boot_id, seq))
+        }
+    };
+    Ok((values, idempotency))
+}
+
+/// Read the complete `annotate` schema from WIRE.md section 4.12.
+///
+/// # Errors
+///
+/// An [`ArgError`] naming the first malformed or unknown argument.
+pub fn annotate(args: &[u8]) -> Result<AnnotateArgs, ArgError> {
+    let object = Obj::parse(args, "")?;
+    object.only(&["kind", "name", "key", "ctx", "outcome", "code", "attrs"])?;
+    let kind = annotate_kind(&object)?;
+    let name = event_string(&object, "name", 64, true)?;
+    if !is_event_name(&name)
+        || (name.starts_with("thrashguard.")
+            && !matches!(name.as_str(), "thrashguard.freeze" | "thrashguard.thaw"))
+    {
+        return Err(fail("name"));
+    }
+    let key = nullable_event_string(&object, "key", 64, true)?;
+    let ctx = annotate_ctx(&object)?;
+    let outcome_text = nullable_event_string(&object, "outcome", 16, true)?;
+    let outcome = match outcome_text.as_deref() {
+        None if kind != AnnotateKind::End => None,
+        None => return Err(fail("outcome")),
+        Some("ok") => Some(AnnotateOutcome::Ok),
+        Some("fail") => Some(AnnotateOutcome::Fail),
+        Some("error") => Some(AnnotateOutcome::Error),
+        Some("skipped") => Some(AnnotateOutcome::Skipped),
+        Some("cancelled") => Some(AnnotateOutcome::Cancelled),
+        Some("timeout") => Some(AnnotateOutcome::Timeout),
+        Some("abandoned") => Some(AnnotateOutcome::Abandoned),
+        Some(_) => return Err(fail("outcome")),
+    };
+    if kind == AnnotateKind::End && outcome.is_none() {
+        return Err(fail("outcome"));
+    }
+    if kind != AnnotateKind::End && outcome.is_some() {
+        return Err(fail("outcome"));
+    }
+    let code = nullable_event_string(&object, "code", 64, true)?;
+    let (attrs, idempotency) = annotate_attrs(&object, kind)?;
+    Ok(AnnotateArgs {
+        kind,
+        name,
+        key,
+        ctx,
+        outcome,
+        code,
+        attrs,
+        idempotency,
+    })
+}
+
 /// Read the `hello` arguments `{"client": str, "proto": {"major": u16, "minor": u16}}`: both
 /// members required, `client` 0 to 64 decoded bytes without a control character below 0x20 or
 /// 0x7F (R17).
@@ -546,13 +895,26 @@ fn entity(object: &Obj<'_>) -> Result<Sel, ArgError> {
     if object.len() != 1 {
         return Err(fail(&object.path));
     }
-    object.only(&["inc", "path", "prefix", "all"])?;
+    object.only(&["inc", "cgroup_id", "path", "prefix", "all"])?;
     let Some(member) = object.members.first() else {
         return Err(fail(&object.path));
     };
     let key = object.key_of(member);
     match key {
         b"inc" => object.uint("inc", u64::MAX).map(Sel::Inc),
+        b"cgroup_id" => {
+            let id = object.object("cgroup_id")?;
+            id.only(&["dev", "inode"])?;
+            let dev = id.uint("dev", u64::MAX)?;
+            if dev == 0 {
+                return Err(fail(&join(&id.path, "dev")));
+            }
+            let inode = id.uint("inode", u64::MAX)?;
+            if inode == 0 {
+                return Err(fail(&join(&id.path, "inode")));
+            }
+            Ok(Sel::CgroupId { dev, inode })
+        }
         b"path" => {
             let path = join(&object.path, "path");
             if member.kind != Kind::Str {
@@ -690,12 +1052,15 @@ pub fn negotiate(client_minor: u16, server_minor: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_key, current, hello, negotiate, parse_int, parse_uint, split_array, status,
-        subscribe, unescape, unsubscribe, ArgError, HelloArgs, Obj, MAX_ELEMENTS, MAX_MEMBERS,
+        bounded_key, current, events, hello, negotiate, parse_int, parse_uint, spans, split_array,
+        status, subscribe, unescape, unsubscribe, ArgError, EventsArgs, HelloArgs, Obj,
+        MAX_ELEMENTS, MAX_MEMBERS,
     };
+    use crate::backend::EventCtxKeyView;
     use crate::limits::IntervalRule;
+    use std::collections::BTreeMap;
 
-    const PROTO: &str = "{\"major\":1,\"minor\":1}";
+    const PROTO: &str = "{\"major\":1,\"minor\":2}";
 
     /// `~` stands for a backslash, so no backslash-u sequence appears in this source.
     fn bs(text: &str) -> String {
@@ -725,6 +1090,39 @@ mod tests {
         }
     }
 
+    fn annotate_refused(raw: &str) -> String {
+        let text = bs(raw);
+        match super::annotate(text.as_bytes()) {
+            Ok(args) => panic!("accepted {args:?}"),
+            Err(error) => error.key,
+        }
+    }
+
+    fn events_refused(raw: &str) -> String {
+        let text = bs(raw);
+        match events(text.as_bytes()) {
+            Ok(args) => panic!("accepted {args:?}"),
+            Err(error) => error.key,
+        }
+    }
+
+    fn spans_refused(raw: &str) -> String {
+        let text = bs(raw);
+        match spans(text.as_bytes()) {
+            Ok(args) => panic!("accepted {args:?}"),
+            Err(error) => error.key,
+        }
+    }
+
+    const VALID_EVENTS: &str =
+        r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#;
+
+    fn point_args(attrs: &str, ctx: &str) -> String {
+        format!(
+            r#"{{"kind":"point","name":"run","key":null,"ctx":{ctx},"outcome":null,"code":null,"attrs":{attrs}}}"#
+        )
+    }
+
     fn minor_of(raw: &str) -> Result<u16, ArgError> {
         let proto = format!("{{\"major\":1,\"minor\":{raw}}}");
         let text = hello_text("a", &proto);
@@ -737,7 +1135,7 @@ mod tests {
         let expect = HelloArgs {
             client: "probe".to_string(),
             major: 1,
-            minor: 1,
+            minor: 2,
         };
         assert_eq!(hello(text.as_bytes()), Ok(expect));
         let spaced = " { \"proto\" : { \"minor\" : 0 , \"major\" : 1 } , \"client\" : \"\" } ";
@@ -1181,6 +1579,583 @@ mod tests {
                 b"null".as_slice(),
             ]
         );
+    }
+
+    #[test]
+    fn annotate_requires_all_seven_members_and_rejects_unknown_or_duplicate_members() {
+        let point = point_args("{}", "{}");
+        let accepted = super::annotate(point.as_bytes()).expect("valid point");
+        assert_eq!(accepted.name, "run");
+        assert_eq!(accepted.key, None);
+        assert_eq!(accepted.outcome, None);
+        assert_eq!(accepted.code, None);
+
+        for (member, key) in [
+            ("\"kind\":\"point\",", "kind"),
+            ("\"name\":\"run\",", "name"),
+            ("\"key\":null,", "key"),
+            ("\"ctx\":{},", "ctx"),
+            ("\"outcome\":null,", "outcome"),
+            ("\"code\":null,", "code"),
+            (",\"attrs\":{}", "attrs"),
+        ] {
+            assert_eq!(
+                annotate_refused(&point.replace(member, "")),
+                key,
+                "{member}"
+            );
+        }
+
+        let unknown = point.replace("\"attrs\":{}}", "\"attrs\":{},\"t_mono_ns\":1}");
+        assert_eq!(annotate_refused(&unknown), "t_mono_ns");
+        let duplicate = point.replace("\"attrs\":{}}", "\"attrs\":{},\"kind\":\"point\"}");
+        assert_eq!(annotate_refused(&duplicate), "kind");
+        let duplicate_attr = point.replace("\"attrs\":{}", "\"attrs\":{\"a\":\"x\",\"a\":\"y\"}");
+        assert_eq!(annotate_refused(&duplicate_attr), "attrs.a");
+    }
+
+    #[test]
+    fn annotate_schema_refusals_report_names_and_field_paths() {
+        for (name, key) in [
+            ("Bad", "name"),
+            ("1run", "name"),
+            ("thrashguard.other", "name"),
+        ] {
+            let text =
+                point_args("{}", "{}").replace("\"name\":\"run\"", &format!("\"name\":\"{name}\""));
+            assert_eq!(annotate_refused(&text), key, "{name}");
+        }
+        let long_name = format!("\"name\":\"{}\"", "n".repeat(65));
+        let text = point_args("{}", "{}").replace("\"name\":\"run\"", &long_name);
+        assert_eq!(annotate_refused(&text), "name");
+
+        let invalid_strings = [
+            ("key", String::from("\"\""), "key"),
+            ("key", format!("\"{}\"", "k".repeat(65)), "key"),
+            ("key", String::from("\"~u0000\""), "key"),
+            ("key", String::from("\"~u001f\""), "key"),
+            ("key", String::from("\"~u007f\""), "key"),
+            ("code", String::from("\"\""), "code"),
+            ("code", format!("\"{}\"", "c".repeat(65)), "code"),
+            ("code", String::from("\"~u0000\""), "code"),
+            ("code", String::from("\"x~u001f\""), "code"),
+            ("code", String::from("\"x~u007f\""), "code"),
+        ];
+        for (member, value, key) in invalid_strings {
+            let needle = format!("\"{member}\":null");
+            let text = point_args("{}", "{}").replace(&needle, &format!("\"{member}\":{value}"));
+            assert_eq!(annotate_refused(&text), key, "{member}={value}");
+        }
+        for control in (0_u32..=0x1f).chain([0x7f]) {
+            let escaped = format!("~u{control:04x}");
+            for member in ["key", "code"] {
+                let text = point_args("{}", "{}").replace(
+                    &format!("\"{member}\":null"),
+                    &format!("\"{member}\":\"{escaped}\""),
+                );
+                assert_eq!(
+                    annotate_refused(&text),
+                    member,
+                    "U+{control:04X} in {member}"
+                );
+            }
+            let ctx = format!("{{\"run\":\"{escaped}\"}}");
+            assert_eq!(
+                annotate_refused(&point_args("{}", &ctx)),
+                "ctx.run",
+                "U+{control:04X} in ctx"
+            );
+            let attrs = format!("{{\"a\":\"{escaped}\"}}");
+            assert_eq!(
+                annotate_refused(&point_args(&attrs, "{}")),
+                "attrs.a",
+                "U+{control:04X} in attrs"
+            );
+            let name = point_args("{}", "{}")
+                .replace("\"name\":\"run\"", &format!("\"name\":\"run{escaped}\""));
+            assert_eq!(annotate_refused(&name), "name", "U+{control:04X} in name");
+        }
+        let key64 = "k".repeat(64);
+        let code64 = "c".repeat(64);
+        let bounded = point_args("{}", "{}")
+            .replace("\"key\":null", &format!("\"key\":\"{key64}\""))
+            .replace("\"code\":null", &format!("\"code\":\"{code64}\""));
+        assert!(super::annotate(bounded.as_bytes()).is_ok());
+
+        let invalid_ctx = vec![
+            (String::from("{\"bad\":\"x\"}"), "ctx.bad"),
+            (String::from("{\"run\":\"\"}"), "ctx.run"),
+            (String::from("{\"run\":\"~u001f\"}"), "ctx.run"),
+            (format!("{{\"run\":\"{}\"}}", "x".repeat(129)), "ctx.run"),
+        ];
+        for (ctx, key) in invalid_ctx {
+            assert_eq!(annotate_refused(&point_args("{}", &ctx)), key, "{ctx}");
+        }
+
+        let nine = (0..9)
+            .map(|index| format!("\"a{index}\":\"v\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            annotate_refused(&point_args(&format!("{{{nine}}}"), "{}")),
+            "attrs"
+        );
+        assert_eq!(annotate_refused(&point_args("[]", "{}")), "attrs");
+        for name in ["uid", "gid", "pid", "comm", "peer", "issuer"] {
+            let attrs = format!("{{\"{name}\":\"x\"}}");
+            assert_eq!(
+                annotate_refused(&point_args(&attrs, "{}")),
+                format!("attrs.{name}"),
+                "{name}"
+            );
+        }
+
+        let long_key = "k".repeat(65);
+        assert_eq!(
+            annotate_refused(&point_args(&format!("{{\"{long_key}\":\"x\"}}"), "{}")),
+            "attrs"
+        );
+        let long_value = "v".repeat(257);
+        assert_eq!(
+            annotate_refused(&point_args(&format!("{{\"a\":\"{long_value}\"}}"), "{}")),
+            "attrs.a"
+        );
+        for escaped in ["~u0000", "~u001f", "~u007f"] {
+            assert_eq!(
+                annotate_refused(&point_args(&format!("{{\"a\":\"{escaped}\"}}"), "{}")),
+                "attrs.a",
+                "{escaped}"
+            );
+            assert_eq!(
+                annotate_refused(&point_args("{}", &format!("{{\"run\":\"{escaped}\"}}"))),
+                "ctx.run",
+                "{escaped}"
+            );
+        }
+
+        let empty_attr = super::annotate(point_args("{\"a\":\"\"}", "{}").as_bytes())
+            .expect("empty attrs value");
+        assert_eq!(empty_attr.attrs.get("a").map(String::as_str), Some(""));
+        let quoted = point_args(r#"{"a":"quote: ~u0022 slash: ~u005c"}"#, "{}");
+        assert!(super::annotate(quoted.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn annotate_keeps_every_context_key_and_names_a_member_of_the_wrong_type() {
+        use crate::backend::AnnotateCtxKey;
+
+        let ctx = r#"{"run":"r","lane":"l","candidate":"c","txn":"t","session":"s"}"#;
+        let accepted = super::annotate(point_args("{}", ctx).as_bytes()).expect("full context");
+        let kept: Vec<(AnnotateCtxKey, &str)> = accepted
+            .ctx
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                (AnnotateCtxKey::Run, "r"),
+                (AnnotateCtxKey::Lane, "l"),
+                (AnnotateCtxKey::Candidate, "c"),
+                (AnnotateCtxKey::Txn, "t"),
+                (AnnotateCtxKey::Session, "s"),
+            ]
+        );
+
+        let point = point_args("{}", "{}");
+        for (member, value, key) in [
+            ("\"kind\":\"point\"", "\"kind\":\"mark\"", "kind"),
+            ("\"key\":null", "\"key\":1", "key"),
+            ("\"code\":null", "\"code\":false", "code"),
+            ("\"outcome\":null", "\"outcome\":[]", "outcome"),
+        ] {
+            let text = point.replace(member, value);
+            assert_eq!(annotate_refused(&text), key, "{value}");
+        }
+        assert_eq!(
+            annotate_refused(&point_args("{}", "{\"lane\":1}")),
+            "ctx.lane"
+        );
+        assert_eq!(annotate_refused(&point_args("{\"a\":1}", "{}")), "attrs.a");
+        assert_eq!(
+            annotate_refused(&point_args("{\"A\":\"x\"}", "{}")),
+            "attrs.A"
+        );
+    }
+
+    #[test]
+    fn annotate_outcome_and_point_idempotency_rules_are_exact() {
+        let end = r#"{"kind":"end","name":"run","key":null,"ctx":{},"outcome":"ok","code":null,"attrs":{}}"#;
+        assert_eq!(
+            super::annotate(end.as_bytes()).expect("end").outcome,
+            Some(crate::backend::AnnotateOutcome::Ok)
+        );
+        for outcome in [
+            "fail",
+            "error",
+            "skipped",
+            "cancelled",
+            "timeout",
+            "abandoned",
+        ] {
+            let text = end.replace("\"ok\"", &format!("\"{outcome}\""));
+            assert!(super::annotate(text.as_bytes()).is_ok(), "{outcome}");
+        }
+        assert_eq!(
+            annotate_refused(&end.replace("\"outcome\":\"ok\"", "\"outcome\":null")),
+            "outcome"
+        );
+        assert_eq!(
+            annotate_refused(&end.replace("\"outcome\":\"ok\"", "\"outcome\":\"success\"")),
+            "outcome"
+        );
+        assert_eq!(
+            annotate_refused(
+                &point_args("{}", "{}").replace("\"outcome\":null", "\"outcome\":\"ok\"")
+            ),
+            "outcome"
+        );
+
+        let attrs = "{\"boot_id\":\"boot\",\"seq\":\"7\"}";
+        let point = super::annotate(point_args(attrs, "{}").as_bytes()).expect("keyed point");
+        assert_eq!(point.idempotency, Some((String::from("boot"), 7)));
+        let max_boot = "b".repeat(128);
+        let max_pair = format!("{{\"boot_id\":\"{max_boot}\",\"seq\":\"18446744073709551615\"}}");
+        assert!(super::annotate(point_args(&max_pair, "{}").as_bytes()).is_ok());
+        let oversized_boot = format!("{{\"boot_id\":\"{}\",\"seq\":\"7\"}}", "b".repeat(129));
+        assert_eq!(
+            annotate_refused(&point_args(&oversized_boot, "{}")),
+            "attrs.boot_id"
+        );
+        assert_eq!(
+            annotate_refused(&point_args("{\"boot_id\":\"boot\"}", "{}")),
+            "attrs.seq"
+        );
+        assert_eq!(
+            annotate_refused(&point_args("{\"seq\":\"7\"}", "{}")),
+            "attrs.boot_id"
+        );
+        assert_eq!(
+            annotate_refused(&point_args("{\"boot_id\":\"\",\"seq\":\"7\"}", "{}")),
+            "attrs.boot_id"
+        );
+        assert_eq!(
+            annotate_refused(&point_args("{\"boot_id\":\"boot\",\"seq\":\"07\"}", "{}")),
+            "attrs.seq"
+        );
+        assert_eq!(
+            annotate_refused(&point_args(
+                "{\"boot_id\":\"boot\",\"seq\":\"18446744073709551616\"}",
+                "{}"
+            )),
+            "attrs.seq"
+        );
+        for kind in ["begin", "end"] {
+            let text = point_args(attrs, "{}").replace("\"point\"", &format!("\"{kind}\""));
+            let text = if kind == "end" {
+                text.replace("\"outcome\":null", "\"outcome\":\"ok\"")
+            } else {
+                text
+            };
+            assert_eq!(annotate_refused(&text), "attrs.boot_id", "{kind}");
+        }
+    }
+
+    #[test]
+    fn events_requires_every_member_and_reports_each_schema_path() {
+        assert_eq!(
+            events(VALID_EVENTS.as_bytes()).expect("valid request"),
+            EventsArgs {
+                from_real_ns: 0,
+                to_real_ns: 1,
+                names: Vec::new(),
+                limit: 1,
+                cursor: None,
+            }
+        );
+        for (text, key) in [
+            (
+                r#"{"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
+                "from_real_ns",
+            ),
+            (
+                r#"{"from_real_ns":0,"names":[],"limit":1,"cursor":null}"#,
+                "to_real_ns",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"limit":1,"cursor":null}"#,
+                "names",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"cursor":null}"#,
+                "limit",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1}"#,
+                "cursor",
+            ),
+        ] {
+            assert_eq!(events_refused(text), key, "missing {key}");
+        }
+        for (text, key) in [
+            (
+                VALID_EVENTS.replace("\"from_real_ns\":0", "\"from_real_ns\":\"0\""),
+                "from_real_ns",
+            ),
+            (
+                VALID_EVENTS.replace("\"to_real_ns\":1", "\"to_real_ns\":null"),
+                "to_real_ns",
+            ),
+            (
+                VALID_EVENTS.replace("\"names\":[]", "\"names\":{}"),
+                "names",
+            ),
+            (
+                VALID_EVENTS.replace("\"limit\":1", "\"limit\":\"1\""),
+                "limit",
+            ),
+            (
+                VALID_EVENTS.replace("\"cursor\":null", "\"cursor\":true"),
+                "cursor",
+            ),
+        ] {
+            assert_eq!(events_refused(&text), key, "wrong type for {key}");
+        }
+    }
+
+    #[test]
+    fn events_filters_and_bounds_are_exact() {
+        let seventeen = (0..17)
+            .map(|index| format!("\"name{index}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            events_refused(
+                &VALID_EVENTS.replace("\"names\":[]", &format!("\"names\":[{seventeen}]"))
+            ),
+            "names"
+        );
+        assert_eq!(
+            events_refused(&VALID_EVENTS.replace("\"names\":[]", "\"names\":[\"run\",\"run\"]")),
+            "names"
+        );
+        assert_eq!(
+            events_refused(&VALID_EVENTS.replace("\"names\":[]", "\"names\":[\"Bad\"]")),
+            "names"
+        );
+        let overlong_name = format!("\"{}\"", "a".repeat(65));
+        assert_eq!(
+            events_refused(
+                &VALID_EVENTS.replace("\"names\":[]", &format!("\"names\":[{overlong_name}]"))
+            ),
+            "names"
+        );
+        let thrashguard =
+            VALID_EVENTS.replace("\"names\":[]", "\"names\":[\"thrashguard.custom\"]");
+        assert_eq!(
+            events(thrashguard.as_bytes()).expect("filter name").names,
+            [String::from("thrashguard.custom")]
+        );
+        assert_eq!(
+            events_refused(&VALID_EVENTS.replace("\"limit\":1", "\"limit\":0")),
+            "limit"
+        );
+        assert_eq!(
+            events_refused(&VALID_EVENTS.replace("\"limit\":1", "\"limit\":1001")),
+            "limit"
+        );
+        let overlong_cursor = "x".repeat(257);
+        assert_eq!(
+            events_refused(&VALID_EVENTS.replace(
+                "\"cursor\":null",
+                &format!("\"cursor\":\"{overlong_cursor}\""),
+            )),
+            "cursor"
+        );
+        for control in ["\\n", "\\u007f"] {
+            assert_eq!(
+                events_refused(
+                    &VALID_EVENTS
+                        .replace("\"cursor\":null", &format!("\"cursor\":\"x{control}\""),)
+                ),
+                "cursor",
+                "control escape {control} must be refused independently"
+            );
+        }
+        assert_eq!(
+            events_refused(
+                &VALID_EVENTS.replace("\"cursor\":null", "\"cursor\":\"x\" ,\"ctx\":{}")
+            ),
+            "ctx"
+        );
+        let reversed = VALID_EVENTS.replace("\"from_real_ns\":0", "\"from_real_ns\":2");
+        assert_eq!(events_refused(&reversed), "to_real_ns");
+        let equal = VALID_EVENTS.replace("\"to_real_ns\":1", "\"to_real_ns\":0");
+        assert_eq!(
+            events(equal.as_bytes()).expect("empty window").from_real_ns,
+            0
+        );
+    }
+
+    #[test]
+    fn spans_requires_all_six_members_and_reuses_the_events_bounds() {
+        let valid =
+            r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{},"limit":1,"cursor":null}"#;
+        let parsed = spans(valid.as_bytes()).expect("empty ctx is legal");
+        assert_eq!(parsed.ctx, BTreeMap::new());
+        assert_eq!(parsed.names, Vec::<String>::new());
+        for (raw, key) in [
+            (
+                r#"{"to_real_ns":1,"names":[],"ctx":{},"limit":1,"cursor":null}"#,
+                "from_real_ns",
+            ),
+            (
+                r#"{"from_real_ns":0,"names":[],"ctx":{},"limit":1,"cursor":null}"#,
+                "to_real_ns",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"ctx":{},"limit":1,"cursor":null}"#,
+                "names",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
+                "ctx",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{}}"#,
+                "limit",
+            ),
+            (
+                r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{},"limit":1}"#,
+                "cursor",
+            ),
+        ] {
+            assert_eq!(spans_refused(raw), key, "missing {key}");
+        }
+        for (raw, key) in [
+            (
+                valid.replace("\"from_real_ns\":0", "\"from_real_ns\":\"0\""),
+                "from_real_ns",
+            ),
+            (
+                valid.replace("\"to_real_ns\":1", "\"to_real_ns\":null"),
+                "to_real_ns",
+            ),
+            (
+                valid.replace("\"names\":[]", "\"names\":[\"run\",\"run\"]"),
+                "names",
+            ),
+            (valid.replace("\"ctx\":{}", "\"ctx\":null"), "ctx"),
+            (valid.replace("\"limit\":1", "\"limit\":0"), "limit"),
+            (
+                valid.replace("\"cursor\":null", "\"cursor\":true"),
+                "cursor",
+            ),
+        ] {
+            assert_eq!(spans_refused(&raw), key, "invalid {key}");
+        }
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"other\":\"x\"}")),
+            "ctx.other"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"run\":\"\"}")),
+            "ctx.run"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"run\":1}")),
+            "ctx.run"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"ctx\":{}",
+                &format!("\"ctx\":{{\"run\":\"{}\"}}", "x".repeat(129))
+            )),
+            "ctx.run"
+        );
+        for control in ["\\n", "\\u007f"] {
+            assert_eq!(
+                spans_refused(
+                    &valid.replace("\"ctx\":{}", &format!("\"ctx\":{{\"run\":\"x{control}\"}}"))
+                ),
+                "ctx.run"
+            );
+        }
+        assert_eq!(
+            spans_refused(&valid.replace("\"from_real_ns\":0", "\"from_real_ns\":2")),
+            "to_real_ns"
+        );
+        let too_many_names = format!(
+            "\"names\":[{}]",
+            (0..17)
+                .map(|index| format!("\"n{index}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"names\":[]", &too_many_names)),
+            "names"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"names\":[]",
+                &format!("\"names\":[\"{}\"]", "n".repeat(65))
+            )),
+            "names"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"names\":[]", "\"names\":[\"Bad\"]")),
+            "names"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace("\"limit\":1", "\"limit\":1001")),
+            "limit"
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"cursor\":null",
+                &format!("\"cursor\":\"{}\"", "x".repeat(257))
+            )),
+            "cursor"
+        );
+        for control in ["\\n", "\\u007f"] {
+            assert_eq!(
+                spans_refused(
+                    &valid.replace("\"cursor\":null", &format!("\"cursor\":\"x{control}\""))
+                ),
+                "cursor"
+            );
+        }
+        assert_eq!(
+            spans_refused(&valid.replace("\"ctx\":{}", "\"ctx\":{\"run\":\"a\",\"run\":\"b\"}")),
+            "ctx.run"
+        );
+        let accepted_boundary = valid.replace(
+            "\"ctx\":{}",
+            &format!("\"ctx\":{{\"run\":\"{}\"}}", "x".repeat(128)),
+        );
+        assert_eq!(
+            spans(accepted_boundary.as_bytes())
+                .expect("128-byte context value")
+                .ctx[&EventCtxKeyView::Run]
+                .len(),
+            128
+        );
+        assert_eq!(
+            spans_refused(&valid.replace(
+                "\"ctx\":{}",
+                &format!("\"ctx\":{{\"run\":\"{}\"}}", "x".repeat(129))
+            )),
+            "ctx.run"
+        );
+        let populated = r#"{"from_real_ns":0,"to_real_ns":2,"names":["run"],"ctx":{"run":"r1","lane":"build","candidate":"c1","txn":"t1","session":"s1"},"limit":5,"cursor":"next"}"#;
+        let parsed = spans(populated.as_bytes()).expect("populated context");
+        assert_eq!(parsed.ctx.len(), 5);
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Run], "r1");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Lane], "build");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Candidate], "c1");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Txn], "t1");
+        assert_eq!(parsed.ctx[&EventCtxKeyView::Session], "s1");
     }
 
     #[test]

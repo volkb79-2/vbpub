@@ -16,6 +16,35 @@
     "key": "ctrl+shift+e",
     "command": "workbench.action.focusActiveEditorGroup",
     "when": "terminalFocus"
+  },
+  // Tmux window navigation without its Ctrl+Space prefix. `sendSequence` makes
+  // these go to the focused terminal instead of VS Code's editor/window shortcuts.
+  // PageUp/Down use xterm's modified function-key form; brackets use CSI-u because
+  // their legacy encodings collide with Escape and Ctrl+]. The tmux defaults bind
+  // these to previous-window / next-window.
+  {
+    "key": "ctrl+shift+[PageUp]",
+    "command": "workbench.action.terminal.sendSequence",
+    "when": "terminalFocus",
+    "args": { "text": "\u001b[5;6~" }
+  },
+  {
+    "key": "ctrl+shift+[PageDown]",
+    "command": "workbench.action.terminal.sendSequence",
+    "when": "terminalFocus",
+    "args": { "text": "\u001b[6;6~" }
+  },
+  {
+    "key": "ctrl+shift+[BracketLeft]",
+    "command": "workbench.action.terminal.sendSequence",
+    "when": "terminalFocus",
+    "args": { "text": "\u001b[91;6u" }
+  },
+  {
+    "key": "ctrl+shift+[BracketRight]",
+    "command": "workbench.action.terminal.sendSequence",
+    "when": "terminalFocus",
+    "args": { "text": "\u001b[93;6u" }
   }
   // Shift+Enter as a newline in agent CLIs, only if the program does not already receive it
   // (CSI-u form, as documented by OpenCode). Fallback: "\u001b\r" sends Alt+Enter instead.

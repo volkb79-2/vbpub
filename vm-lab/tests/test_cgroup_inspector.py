@@ -48,14 +48,26 @@ def _inspector_mounts(
 
 
 def _patch_inspectors(monkeypatch, containers: dict[str, list[dict[str, object]]]) -> None:
+    def fake_docker_run(argv, **_kwargs):
+        assert argv == ["docker", "ps", "-q", "--no-trunc", "--filter", "label=io.vbpub.hostctx=1"]
+        return SimpleNamespace(
+            returncode=0, stdout="".join(f"{name}\n" for name in containers), stderr=""
+        )
+
     monkeypatch.setattr(
         vm_lab,
         "docker_run",
-        lambda _argv, **_kwargs: SimpleNamespace(
-            returncode=0, stdout="".join(f"{name}\n" for name in containers), stderr=""
-        ),
+        fake_docker_run,
     )
-    monkeypatch.setattr(vm_lab, "docker_inspect", lambda name: {"Mounts": containers[name]})
+    monkeypatch.setattr(
+        vm_lab,
+        "docker_inspect",
+        lambda name: {
+            "Name": f"/{name}",
+            "Config": {"Labels": {"io.vbpub.hostctx": "1"}},
+            "Mounts": containers[name],
+        },
+    )
 
 
 def _patch_one_inspector(monkeypatch, mounts: list[dict[str, object]]) -> None:
@@ -159,7 +171,7 @@ def test_inspector_refuses_a_writable_cgroup_mount(monkeypatch):
 
     with pytest.raises(
         RunnerError,
-        match=r"host cgroup mount /sys/fs/cgroup is read-write; it must be read-only",
+        match=r"observer-id: host cgroup mount /sys/fs/cgroup is read-write; it must be read-only",
     ):
         vm_lab.find_cgroup_inspector()
 
@@ -225,20 +237,83 @@ def test_inspector_refuses_a_mount_without_a_boolean_read_only_state(monkeypatch
         vm_lab.find_cgroup_inspector()
 
 
-def test_inspector_refusal_lists_only_candidates_with_a_required_mount(monkeypatch):
+def test_inspector_refuses_a_labelled_container_with_no_required_mount(monkeypatch):
     _patch_inspectors(
         monkeypatch,
         {
-            "unrelated-id": [{"Source": "/data", "Destination": "/data", "RW": True}],
-            "partial-id": _inspector_mounts(dbus=None),
+            "partial-id": [{"Source": "/data", "Destination": "/data", "RW": True}],
         },
     )
 
-    with pytest.raises(RunnerError, match="found 0") as refusal:
+    with pytest.raises(RunnerError, match="found 1") as refusal:
         vm_lab.find_cgroup_inspector()
 
     assert "partial-id" in str(refusal.value)
-    assert "unrelated-id" not in str(refusal.value)
+
+
+def test_inspector_without_a_labelled_container_says_how_to_add_one(monkeypatch):
+    _patch_inspectors(monkeypatch, {})
+
+    with pytest.raises(RunnerError, match=r"found 0.*Start exactly one host cgroup inspector with Docker label") as refusal:
+        vm_lab.find_cgroup_inspector()
+
+    assert "io.vbpub.hostctx=1" in str(refusal.value)
+
+
+def test_inspector_refuses_two_labelled_collectors(monkeypatch):
+    _patch_inspectors(
+        monkeypatch,
+        {
+            "first-inspector": _inspector_mounts(),
+            # A label classifies the collector even if it has no expected mounts.
+            "second-inspector": [],
+        },
+    )
+
+    with pytest.raises(
+        RunnerError,
+        match=r"expected one running Docker container .* found 2.*second-inspector",
+    ):
+        vm_lab.find_cgroup_inspector()
+
+
+def test_inspector_does_not_select_an_unlabelled_shape_match(monkeypatch):
+    monkeypatch.setattr(
+        vm_lab,
+        "docker_run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=f"{CONTAINER_ID}\n", stderr=""),
+    )
+    monkeypatch.setattr(
+        vm_lab,
+        "docker_inspect",
+        lambda _name: {"Name": "/shape-only", "Config": {"Labels": {}}, "Mounts": _inspector_mounts()},
+    )
+
+    with pytest.raises(RunnerError, match="found 0"):
+        vm_lab.find_cgroup_inspector()
+
+
+def test_inspector_refuses_a_labelled_writable_cgroup_mount_by_container_name(monkeypatch):
+    monkeypatch.setattr(
+        vm_lab,
+        "docker_run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=f"{CONTAINER_ID}\n", stderr=""),
+    )
+    monkeypatch.setattr(
+        vm_lab,
+        "docker_inspect",
+        lambda _name: {
+            "Name": "/hostctx-inspector",
+            "Config": {"Labels": {"io.vbpub.hostctx": "1"}},
+            "Mounts": _inspector_mounts(cgroup="read-write"),
+        },
+    )
+
+    with pytest.raises(
+        RunnerError,
+        match=r"hostctx-inspector: host cgroup mount /sys/fs/cgroup is read-write; it must be read-only",
+    ):
+        vm_lab.find_cgroup_inspector()
 
 
 @pytest.mark.parametrize(

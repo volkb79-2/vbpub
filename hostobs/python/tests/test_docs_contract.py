@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""The adopter documents stay a contract a consumer can follow, and stay able to go red."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+import unittest
+from pathlib import Path
+
+HOSTOBS = Path(__file__).resolve().parents[2]
+DOCS = HOSTOBS / "docs"
+README = HOSTOBS / "README.md"
+CONSUMERS = DOCS / "CONSUMERS.md"
+DESIGN = DOCS / "DESIGN-GUIDE.md"
+CONFIG = HOSTOBS / "deploy" / "hostobsd.toml"
+
+#: Rule 2a, verbatim from assay's effective-CPU design (`assay/docs/DESIGN-EFFECTIVE-CPU-TIME.md` §2.3, the
+#: amendment the M3 carve (`PLAN-M3-carve` §A3) adopts for A3 to write). Three sentences, one literal: an
+#: editor cannot soften the amendment into something weaker. Comparison is on the paragraph with runs of
+#: whitespace collapsed, never on the line wrapping, and never as a substring — a paragraph that merely
+#: *contains* the amendment is a softened amendment and must fail.
+RULE_2A = (
+    "assay and run-gate may import `hostobs_client` for read verbs (`current`, `subscribe`, `events`) behind an "
+    "optional resource source whose default is off. The import is lazy and its absence changes no verdict. Spans "
+    "are still written as raw lines (rule 2)."
+)
+
+#: Rule 2's own sentence, which rule 2a refines rather than replaces.
+RULE_2_SENTENCE = "they write that line themselves"
+
+#: Every value a consumer must type, in the documents' own spelling. Presence is the assertion;
+#: a token that disappears from all three documents fails here.
+VOCABULARY = {
+    "annotate kinds": ("begin", "end", "point"),
+    "outcomes": ("ok", "fail", "error", "skipped", "cancelled", "timeout", "abandoned"),
+    "ctx keys": ("run", "lane", "candidate", "txn", "session"),
+    "reserved attrs keys": ("uid", "gid", "pid", "comm", "peer", "issuer"),
+    "events args": ("from_real_ns", "to_real_ns", "names", "limit", "cursor"),
+    "rule 2a read verbs": ("current", "subscribe", "events"),
+}
+
+#: A markdown link target: `[text](target)` and `![alt](target)`.
+LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]*)\)")
+#: An ATX heading, the only heading form these documents use.
+HEADING = re.compile(r"^(#{1,6})\s+([^\n]+)$", re.MULTILINE)
+#: An absolute URI rather than a path.
+SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:")
+
+#: Link targets that are legitimately not a file in this checkout. Each entry names its reason;
+#: there are none today, and adding one needs a reason a reader can check.
+EXTERNAL_ALLOWLIST: tuple[str, ...] = ()
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def collapse(text: str) -> str:
+    """One paragraph: runs of whitespace (including the markdown wrapping) become one space."""
+    return " ".join(text.split())
+
+
+#: A value a consumer must type, as the documents spell it inside `code`: presence as a code span is
+#: the assertion, so a value that survives only as ordinary prose fails here.
+CODE_SPAN = re.compile(r"`([^`\n]+)`")
+
+
+def code_spans(text: str) -> set[str]:
+    """Every inline-code spelling in a document."""
+    return {match.group(1) for match in CODE_SPAN.finditer(text)}
+
+
+def slug(heading: str) -> str:
+    """The slug rules above model GitHub for these documents' current headings (lowercase, drop punctuation
+    outside alnum/space/-/_ , spaces to hyphens). One narrow case is known and not handled: a duplicate heading
+    gains a numeric suffix on GitHub, and `anchors()` returns a set, so a duplicate collapses to one entry — a
+    link written `#name-1` is reported unresolved, and a bare `#name` link is not flagged as ambiguous. No
+    duplicate heading exists in these three documents today. A heading containing inline code loses the
+    backticks in the anchor, which the rules above model correctly."""
+    text = heading.strip().lower()
+    kept = "".join(character for character in text if character.isalnum() or character in " -_")
+    return re.sub(" +", "-", kept.strip())
+
+
+def anchors(text: str) -> set[str]:
+    return {slug(match.group(2)) for match in HEADING.finditer(text)}
+
+
+def paragraphs(text: str) -> list[str]:
+    """Blank-line separated blocks, each with its internal wrapping collapsed."""
+    return [collapse(block) for block in re.split(r"\n\s*\n", text) if block.strip()]
+
+
+class ConsumerVocabulary(unittest.TestCase):
+    """A consumer must be able to find, as inline code, every value it has to type."""
+
+    def test_consumer_vocabulary_is_documented(self):
+        corpus = code_spans(read(README)) | code_spans(read(CONSUMERS)) | code_spans(read(DESIGN))
+        missing = [
+            f"{group}: {name}"
+            for group, names in VOCABULARY.items()
+            for name in names
+            if name not in corpus
+        ]
+        self.assertEqual(missing, [], f"vocabulary a consumer must type is not documented in a code span: {missing}")
+
+
+class BoundariesRule(unittest.TestCase):
+    """Rule 2a is the amendment assay and run-gate adopt; it may not drift."""
+
+    def test_rule_2a_paragraph_is_verbatim(self):
+        text = read(CONSUMERS)
+        # Rules 1, 2 and 3 of the Boundaries section are consecutive lines in ONE
+        # blank-line-delimited block, so `paragraphs()` never yields a paragraph that
+        # starts with rule 2. Scope the assertion to rule 2's own numbered item by
+        # slicing the text: from its heading to the next numbered item at the same level.
+        after = text.split("2. **A span is one JSON line", 1)
+        self.assertEqual(len(after), 2, "rule 2's numbered item is missing from CONSUMERS.md")
+        rule_2_body = after[1].split("\n3. **", 1)[0]
+        self.assertIn(RULE_2_SENTENCE, " ".join(rule_2_body.split()),
+                      "rule 2's own sentence is not in rule 2's numbered item")
+        self.assertGreater(len(rule_2_body), 200,
+                           "rule 2's slice is too short to be its numbered item")
+        # The drift check is the DOCUMENT side: a paraphrase, a softened amendment or a
+        # dropped sentence in CONSUMERS.md must fail here. Comparing the literal to itself
+        # would only detect a change in the literal's own formatting, never in the document.
+        found = any(collapse(RULE_2A) == paragraph for paragraph in paragraphs(text))
+        self.assertTrue(found, "rule 2a's paragraph in CONSUMERS.md is not byte for byte RULE_2A")
+        self.assertEqual(
+            len([s for s in RULE_2A.split(".") if s.strip()]),
+            3,
+            "RULE_2A must be three sentences: the amendment is assay §2.3's three-sentence text",
+        )
+
+
+class DocumentLinks(unittest.TestCase):
+    """Links in the three adopter documents A3 owns resolve inside this checkout."""
+
+    def test_links_in_the_three_adopter_documents_resolve(self):
+        """Every relative link in README.md, docs/CONSUMERS.md and docs/DESIGN-GUIDE.md resolves inside this
+        checkout — the three documents A3 owns. Absolute-URI targets (`SCHEME`) are skipped without review, so
+        they are outside this check; other documents' links are outside it too."""
+        problems = []
+        for path in (README, CONSUMERS, DESIGN):
+            text = read(path)
+            local = anchors(text)
+            for target in LINK.findall(text):
+                if not target or target in EXTERNAL_ALLOWLIST or SCHEME.match(target):
+                    continue
+                location, _, fragment = target.partition("#")
+                if not location:
+                    if fragment not in local:
+                        problems.append(f"{path.name}: no heading for #{fragment}")
+                    continue
+                resolved = (path.parent / location).resolve()
+                if not resolved.exists():
+                    problems.append(f"{path.name}: {target} does not exist")
+                if not fragment:
+                    continue
+                if resolved.suffix != ".md":
+                    problems.append(f"{path.name}: {target} asks for an anchor in a non-document")
+                elif fragment not in anchors(read(resolved)):
+                    problems.append(f"{path.name}: {target}: no heading for #{fragment}")
+        self.assertEqual(problems, [], f"unresolved document links: {problems}")
+
+
+class DeployedConfig(unittest.TestCase):
+    """The shipped configuration carries the keys the documents tell a consumer to set."""
+
+    def test_deployed_config_example_still_parses(self):
+        data = tomllib.loads(read(CONFIG))
+        self.assertIn("limits", data, "deploy/hostobsd.toml lost its [limits] table")
+        self.assertIn("store", data, "deploy/hostobsd.toml lost its [store] table")
+        for key in ("annotate_rate_per_s", "annotate_burst"):
+            self.assertIn(key, data["limits"], f"[limits] lost {key}")
+        self.assertIn("events_ring_bytes", data["store"], "[store] lost events_ring_bytes")
+
+
+if __name__ == "__main__":
+    unittest.main()

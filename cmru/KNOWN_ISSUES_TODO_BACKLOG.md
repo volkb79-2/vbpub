@@ -14,6 +14,22 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
+| KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
+| KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4 (`33213d1b8`), and one `resolve` now reports every blocker it collected instead of stopping at the first (`03a2ffb40`, witness fixed in `c85cbdbde`); witnesses in `tests/test_versions.py`, docs updated; cmru lane `r0-r1` PASS bound to `bb6ae48e7`) | `33213d1b8`, `03a2ffb40` |
+| KI-233 | OPEN (filed 2026-12-04: a committed `resolved` record has no staleness signal, so a consumer that compares `released_at` against the record's own `resolved_at` passes forever) | — |
+| KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
+| KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
+| KI-225 | OPEN (2026-11-28: recursive transaction mkdir can recreate a removed Git common directory or project root during an in-flight operation) | — |
+| KI-220 | CLOSED BY DESIGN (2026-11-27; controller ruling clarified the timeout contract, and the test now checks group disappearance with bounded polling) | branch |
+| KI-215 | CLOSED BY DESIGN (prose claims are checked by review; the structural test pins each CMRU Assay lane's mode and absence of `judge.base_source`) | — |
+| KI-214 | FIXED IN THIS BRANCH (the campaign test docstring names the repository root `.gitignore` as the source of the output-ignore patterns) | branch |
+| KI-213 | OPEN IN PART (2026-11-26: no child elapsed limits; output-growth heartbeat and bounded silence handling; sharding, resume, and merge; per-test control timing and a Run-Gate progress/admission bound remain) | `7b6090bcb`, `b3334b56b` |
+| KI-212 | OPEN (filed 2026-11-25, P-core-12 follow-up: `cmru/tools/project_fixture.py`'s comment and `SUITE_COLLECTION_INPUTS` entries `nyxloom/pyproject.toml` and `nyxloom/src` still name `test_tester_unified_image`'s `_nyxloom_wheel_inputs()` as cmru test reads, but that test moved to `tester-unified/tests/test_tester_unified_image.py` and cmru no longer collects it. The `cmru/tests/conftest.py` `HEAVY_LAST_FILES` comment was checked and is NOT stale, so that half of the original report was dropped) | — |
+| KI-211 | FIXED IN THIS BRANCH (filed 2026-11-25, cmru lane r2 `rgw-r2-20261125T202359-r1002`: the baseline checker refused a merge HEAD because Assay's effective base was the first parent, not the selected release tag; with no sound reason for the refusal, cmru's two R2 tools now pass `delegated=True` to Assay's base resolution because the lane supplies the comparison base itself, so a merge HEAD is judged against the selected tag) | branch |
+| KI-210 | FIXED IN THIS BRANCH (filed 2026-11-25, cmru lane r2: the publish-refusal contract test reached api.github.com because only `get_release_by_tag` was stubbed, not the transport; the gate host has no network) | branch |
+| KI-209 | FIXED IN THIS BRANCH (filed 2026-11-25, cmru lane r2 `rgw-r2-20261125T202614-r1002`: the mutation fixture carried `libraries/worktree` only, so the copied suite's conftest could not locate `libraries/test-policy/src` and the known-good control exited 4 before a mutant was judged) | branch |
+| KI-208 | OPEN (filed 2026-11-24, edge P-edge-08 review M1/S1: `bundle-build` writes no Seam-3 per-distribution manifest entries) | — |
 | KI-207 | OPEN (filed 2026-11-24, KI-141 parts 6+7 review: three stale "first release" / "asynchronous R2" comments) | — |
 | KI-206 | BY DESIGN (filed 2026-11-24, the `release-gate` lane needs GitHub auth: local or release transaction only, never a remote-gate lane) | — |
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
@@ -191,6 +207,155 @@ manifest syntax/source forms outside its supported registry subset.
 
 ## Known Issues
 
+### KI-224 — batch 2 transaction R2 survivors
+
+**Status:** OPEN. The final all-30 probe measured 24 KILLED, two equivalent, and four open.
+`ddc55befcd6f` is killed by
+`test_origin_branch_error_prefers_stdout_when_git_has_no_stderr`. `45f04d579d01` is witnessed
+by `test_retention_rollback_preserves_original_artifact_error_after_new_logs_writer`: the
+caller receives the original artifact-publication error, while the concurrent logs sentinel
+survives under either flag value. The d255 witness was withdrawn because it required unsafe
+Git common-directory recreation. The four directory-removal cases remain open under KI-225:
+`d25580fc963e`, `70c7796b6763`, `c2e3338fe004`, and `01735170cf8a`.
+
+Two equivalence proofs remain:
+
+- `9dd13b6f41a9` relaxes the early absence-record ref-name check. Any invalid string ref still
+  fails the later comparison with `read_release_tag_attempts()`, which only returns valid refs;
+  valid refs pass both forms. JSON object keys are strings. Return value, exception type/message,
+  files and modes are unchanged; the reader emits no caller stderr under `GIT_TRACE=1` and does
+  not decode subprocess output.
+- `4a724fcc7a5b` changes the parent-descriptor assertion from `and` to `or`. Successful
+  `os.open()` calls assign both descriptors before the assertion; a partial-open error exits in
+  the preceding handler. Reachable return/yield and exception behavior, files and modes are
+  unchanged; no caller stderr or undecodable subprocess output is involved.
+
+The final probe confirms 24 KILLED, two equivalent, and four open. `9dd13b6f41a9` and
+`4a724fcc7a5b` remain equivalent only for the specific cases proved above; the four
+directory-removal cases remain open under KI-225.
+The earlier attribution for `14a2f1be5a86` is corrected: its witness is the
+`[trailing-dot]` case. `[trailing-slash]` is still rejected by the later component check.
+
+The original batch probe ran all 30 candidates against the two existing test files. The final
+probe covered all 30 against those files and `tests/test_transaction_r2_survivors_b2.py`:
+24 KILLED, two equivalent survivors, and four open survivors. No product source was changed.
+
+### KI-225 — transaction directory creation can resurrect removed roots
+
+**Status:** OPEN only for `e2fcfc263ad8`; the four directory-recreation windows and all audited directory-creation sites are fixed in `core-cmru-ki225`. One private helper validates an existing real root with `lstat` and creates missing descendants one level at a time. Retention's root is the resolved caller checkout (`workspace.repo_root`); a missing project directory below it is created as needed, and an in-checkout project symlink is resolved to its target. The 2026-11-28 retention ruling leaves the result-record test's added common-root mkdir in place and replaces the old release-lock assertion that the lock was created under missing parents with missing-root refusal and existing-common-directory behavior. `_release_retention_fixture` is restored to origin/main; its outputs succeed with the now-created project directory. No other existing test changed.
+
+Source windows and effects:
+
+- `d25580fc963e` — **fixed**: after `clear_release_tag_absence()` returns and before the attempt
+  sidecar directory creation, removing the Git common directory raises
+  `TransactionDirectoryRootError`; the common directory remains absent.
+- `70c7796b6763` — **fixed**: removing the Git common directory after the absence-record read raises
+  `TransactionDirectoryRootError`; the common directory remains absent.
+- `c2e3338fe004` — **fixed**: build-retention copy calls check the resolved caller checkout
+  immediately before copying. The witness removes that root just before the logs copy, with the
+  source outside it; the named error leaves the root absent.
+- `01735170cf8a` — **fixed**: removal of the caller checkout between retained log-parent and
+  artifact-parent creation raises `TransactionDirectoryRootError`; the checkout remains absent.
+- `e2fcfc263ad8`: during release-output rollback with a newly created evidence parent, the
+  loop that removes empty evidence parents changes from `current != project_root and
+  current.exists()` to `or`. It can continue when `current` is the project root and attempt
+  to remove that root if empty. This harmful root-removal behavior is not asserted; the
+  candidate remains open here.
+
+`e2fcfc263ad8` remains open and untested. The release-lock, release-result, build-retention,
+release-retention, sidecar, worktree-parent and fd-relative staging directory creation sites
+are covered by the same root contract. All retention paths create directories beneath the
+resolved caller checkout, including a missing project directory. An in-checkout project symlink
+continues to retain to its resolved target.
+
+**Known limit (controller ruling 2026-11-28):** a caller checkout root removed during an already
+running `shutil.copytree` or `shutil.move` may be recreated by that library call. Each call now
+checks the root immediately beforehand. In real CMRU layouts the sources are under the same
+checkout's `.worktrees/`, so removing the checkout removes the source too; a call that starts
+after removal fails the root check and creates nothing. The adversarial tests place sources
+outside the removed root so the pre-call guard is what stops them.
+
+
+### KI-226 — batch 3 transaction R2 equivalence proof
+
+**Status:** OPEN; one narrowly equivalent mutation outcome, pending the complete batch 3 probe.
+
+The new `test_noreplace_collision_returns_false_and_preserves_both_records` exercises the
+Linux `renameat2` errno channel because `use_errno=True` is the behavior under test; it clears
+ctypes' private errno first, checks that an occupied destination remains unchanged and the
+staged record stays available. It needs a Linux kernel and filesystem with `renameat2`
+(`RENAME_NOREPLACE`). This is a kernel API behavior test, not a timing test.
+
+- `64756fcf5c5a` changes the successful descriptor assertion from `artifact_fd is not None
+  and logs_fd is not None` to `or`. Each descriptor is assigned only by a successful
+  `os.open()`, which returns a valid integer descriptor; on failure control leaves through
+  the preceding exception handlers. The assertion cannot see exactly one missing descriptor
+  in reachable execution. Return values, exceptions, files and caller stderr are unchanged;
+  there is no subprocess output to decode.
+
+Two candidates first recorded here are NOT equivalent (batch 3 review) and are open:
+
+- `9321dbe65f96` (follow symlinks while checking that the public output name is vacant): a
+  dangling link behaves the same, but a looping link (`output-1 -> output-1`) returns `False`
+  originally and raises an uncaught `ELOOP` `OSError` when flipped. A looping-link witness is the
+  likely kill; none was written or measured.
+- `12657b6dd362` (`text=True` to `False` on the captured `git merge-base --is-ancestor`): the
+  process runner decodes both captured streams strictly with `text=True`, so undecodable Git
+  output (diagnostics or `GIT_TRACE`) raises originally and not when flipped. No witness yet.
+
+### KI-227 — batch 3 abandon-workspace mutations remain open
+
+**Status:** OPEN. Candidates in `transaction.py` source window 3363–3458:
+`89a2ee0c767d`, `dc6245529c30`, `1e7f27130c22`, `8ae2f59eea5a`, `4c7aaaa5d6a3`,
+`7e3c34b77cab`, `1e61bad9c004`, `febb3a206762`, `f05bd3dda1fd`, and
+`fc7293486dc2`.
+
+The local-bare-remote witness teardown was caused by Git's receiver-side automatic maintenance, not
+captured-pipe holders. In the process-observation probe, every `run_remote_git` push and lease-delete
+reported `abandoned_holders=()` and `warning=None`. `GIT_TRACE` showed local transport explicitly
+unsetting `GIT_CONFIG_COUNT` before starting `git-receive-pack`; the receiver therefore did not get
+the test's command-scope maintenance overrides. The test environment's `GIT_CONFIG_NOSYSTEM=1`
+did reach it, hiding tester-unified's `/etc/gitconfig` `maintenance.autoDetach=false` and
+`gc.autoDetach=false`. The receiver then started `git maintenance run --auto --quiet --detach`
+after each push/delete (`--no-detach` with system config visible). The guard observed Git zombies
+(`state=Z`, PPID 8); their `/proc/<pid>/cmdline` was already empty, while the trace recorded the
+exact detached command. Receiver `receive.autogc` was unset, so Git's default enabled it.
+
+The control with bare-repository `receive.autogc=false` reported no descendants and passed its own
+guard boundary. **Fixed for tests that use `tests/_git_isolation.py`:** `isolate_git` writes
+`receive.autogc=false` into the isolated global config file, which the local receiving side reads
+(an entry in `GIT_CONFIG_COUNT` does not reach it). `tests/test_git_isolation_ki227.py` checks that a
+push and a lease delete run the receiving side and start no maintenance. Tests that push into a local
+bare repository without that helper while system config is hidden still need the setting themselves.
+In product use, the same local-process behavior is possible for a local path/file remote when the
+caller sets `GIT_CONFIG_NOSYSTEM=1` and the bare remote leaves `receive.autogc` enabled; a network
+remote runs receive-side maintenance on the remote host, outside the client process tree. No
+product-code defect was identified. The probe evidence is recorded in
+`/home/vscode/core-runs/cmru-ki227-report.md`.
+`12657b6dd362` (above) is in the same window.
+
+**Open, parked (main controller, 2026-11-28):** the 24 batch-3 mutation ids stay open until the
+volker route is available again or a cheaper route exists. A further attempt that day resolved no
+id: one probe run over all 24 reported every one as surviving the transaction survivor tests of
+that time (run record `/home/vscode/core-runs/cmru-r2-bf3b-r2.jsonl`). Its later, unprobed tests
+(one fails on a wrong call signature) are on the local branch `core-cmru-ki227-b3b-wip`. No id has
+a proven obstacle, so none is filed as unkillable.
+
+Source window 3467–3590 was not reached in batch 3: no witness or equivalence proof was attempted for
+`7a35e32b950c`, `0b184cf5f680`, `e69a3326b517`, `7a4e19814420`, `661d77d8a79d`, `f9a0fdd5dad2`,
+`5b47a8c147b2`, `431ccdcefc9e`, `40774a450dc5`, `fc580689f1a5` and `4dc4a4bed151`. They are open.
+
+Batch 3 totals over its 30 candidates: 5 killed, 1 equivalent (KI-226), 24 open (`e2fcfc263ad8` under
+KI-225; `9321dbe65f96` and `12657b6dd362` in KI-226; 10 listed above for window 3363–3458 and 11 for
+window 3467–3590). Each kill was measured in the probe run that followed its witness (`9b5abf12b48e` in the initial
+probe; the later `ctypes.set_errno(0)` line of the `a6c9e60614e5` witness was not re-probed); no single
+final probe over all 30 was run.
+
+### KI-228 — a failed retained-output deletion can keep artifacts without their logs
+
+**Status:** OPEN; needs a product decision. `delete_retained_build_output` removes the logs record
+before the artifact record; if the second removal fails, the artifact record stays and its paired logs
+are gone, and the cleanup facts require both. No test may require the lost logs.
 
 > **KI-12 … KI-16 shipped together** in `merge(cmru): KI-12..KI-17 and S15 tool
 > dependencies`, with the new S15 tool-dependency feature. SPEC: `S-CLI.5b/5c/5d`,
@@ -2925,18 +3090,35 @@ Tests: `tests/test_versions_rate_limit.py` (100% line+branch on the changed code
 
 ## KI-122 - `cmru versions resolve`: resolve a subset of targets (`--target ID`, repeatable) and an optional per-run request budget
 
-**Status:** OPEN; severity: enhancement. The verb takes only a project. Wanted: repeatable `--target ID`, and `--request-budget N` (stop cleanly with exit 5 and the resume file after N
-registry requests, printing progress per target) so a 21-target project can be spread across rate-limit windows deliberately instead of by hitting the 429.
+**Status:** FIXED in this wave (2026-12-05). `versions_cli()` accepts repeatable `--target ID` options that filter TARGET IDs inside the positional project selection and rejects unknown IDs with the selected projects' valid IDs. `--request-budget N` counts both registry request chokepoints; when the ceiling interrupts resolution, the command exits 5, prints per-target request/reuse progress, and preserves resumable entries at the per-config cache path. The module-level budget is explicitly one process and one resolve; `reset_request_state()` and the CLI `finally` block clear it between resolves, while the autouse `_reset_registry_request_state` fixture isolates tests. Code: `src/cmru/versions.py` and `src/cmru/version_registry.py`. Tests: `tests/test_versions.py::test_versions_resolve_target_option_selects_only_named_target`, `::test_versions_resolve_repeated_target_options_select_the_union`, `::test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two`, `::test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries`, `::test_versions_request_budget_reports_progress_for_each_target_started`; `tests/test_versions_rate_limit.py::test_request_budget_counts_plain_and_authorized_request_chokepoints`.
 
 ## KI-123 - OCI tag listing aborts at `MAX_REGISTRY_ITEMS` (5000) tags
 
-**Status:** OPEN; severity: minor. `otel/opentelemetry-collector-contrib` lists more than 5000 tags and the whole resolve aborts. Wanted: make the cap a per-source option
-(`max_tags`) or filter pages by the target's template as they arrive (counting only matching tags), keeping a documented hard ceiling. `tags/list` is not pull-metered on Hub, so paging is cheap.
+**Status:** FIXED IN THIS BRANCH (filed as OPEN, severity minor; raised to **blocking for the operator decision of 2026-12-04**, see below). `otel/opentelemetry-collector-contrib` lists more than 5000 tags and the whole resolve aborts. The cap on the resolve path is now a documented hard ceiling on the target template's MATCHES, not on raw tags: `_OCIClient.iter_pages()` yields raw pages and the OCI scan (`_collect_oci_matches`) filters each page against the template and constraint as it arrives, so the raw list is never accumulated. `version_registry.MAX_OCI_TAG_MATCHES` is that one ceiling; the duplicate "too many matching tags" check in the old `oci_candidates` is gone. `oci_matching_tag_count()` exposes the same count without fetching manifests, so the age-window refusal (KI-230) can decide whether recommending SemVer is honest. Paging safety is unchanged (100-page limit, `last=`/origin/path comparison, redirect-origin refusal, empty-list error). `_OCIClient.tag_list()` still exists for an unfiltered caller and keeps its own `MAX_REGISTRY_ITEMS` guard on raw tags; it is not on the resolve path. Commit `bb38ecaeb`, tests in `tests/test_versions.py` and `tests/test_versions_rate_limit.py`, cmru lane `r0-r1` PASS bound to `4c77247b3`.
+
+**Operator decision 2026-12-04 (implemented in `bb38ecaeb`).** The chosen fix is the page-time filter: filter each
+page against the target's template and constraint, count only matches, keep a documented hard
+ceiling on matches. Measured for the motivating case: `docker.io/library/node` lists **9357** tags
+(10 pages at `n=1000`), while its `{version}-slim` / `>=26,<27` match set is a few dozen, so the
+ceiling never trips. Two supporting facts, both measured 2026-12-04:
+
+- The OCI `tags/list` spec has no ordering, only a `last=` cursor, so a template-filtered page
+  cannot be assumed newest-first.
+- Docker Hub's v1 API *does* sort: `?ordering=last_updated` returns newest first, `?ordering=-last_updated`
+  oldest first, and `?name=<substr>` narrows the set (2898 of 9357 for `name=slim`). That makes an
+  optional Hub-only newest-first scan possible, after which an age-eligible match can stop the scan
+  after the first page instead of paging all 9357. This is an optimisation, not part of the unblock.
+
+Why it blocks: `nyxloom/cmru.toml` must move `oci.node-agent` off the forever-moving `26-slim`
+literal onto SemVer selection (`tag = "{version}-slim"`, `constraint = ">=26,<27"`) so it tracks
+the moving 26 line with vetted releases — the operator's decision D1 of 2026-12-04
+(`.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md`). Today that
+declaration refuses with `OCI registry listed more than 5000 tags for library/node` (reproduced
+2026-12-04 with cmru 7.5.0 through `cmru.version_registry.oci_candidates`).
 
 ## KI-124 - OCI scan follow-ups: HEAD evidence, aligned targets, per-tag evidence cache
 
-**Status:** OPEN; severity: enhancement. (a) Re-verify when the IP budget is available whether HEAD manifests are uncounted (headers `ratelimit-remaining` before/after a burst of HEADs and of GETs
-against one tag) and, if so, use HEAD for digest/existence of rolling and override targets. (b) Aligned (multi-source) targets still examine every matching tag; stop early when
+**Status:** OPEN; severity: enhancement. (a) DISPROVED by 2026-12-05 measurements: HEAD and GET manifest requests both decrement Docker Hub's same 100/hour bucket, so HEAD does not save pull-metered requests and is not a replacement for the existing GET evidence path. (b) Aligned (multi-source) targets still examine every matching tag; stop early when
 the other sources' pools bound the candidates. (c) Cache per-tag age evidence (immutable once published) across runs, keyed by image + digest, so a rerun never refetches a settled tag.
 (d) Skip platform children when the index annotations already carry `org.opencontainers.image.created`.
 
@@ -4336,3 +4518,485 @@ Source: vbpub-core, P-core-05 image build, 2026-11-24.
 The lanes under items 2 and 3 must stay byte-identical, because the whole-source backfill (PLAN-assay P-assay-08) runs at one fixed commit. Before editing either comment, check whether the assay judge identity or a run-gate lane digest hashes the config file's bytes; if it does, the edit waits for the next intended lane change (P-assay-18).
 
 **Close when:** the three comments describe the whole-source R2 lane as it is now, with the judge identity unchanged.
+
+## KI-208 - `cmru handler bundle-build` writes no Seam-3 per-distribution manifest entries
+
+**Status:** OPEN (filed 2026-11-24); severity: medium. Source: the edge controller's P-edge-08 review r1, M1 and S1 (`.controller-state/edge/reports/P-edge-08-review-r1.md`). Related: KI-196 (the installer wheel set baked into `get.py`).
+
+- **Gap.** `cmru handler bundle-build` (7.4.0 and 7.5.0) writes only the generic manifest. It writes no Seam-3 per-distribution `manifest[distribution]` entries for the declared `[[project.installer.wheels]]`. Only tls-edge's deleted `write-bundle-manifest.py` wrote them.
+- **Consequence.** A tls-edge 3.2.0 `get.py` update against a bundle built by `bundle-build` fails closed: `manifest.json has no entry for distribution 'cli-extended'`.
+- **Edge's workaround (4.0).** `tools/bundle_contract.py`, an installer extension that swaps `get.py` internals (`_install_wheels`, `_verify_wheel_sha256`, `_wheel_listed`) through `globals()` and verifies the wheels from the bundle's `files` list instead (P-edge-08 review S1: it evades the EXTENSION_API contract). The tls-edge docs also describe a one-time 3.x -> 4.0 update with the fresh `get.py`.
+- **Fix options.** (a) `bundle-build` writes the per-distribution entries for every declared `[[project.installer.wheels]]`, so old installers can read new bundles and the workaround, S1 and the one-time update path all go away; or (b) an EXTENSION_API wheel-verification hook, so an extension can supply wheel verification without touching template internals.
+- **Close when:** a bundle built by `cmru handler bundle-build` is readable by a 3.2.0-era `get.py` (a test installs from such a bundle), or the extension hook exists and tls-edge's `tools/bundle_contract.py` uses it instead of `globals()`.
+
+## KI-209 - the mutation fixture omitted `libraries/test-policy`, so the R2 known-good control failed before any mutant was judged
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-25); severity: high (it blocks the whole R2 lane). Source: remote run `rgw-r2-20261125T202614-r1002`, lane `r2`, base `cmru-v7.4.0`.
+
+- **Symptom.** The campaign's known-good mutation control exited 4 before a single mutant was judged:
+  `ImportError while loading conftest .../fixture/cmru/tests/conftest.py` ->
+  `RuntimeError: cannot locate libraries/test-policy/src from cmru tests`.
+- **Cause.** `cmru/tests/conftest.py` derives the estate test-policy source tree (`_policy_source()`) and puts it on `sys.path` before importing `estate_test_policy`; its docstring already says this must also work "including tests run from a copy". The disposable fixture, however, carried only `SHARED_LIBRARIES = (libraries/worktree,)`, so the copied suite had no `libraries/test-policy/src` to locate. `cmru/tools/project_fixture.py:33` now carries `Path("libraries/test-policy/src")` beside `libraries/worktree` — the library's IMPORT tree, which is the only part conftest reads.
+- **Why only `src` (L3 review).** `_policy_source()` needs the `estate_test_policy` package (five modules) under `libraries/test-policy/src`, and nothing else from that library. A whole-project pathspec would also put the library's released outputs (`artifacts/`, `evidence/`, `logs/`, all ignored) inside `_campaign_tree_status`'s pathspecs, whose generated-path excuse covers caches only (`mutation_campaign._is_generated_ignored_path`: egg-info, `__pycache__/*.pyc`, `.pytest_cache`, `.hypothesis`, coverage files) — the excuse list is deliberately not widened. A checkout where test-policy was ever released (the estate does release it: `libraries/test-policy/artifacts/test-policy-v0.1.0/dist`, `evidence/`, `logs/`) would then refuse a tree that is committed and clean, the same "control dies before a mutant" class as KI-209. Oracle: `cmru/tools/test_mutation_campaign.py::test_campaign_status_ignores_a_shared_library_released_artifact_tree` builds a real repository with that released tree and asserts the status is empty, then that a changed tracked source under `src` is still reported.
+- **Fingerprint half of the fix.** Every consumer iterates that one constant, so the copy, the required-tracked check, `mutation_campaign._campaign_tree_status` (`cmru/tools/mutation_campaign.py:356,360`) and `_test_manifest` (`:758`) all now fingerprint the policy import tree too. A changed policy source therefore invalidates resume evidence instead of silently reusing kills from a different fixture.
+- **Oracle (behaviour, not the constant).** `cmru/tests/test_project_fixture.py::test_the_copied_suite_locates_the_estate_test_policy_it_imports` copies the real `cmru/tests/conftest.py` into the fixture estate, execs its module from a `cwd` OUTSIDE the copy, asserts the locator resolved the copied `libraries/test-policy/src`, and imports `estate_test_policy` to prove the module file lies under the copy. Negative control measured: with `Path("libraries/test-policy/src")` removed from the constant, the test fails with the production error verbatim.
+- **Guard widened (M3 review).** The fixture-closure scan (`test_project_fixture._scanned_modules`) now also parses `tests/conftest.py` and the `tests/_*.py` helpers, which is where this read lived and why the old guard stayed green. `tests/_repo_root_scan.py` treats a `for ... in (*path.parents, ...)` ancestor walk as an unknown root, so conftest's read is reported as `<non-literal>/libraries/test-policy/src` and declared in `NONLITERAL_READS` as carried. Negative control measured: injecting an undeclared read of `libraries/test-policy/docs/FORMATS.md` into `cmru/tests/conftest.py::_policy_source()` makes the fixture-closure test fail; that path is outside carried `libraries/test-policy/src`.
+- **`cmru/tests/conftest.py` is unchanged**, by design: the fixture carries the tree rather than making the locator tolerate its absence (`_policy_source` refuses rather than inventing a path).
+- **Note.** `cmru/tools/test_mutation_campaign.py:73` now stages `git add cmru libraries ...` so the synthetic library tree includes the new constant member; without it the fixture copy correctly refuses ("required shared CMRU library has no tracked files").
+- **Close when:** (done) a fixture copy contains `libraries/test-policy/src/estate_test_policy/plugin.py` and the copied conftest's locator succeeds from the copied suite.
+
+## KI-210 - the upload-coordinate refusal test needed the network to reach its assertion
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-25); severity: medium (it is a test defect that would fail on any network-less gate host). Source: the cmru r2 PR that repaired KI-209.
+
+- **Cause.** `cmru/tests/test_release_final_contracts.py::test_release_publish_rejects_response_without_upload_coordinate` replaced only `get_release_by_tag`, so `publish`'s real `update_release` PATCH went out through `cmru.release.urlopen` to `api.github.com`. On a gate host without network the test failed with `urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>` and never reached its assertion about the missing upload coordinate.
+- **Fix.** The test now stubs the transport boundary (`cmru.release.urlopen`) and keeps the real `_request`, so the request is built (method, headers, URL) and asserted while nothing leaves the process; it also asserts every URL is on `release.API_BASE`.
+- **Negative control measured.** Remove the `urlopen` stub line and the test fails with the transport error above on a network-less host.
+- **Close when:** (done) the refusal test passes with no network access.
+
+## KI-212 - P-core-12 follow-up: the fixture still lists a `nyxloom` collection input for a test module that moved out of cmru
+
+**Status:** OPEN (filed 2026-11-25); severity: low. Source: the P-core-12 review's stale-input sweep, re-verified here rather than trusted.
+
+- **True claim.** The comment beside `SUITE_COLLECTION_INPUTS` in `cmru/tools/project_fixture.py` associates `nyxloom/pyproject.toml` and `nyxloom/src` with `test_tester_unified_image`'s `_nyxloom_wheel_inputs()` parametrization, and `SUITE_COLLECTION_INPUTS` still contains both entries. That test now lives at `tester-unified/tests/test_tester_unified_image.py::_nyxloom_wheel_inputs`, and cmru no longer collects it (KI-194 moved the image suite). The fixture therefore copies and fingerprints inputs no collected cmru test reads.
+- **False claim, dropped.** The same report said the `HEAVY_LAST_FILES` comment in `cmru/tests/conftest.py` is stale. It is not: `cmru/tests/test_r2_heavy_last_order.py::test_heavy_last_files_all_exist` verifies those entries. No work is owed for that part.
+- **Why it is not folded into KI-209.** Dropping the two pathspecs changes which tracked files the fixture copies and fingerprints, so it needs its own negative control. `cmru/tests/test_project_fixture.py` stages the nyxloom support files through `SUPPORT_FILES` and checks the fixture's copied and excluded paths.
+- **Wanted.** Either delete the two `SUITE_COLLECTION_INPUTS` entries plus their comment lines (and move the corresponding `SUPPORT_FILES`, fixture-estate and manifest assertions in `cmru/tests/test_project_fixture.py`), or restate the comment as "carried for the estate's other consumers" if a real reader is found. Verify with the fixture closure scan, not by inspection alone.
+- **Close when:** every `SUITE_COLLECTION_INPUTS` entry has a named in-fixture reader that the closure scan confirms, or no `nyxloom` entry remains.
+
+## KI-211 - the R2 base check refused a merge HEAD: Assay's effective base was the first parent, not the selected release tag
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-25, then REPLACED by the operator's addendum of the same day: *"keep only if there is a sound reason; otherwise it should accept it"*). Source: remote run `rgw-r2-20261125T202359-r1002`, lane `r2`, base `cmru-v7.4.0`, HEAD `95aa79347c6a` (a merge of `origin/main`).
+
+- **What happened.** The lane failed before any mutant was judged:
+  `check-assay-baseline: Assay's effective base is '1acc46a42f...' (first-parent), not selected published release tag 'cmru-v7.4.0' at '9fce24124685...'; source paths differ, so the R1 and mutation ranges would differ`.
+  The workaround used at the time was a synthetic non-merge commit with the same tree.
+- **Where it came from.** `assay/src/assay/git.py:832-867` `resolve_base` answers *any* merge HEAD with its FIRST PARENT unless the caller passes `delegated=True`. Inside Assay that flag is set for a lane declaring `judge.base_source` (`assay/src/assay/runner.py:4773,4809`), but cmru does not go through a lane: its own Assay lanes are all `whole_target` and declare no base (the loader refuses `judge.base_source` under `whole_target`). The real mechanism at cmru's side is the two R2 tools' own keyword argument, so each tool must pass `delegated=True` itself. Before the fix neither did: `cmru/tools/check_assay_baseline.py` called it undeligated, so on a merge HEAD it computed an effective base that was by construction never the selected tag whenever the first parent had moved past it, and then refused. `cmru/tools/mutation_campaign.py` called it undeligated too (`:1094`), so even a checker that passed would have had the campaign judge only the merge's own payload.
+- **Was the refusal sound?** No, for this lane. Its only purpose is to make sure the campaign mutates the range against the SELECTED release tag. A merge HEAD does not make that range unknowable — the tag is already proven to be in HEAD's ancestry a few lines above (`check_assay_baseline.py:429-449`), so `merge-base(tag, HEAD)` IS the tag. The old "first parent must not differ" rule therefore refused an ordinary, legitimate state (`HEAD` = a clean `--no-ff` merge of a release tag into a branch that has since moved), which is anti-pattern 4 in the repo's own doctrine (a superset refusal). Keeping it would have meant no R2 run is ever possible on a merge HEAD.
+- **Fix (both halves, because fixing only one would judge the wrong diff).** The lane's base is the caller's comparison, which is exactly Assay's delegated case (B552, assay 12.3.0), and cmru's tools say so themselves because no cmru lane declares a base:
+  - `cmru/tools/check_assay_baseline.py:493-497` resolves `delegated=True` and reports the mode the same way. The refusal now fires when the effective base is not the selected tag commit at all (that is now a real inconsistency, not the ordinary merge shape), naming the resolved commit, the mode and the tag.
+  - `cmru/tools/mutation_campaign.py:1041-1054` `_judged_base()` resolves `delegated=True`, so the diff it passes to Assay's mutation discovery is `tag..HEAD` — every changed source, including what a merged-in parent brought in.
+- **Which base is judged, shown by test.**
+  - `cmru/tests/test_assay_baseline_gate.py::test_assay_baseline_checker_accepts_a_merge_head_and_judges_the_selected_tag` builds a merge HEAD whose first parent carries source changes after the tag, asserts `resolve_base(tag)` is the first parent and `resolve_base(tag, delegated=True)` is the tag, asserts both resolution-mode values, and that the checker accepts it and prints the tag.
+  - `cmru/tools/test_mutation_campaign.py::test_campaign_judges_a_merge_head_against_the_selected_tag_not_the_first_parent` asserts `_judged_base()` returns the tag, that the judged diff contains BOTH parents' source files, and that the first-parent diff contains only one of them — so an undeligated resolution is measurably narrower.
+  - `cmru/tests/test_assay_baseline_gate.py::test_assay_baseline_checker_refuses_an_effective_base_that_is_not_the_selected_tag` pins the delegated flag on both calls and the remaining refusal.
+  - Negative control measured: with `delegated=True` removed from either file, its test fails (checker: `(first-parent) ... source paths differ`; campaign: `_judged_base` returns the first parent).
+- **Named limit.** This relies on Assay's B552 (assay >= 12.3.0, released): `resolve_base(..., delegated=True)` and `base_resolution_mode(..., delegated=True)`. An Assay that predates B552 does not ignore the flag — `resolve_base` has no `delegated` parameter, so the call raises `TypeError: resolve_base() got an unexpected keyword argument 'delegated'`, which `check_assay_baseline.py` does not catch (it catches `assay.AssayError` only), so the lane dies with a traceback instead of the documented refusal. It fails closed either way; the cost is that the failure shape an operator sees is not the documented one. cmru installs Assay from the selected worktree's own `assay/` source in every mutation path (`run-gate.toml` lanes), so this is a same-repo boundary, not a version pin.
+- **Close when:** (done) a merge HEAD with a moved first parent is accepted and the judged range is `selected-tag..HEAD`.
+
+## KI-213 - the R2 lane's 7-hour wall budget can end a progressing campaign
+
+**Status:** OPEN IN PART (filed 2026-11-26; wall budget removed the same day); severity: medium.
+
+- **Observed.** `[lanes.r2].budget` in `cmru/run-gate.toml` was `7h`. The stopped run `rgw-r2-20261126T082842-r1002` hit that hard budget after 30 of 101 candidates (28 killed, two survived). An earlier 2026-11-26 stream at `.worktrees/core-cmru-r2fix/cmru/.assay/progress-mutation-cmru.jsonl` declares 101 candidates and records 17 judged by campaign elapsed time 7,601 seconds. The stream is not in repository evidence: `.assay/` is gitignored and the sibling worktree has been removed. Its ignored files, including this stream, are archived on the controller host at `.worktrees/_archive/cleanup-20261126/core-cmru-r2fix-ignored.tar.gz` (also gitignored). Candidate `elapsed_seconds` ranged from 533 to 806 seconds for the candidates that reached the full-suite portion; the three survivors took 776 to 806 seconds. The first candidate completed at 773 seconds of campaign time after taking 14 seconds itself, so about 759 seconds had already elapsed. At the observed average of 17 candidates per 7,601 seconds, 101 candidates project to about 12.5 hours; the 7h wall bound risks truncating an advancing campaign. The stream does not identify a host or core count. This is separate from KI-134's completed-subset verdict and KI-152's replay of unfinished outcomes.
+- **Resolution (partial).** Neither the known-good control nor any candidate has an elapsed-time limit. `mutation_campaign._run` polls child output with `os.fstat` at most every 30 seconds and emits a still-running line only after output size grows; children run with `PYTHONUNBUFFERED=1`. A silent control has a 600-second active window. Candidate windows are `min(600, max(420, 2 * control_longest_output_gap_upper_bound))` seconds, with the measured upper bound including the 30-second sampling resolution. The 420-second floor is the longest silent subprocess timeout the tracked suite declares, 300 seconds (`cmru/tests/test_release_end_to_end_real_git.py:212`, held by a test), plus a 120-second margin; a control gap bound above 480 seconds leaves no margin under the cap and makes the run INCONCLUSIVE (exit 2, no candidate judged, existing evidence untouched). A resumed kill keeps the policy-derived window it was judged under. The 2026-11-26 campaign logs (run `rgw-r2-20261126T195900-v1001` and its sibling shard) reported control wall times of 1684 and 1794 seconds and candidates up to 1855 seconds, but did not record output gaps. Under memory PSI `full avg10 > 5`, silence credit follows the Run-Gate RG-320 pattern and is capped by the lesser of 1800 seconds or the remaining allowance under the 780-second effective silence bound. The largest effective idle bound is 780 seconds; polling plus process cleanup adds at most 40 seconds, below R2's 900-second `stall_timeout`. A control ended for silence writes `status: inconclusive`, `baseline_exit_code: 124`, and `baseline_termination: no-output`, with no candidate results; the tool exits 2 and Run-Gate maps it to `ERROR`. A candidate ended for silence has its own `outcome: timeout` bucket and makes its shard and any merge fail; it is never counted as killed or survived. A child that continues printing is unbounded by the tool. The `r2` lane has no total wall budget; `[lanes.mutation]` retains its separate 7-hour budget. Run-Gate's general admission/progress bound and per-test control timing remain separate open work.
+- **Sharding and resume.** `--shard K/N` partitions the ordered Assay candidate list round-robin and records the full manifest, assigned indexes, HEAD, base, and explicit `scope: shard` / `status: partial` evidence. Resume requires the same shard identity and reuses only that shard's completed kills. `--merge-shards N` accepts exactly one complete file for each shard, validates shared HEAD, base, manifest and campaign identity, and writes whole-campaign evidence only after every candidate is covered.
+- **Evidence transport.** `scripts/netcup/runner/remote-gate.py`'s generic artifact filename filter admits `*progress*.jsonl` but not `mutation-cmru.json`. Remote runs use `--collect-store cmru/.assay`, and a resumed run restores that store with `--seed-store`. A cancelled remote run stops before collection.
+- **Remaining.** The known-good control does not record per-test duration, only its largest observed output-gap upper bound. A Run-Gate bound for `kind = "command"` lanes that follows real progress while keeping an admission figure does not exist and has no RG item yet.
+- **Close when:** the known-good evidence reports per-test timing, and the Run-Gate item is filed and either delivered or declined.
+
+## KI-214 - the R2 campaign test docstring cited a library ignore file that did not exist
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-26, cmrur2-review-r2 L4); severity: low.
+
+- **Observed.** The docstring of `cmru/tools/test_mutation_campaign.py::test_campaign_status_ignores_a_shared_library_released_artifact_tree` attributed `artifacts/`, `evidence/` and `logs/` to a nonexistent `libraries/test-policy/.gitignore`. The patterns are in the repository root `.gitignore`.
+- **Fix.** The docstring now names the repository root `.gitignore` and its `**/artifacts/`, `**/evidence/` and `**/logs/` patterns.
+- **Close when:** (done) the test docstring attributes the ignore patterns to the root `.gitignore`.
+
+## KI-215 - a text matcher cannot determine whether a docs claim about Assay lanes is true
+
+**Status:** CLOSED BY DESIGN (filed 2026-11-26, cmrur2-review-r2 L6); severity: low.
+
+- **Observed.** A text pattern cannot determine whether a sentence about `judge.base_source = "request"` asserts a false CMRU lane configuration, gives a general Assay explanation, or states the true negative. Such prose claims are checked by review.
+- **Pinned structurally.** `cmru/tests/test_docs_config_examples.py::test_assay_and_release_gate_split_rigor_without_empty_release_mutation` reads `cmru/assay.toml` and pins the three declared CMRU lanes: none has `judge.base_source`, and each declares `mode = "whole_target"`. It also pins that no lane declares `judge.base`. The sibling test `test_cmru_assay_lane_contract_rejects_an_injected_base_source` adds `judge.base_source` to the parsed configuration only and confirms that this violates the structural contract.
+- **Close when:** (closed by design) prose claims remain subject to review, and the structural check pins the declared lane modes and absence of `judge.base_source`.
+
+## KI-216 - no campaign-level test drives a candidate that goes silent
+
+**Status:** OPEN (filed 2026-11-27, cmru-r2lane review r2 L2); severity: low.
+
+- **Observed.** The idle-candidate branch of `mutation_campaign._run_campaign` is covered only by the `_candidate_result` unit test and by synthetic merge documents. No test lets the candidate `_run` raise `NoOutputGrowthExpired` and then asserts the recorded `timeout`, `shard_outcome: failed` and the non-zero exit.
+- **Close when:** such a campaign-level test exists.
+
+## KI-217 - the r2 lane argument guard's shell glue is not executed by a test
+
+**Status:** OPEN (filed 2026-11-27, cmru-r2lane review r2 L3); severity: low.
+
+- **Observed.** Tests call `validate_r2_lane_args` and check the order of strings in `[lanes.r2].argv`; nothing runs the `if ! python - "$@" <<'PY'` block that turns a refusal into exit 2.
+- **Close when:** a test executes the lane's guard block with refused and accepted argument lists.
+
+## KI-218 - shard merge accepts any head and deletes the named output before refusing
+
+**Status:** OPEN (filed 2026-11-27, cmru-r2lane review r2 L7); severity: low.
+
+- **Observed.** A merge of three matching shards of an old HEAD passes (success now prints head and base, nothing checks them against an expectation). `--merge-output` removes an existing file at that path even when the merge is then refused, so a typo naming a live `mutation-cmru.json` deletes that resume record.
+- **Close when:** the merge can be told which head it expects, and it refuses to replace a campaign resume record.
+
+## KI-219 - an inconclusive silent control discards resumed kills
+
+**Status:** OPEN (filed 2026-11-27, controller fix-forward); severity: low.
+
+- **Observed.** When the known-good control is stopped for silence during `--resume`, the tool writes inconclusive evidence with empty results over the file it resumed from, so the earlier kills must be judged again. It fails closed. The control-gap-too-wide path writes no evidence and does not have this effect.
+- **Close when:** a silent control leaves an existing resumable file in place and a test shows the kills survive a retry.
+
+## KI-220 - captured-probe timeout test expected synchronous descendant reaping
+
+**Status:** CLOSED BY DESIGN (2026-11-27, controller ruling); severity: low.
+
+- **Evidence.** The known-good control `rgw-r2-20261127T011500-v1001` failed
+  `test_captured_probe_timeout_reaps_its_lingering_grandchild` (1 of 5024). The
+  test required immediate disappearance of every group member after
+  `run_capture` returned. `reap_process_group` sends SIGTERM, then SIGKILL to
+  the child's whole group after the grace period if needed, and reaps its
+  leader. Before the final SIGKILL it returns early only once the leader has
+  exited and the group is empty; after that SIGKILL it waits for the leader
+  only, while other members exit and their parent reaps them asynchronously.
+- **Resolution.** The test uses bounded polling until the shell and holder are
+  gone and `os.killpg(shell, 0)` raises `ProcessLookupError`, and still asserts
+  both facts. It therefore fails if the group is never killed. In this harness
+  pytest is a child subreaper, so the orphaned holder's "parent" is pytest: the
+  poll reaps that one pid without blocking, and asserts before polling that the
+  leader is already reaped. The SPEC states this contract; CMRU and
+  `libraries/cli-extended` product code are unchanged.
+
+## KI-221 - the cmru r2 lane has no `--only` selector (it accepts `--shard K/N` only)
+
+**Status:** OPEN; severity: low.
+
+## KI-222 - `cmru/src/cmru/process_run.py` docstring says a timeout "reaps the child's process group"
+
+**Status:** OPEN; severity: low. It overstates the KI-220 contract (the group is signalled, the leader reaped);
+`cli_extended.procio` has the same wording.
+
+## KI-223 - two transaction.py text-mode flips are equivalent for decoded Git output
+
+**Status:** CLOSED BY EQUIVALENCE; severity: low.
+
+- **Evidence.** In `assert_build_source_publishable` and
+  `_valid_local_branch_name`, product code reads only `CompletedProcess.returncode`.
+  The `text=True` flips `079230d990d2` and `6c33be21bf85` only change the type of
+  unused `stdout`/`stderr` when the command succeeds and both streams decode
+  successfully. This equivalence is limited to that case: no test or proof
+  establishes behavior for undecodable Git output, where text decoding could
+  raise before the return code is read.
+- **Resolution.** The fake keyword-dictionary witness was removed. A real
+  repository behavior test sets `GIT_TRACE=1` only around the local-ref product
+  call and requires empty caller streams; Git's trace makes capture removal
+  observable, so `4c87eca3075d` is behaviorally killed. The all-30 probe
+  confirmed 28 killed mutations and the two text-mode equivalents above.
+
+## KI-229 - the age window is project-wide only, so a project cannot keep its own published image current
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-12-04; **operator decision made**). Severity: should-fix.
+Operator ruling: "own tools/releases are supposed to be the latest. the 14 day window only shall apply to external tools by default."
+
+Implemented per the decision: `version_config.py` accepts a target-level `age_window_days` as an
+integer `>= 0` (booleans and negatives refused) while `[versions].age_window_days` stays
+`> 0`; `_target_age_window` resolves the target's own value else the inherited one and
+`_resolve_all_targets` passes the effective window per target; `0` skips the cutoff comparison
+in the SemVer, rolling and override paths; `_ResumeStore.fingerprint` includes the effective
+window; the resolve report's `AGE WINDOW` column and `check --json` show the applied window.
+Commits `4ac345491` (code), `7b0111124`/`80708bc27`/`4c77247b3` (tests, red first), `98e3ad839`
+(docs); cmru lane `r0-r1` PASS bound to `4c77247b3`. The project-level `0` decision is recorded
+in SPEC S2.7: refused.
+
+**Problem.** `age_window_days` is a project-level value (`version_config.py:246-252`,
+`versions.py:1296-1300`) applied to every target of that project (`_resolve_all_targets`,
+`versions.py:2254` and `:2267`). A project that mixes external and own targets therefore cannot
+express the operator's rule. Reproduced 2026-12-04 in `nyxloom/cmru.toml`: `oci.node-agent`
+(external, `docker.io/library/node`) is 11 days too young, and `oci.mdt-base`
+(`ghcr.io/volkb79-2/mdt-cockpit-devcontainer:trixie-py3.14-php8.5-latest` — our OWN published
+image) is 4 days too young. Raising `nyxloom`'s window would exempt the external node target too;
+keeping 14 leaves a fresh own-image release refused for its first weeks, which is backwards: a
+self-published image is *supposed* to be adopted at its release.
+
+**Decision (2026-12-04).** Add a per-target `age_window_days`, with **`0` meaning "no minimum
+age — record the digest only"**. Resolution order: the target's own value, else the project's,
+else the root default (14). `0` must be legal for a target and must not weaken a project or root
+setting for any other target. `oci.mdt-base` then declares `age_window_days = 0`; every other
+target keeps the estate default. The rule is reviewable in the config, which is the control the
+DESIGN-GUIDE already names.
+
+**Accept.** (a) Grammar: `version_config.py` `_keys` for a target gains `age_window_days`; a target
+value must be an integer >= 0 (a project value stays >= 1, or also accepts 0 — state which).
+(b) `_resolve_target` takes an effective window rather than always the project's, and a `0`
+window skips the cutoff comparison entirely (rolling, semver and override paths alike).
+(c) The `_ResumeStore` fingerprint (`versions.py:743-745`) includes the target's effective
+window, so an interrupted resolve resumes on the same policy.
+(d) Report/`--json` rows show the window actually applied, so a `0` is visible.
+(e) Docs: SPEC (the `[versions]` grammar and the cutoff rule), DESIGN-GUIDE (the
+external-versus-own distinction with the operator's wording), CONSUMERS (a worked example).
+(f) Tests: a project with one default and one `age_window_days = 0` target resolves when one
+target is freshly published; the default target in the same project still refuses; `0` on a
+project-level key behaves as decided; the fingerprint differs when the target window changes.
+
+**Related:** KI-124(c) (per-tag evidence cache) and KI-123 (the tag cap) are the other two
+parts of this resolve.
+
+## KI-230 - an age-window refusal names no way out, and the rolling form refuses the override escape hatch
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-12-04). Severity: should-fix (operator: "error message is only half
+understood and it does not give constructive advice how to proceed").
+
+Implemented: `versions.py` has ONE refusal builder, `_too_young_error`, extending the shared
+`_age_window_remedies` list. Every age-window refusal states the cutoff, `eligible from <timestamp>
+(<n> days remaining)`, then only remedies the tool honours, each with the value to write: a literal
+versioned tag (naming the newest age-eligible one when cheaply known), SemVer selection with the
+exact template and its measured match count — gated on `_oci_match_cap_status`, so above the tag
+ceiling the message states that a SemVer target would be refused and prints the count instead —
+the target's own `age_window_days` including `0` with the own-versus-external rule from KI-229, and
+the rolling-versus-SemVer override statement. The weak-evidence warning stays the message's tail.
+Commits `8ff5ad8fb` (code), `0f95b96e1` (tests, red first: 5 failed / 6455 passed), `98e3ad839`
+(docs: SPEC S2.7 required-content list); cmru lane `r0-r1` PASS bound to `8ff5ad8fb` (R0 PASS,
+R1 100.0 %, 17824/17824 lines, 7466/7466 branches).
+
+**Problem.** The shipped refusal is:
+
+```
+CMRU versions: target 'oci.node-agent' rolling OCI tag '26-slim' is newer than the 14-day age
+cutoff (2026-12-01T01:31:39Z > 2026-11-20T02:15:17Z); CMRU versions: warning: nyxloom:oci.node-agent
+uses publisher-supplied OCI image-created time because the registry has no Last-Modified timestamp
+```
+
+It states the fact and the weak-evidence warning, and nothing about what to do. Worse, the
+obvious remedy — an exact `version` + `reason` override with an `expires` date — is hard-refused
+for rolling targets (`versions.py:541-542`, "rolling OCI selection does not support exact
+overrides"), and the other obvious remedy, `selection = "semver"`, dead-ends on repositories
+above the tag cap (KI-123) unless the message checks the cap first. The message cannot be acted
+on by the operator who reads it.
+
+**Wanted.** Every age-window refusal states, in the same message: the cutoff date, how many days
+remain for the failed candidate ("eligible from <date>"), and the concrete alternatives with the
+numbers to write:
+- "pin a literal versioned tag (age-eligible now: <newest eligible tag>)";
+- "switch to SemVer selection (`tag = \"{version}-slim\"`) — only if the repository lists fewer
+  than the tag cap; today it lists <n>, so this fails until KI-123 is fixed";
+- "raise `age_window_days` for this target (per-target, KI-229; `0` = no minimum age)" — naming
+  the own-versus-external rule;
+- "an exact `version` + `reason` override is not supported for rolling selection; it is for
+  SemVer selection".
+Never print advice the tool would then refuse: compute the tag count or the cap status before
+recommending semver.
+
+**Accept.** A test per refusal shape (rolling too young, semver source with no eligible version)
+asserts the message contains each applicable remedy and the zero-day value, and asserts the semver
+advice is omitted (or qualified) when the repository exceeds the cap. SPEC's age-window refusal
+clause gains the required-content list.
+
+## KI-232 - a policy refusal exits 2 (CONFIG_ERROR) and aborts the whole sweep at the first target
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-12-04; the exit-code half is `D-180`, the sweep half
+is `D-180`'s multi-blocker line in `nyxloom-trove/decisions.md`). Severity: minor. Two behaviours
+observed in one run; both are shipped (`33213d1b8` for the exit code, `03a2ffb40` for the sweep,
+witness fixed in `c85cbdbde`; cmru lane `r0-r1` PASS bound to `bb6ae48e7`).
+
+0. **Exit code — DECIDED AND IMPLEMENTED (D-180).** An age-window refusal now exits `4`
+   (`REFUSED`) through one exception type (`versions.VersionsRefusedError`, a
+   `RefusedBeforeChange`) raised at every age-window refusal site and translated after the
+   rate-limit and prerequisite arms in `_run_versions`. Two shapes keep `2` on purpose: no
+   candidate satisfies the `constraint` at all, and an aligned target whose sources share no
+   version (also reachable when one source's version is merely too young, so the run cannot
+   promise that waiting helps). A 429 still exits `5`. SPEC S8, CONSUMERS, the README, the design
+   guide and the changelog carry the rule; `tests/test_versions.py` pins exit 4 against exit 2 and
+   the rate limit winning. Witnesses:
+   `test_age_window_refusal_is_one_refused_error_at_every_refusal_site`,
+   `test_a_policy_refusal_exits_four_and_an_unsatisfiable_constraint_still_exits_two`,
+   `test_a_rate_limit_still_wins_over_a_policy_refusal`.
+   **Remaining for this KI:** nothing; item 2 is the sweep half, shipped with this branch.
+
+1. **Exit code (the observed symptom, now historical).** `cmru versions resolve` for `nyxloom`
+   exited **2** (`CONFIG_ERROR`, `exit_codes.py`) although nothing in the declaration is invalid —
+   the tag is too young, a policy condition, and `REFUSED = 4` is documented as "refused or
+   blocked by policy/verification; nothing changed". See item 0 for the decision and the shipped
+   change.
+2. **First-failure abort — FIXED (item 2 of D-180).** The sweep used to stop at the first failing
+   target and print no report, so the operator learned about one blocker per run. Reproduced
+   2026-12-04: with `oci.node-agent` blocking, `oci.mdt-base` (also too young) was invisible until
+   a second run. `_resolve_targets` now collects a per-target blocker instead of raising it,
+   `_resolve_all_targets` sweeps every selected project (a manifest contradiction is collected too,
+   with the project as its owner), and `_report_sweep_failures` raises one report naming every
+   blocker in declaration order with that target's own reason. A single blocker is
+   re-raised unchanged. A prerequisite or registry failure is never collected: a 429 or an
+   unreadable source still stops the sweep with its own code (3/5). A multi-blocker report exits
+   `4` only when every blocker is an age-window refusal and `2` as soon as one is a declaration
+   problem — the single-target rule taken over the whole report, so `4` keeps meaning "a rerun
+   after the window resolves this". Witnesses in `tests/test_versions.py`:
+   `test_one_sweep_reports_every_too_young_target_and_writes_nothing`,
+   `test_a_sweep_with_a_declaration_blocker_and_a_refusal_exits_two`.
+
+**Close when.** The exit-code classification is decided and implemented (SPEC S8), and one
+`resolve` of a project with two too-young targets reports both in a single run with per-target
+reasons, writing nothing. **Both hold**; see item 0 and item 2.
+
+## KI-233 - a committed `resolved` record has no staleness signal for consumers
+
+**Status:** OPEN (filed 2026-12-04, found while auditing base-image pins estate-wide). Severity:
+minor, but it silently defeats the freshness rule.
+
+**Problem.** A consumer that compares its Dockerfile pin against the committed record compares
+`released_at` against the cutoff derived from the record's own `resolved_at` — both historical
+values. `tester-base/tests/test_pins.py` (`check_entry(entry, record["resolved_at"], …)`) does
+exactly this, so a record from any date passes forever as long as it was correct when written;
+the pin never has to move. found while auditing: the record there is from 2026-10-19 and nothing
+requires it to be refreshed. mdt-cockpit owns the only staleness check in the estate
+(`scripts/stage_tool_artifacts.py`, `RECORD_MAX_AGE_DAYS = 28`) and had to implement it itself
+(KI-198 lists five independent implementations of the freshness rule; this is a sixth shape).
+
+**Wanted.** Either `cmru versions check` gains a record-age verdict (a record older than N days —
+the estate's 28 = 2 × the window — is reported as stale with the resolve command), or the docs
+and every consumer state that a pin check must compare `resolved_at` against *build time*, not
+against itself. Prefer the first: one tool owns the rule instead of per-project script copies.
+Reference the same mechanism when the per-target window lands (KI-229): a `age_window_days = 0`
+target still needs a record-age signal.
+
+**Close when.** A test drives a record aged past the limit and gets a non-zero `check` (or a
+documented stale status in `--json`), and the estate's pin tests either use that verdict or the
+docs name it as their contract.
+
+## KI-234 - a Docker Hub 429 can be reported with no window detail (`x-ratelimit-*` is not read)
+
+**Status:** FIXED in this wave (2026-12-05). `src/cmru/version_registry.py::_rate_limited()` now reads either spelling, prefers `x-ratelimit-*`, and derives the message and `window` from the selected value. Tests: `tests/test_versions_rate_limit.py::test_rate_limited_error_reads_hub_and_retry_after_headers` (unprefixed positive control), `::test_rate_limited_error_reads_x_header_only`, and `::test_rate_limited_error_prefers_x_spelling_when_both_exist`.
+
+**Problem.** `cmru/src/cmru/version_registry.py` `_rate_limited()` builds its operator-facing
+message and its `window` attribute from the **unprefixed** headers only (`ratelimit-limit`,
+`ratelimit-remaining`, `Retry-After`). Docker Hub sends **both** spellings
+(`ratelimit-remaining: 0;w=3600` *and* `x-ratelimit-remaining: 0;w=3600`, measured 2026-12-05 from
+`docker-ratelimit-source: 152.53.179.117`). When only the `x-` spelling is present — or the
+unprefixed one is absent from the 429 response — `window` is `None` and the parenthetical detail is
+dropped, so the whole operator-facing message degrades to:
+
+    registry rate limit (HTTP 429) for https://...
+
+Measured on the real path: `cmru versions resolve nyxloom` exited 5 at `oci.ntfy` during
+`p3-base-pins-20261205T0730` and the run log contains exactly `rate limit (HTTP 429)` with no
+`ratelimit-*` detail (the same log contains the `ratelimit-limit` string only from unrelated
+config text, not from the exception). The operator therefore cannot tell how long to wait, and
+had to reason about it from the outside — which is the exact question this message exists to answer.
+
+At filing, `x-ratelimit-*` was not read anywhere in cmru, and the existing
+`tests/test_versions_rate_limit.py::test_rate_limited_error_reads_hub_and_retry_after_headers`
+covered only the unprefixed spelling, so the gap was locked in by the positive control that
+should have caught it.
+
+**Done.** Both spellings are read per header; the `x-` spelling wins if both occur. The `window`
+and message parenthetical use the chosen value, and the original unprefixed-header witness remains
+unchanged as the positive control.
+
+**Closed by this change.** A 429 carrying only the `x-` spelling produces a message that names the
+window and sets `exception.window`; the only-`x-` case and precedence case are covered by the tests
+listed in the status line above.
+
+## KI-235 - a SemVer OCI target cannot record a digest, so a pinned base has no enforced record
+
+**Status:** OPEN (filed 2026-12-05, found by the P3 estate-base-pins series review).
+
+**Problem.** `versions.py` writes a per-source `digest` into the committed record only when
+the candidate carries one:
+
+```python
+**({"digest": candidate.digest} if candidate.digest else {}),
+```
+
+`Candidate.digest` is set in exactly ONE place, `oci_rolling_candidate()`. The function
+`oci_candidates()`, which serves every `selection = "semver"` target, contains no `digest`
+at all — verified 2026-12-05 by reading `version_registry.py` (`grep -n digest` inside the
+function body returns nothing). The semver scan fetches each candidate tag's manifest via
+`tag_timestamp()` (which calls `tag_evidence()`), and `tag_evidence()` DOES return a
+`docker-content-digest`; the value is simply discarded.
+
+**Consequence.** Every semver OCI target in the estate has `digest: null` in
+`versions/oci-images*.json`: `nyxloom` (`oci.node-agent`, `oci.ntfy`, `oci.pwmcp`,
+`oci.python-wheelbuild`), `pwmcp` (`oci.playwright`), `cgprofile` (`oci.python.314`),
+`vm-lab` (`oci.debian.trixie`). A Dockerfile can therefore hold a hand-typed digest that no
+CMRU record certifies, and no test can compare the two — which is exactly what the estate
+base-pin doctrine asks for. The P3 series pinned the Dockerfiles by resolving digests by
+hand (`crane digest`) and recording the constant in a comment, because there was no record
+to point at.
+
+**Wanted.** A semver OCI candidate carries the digest of the manifest it was resolved from,
+so the record can pin it. The value is already fetched; the change is to keep it. Then a
+drift test can assert "Dockerfile digest == record digest" for a semver target the same way
+it already does for a rolling one (see `nyxloom/nyxloomd/Dockerfile` + `oci.mdt-base`, the
+one existing digested pair).
+
+**Open questions for the operator.** (a) Should `digest` appear for semver targets always,
+or only when the target opts in (a digest is per-tag and moves if a publisher re-tags, so a
+recorded digest could go stale in a way a version does not)? (b) The repo deliberately
+decided to keep `NODE_DIGEST` absent in `nyxloom/infra/agent-cli/images.env:16-18`
+("would drift"), so implementing this must reconcile with that decision, not silently
+reverse it.
+
+**Close when.** A semver OCI target's record carries the manifest digest it was resolved
+from, and at least one project's drift test compares a Dockerfile digest against it.
+
+## KI-236 - `versions resolve --target` shrinks `constraints/constraints.txt` (the PyPI twin of the OCI record drop)
+
+**Status:** FIXED in this wave (2026-12-05). `_compile_python_constraints()` refuses a narrowed resolve when it would regenerate the project's shared constraints from a strict subset of the applicable PyPI targets. It refuses before `uv pip compile` or the file transaction, and names the omitted IDs. Test: `tests/test_versions.py::test_narrow_python_constraints_refuse_unselected_pypi_targets`.
+
+**Problem.** `_native_output_files` now merges prior OCI record entries for unselected targets
+(`33a436b04`), so `versions/oci-images.json` no longer loses targets. `_compile_python_constraints`
+(`versions.py:1750`) was NOT given the same treatment: its `selected` map is built from
+`native_results_by_project[name].get("pypi", {})`, which after `--target` holds only the selected
+pypi targets. So `cmru versions resolve <project> --target pypi.one` rewrites
+`constraints/constraints.txt` through `uv pip compile` with only `pypi.one` pinned — every other
+pypi target's pin disappears from the file.
+
+**Consequence.** The OCI half of the same bug is caught by every project's drift test
+(`record["targets"][id]` -> KeyError). The `constraints.txt` half has NO such witness: a project
+whose Dockerfile or CI installs from `constraints.txt` would silently lose pins and resolve
+whatever the index offers. `mdt-cockpit` is the estate's largest `constraints.txt` consumer and
+has no test that counts its lines.
+
+**Chosen.** Refuse a narrowed resolve whose project has PyPI targets outside the selection. This
+is safer than rebuilding the constraints input from retained `resolved` states: `uv pip compile`
+is a network + 15-minute operation, and a merge would have to reproduce every retained target's
+`--exclude-newer` argument from its stored `age_cutoff`.
+
+**Closed by this change.** A test drives `versions resolve --target` over a two-PyPI-target
+project and asserts that the run refuses naming the unselected target before invoking uv or
+changing the project config.
+
+## KI-237 - the `check` → `preview` rename breaks two live consumer release gates in other repos
+
+**Status:** OPEN (filed 2026-12-09, found by the U4 consumer survey; dstdns found at 13:36Z after the
+first sweep missed it). Blocking for the release that ships the rename.
+
+**Problem.** Two other repos run the OLD verb from their own release gate, as an executing `argv`,
+not as prose:
+
+```toml
+# /workspaces/netcup-api-filter/cmru.toml:63
+{ label = "naf: resolved third-party versions still hold",  argv = ["cmru", "versions", "check", "naf"],    cwd = "." }
+
+# /workspaces/dstdns/cmru.toml:144
+{ label = "dstdns: resolved third-party versions still hold", argv = ["cmru", "versions", "check", "dstdns"], cwd = "." }
+```
+
+U3 renames `versions check` → `preview` as a hard rename (the old spelling has no surviving route in
+`cli-surface.json`), so **both** projects' release gates fail at their second command the moment the
+new cmru reaches them. My first sweep grepped only `*/cmru.toml` in vbpub and found netcup; a second
+sweep across `/workspaces/{vbpub,dstdns,netcup-api-filter}` found dstdns too. There may be more in
+repos outside those three; the survey records only what it measured.
+
+**Third candidate, checked and NOT a defect.** I expected `src/cmru/versions.py` to still tell the
+operator to run `versions init` in its "no targets configured" refusal. It does not: U3's rename
+commit `084cc9242` already changed it to `adopt` (now at `versions.py:2101`), found via
+`git log -S "Run cmru versions adopt"`. Recording the negative result so a later reader does not
+re-file it; the rename's sweep DID cover message strings, contrary to my first guess.
+
+**Why cmru cannot fix the first two.** They are different repos with their own controllers and gates.
+What cmru CAN do is stop shipping a hard rename with no way for a consumer to learn about it before
+its gate breaks — which is the real defect this exposes.
+
+**Options considered.** (a) Keep `check`/`init` as hidden aliases that print a deprecation warning —
+rejected as scope creep for a release already carrying a breaking surface change, and it contradicts
+the "no surviving route" verification U3 was built on. (b) A `--legacy-check` shim — same objection.
+(c) Ship the hard rename, fix the in-repo message, and migrate the two live consumers as part of the
+same programme — **chosen**: two files in repos whose owners are already in this programme, and the
+honest boundary.
+
+**Done when.** (1) The rename's upgrade note names `dstdns/cmru.toml:144` and
+`netcup-api-filter/cmru.toml:63` explicitly. (2) Both `argv`s read `versions preview` before the
+release reaches those checkouts. The U4 survey (`docs/SURVEY-consumer-regimes.md`) records both
+call sites.
+

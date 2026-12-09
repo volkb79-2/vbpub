@@ -712,6 +712,59 @@ container stays running; a container restart, rebuild or OOM kill ends those pro
 with `tmux ls`. From a shell outside tmux, attach with `tmux attach -t <session>`; from inside tmux,
 use `tmux switch-client -t <session>`.
 
+A VS Code reconnect does not reattach the old terminals: every new terminal is a new session, and
+the old ones stay (an agent still running in one keeps running; an empty one is a remnant). `mdt-tmux`
+reads every session's processes to say which is which:
+
+```bash
+mdt-tmux list                 # AGENT / LIVE / REVIEW / IDLE / OTHER, * = suggested for cleanup
+mdt-tmux clean --dry-run      # what `clean` would offer; nothing ends
+mdt-tmux clean                # y / N per session; a approves the rest; q stops
+mdt-tmux clean --yes          # end all selected sessions without questions
+mdt-tmux go vbpub-core        # switch this terminal to that session; ends this tab's empty one
+mdt-tmux gather --dry-run     # preview moving detached session windows here
+mdt-tmux gather               # ask per source session, then gather into this session
+mdt-tmux prune --dry-run      # the orphaned tab sessions the attach hook would end by itself
+mdt-tmux help                 # the classification rules and the Ctrl+Space keys
+```
+
+For scripts and extensions, `mdt-tmux list --json` returns a JSON array; it
+returns `[]` when the tmux server has no sessions.
+
+`gather [TARGET]` moves each source session's tmux windows into the current session, or into
+`TARGET` by name or id, then switches or attaches this terminal to an explicit target. Panes, layouts,
+and running processes stay intact. Attached source sessions are skipped unless `--include-attached`
+is passed; doing so can detach other clients when their source session loses its last window. Sessions
+in `tmux-keep` are always skipped.
+
+`clean` excludes the session this terminal is on, attached sessions, and sessions named in
+`~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line) when it selects
+candidates. It refreshes eligibility before each end and skips a candidate that no longer qualifies
+at that check.
+REVIEW (an empty shell that still holds a background job, typically a stopped `claude -p`) is offered
+only with `clean --all`. By default, `y` ends one candidate, `N` skips it, `a` ends it and approves
+the remaining candidates, and `q` stops while keeping the remainder; `--yes` ends all selected
+candidates without questions. It returns non-zero if a selected session could not be ended. `go` takes a
+session name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
+of the session name, or an agent label. `mdt-tmux init` records client attach/detach events so
+`list` can tell a reattached tab from a live session after a reconnect, and the same attach hook runs
+`mdt-tmux prune`: it ends only an empty tab session (`vscode-<UTC>-<pid>`) that the record proves no
+terminal shows any more — never an agent, a job, a keep entry or a named controller session — so a
+reconnect cleans up after itself. `mdt-tmux prune --dry-run` prints that set without ending anything.
+
+#### VS Code companion extension
+
+The optional MDT Cockpit Companion restores detached sessions into VS Code
+terminals, provides a session picker, and starts the guarded gather and clean
+flows. It is installed as a remote workspace extension and is configured as a
+separate CMRU project that publishes a VSIX to GitHub Releases. Its first
+release has not been published yet, and it is not listed in the Marketplace.
+See the
+[user guide](../../mdt-vsc-companion/docs/USER-GUIDE.md),
+[developer and maintainer guide](../../mdt-vsc-companion/docs/DEVELOPER-GUIDE.md).
+Restore remains an explicit command so it can skip sessions whose clients VS
+Code has already restored.
+
 Before a planned VS Code server restart, move already-running terminal sessions with `reptyr -T`. Run
 the process inventory first and confirm each Claude PID and terminal before moving it:
 [the migration recipe](move-running-VSC-terminal-session-to-tmux-reptyr.md) has the list, process tree,
@@ -748,13 +801,32 @@ troubleshooting table are in
 [How an mdt devcontainer works, end to end](DEVCONTAINER-MECHANISMS.md#8-shell-selection-and-startup).
 
 Codex reads the matching route key from the shell environment through its profile's `env_key`.
-The local user-level `opencode-od` and `pi-od` launchers load `~/.env.ai` directly (or the file
-named by `OPENDESIGN_ENV_FILE`); the cockpit image does not install these launchers. The
+The local `claude-od`, `opencode-od` and `pi-od` launchers load `~/.env.ai` directly (or the file
+named by `OPENDESIGN_ENV_FILE`). `claude-od` ships with the image
+(`/usr/local/bin/claude-od`); `opencode-od` and `pi-od` are user-level launchers the user creates
+in `~/.local/bin`. The
 [OpenDesign harness configuration guide](AI-HARNESSES.md) has the provider settings, route
 selection, and pasteable commands for `deepseek-v4.1-flash-eco`. Both routes are named
 `opendesign_github2` and `opendesign_volker` in OpenCode and Pi, and default to `max`; use
-`model_reasoning_effort="high"` in Codex, `#high` in OpenCode, or `--thinking high` in Pi to
-override one invocation.
+`model_reasoning_effort="high"` in Codex, `#high` in OpenCode, `--thinking high` in Pi, or
+`--effort high` in Claude Code to override one invocation.
+
+To run Claude Code on one of the two Open Design accounts, install the settings file once and
+keep using the one session store:
+
+```bash
+mkdir -p ~/.config/claude-od
+cp /usr/local/share/mdt-cockpit/claude-od.d/settings.json ~/.config/claude-od/settings.json
+claude-od                                  # Github2 (default), deepseek-v4.1-flash-eco
+CLAUDE_OD_ACCOUNT=volker claude-od         # the other account, same models
+claude-od --model opus --effort max         # deepseek-v4-pro at max effort
+```
+
+`claude-od` sets no `CLAUDE_CONFIG_DIR`, so Open Design sessions land in the same `~/.claude`
+store as subscription sessions and `claude --resume` reaches either. The settings file must keep
+`ANTHROPIC_BASE_URL` at the host root (`https://amr-link.open-design.ai`, no `/v1`); that base
+takes no `/v1` because Claude Code appends `/v1/messages` itself. See the
+[OpenDesign harness configuration guide](AI-HARNESSES.md#the-base-url-is-per-protocol-family-and-claude-code-is-the-exception).
 
 ## VM-backed test runners
 
@@ -1047,6 +1119,24 @@ printf '%s' "$HUB_READ_TOKEN" | docker login docker.io --username <your-hub-user
 
 * **Where it is kept:** `~/.docker/config.json` in the persisted home, or a credential helper
   (`credsStore` / `credHelpers`). Nothing else holds it: no env file, no `ciu` secret, no cmru variable.
+* **In a VS Code devcontainer the holder is the editor's store:** `config.json` names a
+  `dev-containers-<generation>` helper that forwards over the socket of the window that last connected.
+  A terminal from another window fails every lookup with `err: exit status 255` (pull, build resolve and
+  `docker login` alike). Apply the configured socket in that shell:
+
+  ```bash
+  eval "$(mdt-docker-auth env)"   # interactive shells do this themselves (profile.sh)
+  ```
+
+  `mdt-docker-auth check` prints the state (`ok`, `env`, `failing`, `absent`); `mdt doctor` repeats it.
+* **Log in once, from the estate credential file** (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`, a
+  Public-Repo-Read-only access token, never the account password):
+  `mdt-docker-auth repair --source ~/.config/dockerhub/credentials.env` logs in through the configured
+  store while it answers; if that store's socket is gone entirely it is detached (0600 backup) and the
+  login is written to `auths` instead. `--dry-run` shows the action first.
+* **Leaked generations:** `mdt-docker-auth sessions` lists the Dev Containers server generations this
+  container has served and whether their socket still answers; `--end-stale` SIGTERMs the ones that cannot
+  (they also hold image bytes and pipes; see MDT-104).
 * **Who reads it:** `docker`, `buildx` (including the remote `mdt-managed` builder), `crane` and `regctl`
   today; `cmru versions` once its backlog item lands (it currently needs `username_env`/`token_env`).
 * **Check:** `mdt doctor` (also `--check-only`) prints a notice, never an error, when there is no
@@ -1060,7 +1150,7 @@ record offline and refuses to stage when it is missing, unresolved or older than
 
 ```bash
 cd mdt-cockpit
-cmru versions check        # is a newer eligible version available? (queries every target)
+cmru versions preview     # compare fresh registry state and explain age-cutoff declines
 cmru versions resolve      # refresh the record, then commit cmru.toml, package-lock.json, constraints/, versions/
 ```
 

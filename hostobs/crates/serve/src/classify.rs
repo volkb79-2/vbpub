@@ -14,10 +14,11 @@
 //! 6. the level does not know the verb: `forbidden`;
 //! 7. `hello` when the connection is `Ready` (either mode): `bad-request`, key `verb` (R8);
 //! 8. retired (D-W51: JSON mode never reaches a block level, see mode detection);
-//! 9. the verb is known but not served by this package: `unknown-verb`;
+//! 9. the verb is known but not served at this level by this package: `unknown-verb`;
 //! 10. a one-block verb (`current`, `snapshot_at`) while the connection's Query pool holds
 //!     unwritten blocks: `too-many-requests` (other verbs are never refused by it);
-//! 11. the argument schema (`hello`, `status`, `current`, `subscribe`, `unsubscribe`):
+//! 11. the argument schema (`hello`, `status`, `current`, `subscribe`, `unsubscribe`, `annotate`,
+//!     `events`, `spans`, `snapshot_at`, `series_batch`, `procs`):
 //!     `bad-request` with the schema path, or, for a JSON-mode `hello` with a `proto.major`
 //!     other than 1, `unsupported-version` (fatal, R8); a binary `hello.proto` must equal the
 //!     client's own prefix (R7).
@@ -27,9 +28,10 @@
 //! the connection state machine's rule, R8). The function reads no clock and keeps no state.
 
 use hostobs_proto::envelope::{check_req, members, EnvelopeError, Kind};
-use hostobs_proto::frame::FrameType;
+use hostobs_proto::frame::{FrameType, PROTO_MINOR};
 
 use crate::args::{self, bounded_key, HelloArgs, SubscribeArgs};
+use crate::backend::{AnnotateArgs, EventsArgs, SpansArgs};
 use crate::codes::{Code, Detail};
 use crate::limits::{IntervalRule, Level};
 use crate::selection::Selection;
@@ -37,6 +39,9 @@ use crate::verbs::{find, Verb};
 
 /// The only protocol major version the probe serves.
 pub const SERVER_MAJOR: u16 = 1;
+
+/// The first protocol minor that accepts the `cgroup_id` selector.
+const CGROUP_ID_MINOR: u16 = 2;
 
 /// The `corr` the first request of a binary connection must carry.
 pub const HELLO_CORR: u32 = 1;
@@ -72,7 +77,7 @@ pub struct Prefix {
 }
 
 /// The connection facts that join the pure precedence after the verb table.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnFacts {
     /// The binary frame `corr` is a live subscription.
     pub corr_in_use: bool,
@@ -80,6 +85,25 @@ pub struct ConnFacts {
     pub query_occupied: bool,
     /// The intervals accepted by the connection's level.
     pub interval: IntervalRule,
+    /// The negotiated protocol minor (the history subject-section bound).
+    pub minor: u16,
+    /// The configured per-page block bound.
+    pub max_page_blocks: u32,
+    /// Whether this connection serves the operator level (the `cmdline` gate).
+    pub operator: bool,
+}
+
+impl Default for ConnFacts {
+    fn default() -> Self {
+        ConnFacts {
+            corr_in_use: false,
+            query_occupied: false,
+            interval: IntervalRule::default(),
+            minor: 0,
+            max_page_blocks: 64,
+            operator: false,
+        }
+    }
 }
 
 /// One request to classify.
@@ -114,6 +138,18 @@ pub enum Call {
     Subscribe(SubscribeArgs),
     /// `unsubscribe` with its checked subscription corr.
     Unsubscribe(u32),
+    /// `annotate` with its checked event fields.
+    Annotate(AnnotateArgs),
+    /// `events` with its checked page request.
+    Events(EventsArgs),
+    /// `spans` with its checked page request.
+    Spans(SpansArgs),
+    /// `snapshot_at` with its checked typed request.
+    Snapshot(crate::query::SnapshotArgs),
+    /// `series_batch` with its checked page arguments.
+    Series(crate::query::SeriesArgs),
+    /// `procs` with its checked page arguments.
+    Procs(crate::query::ProcsArgs),
 }
 
 /// A request that passed every check.
@@ -163,6 +199,24 @@ fn refuse_key(code: Code, corr: u32, path: &str) -> Refusal {
 /// The `bad-request` for an argument defect: the schema path of the member.
 fn bad_args(corr: u32, error: &args::ArgError) -> Refusal {
     refuse_key(Code::BadRequest, corr, &error.key)
+}
+
+/// Apply the selector feature gate after the full argument schema (request step 11).
+/// JSON has no BLK verbs; `current` and `subscribe` fail the level gate before this check.
+fn cgroup_id_feature(query: &Query<'_>, corr: u32, selection: &Selection) -> Result<(), Refusal> {
+    let uses_cgroup_id = selection
+        .entities()
+        .iter()
+        .any(|entity| matches!(entity, crate::selection::Sel::CgroupId { .. }));
+    let negotiated_minor = query.prefix.minor.min(PROTO_MINOR);
+    if uses_cgroup_id && negotiated_minor < CGROUP_ID_MINOR {
+        return Err(Refusal {
+            code: Code::UnsupportedFeature,
+            corr,
+            detail: Detail::Feature("cgroup_id"),
+        });
+    }
+    Ok(())
 }
 
 /// The `detail.key` of an envelope defect (R14).
@@ -273,16 +327,54 @@ fn call_of(
             Err(error) => Err(bad_args(corr, &error)),
         },
         "current" => match args::current(text) {
-            Ok(selection) => Ok(Call::Current(selection)),
+            Ok(selection) => {
+                cgroup_id_feature(query, corr, &selection)?;
+                Ok(Call::Current(selection))
+            }
             Err(error) => Err(bad_args(corr, &error)),
         },
         "subscribe" => match args::subscribe(text, facts.interval) {
-            Ok(subscribe) => Ok(Call::Subscribe(subscribe)),
+            Ok(subscribe) => {
+                cgroup_id_feature(query, corr, &subscribe.selection)?;
+                Ok(Call::Subscribe(subscribe))
+            }
             Err(error) => Err(bad_args(corr, &error)),
         },
         "unsubscribe" => match args::unsubscribe(text) {
             Ok(sub) => Ok(Call::Unsubscribe(sub)),
             Err(error) => Err(bad_args(corr, &error)),
+        },
+        "annotate" => match args::annotate(text) {
+            Ok(args) => Ok(Call::Annotate(args)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "events" => match args::events(text) {
+            Ok(args) => Ok(Call::Events(args)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "spans" => match args::spans(text) {
+            Ok(args) => Ok(Call::Spans(args)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "snapshot_at" => match crate::query::parse_snapshot(text) {
+            Ok(snapshot) => Ok(Call::Snapshot(snapshot)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "series_batch" => match crate::query::parse_series(text, facts.max_page_blocks) {
+            Ok(_series) if facts.minor == 0 => Err(Refusal {
+                code: Code::UnsupportedFeature,
+                corr,
+                detail: Detail::Feature("subject"),
+            }),
+            Ok(series) => Ok(Call::Series(series)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "procs" => match crate::query::parse_procs(text, facts.operator) {
+            Ok(procs) => Ok(Call::Procs(procs)),
+            Err(crate::query::ProcsArgError::Bad(error)) => Err(bad_args(corr, &error)),
+            Err(crate::query::ProcsArgError::ForbiddenCmdline) => {
+                Err(refuse(Code::Forbidden, corr))
+            }
         },
         // Unreachable while `verb_gate` passes only served verbs with a schema here: a served
         // verb without one is a server defect, never the client's `unknown-verb`.
@@ -352,7 +444,7 @@ pub fn classify_with(query: &Query<'_>, facts: &ConnFacts) -> Result<Dispatch, R
     };
     let name = query.payload.get(req.verb.clone()).unwrap_or_default();
     let verb = verb_gate(query, corr, name)?;
-    if !verb.served {
+    if !verb.served_at(query.level) {
         return Err(refuse(Code::UnknownVerb, corr));
     }
     let text = query.payload.get(req.args.clone()).unwrap_or_default();
@@ -363,8 +455,8 @@ pub fn classify_with(query: &Query<'_>, facts: &ConnFacts) -> Result<Dispatch, R
 #[cfg(test)]
 mod tests {
     use super::{
-        call_after_served, call_of, classify, classify_with, Call, ConnFacts, Dispatch, Mode,
-        Phase, Prefix, Query, Refusal, HELLO_CORR, SERVER_MAJOR,
+        call_after_served, call_of, classify, classify_with, one_block, Call, ConnFacts, Dispatch,
+        EventsArgs, Mode, Phase, Prefix, Query, Refusal, SpansArgs, HELLO_CORR, SERVER_MAJOR,
     };
     use crate::args::HelloArgs;
     use crate::codes::{Code, Detail};
@@ -372,7 +464,7 @@ mod tests {
     use crate::verbs::{find, Shape};
     use hostobs_proto::frame::FrameType;
 
-    const HELLO_ARGS: &str = "{\"client\":\"t\",\"proto\":{\"major\":1,\"minor\":1}}";
+    const HELLO_ARGS: &str = "{\"client\":\"t\",\"proto\":{\"major\":1,\"minor\":2}}";
 
     fn prefix(major: u16, minor: u16) -> Prefix {
         Prefix { major, minor }
@@ -385,7 +477,7 @@ mod tests {
             mode: Mode::Binary,
             phase: Phase::Ready,
             level: Level::Observe,
-            prefix: prefix(1, 1),
+            prefix: prefix(1, 2),
             payload,
         }
     }
@@ -479,7 +571,7 @@ mod tests {
         match done.call {
             Call::Hello(hello) => {
                 assert_eq!(hello.client, "t");
-                assert_eq!((hello.major, hello.minor), (1, 1));
+                assert_eq!((hello.major, hello.minor), (1, 2));
             }
             _ => panic!("status"),
         }
@@ -805,6 +897,33 @@ mod tests {
     }
 
     #[test]
+    fn annotate_is_served_only_at_observer_and_unknown_at_control() {
+        let args = r#"{"kind":"point","name":"run","key":null,"ctx":{},"outcome":null,"code":null,"attrs":{}}"#;
+        let observer_line = line("annotate", args, 2);
+        let query = Query {
+            level: Level::Observer,
+            ..json(observer_line.as_bytes())
+        };
+        assert!(matches!(dispatched(&query).call, Call::Annotate(_)));
+
+        for level in [Level::Observe, Level::Operator] {
+            let text = req("annotate", args);
+            let query = Query {
+                level,
+                ..binary(text.as_bytes())
+            };
+            assert_refusal(&query, Code::Forbidden, 5, &Detail::Empty);
+        }
+
+        let control_line = line("annotate", args, 2);
+        let query = Query {
+            level: Level::Control,
+            ..json(control_line.as_bytes())
+        };
+        assert_refusal(&query, Code::UnknownVerb, 2, &Detail::Empty);
+    }
+
+    #[test]
     fn step_6_beats_step_9_and_step_10() {
         let text = line("current", "{}", 8);
         let query = Query {
@@ -842,14 +961,40 @@ mod tests {
 
     #[test]
     fn step_9_a_known_verb_that_is_not_served_is_unknown_verb() {
-        for verb in ["events", "spans", "procs", "snapshot_at"] {
-            let text = req(verb, "{}");
-            assert_plain(&binary(text.as_bytes()), Code::UnknownVerb, 5);
+        // The P5b-3 query verbs are served by this build (verbs.rs rows), so the known-but-not
+        // -served case is `events`/`spans` at `control`, where their level mask admits them and
+        // their served mask does not. Their shape assertions live in the next test.
+        {
+            let text = line("spans", "{}", 5);
+            let query = Query {
+                level: Level::Observer,
+                ..json(text.as_bytes())
+            };
+            assert_refusal(&query, Code::Forbidden, 5, &Detail::Empty);
         }
-        for verb in ["events", "spans"] {
-            let text = line(verb, "{}", 5);
-            assert_refusal(&json(text.as_bytes()), Code::UnknownVerb, 5, &Detail::Empty);
-        }
+        let text = req("events", "{}");
+        let query = Query {
+            level: Level::Observer,
+            ..binary(text.as_bytes())
+        };
+        assert_refusal(&query, Code::Forbidden, 5, &Detail::Empty);
+        let query = Query {
+            level: Level::Control,
+            ..binary(text.as_bytes())
+        };
+        assert_refusal(&query, Code::UnknownVerb, 5, &Detail::Empty);
+
+        let text = req("spans", "{}");
+        let query = Query {
+            level: Level::Observer,
+            ..binary(text.as_bytes())
+        };
+        assert_refusal(&query, Code::Forbidden, 5, &Detail::Empty);
+        let query = Query {
+            level: Level::Control,
+            ..binary(text.as_bytes())
+        };
+        assert_refusal(&query, Code::UnknownVerb, 5, &Detail::Empty);
     }
 
     #[test]
@@ -868,13 +1013,153 @@ mod tests {
 
     #[test]
     fn step_9_beats_step_10() {
-        let text = req("events", "{\"a\":1,\"a\":2}");
-        assert_plain(&binary(text.as_bytes()), Code::UnknownVerb, 5);
-        for verb in ["snapshot_at", "series_batch"] {
-            let text = req(verb, "{}");
-            let query = binary(text.as_bytes());
-            let refusal = classify_with(&query, &full_facts()).expect_err("served check wins");
-            assert_eq!((refusal.code, refusal.corr), (Code::UnknownVerb, 5));
+        // A verb that this build does not serve at the querying level is `unknown-verb` (step 9)
+        // before any argument schema is read (step 11), even when the arguments are malformed.
+        for verb in ["events", "spans"] {
+            let text = req(verb, "{\"a\":1,\"a\":2}");
+            let query = Query {
+                level: Level::Control,
+                ..binary(text.as_bytes())
+            };
+            let refusal = classify_with(&query, &full_facts()).expect_err("step 9 wins");
+            assert_eq!(
+                (refusal.code, refusal.corr, refusal.detail),
+                (Code::UnknownVerb, 5, Detail::Empty),
+                "{verb}"
+            );
+        }
+        let text = req("events", "{}");
+        let refusal = classify_with(&binary(text.as_bytes()), &full_facts())
+            .expect_err("events schema validation runs after step 9");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::BadRequest, 5, key("from_real_ns"))
+        );
+    }
+
+    #[test]
+    fn p5b3_served_verbs_reach_their_shape_gates() {
+        let text = req("procs", "{}");
+        assert_refusal(
+            &binary(text.as_bytes()),
+            Code::BadRequest,
+            5,
+            &key("subject"),
+        );
+        let text = req("snapshot_at", "{}");
+        assert_refusal(
+            &binary(text.as_bytes()),
+            Code::BadRequest,
+            5,
+            &key("selection"),
+        );
+        let text = req("series_batch", "{}");
+        assert_refusal(
+            &binary(text.as_bytes()),
+            Code::BadRequest,
+            5,
+            &key("selection"),
+        );
+    }
+
+    #[test]
+    fn step_11_cgroup_id_is_unsupported_below_minor_two_after_schema_validation() {
+        let selection = concat!(
+            r#"{"entities":[{"cgroup_id":{"dev":7,"inode":11}}],"#,
+            r#""metrics":["cpu.usage_usec"]}"#,
+        );
+        let current = format!(r#"{{"selection":{selection}}}"#);
+        let text = req("current", &current);
+        let mut legacy = binary(text.as_bytes());
+        legacy.prefix = prefix(1, 1);
+        assert_refusal(
+            &legacy,
+            Code::UnsupportedFeature,
+            5,
+            &Detail::Feature("cgroup_id"),
+        );
+
+        let invalid = concat!(
+            r#"{"selection":{"entities":[{"cgroup_id":{"dev":0,"inode":11}}],"#,
+            r#""metrics":["cpu.usage_usec"]}}"#,
+        );
+        let text = req("current", invalid);
+        let mut legacy = binary(text.as_bytes());
+        legacy.prefix = prefix(1, 1);
+        assert_refusal(
+            &legacy,
+            Code::BadRequest,
+            5,
+            &key("selection.entities.cgroup_id.dev"),
+        );
+
+        let subscribe = format!(r#"{{"selection":{selection},"interval_ms":1000}}"#);
+        let text = req("subscribe", &subscribe);
+        let mut legacy = binary(text.as_bytes());
+        legacy.prefix = prefix(1, 1);
+        // The default facts accept no interval, which would refuse the schema before step 11.
+        let paced = ConnFacts {
+            interval: IntervalRule {
+                min_ms: 1_000,
+                tick_ms: 1_000,
+            },
+            ..ConnFacts::default()
+        };
+        let refusal = classify_with(&legacy, &paced).expect_err("refused");
+        assert_eq!(refusal.code, Code::UnsupportedFeature, "{refusal:?}");
+        assert_eq!(refusal.corr, 5);
+        assert_eq!(refusal.detail, Detail::Feature("cgroup_id"));
+
+        let text = req("current", &current);
+        let supported = binary(text.as_bytes());
+        assert!(matches!(dispatched(&supported).call, Call::Current(_)));
+    }
+
+    #[test]
+    fn step_11_selection_refusal_details_match_the_schema_order() {
+        let cases: [(&str, &str); 4] = [
+            (
+                r#"{
+                    "selection": {
+                        "entities": [{"cgroup_id": {"dev": 0}}],
+                        "metrics": ["m"]
+                    }
+                }"#,
+                "selection.entities.cgroup_id.dev",
+            ),
+            (
+                r#"{
+                    "selection": {
+                        "entities": [{"cgroup_id": {"dev": "x"}}],
+                        "metrics": ["m"]
+                    }
+                }"#,
+                "selection.entities.cgroup_id.dev",
+            ),
+            (
+                r#"{
+                    "selection": {
+                        "entities": [
+                            {"cgroup_id": {"dev": 1, "inode": 2}},
+                            {"cgroup_id": {"dev": 1, "inode": 2}}
+                        ],
+                        "metrics": ["Bad"]
+                    }
+                }"#,
+                "selection.metrics",
+            ),
+            (
+                r#"{
+                    "selection": {
+                        "entities": [{"cgroup_id": {"dev": 0, "inode": 1}}]
+                    }
+                }"#,
+                "selection.entities.cgroup_id.dev",
+            ),
+        ];
+        for (args, path) in cases {
+            let text = req("current", args);
+            assert_refusal(&binary(text.as_bytes()), Code::BadRequest, 5, &key(path));
         }
     }
 
@@ -962,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn r7_a_binary_hello_with_major_0_or_minor_0_is_refused_against_prefix_1_1() {
+    fn r7_a_binary_hello_with_major_0_or_minor_0_is_refused_against_prefix_1_2() {
         let text = req("hello", &hello_with(0, 1));
         let query = before_hello(text.as_bytes());
         assert_refusal(&query, Code::BadRequest, 1, &key("proto.major"));
@@ -1001,7 +1286,7 @@ mod tests {
 
     #[test]
     fn r8_the_schema_is_checked_before_the_json_major() {
-        let args = "{\"client\":1,\"proto\":{\"major\":2,\"minor\":1}}";
+        let args = "{\"client\":1,\"proto\":{\"major\":2,\"minor\":2}}";
         let text = line("hello", args, 2);
         let query = Query {
             phase: Phase::BeforeHello,
@@ -1041,6 +1326,9 @@ mod tests {
                 min_ms: 1_000,
                 tick_ms: 1_000,
             },
+            minor: crate::conn::SERVER_MINOR,
+            max_page_blocks: 64,
+            operator: true,
         }
     }
 
@@ -1103,7 +1391,29 @@ mod tests {
         );
         let unknown = req("nope", "{}");
         assert_plain(&binary(unknown.as_bytes()), Code::UnknownVerb, 5);
+        // `snapshot_at` is one block too: the occupied Query pool refuses it before its schema.
+        let snapshot = req("snapshot_at", "{\"selection\":1}");
+        let refusal = classify_with(&binary(snapshot.as_bytes()), &full_facts())
+            .expect_err("the occupied Query pool wins");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::TooManyRequests, 5, Detail::Empty)
+        );
+        // A `series_batch` request plans its own blocks per page, so the one-block rule never
+        // refuses it: its malformed arguments are judged by the schema.
+        let series = req("series_batch", "{\"selection\":1}");
+        let refusal = classify_with(&binary(series.as_bytes()), &full_facts())
+            .expect_err("the series schema");
+        assert_eq!(refusal.code, Code::BadRequest, "{refusal:?}");
+        let current = find(b"current").expect("current row");
+        let snapshot = find(b"snapshot_at").expect("snapshot row");
+        let series = find(b"series_batch").expect("series row");
         assert_eq!(current.shape, Shape::Block);
+        assert_eq!(snapshot.shape, Shape::Block);
+        assert_eq!(series.shape, Shape::Block);
+        assert!(one_block(current));
+        assert!(one_block(snapshot));
+        assert!(!one_block(series));
     }
 
     #[test]
@@ -1203,14 +1513,24 @@ mod tests {
         let wrong_hello_corr_text = req("hello", HELLO_ARGS);
         let ready_hello_text = req("hello", HELLO_ARGS);
         let observer_status_text = req("status", "{}");
-        let unsupported_hello_text = line("hello", &hello_with(2, 1), 2);
+        let unsupported_hello_text = line("hello", &hello_with(2, 2), 2);
         let bad_hello_text = line(
             "hello",
-            "{\"client\":1,\"proto\":{\"major\":2,\"minor\":1}}",
+            "{\"client\":1,\"proto\":{\"major\":2,\"minor\":2}}",
             2,
         );
+        // main serves `events` at the telemetry levels, so the step-9 row asks for it at Control
+        // (known there, served only at telemetry) with `{}` args, proving step 9 beats the schema.
         let unserved_text = req("events", "{}");
-        let mismatched_hello_text = req("hello", &hello_with(2, 1));
+        let events_text = req(
+            "events",
+            r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
+        );
+        let spans_text = req(
+            "spans",
+            r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"ctx":{},"limit":1,"cursor":null}"#,
+        );
+        let mismatched_hello_text = req("hello", &hello_with(2, 2));
         let duplicate_status_text = line("status", "{\"pid\":1,\"pid\":1}", 6);
 
         let binary_status = binary(binary_status_text.as_bytes());
@@ -1268,7 +1588,12 @@ mod tests {
             phase: Phase::BeforeHello,
             ..json(bad_hello_text.as_bytes())
         };
-        let unserved = binary(unserved_text.as_bytes());
+        let unserved = Query {
+            level: Level::Control,
+            ..binary(unserved_text.as_bytes())
+        };
+        let events = binary(events_text.as_bytes());
+        let spans = binary(spans_text.as_bytes());
         let mismatched_hello = before_hello(mismatched_hello_text.as_bytes());
         let duplicate_status = json(duplicate_status_text.as_bytes());
 
@@ -1294,7 +1619,7 @@ mod tests {
                     call: Call::Hello(HelloArgs {
                         client: "t".to_string(),
                         major: 1,
-                        minor: 1,
+                        minor: 2,
                     }),
                 }),
             ),
@@ -1454,6 +1779,33 @@ mod tests {
                 },
             ),
             (
+                events,
+                OldOutcome::Dispatch(Dispatch {
+                    corr: 5,
+                    call: Call::Events(EventsArgs {
+                        from_real_ns: 0,
+                        to_real_ns: 1,
+                        names: Vec::new(),
+                        limit: 1,
+                        cursor: None,
+                    }),
+                }),
+            ),
+            (
+                spans,
+                OldOutcome::Dispatch(Dispatch {
+                    corr: 5,
+                    call: Call::Spans(SpansArgs {
+                        from_real_ns: 0,
+                        to_real_ns: 1,
+                        names: Vec::new(),
+                        ctx: std::collections::BTreeMap::new(),
+                        limit: 1,
+                        cursor: None,
+                    }),
+                }),
+            ),
+            (
                 mismatched_hello,
                 OldOutcome::Refusal {
                     code: Code::BadRequest,
@@ -1517,7 +1869,9 @@ mod tests {
             match &refusal.detail {
                 Detail::Key(path) => assert!(path.len() <= Detail::MAX_KEY_BYTES),
                 Detail::Empty => panic!("an error detail is a key"),
+                Detail::Feature(feature) => panic!("unexpected feature detail {feature}"),
                 Detail::Pool(pool) => panic!("unexpected pool {pool:?}"),
+                Detail::RetryAfterMs(value) => panic!("unexpected rate delay {value}"),
             }
             let refusal = refused(&json(&payload));
             assert_eq!(refusal.code, Code::BadRequest);
