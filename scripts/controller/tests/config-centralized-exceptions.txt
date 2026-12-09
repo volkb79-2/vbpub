@@ -8,14 +8,12 @@
 #   1. an entry whose path has NO finding is STALE -- delete it. A stale
 #      exception is a permanent loophole for the next default in that file.
 #      This is why the file is empty by design: PHASE 2 OF THE
-#      `controller-config-sweep` PACKAGE empties it, after the parallel change
-#      that owns these three files lands on main.
+#      `controller-config-sweep` PACKAGE emptied it: phase 2 swept the three
+#      files the parallel change owned, and no exception is in force.
 #   2. a path that is not a real file, or an entry with missing fields, is a
 #      FAIL, not a skip.
 #
-# The three entries below are exactly the files IN FLIGHT in a parallel change
-# (the pi PID-namespace block and the pi-ctl monitor-wrapper wiring). They are
-# swept in phase 2, not here: editing them now would conflict with that change.
-pi-impl.sh	the PID-namespace block and the launch preflight are being replaced by the opt-in-sandbox follow-up (phase 2 of this package)	controller expertise: pi run
-pi-ctl/extension.mjs	the monitor-wrapper wiring is changing in the same follow-up (phase 2 of this package)	controller expertise: pi run
-pi-ctl/core.mjs	the monitor-wrapper wiring is changing in the same follow-up (phase 2 of this package)	controller expertise: pi run
+# Phase 2 swept `pi-impl.sh`, `pi-ctl/extension.mjs` and `pi-ctl/core.mjs` after the
+# opt-in-PID-namespace change landed on main. The last two had no literal environment
+# fallback after all, so their entries were stale and are gone; the file stays empty so a
+# new default has to be swept, not excused.
