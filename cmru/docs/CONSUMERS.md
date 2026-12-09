@@ -848,6 +848,16 @@ number it never obtained; a registry rate limit is a different answer — the li
 the run was refused by the registry, so it reports exit 5 and tells you to rerun after the window
 instead of claiming the listing was unreadable.
 
+**A record has an age of its own.** A consumer that checks a pin against the record's `resolved_at`
+compares two historical values, so the check passes forever once it passed once. `cmru versions
+preview` therefore judges the record too: one whose `resolved_at` is older than **28 days** (twice
+the default window, `RECORD_MAX_AGE_DAYS`) is reported `STALE` with the exact
+`cmru versions resolve --config FILE --target ID` that refreshes it, and `preview` exits 4. This
+verdict judges the record, not the target's window, so a target with `age_window_days = 0` gets it
+as well — the window decides which versions are eligible, the record's age decides whether anyone
+has verified the pin lately. `preview --json` carries `recorded_at`, `stale_record` and
+`refresh_record` per target; a pin test should use that verdict rather than re-derive one.
+
 An age-window refusal exits **4** (`REFUSED`), not 2: nothing in your declaration is invalid and
 nothing was written, so a rerun after the window succeeds — which is what tells a CI consumer to
 wait rather than to fix a config. Two refusals keep exit 2 because waiting does not fix them: a
