@@ -239,7 +239,6 @@ def test_versions_adopt_adds_only_new_tables_and_keeps_comments(tmp_path):
     assert text.count(anchor) == 1
     expected = text.replace(anchor, anchor + (
         '\n[versions.targets."pypi.flask"]\nmode = "single"\nconstraint = ">=3.0.0"\n'
-        '\n[versions.targets."pypi.flask".resolved]\nresolved_regime = "released"\n'
         '\n[versions.targets."pypi.flask".pypi]\nname = "flask"\nregistry = "https://pypi.org"\n'
     ))
     assert project_path.read_text(encoding="utf-8") == expected
@@ -269,7 +268,6 @@ def test_adopt_creates_the_versions_region_at_the_end_of_a_file_without_one(tmp_
     assert written.startswith(text)
     assert written[len(text):] == (
         '\n[versions.targets."pypi.flask"]\nmode = "single"\nconstraint = ">=3.0.0"\n'
-        '\n[versions.targets."pypi.flask".resolved]\nresolved_regime = "released"\n'
         '\n[versions.targets."pypi.flask".pypi]\nname = "flask"\nregistry = "https://pypi.org"\n'
     )
 
