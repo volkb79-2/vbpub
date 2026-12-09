@@ -3,11 +3,13 @@ kind: backlog-entry
 schema_version: 1
 id: NL-80
 title: "nyxloom-harness search returns the invoking session as its top hit, so a query with no matches looks like one match"
-status: open
+status: fixed
 type: "bugfix"
 severity: "medium"
 provenance: "vbpub session a8193e5d, 2026-11-17: finding the debian-rollback session"
 filed_date: "2026-11-17"
+closed_date: "2026-12-09"
+closed_reason: "Search filters its invocation and paired result, excludes the current session by ID or documented fallback unless --include-current is set, and always prints match and store counts; subagent family roll-up remains tracked separately by NL-48 and is identified as unimplemented in the footer."
 ---
 
 ## Observed mechanism and reproduction

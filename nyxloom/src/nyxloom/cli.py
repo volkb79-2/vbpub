@@ -2033,9 +2033,8 @@ def cmd_search(args) -> int:
         print(f"skipped {skipped.client}: {skipped.reason}", file=sys.stderr)
     searched = tuple(searched_clients or ())
     skipped_clients = tuple(skipped.client for skipped in skipped_stores)
-    hidden_subagents = getattr(results, "hidden_subagents", 0)
     print(
-        f"{len(results)} sessions matched; {hidden_subagents} subagent rows hidden; "
+        f"{len(results)} sessions matched; subagent rollup: not implemented (NL-48); "
         f"searched stores: {', '.join(searched) if searched else 'none'}; "
         f"skipped stores: {', '.join(skipped_clients) if skipped_clients else 'none'}"
     )

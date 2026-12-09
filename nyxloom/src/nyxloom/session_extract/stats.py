@@ -83,8 +83,9 @@ names -- verified against real local files, not guessed:
   `message`, with the real replacement content genuinely encrypted).
 - Pi: usage and a cost block live directly on the assistant message. Pi's
   `input`/`output`/`cacheRead`/`cacheWrite`/`reasoning`/`totalTokens` and
-  cost dimensions are kept by their source names. Missing fields remain
-  unknown; this report does not apply prices or infer zero values.
+  known numeric cost dimensions are kept by their source names. Unknown fields
+  are discarded; missing fields remain unknown. The source schema does not
+  establish cost currency, so Pi totals do not populate generic USD columns.
 - opencode: usage lives DIRECTLY on the `assistant` message's own `data`
   (`tokens`/`cost`/`time`), like Claude Code, but ADDITIVELY decomposed
   (input/cache.read/cache.write/output/reasoning all sum to `tokens.total`)
@@ -115,9 +116,9 @@ Known gaps, left honest rather than guessed:
   `compactMetadata` does -- `compact_trigger`/`compact_pre_tokens`/
   `compact_post_tokens`/`compact_duration_ms` are therefore always None on
   Codex rows.
-- `cost_usd` is populated only when the source provides it: Pi's recorded
-  `cost.total` and opencode's precomputed cost. Claude Code and Codex leave it
-  None rather than reverse-engineering a price table here.
+- `cost_usd` is populated only when the source establishes USD units:
+  opencode's precomputed cost. Pi's ledger dimensions stay in Pi-specific
+  columns because this reader does not establish their currency.
 """
 
 from __future__ import annotations
@@ -164,7 +165,7 @@ class CallRow:
     cache_read_tokens: int | None
     output_tokens: int | None
     thinking_tokens: int | None
-    cost_usd: float | None = None  # recorded source cost only; never price tokens here
+    cost_usd: float | None = None  # recorded USD cost only; never price tokens here
     model: str | None = None
     effort: str | None = None
     tools_called: list[str] = field(default_factory=list)
@@ -190,8 +191,8 @@ class CallRow:
 class PiCallRow(CallRow):
     """Call/timeline row that retains Pi's original ledger blocks."""
 
-    pi_usage: dict[str, Any] | None = None
-    pi_cost: dict[str, Any] | None = None
+    pi_usage: dict[str, int] | None = None
+    pi_cost: dict[str, int | float] | None = None
     pi_is_assistant: bool = False
     pi_total_tokens: int | None = None
 
@@ -283,7 +284,7 @@ class Block:
     sum_cache_creation_tokens: int | None
     sum_cache_read_tokens: int | None
     sum_output_tokens: int | None
-    sum_cost_usd: float | None  # None when a Pi cost total was not recorded
+    sum_cost_usd: float | None  # None for Pi because its cost currency is unverified
     peak_context_size: int | None  # max over EVERY row in the block -- a true peak, not trailing-only
     contains_real_lifecycle_marker: bool
     # Only meaningful when contains_real_lifecycle_marker -- see
@@ -439,7 +440,33 @@ def _pi_cost_value(cost: dict[str, Any] | None, key: str) -> float | None:
         number = float(value)
     except OverflowError:
         return None
-    return number if math.isfinite(number) else None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+_PI_USAGE_DIMENSIONS = (
+    "input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens",
+)
+_PI_COST_DIMENSIONS = ("input", "output", "cacheRead", "cacheWrite", "total")
+
+
+def _pi_usage_dimensions(usage: dict[str, Any] | None) -> dict[str, int] | None:
+    if usage is None:
+        return None
+    return {
+        key: value for key in _PI_USAGE_DIMENSIONS
+        if (value := _pi_count(usage, key)) is not None
+    }
+
+
+def _pi_cost_dimensions(
+    cost: dict[str, Any] | None,
+) -> dict[str, int | float] | None:
+    if cost is None:
+        return None
+    return {
+        key: value for key in _PI_COST_DIMENSIONS
+        if (value := _pi_cost_value(cost, key)) is not None
+    }
 
 
 def _pi_dimension_keys(
@@ -454,12 +481,6 @@ def _pi_dimension_keys(
             for row in rows
         )
     ]
-    keys.extend(sorted({
-        key for row in rows
-        if isinstance(row, PiCallRow)
-        and (value := getattr(row, field_name)) is not None
-        for key in value if key not in keys
-    }))
     return keys
 
 
@@ -494,9 +515,13 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
 
         if message is not None:
             usage_value = message.get("usage")
-            usage = usage_value if isinstance(usage_value, dict) else None
+            usage = _pi_usage_dimensions(
+                usage_value if isinstance(usage_value, dict) else None,
+            )
             cost_value = message.get("cost")
-            cost = cost_value if isinstance(cost_value, dict) else None
+            cost = _pi_cost_dimensions(
+                cost_value if isinstance(cost_value, dict) else None,
+            )
             content_blocks = pi.blocks(message)
             tools_called = [
                 block["name"] for block in content_blocks
@@ -586,7 +611,7 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             cache_read_tokens=cache_read,
             output_tokens=output_tokens,
             thinking_tokens=reasoning_tokens,
-            cost_usd=_pi_cost_value(cost, "total"),
+            cost_usd=None,
             model=model,
             effort=None,
             tools_called=tools_called,
@@ -1052,14 +1077,10 @@ def _sum_recorded(values: list[int | None]) -> int | None:
 
 def _block_cost(rows: list[CallRow]) -> float | None:
     pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
-    pi_calls = [row for row in rows if isinstance(row, PiCallRow) and row.pi_is_assistant]
     if pi_rows:
-        if not pi_calls:
-            return None
-        if any(row.pi_cost is None or _pi_cost_value(row.pi_cost, "total") is None
-               for row in pi_calls):
-            return None
-        return sum(row.cost_usd for row in pi_calls if row.cost_usd is not None)
+        # Pi records a numeric total but the schema does not establish units;
+        # retain it in the Pi ledger and leave the generic USD aggregate blank.
+        return None
     return sum((row.cost_usd or 0.0) for row in rows)
 
 
@@ -1305,7 +1326,7 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
                           for key in pi_usage_keys)
             values.extend(pi_cost.get(key, "") if pi_cost.get(key) is not None else ""
                           for key in pi_cost_keys)
-        w.writerow(values + [
+        w.writerow(["" if value is None else value for value in values] + [
             r.profile_running_words.get(p) if r.profile_running_words.get(p) is not None else ""
             for p in profile_names
         ])

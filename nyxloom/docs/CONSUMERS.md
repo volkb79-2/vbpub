@@ -526,10 +526,10 @@ nyxloom-harness search 'cli-extended gate backlog' --sort-by date --client codex
 nyxloom-harness search debian iso cloud qcow --fast --client codex --source-root ~/.codex/sessions
 ```
 
-`--sort-by best` is the default and puts sessions matching more distinct
-query words first; `date` puts the newest recorded activity first.
-Relevance scores reward repeats up to 64 occurrences of each query word in a
-session; repetitions beyond that do not change its score.
+`--sort-by best` is the default and uses length-normalized BM25 over distinct
+matching transcript records; matched-word count and activity break ties.
+Each query term contributes at most 2,000 matching records per session to
+bound scan work. `date` puts the newest recorded activity first.
 Repeat `--client` to select a list of harnesses. Repeat `--source-root` to
 limit the scan to listed locations; each selected client looks for its own
 format in each root. Claude Code and Codex use directory roots. OpenCode
@@ -538,7 +538,13 @@ an incompatible path type are ignored when `--client` is omitted; if clients
 are explicitly selected, provide a compatible root for each one. Without
 `--source-root`, configured/default harness stores are used. `--word-match all`
 requires every query word, and `--term-match prefix` lets `qcow` match `qcow2`;
-defaults are `any` and `exact`. Search words are case-insensitive and
+defaults are `any` and `exact`. The current session is excluded when its ID is
+available; otherwise the newest transcript modified in the previous five
+minutes that contains the search command is excluded. This fallback can hide a
+neighboring session when multiple recent transcripts contain that command.
+Use `--include-current` to disable current-session exclusion; the search call
+and paired result remain filtered. Search exits 1 if no stores are searchable
+and 3 if it can search only some selected stores. Search words are case-insensitive and
 punctuation-delimited, so a hyphenated term contributes each component word.
 Search reports progress on stderr and creates no index; when ripgrep is
 installed, it uses ripgrep to stream candidate records, and otherwise uses a
@@ -892,7 +898,11 @@ nyxloom-harness extract-debug /path/to/session.jsonl --profile all --no-color | 
 `extract-report` has three text shapes: `report-sheet` (default) is the
 compact overview, `report-detailed` is a readable one-row-per-call table, and
 `csv` is for spreadsheet/script ingestion. JSON is available for the two
-report shapes. The old `--detailed` spelling selects CSV.
+report shapes. The old `--detailed` spelling selects CSV. Pi output retains
+known finite numeric usage and cost dimensions; missing values stay unknown,
+unknown fields are omitted, and its cost values are not labeled USD because
+the source schema does not establish their currency. CSV leaves unavailable
+values blank.
 
 ```bash
 nyxloom-harness extract-report /path/to/session.jsonl --type report-detailed

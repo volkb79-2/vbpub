@@ -59,6 +59,7 @@ _CURRENT_SESSION_ENV = (
     "CLAUDE_SESSION_ID",
     "CODEX_SESSION_ID",
     "CODEX_THREAD_ID",
+    "OPENCODE_SESSION_ID",
 )
 _CURRENT_SESSION_HEURISTIC_SECONDS = 300
 _RIPGREP_PARALLEL_AFTER_CANDIDATES = 512
@@ -146,12 +147,10 @@ class SearchResults(list[SearchResult]):
         *,
         skipped: Sequence[SkippedStore] = (),
         searched_clients: Sequence[str] = (),
-        hidden_subagents: int = 0,
     ) -> None:
         super().__init__(results)
         self.skipped = tuple(skipped)
         self.searched_clients = tuple(searched_clients)
-        self.hidden_subagents = hidden_subagents
 
 
 @dataclass(frozen=True)
@@ -249,7 +248,7 @@ def _search_record_is_self(
     current_invocation = False
     for item in _walk_mappings(record):
         item_type = item.get("type")
-        if item_type in {"tool_use", "function_call", "tool_call"}:
+        if item_type in {"tool_use", "function_call", "tool_call", "tool"}:
             commands = tuple(_command_values(item))
             matching_commands = tuple(
                 command for command in commands
@@ -257,7 +256,7 @@ def _search_record_is_self(
             )
             if matching_commands:
                 is_search_call = True
-                identifier = item.get("id") or item.get("call_id")
+                identifier = item.get("id") or item.get("call_id") or item.get("callID")
                 if isinstance(identifier, str) and identifier:
                     call_ids.add(identifier)
                 for command in matching_commands:
@@ -267,7 +266,10 @@ def _search_record_is_self(
                     if all(term in command_terms for term in state.query_terms):
                         current_invocation = True
         elif item_type in {"tool_result", "function_call_output", "tool_output"}:
-            identifier = item.get("tool_use_id") or item.get("call_id") or item.get("id")
+            identifier = (
+                item.get("tool_use_id") or item.get("call_id")
+                or item.get("callID") or item.get("id")
+            )
             if isinstance(identifier, str) and identifier:
                 result_ids.add(identifier)
 
@@ -339,14 +341,14 @@ def _path_modified_utc(path: Path) -> str:
         ) from exc
 
 
-def _path_modified_epoch(path: Path) -> float:
+def _path_modified_epoch(path: Path) -> float | None:
+    """Return mtime for the current-session heuristic when metadata is readable."""
     try:
         return path.stat().st_mtime
-    except OSError as exc:
-        raise SearchError(
-            f"session search is indeterminate; could not read file metadata for {path}: "
-            f"{type(exc).__name__}: {exc}"
-        ) from exc
+    except OSError:
+        # Mtime is only a best-effort fallback when a client exposes no session
+        # ID. A metadata race must not make transcript search fail.
+        return None
 
 
 def _dedupe_paths(paths: Sequence[Path]) -> tuple[Path, ...]:
@@ -2156,6 +2158,7 @@ def _documents(
     progress: Progress | None = None,
     require_compatible_roots: bool = False,
     fast: bool = False,
+    track_modified_epoch: bool = True,
     discovered_sessions: Sequence[_DiscoveredSession] | None = None,
 ) -> list[_Document]:
     if fast and client == "opencode":
@@ -2261,30 +2264,55 @@ def _documents(
                     progress=scan_progress,
                     search_filters=search_filters_by_path,
                 )
-            path_record_counts = record_future.result()
+            try:
+                path_record_counts = record_future.result()
+            except SearchError:
+                surviving_paths = tuple(
+                    path for path in paths if _path_identity(path) is not None
+                )
+                if len(surviving_paths) == len(paths):
+                    raise
+                path_record_counts = _ripgrep_record_counts(
+                    surviving_paths, client=client, progress=scan_progress,
+                )
             if count_future is not None:
-                rg_counts = count_future.result()
+                try:
+                    rg_counts = count_future.result()
+                except SearchError:
+                    surviving_paths = tuple(
+                        path for path in paths if _path_identity(path) is not None
+                    )
+                    if len(surviving_paths) == len(paths):
+                        raise
+                    count_candidates = (
+                        _ripgrep_raw_counts if fast else _ripgrep_jsonl_counts
+                    )
+                    rg_counts = count_candidates(
+                        surviving_paths,
+                        terms,
+                        term_match,
+                        client=client,
+                        progress=scan_progress,
+                        search_filters=search_filters_by_path,
+                    )
         for path_text, record_count in path_record_counts.items():
             file_identity = path_identities.get(path_text)
             if file_identity is None:
                 identity = _path_identity(Path(path_text))
                 if identity is None:
-                    raise SearchError(
-                        f"transcript disappeared while counting records: {path_text}"
-                    )
+                    continue
                 file_identity = identity
             record_counts_by_identity[file_identity] = record_count
         for file_identity, source in files_by_identity.items():
-            modified_by_identity[file_identity] = _path_modified_epoch(source)
+            if track_modified_epoch:
+                modified_by_identity[file_identity] = _path_modified_epoch(source)
         if rg_counts is not None:
             for path_text, counts in rg_counts.items():
                 file_identity = path_identities.get(path_text)
                 if file_identity is None:
                     identity = _path_identity(Path(path_text))
                     if identity is None:
-                        raise SearchError(
-                            f"ripgrep returned a transcript that disappeared during search: {path_text}"
-                        )
+                        continue
                     file_identity = identity
                 if file_identity not in files_by_identity:
                     raise SearchError(
@@ -2295,6 +2323,8 @@ def _documents(
     activity_by_identity: dict[tuple[int, int] | str, str | None] = {}
     for index, (session, file_identity) in enumerate(unique_sessions, 1):
         source = Path(session.source)
+        if client != "opencode" and _path_identity(source) is None:
+            continue
         if progress is not None and (index == 1 or index % 25 == 0):
             _report(
                 progress,
@@ -2428,6 +2458,8 @@ def search_sessions(
             f"unknown term match mode {term_match!r}; expected one of: {', '.join(TERM_MATCHES)}"
         )
     roots = _source_roots(source_roots)
+    current_ids = _current_session_ids()
+    track_modified_epoch = not include_current and not current_ids
 
     # Probe every selected store before starting the longer transcript pass.
     # Default discovery is resilient: an unavailable client is retained as a
@@ -2472,6 +2504,26 @@ def search_sessions(
             skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
             discovery_failed.add(name)
             continue
+        if not discovered[name]:
+            try:
+                still_present, _ = _probe_store(
+                    name,
+                    roots,
+                    require_compatible_roots=client is not None,
+                )
+            except SearchError as exc:
+                if client is not None:
+                    raise
+                skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
+                discovery_failed.add(name)
+                continue
+            if not still_present:
+                reason = "session store disappeared during discovery"
+                if client is not None:
+                    raise SearchError(f"{name} {reason}")
+                skipped.append(SkippedStore(name, reason))
+                discovery_failed.add(name)
+                continue
 
     documents: list[_Document] = []
     searchable_clients: list[str] = []
@@ -2487,6 +2539,7 @@ def search_sessions(
                 progress=progress,
                 require_compatible_roots=client is not None,
                 fast=fast,
+                track_modified_epoch=track_modified_epoch,
                 discovered_sessions=discovered.get(name, ()),
             ))
         except SearchError as exc:
@@ -2498,7 +2551,6 @@ def search_sessions(
             searchable_clients.append(name)
 
     if not include_current:
-        current_ids = _current_session_ids()
         if current_ids:
             documents = [
                 document for document in documents

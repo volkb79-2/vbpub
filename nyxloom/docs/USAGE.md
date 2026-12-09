@@ -228,11 +228,12 @@ module command is not the service interface.
 
 ## 5. Session-log extraction
 
-The `nyxloom-harness extract-*` family reads Claude Code, Codex, OpenCode, or
-Reasonix session data. Use a path or a bare session ID when the adapter can
+The `nyxloom-harness extract-*` family reads Claude Code, Codex, Pi, OpenCode,
+or Reasonix session data. Use a path or a bare session ID when the adapter can
 resolve exactly one match; pass `--opencode-session ID` when a SQLite store
-contains several. Extraction does not need Nyxloom project registration or a
-running daemon.
+contains several. `extract-sessions pi` lists flat one-file-per-session records
+because Pi does not record parent/child agent lineage. Extraction does not need
+Nyxloom project registration or a running daemon.
 
 To locate sessions by remembered content, search the local stores. The best
 matches are listed first, and only identifiers and metadata are printed:
@@ -248,8 +249,12 @@ See the [search design](DESIGN-GUIDE.md#local-session-search) for matching
 and ranking behavior and [the consumer recipe](CONSUMERS.md#search-local-session-history)
 for source selection and progress controls. Exact word matching and any query
 word are the defaults; `prefix` matches `qcow` in `qcow2`, and `all` requires
-every query word. Relevance scores reward up to 64 occurrences of each query
-word per session; more repeats no longer raise that word's score.
+every query word. Best order uses length-normalized BM25 over distinct matching
+records, with a 2,000-record per-term ceiling for scan work. The current
+session is excluded by a session ID when available; the five-minute fallback
+can hide a neighboring transcript containing the same search command. Use
+`--include-current` to include all sessions; the search call and paired result
+remain filtered.
 For approximate raw matching, `--fast` requires ripgrep, ASCII query words, and
 explicit Codex and/or Claude selection. It scans serialized JSON tokens (so
 metadata can match), skips candidate-record parsing for matching and activity-

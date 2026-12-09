@@ -207,6 +207,46 @@ def test_pi_lossless_supports_custom_and_summary_message_roles_and_invalid_marke
         lossless.dump_pi(path, until_marker="missing")
 
 
+def test_pi_lossless_keeps_string_content_and_reports_unknown_blocks(tmp_path):
+    path = _write(
+        tmp_path / "session.jsonl",
+        _header(),
+        {"type": "message", "message": {
+            "role": "user", "content": "Synthetic string-form prompt.",
+        }},
+        _message("assistant", [{"type": "futureBlock", "payload": "hidden"}]),
+    )
+
+    rendered = lossless.dump_pi(path)
+
+    assert "Synthetic string-form prompt." in rendered
+    assert "hidden" not in rendered
+    assert "[pi skipped content block(s): deliberate none; unknown futureBlock=1]" in rendered
+
+
+def test_pi_lossless_uses_one_record_snapshot_for_output_and_skip_report(
+    tmp_path, monkeypatch,
+):
+    path = _write(
+        tmp_path / "session.jsonl",
+        _header(),
+        _message("assistant", [{"type": "text", "text": "Synthetic reply."}]),
+    )
+    original_records = pi.records_and_skips
+    reads = []
+
+    def count_reads(candidate):
+        reads.append(candidate)
+        return original_records(candidate)
+
+    monkeypatch.setattr(pi, "records_and_skips", count_reads)
+
+    rendered = lossless.dump_pi(path)
+
+    assert "Synthetic reply." in rendered
+    assert reads == [path]
+
+
 def test_pi_sniff_non_strict_ignores_read_error_but_strict_propagates(tmp_path, monkeypatch):
     path = tmp_path / "unreadable.jsonl"
     path.touch()
@@ -464,7 +504,7 @@ def test_pi_sessions_report_unreadable_session_files(tmp_path, monkeypatch):
         sessions.list_agents(root, fmt="pi")
 
 
-def test_pi_report_preserves_source_dimensions_and_unknown_values(tmp_path):
+def test_pi_report_preserves_known_dimensions_and_filters_untrusted_values(tmp_path):
     path = _write(
         tmp_path / "session.jsonl",
         _header(),
@@ -484,7 +524,7 @@ def test_pi_report_preserves_source_dimensions_and_unknown_values(tmp_path):
     assert zero_cost.pi_cost == {"total": 0.0}
     assert zero_cost.output_tokens == 0
     assert zero_cost.pi_total_tokens is None
-    assert zero_cost.cost_usd == 0.0
+    assert zero_cost.cost_usd is None
     assert missing_cost.pi_cost is None
     assert missing_cost.cost_usd is None
     assert stats.pi_call_ledger(rows) == [
@@ -499,6 +539,7 @@ def test_pi_report_preserves_source_dimensions_and_unknown_values(tmp_path):
     csv_by_marker = {row["marker"]: row for row in csv_rows}
     assert csv_by_marker[zero_cost.marker]["pi_usage_output"] == "0"
     assert csv_by_marker[missing_cost.marker]["pi_cost_total"] == ""
+    assert csv_by_marker[zero_cost.marker]["context_size"] == ""
 
 
 def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views(tmp_path):
@@ -521,8 +562,10 @@ def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views
         _message("assistant", [{"type": "thinking", "thinking": "Synthetic thought."}],
                  timestamp="2026-01-01T00:00:01Z",
                  usage={"input": True, "cacheWrite": -2, "cacheRead": 3,
-                        "output": "4", "reasoning": 1, "totalTokens": 8},
-                 cost={"input": False, "output": 0.02, "total": 0.02, "extraCost": 0.03}),
+                        "output": "4", "reasoning": 1, "totalTokens": 8,
+                        "provider_token": "secret"},
+                 cost={"input": False, "output": 0.02, "total": 0.02,
+                       "extraCost": 0.03, "api_key": "secret"}),
         _message("assistant", [{"type": "toolCall", "id": "call", "name": "bash",
                                 "arguments": {"command": "echo done"}}],
                  timestamp="2026-01-01T00:00:02Z", usage="invalid", cost="invalid"),
@@ -536,7 +579,9 @@ def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views
     assert assistants[0].output_tokens is None
     assert assistants[0].thinking_tokens == 1
     assert assistants[0].pi_total_tokens == 8
-    assert assistants[0].cost_usd == 0.02
+    assert assistants[0].cost_usd is None
+    assert assistants[0].pi_usage == {"cacheRead": 3, "reasoning": 1, "totalTokens": 8}
+    assert assistants[0].pi_cost == {"output": 0.02, "total": 0.02}
     assert assistants[1].pi_usage is None and assistants[1].pi_cost is None
     assert assistants[1].tools_called == ["bash"]
     assert any("Synthetic custom role" in row.text_preview for row in rows)
@@ -548,7 +593,9 @@ def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views
     blocks = stats.build_blocks(rows)
     assert blocks
     assert "PI_USAGE_totalTokens" in stats.render_detailed_text(rows)
-    assert "PI_COST_extraCost" in stats.render_detailed_text(rows)
+    rendered = stats.render_detailed_text(rows)
+    assert "PI_COST_total" in rendered
+    assert "extraCost" not in rendered and "secret" not in rendered
     assert "Pi recorded per-call usage and cost" in stats.render_pi_call_ledger(rows)
     assert "rows shown" in stats.render_condensed(blocks)
     assert stats.render_pi_call_ledger([row for row in rows if not row.pi_is_assistant]) == ""
@@ -577,6 +624,7 @@ def test_pi_token_dimension_accepts_only_nonnegative_integers(usage, key, expect
         ({"total": "0.1"}, "total", None),
         ({"total": float("nan")}, "total", None),
         ({"total": float("inf")}, "total", None),
+        ({"total": -0.1}, "total", None),
         ({"input": 0.25}, "input", 0.25),
     ],
 )
@@ -584,7 +632,7 @@ def test_pi_cost_dimensions_keep_only_finite_numeric_values(cost, key, expected)
     assert stats._pi_cost_value(cost, key) == expected
 
 
-def test_pi_block_cost_needs_known_cost_for_every_assistant_call(tmp_path):
+def test_pi_block_cost_stays_unknown_without_a_verified_currency(tmp_path):
     path = _write(
         tmp_path / "session.jsonl",
         _header(),
@@ -596,7 +644,7 @@ def test_pi_block_cost_needs_known_cost_for_every_assistant_call(tmp_path):
     )
     rows = stats.build_call_rows(path, fmt="pi")
     assistants = [row for row in rows if isinstance(row, stats.PiCallRow) and row.pi_is_assistant]
-    assert stats._block_cost(assistants[:1]) == 0.125
+    assert stats._block_cost(assistants[:1]) is None
     assert stats._block_cost(assistants) is None
     assert stats._block_cost([row for row in rows if not row.pi_is_assistant]) is None
 

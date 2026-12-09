@@ -586,9 +586,9 @@ def test_codex_match_scan_ignores_a_non_directory_non_file_entry(
 ):
     root = tmp_path / "sessions"
     root.mkdir()
-    odd = root / "socket-like"
+    odd = root / f"{_UUID}.jsonl"
     odd.write_text("not a rollout", encoding="utf-8")
-    original_entry_mode = locate._entry_mode
+    original_entry_mode = locate._entry_mode_if_present
 
     def fake_entry_mode(path):
         if path == odd:
@@ -596,7 +596,7 @@ def test_codex_match_scan_ignores_a_non_directory_non_file_entry(
         return original_entry_mode(path)
 
     monkeypatch.setattr(locate, "_codex_sessions_root", lambda: root)
-    monkeypatch.setattr(locate, "_entry_mode", fake_entry_mode)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fake_entry_mode)
     assert locate._codex_matches(_UUID) == []
 
 
@@ -615,11 +615,11 @@ def test_codex_root_alias_discovery_refuses_stat_errors(home, monkeypatch):
         locate._codex_sessions_roots()
 
 
-def test_physical_path_dedupe_preserves_missing_paths_and_refuses_indeterminate_paths(
+def test_physical_path_dedupe_skips_missing_and_refuses_indeterminate_paths(
     tmp_path, monkeypatch,
 ):
     missing = tmp_path / "missing.jsonl"
-    assert locate._unique_physical_paths([missing, missing]) == [missing]
+    assert locate._unique_physical_paths([missing, missing]) == []
 
     original_stat = Path.stat
 
@@ -656,7 +656,7 @@ def test_codex_match_scan_handles_root_types_and_unreadable_roots(
         locate._codex_matches(_UUID)
 
 
-def test_codex_match_scan_refuses_a_child_that_disappears_during_descent(
+def test_codex_match_scan_skips_a_child_that_disappears_during_descent(
     home, tmp_path, monkeypatch,
 ):
     root = tmp_path / "sessions"
@@ -675,8 +675,29 @@ def test_codex_match_scan_refuses_a_child_that_disappears_during_descent(
         return original_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(locate.Path, "stat", disappear_on_descent)
-    with pytest.raises(LocateError, match="could not inspect.*nested"):
-        locate._codex_matches(_UUID)
+    assert locate._codex_matches(_UUID) == []
+
+
+def test_wanted_session_that_vanishes_before_resolution_is_not_found(
+    home, monkeypatch,
+):
+    project = home / ".claude" / "projects" / "-workspaces-vbpub"
+    project.mkdir(parents=True)
+    candidate = project / f"{_UUID}.jsonl"
+    candidate.touch()
+    monkeypatch.setattr(locate, "_claude_matches_in", lambda *_args: [candidate])
+    monkeypatch.setattr(locate, "_codex_matches", lambda *_args: [])
+    monkeypatch.setattr(locate, "_pi_matches", lambda *_args: [])
+    original_stat = Path.stat
+
+    def vanished(path, *args, **kwargs):
+        if path == candidate:
+            raise FileNotFoundError("session removed during lookup")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", vanished)
+    with pytest.raises(LocateError, match="session .* not found"):
+        resolve_session_ref(_UUID, Path("/workspaces/vbpub"))
 
 
 def test_codex_match_scan_deduplicates_physical_file_aliases_and_reports_stat_failure(
