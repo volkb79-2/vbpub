@@ -88,6 +88,10 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
         '[{"command":"run"}]', "run",
     ]
     assert list(search._command_values("{broken")) == ["{broken"]
+    assert list(search._command_values("ordinary command")) == ["ordinary command"]
+    assert list(search._command_values('["literal", {"command":"run"}]')) == [
+        '["literal", {"command":"run"}]', "literal", "run",
+    ]
 
     call = {"type": "assistant", "message": {"content": [{
         "type": "tool_use", "id": "call-7", "input": {
@@ -104,6 +108,18 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
         "type": "tool_output", "call_id": "unrelated",
     }, state)
     assert not search._search_record_is_self([], state)
+    assert not search._search_record_is_self({
+        "type": "tool_call", "id": None,
+        "input": {"command": "some unrelated command"},
+    }, state)
+    assert search._search_record_is_self({
+        "type": "tool_call", "input": {
+            "command": "nyxloom-harness search debian rollback",
+        },
+    }, state)
+    assert search._search_record_is_self({
+        "type": "tool_result", "call_id": "call-7",
+    }, state)
 
 
 def test_search_self_record_command_without_matching_query_does_not_mark_current():
@@ -193,8 +209,79 @@ def test_store_preflight_handles_missing_incompatible_and_unreadable_roots(
         return original_stat(candidate, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", fail_stat)
-    with pytest.raises(search.SearchError, match="explicit source root.*PermissionError"):
+    with pytest.raises(search.SearchError, match="explicit source root.*forced preflight stat failure"):
         search._probe_store("claude", (root,), require_compatible_roots=True)
+
+
+def test_store_preflight_probes_default_claude_root_and_rejects_non_directory(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "claude-projects"
+    root.mkdir()
+    monkeypatch.setattr(search, "_claude_projects_root", lambda: root)
+    assert search._probe_store("claude", None, require_compatible_roots=False) == (True, None)
+
+    original_stat = Path.stat
+
+    def fail_stat(candidate, *args, **kwargs):
+        if candidate == root:
+            raise PermissionError("forced candidate stat failure")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    with pytest.raises(search.SearchError, match="indeterminate.*candidate stat failure"):
+        search._probe_store("claude", None, require_compatible_roots=False)
+
+    file_path = tmp_path / "not-a-directory"
+    file_path.touch()
+    monkeypatch.setattr(search, "_claude_projects_root", lambda: file_path)
+    monkeypatch.setattr(Path, "stat", original_stat)
+    with pytest.raises(search.SearchError, match="store root is not a directory"):
+        search._probe_store("claude", None, require_compatible_roots=False)
+
+
+def test_store_preflight_probes_multiple_opencode_stores_and_resolution_errors(
+    tmp_path, monkeypatch,
+):
+    first = tmp_path / "first.db"
+    second = tmp_path / "second.db"
+    unresolved = tmp_path / "unresolved.db"
+    first.touch()
+    second.touch()
+    unresolved.touch()
+    nodes = {
+        first: [SimpleNamespace(id="first", path=str(first), last_ts=None)],
+        second: [SimpleNamespace(id="second", path=str(second), last_ts=None)],
+    }
+    monkeypatch.setattr(search, "_opencode_stores", lambda _roots: (first, second))
+    monkeypatch.setattr(search.opencode, "_db_path", lambda candidate: candidate)
+    monkeypatch.setattr(search.opencode, "list_agents", lambda candidate: nodes[candidate])
+    present, sessions = search._probe_store(
+        "opencode", (first, second), require_compatible_roots=True,
+    )
+    assert present
+    assert [session.session_id for session in sessions] == ["first", "second"]
+
+    monkeypatch.setattr(search, "_opencode_stores", lambda _roots: (first,))
+    monkeypatch.setattr(search.opencode, "_db_path", lambda _candidate: unresolved)
+    original_resolve = Path.resolve
+
+    def fail_resolve(candidate, *args, **kwargs):
+        if candidate == unresolved:
+            raise PermissionError("forced database resolve failure")
+        return original_resolve(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_resolve)
+    with pytest.raises(search.SearchError, match="indeterminate.*database resolve failure"):
+        search._probe_store("opencode", (first,), require_compatible_roots=False)
+
+
+def test_codex_preflight_refuses_a_default_root_that_is_a_file(tmp_path, monkeypatch):
+    file_path = tmp_path / "not-a-root"
+    file_path.touch()
+    monkeypatch.setattr(search, "_codex_sessions_roots", lambda: [file_path])
+    with pytest.raises(search.SearchError, match="store root is not a directory"):
+        search._probe_store("codex", None, require_compatible_roots=False)
 
 
 def test_store_preflight_translates_codex_and_directory_scan_errors(
@@ -1084,6 +1171,45 @@ def test_search_counting_excludes_invocation_and_its_tool_result_at_record_level
     ) == Counter(debian=1, rollback=1)
 
 
+def test_filtered_count_stops_adding_terms_after_the_record_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 1)
+    path = _write_jsonl(
+        tmp_path / "saturated.jsonl",
+        {"content": "needle"},
+        {"content": "needle plus nyxloom-harness activity"},
+    )
+
+    assert search._filtered_jsonl_counts(path, ("needle",), "exact") == Counter(needle=1)
+
+
+def test_jsonl_fallback_counts_only_records_outside_the_search_call_pair(
+    tmp_path, monkeypatch,
+):
+    path = _write_jsonl(
+        tmp_path / "fallback-self-search.jsonl",
+        {
+            "type": "assistant", "message": {"content": [{
+                "type": "tool_use", "id": "call-11", "input": {
+                    "command": "nyxloom-harness search needle",
+                },
+            }]},
+        },
+        {
+            "type": "user", "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "call-11",
+                "content": "needle output",
+            }]},
+        },
+        {"type": "user", "timestamp": "2026-01-01T00:00:00Z", "content": "needle discussion"},
+    )
+    monkeypatch.setattr(search, "_filtered_jsonl_counts", lambda *_args, **_kwargs: None)
+
+    counts, last_activity = search._jsonl_content(path, ("needle",))
+
+    assert counts == Counter(needle=1)
+    assert last_activity == "2026-01-01T00:00:00Z"
+
+
 def test_streaming_record_filter_keeps_unsaturated_terms_after_one_term_caps(
     tmp_path,
 ):
@@ -1888,6 +2014,24 @@ def test_search_explicit_broken_store_remains_strict(monkeypatch):
     )
 
     with pytest.raises(search.SearchError, match="broken"):
+        search.search_sessions("needle", client="claude")
+
+
+def test_search_explicit_store_discovery_and_scan_errors_remain_strict(monkeypatch):
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(
+        search, "_store_sessions",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(search.SearchError("discovery failed")),
+    )
+    with pytest.raises(search.SearchError, match="discovery failed"):
+        search.search_sessions("needle", client="claude")
+
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        search, "_documents",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(search.SearchError("scan failed")),
+    )
+    with pytest.raises(search.SearchError, match="scan failed"):
         search.search_sessions("needle", client="claude")
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -116,16 +117,19 @@ def test_pi_prime_state_skips_bad_lines_and_stops_before_partial_record(tmp_path
         "arguments": {"command": "echo primed"},
     }])) + "\n"
     malformed = "{not-json\n"
+    non_object = "[]\n"
     later = json.dumps(_message("assistant", [{
         "type": "toolCall", "id": "not-primed", "name": "bash",
         "arguments": {"command": "echo later"},
     }])) + "\n"
     path = tmp_path / "stream.jsonl"
-    path.write_text(first + malformed + later, encoding="utf-8")
+    path.write_text(first + malformed + non_object + later, encoding="utf-8")
     state = pi.PiStreamState()
 
     pi.prime_stream_state(
-        path, state, len(first.encode()) + len(malformed.encode()), ExtractConfig(),
+        path, state,
+        len(first.encode()) + len(malformed.encode()) + len(non_object.encode()),
+        ExtractConfig(),
     )
 
     assert "primed-call" in state.calls
@@ -173,6 +177,9 @@ def test_pi_lossless_supports_custom_and_summary_message_roles_and_invalid_marke
         }},
         {"type": "message", "message": {
             "role": "compactionSummary", "summary": "Synthetic compaction role.",
+        }},
+        {"type": "message", "message": {
+            "role": "compactionSummary", "summary": 42,
         }},
         {"type": "custom_message", "content": [{
             "type": "text", "text": "Synthetic custom record.",
@@ -274,6 +281,8 @@ def test_pi_session_listing_handles_non_directories_recursion_aliases_and_projec
     other["id"] = "other-session"
     other["cwd"] = str(other_project)
     _write(root / "other.jsonl", other)
+    (root / "notes.txt").write_text("not a session", encoding="utf-8")
+    os.mkfifo(root / "pipe.jsonl")
     (root / "nested" / "back-to-root").symlink_to(root, target_is_directory=True)
 
     nodes = sessions.list_pi_sessions_from_roots([root], project=project)
@@ -343,13 +352,18 @@ def test_pi_session_listing_reports_root_stat_and_record_read_failures(
     path = _write(root / "candidate.jsonl", _header())
     original_stat = Path.stat
 
-    def fail_root_stat(candidate, *args, **kwargs):
+    root_stat_calls = 0
+
+    def fail_directory_stat(candidate, *args, **kwargs):
+        nonlocal root_stat_calls
         if candidate == root:
-            raise PermissionError("fixture denied root stat")
+            root_stat_calls += 1
+            if root_stat_calls == 2:
+                raise PermissionError("fixture denied directory stat")
         return original_stat(candidate, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", fail_root_stat)
-    with pytest.raises(ValueError, match="could not inspect .*fixture denied root stat"):
+    monkeypatch.setattr(Path, "stat", fail_directory_stat)
+    with pytest.raises(ValueError, match="could not inspect .*fixture denied directory stat"):
         sessions._list_pi_directory(root, recurse=True)
     monkeypatch.setattr(Path, "stat", original_stat)
 
@@ -359,6 +373,52 @@ def test_pi_session_listing_reports_root_stat_and_record_read_failures(
     ))
     with pytest.raises(ValueError, match="could not read .*fixture denied records"):
         sessions._list_pi_directory(root, recurse=True)
+
+
+def test_pi_session_listing_handles_directory_replacement_and_no_header_races(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    file_path = tmp_path / "replacement"
+    file_path.touch()
+    original_stat = Path.stat
+    root_stat_calls = 0
+
+    def replace_with_file(candidate, *args, **kwargs):
+        nonlocal root_stat_calls
+        if candidate == root:
+            root_stat_calls += 1
+            if root_stat_calls == 2:
+                return original_stat(file_path, *args, **kwargs)
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", replace_with_file)
+    assert sessions._list_pi_directory(root, recurse=True) == []
+    assert root_stat_calls == 2
+    monkeypatch.setattr(Path, "stat", original_stat)
+
+    candidate = _write(root / "appeared.jsonl", _header())
+    monkeypatch.setattr(pi, "sniff", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(pi, "records", lambda _path: [])
+    assert sessions._list_pi_directory(root, recurse=True) == []
+
+
+def test_pi_session_listing_skips_entries_that_disappear_before_resolution(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    candidate = _write(root / "candidate.jsonl", _header())
+    original_resolve = Path.resolve
+
+    def disappear(candidate_path, *args, **kwargs):
+        if candidate_path == candidate:
+            raise FileNotFoundError("fixture disappeared before resolve")
+        return original_resolve(candidate_path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", disappear)
+    assert sessions._list_pi_directory(root, recurse=True) == []
 
 
 def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_reads(
