@@ -4546,3 +4546,228 @@ mod contract_tests {
         assert!(closed.is_empty());
     }
 }
+
+/// The wire bodies this crate renders: every optional field and every number and constraint
+/// kind is spelled out, so a client never sees a `null` where a value was asked for, and a
+/// separator is a wire fact (a second metric or row is comma-separated).
+#[cfg(test)]
+mod render_tests {
+    use super::{
+        procs_result, series_result, snapshot_result, CellProvenance, ConstraintFact,
+        ConstraintValue, ProcField, ProcProjectionId, ProcRow, ProcScanId, ProcScanView,
+        QueryColumnMeta, RawInput, RawNumber, SeriesPosition, SeriesView, SeriesViewId,
+        SnapshotMeta, SnapshotSubjectMeta, Tier,
+    };
+    use hostobs_proto::dict::{
+        MetricFacts, MetricKind, MetricScope, MetricSource, MetricUnit, MetricValueType,
+    };
+    use hostobs_proto::quality::Quality;
+
+    fn column(name: &str) -> QueryColumnMeta {
+        QueryColumnMeta {
+            metric: name.to_string(),
+            facts: MetricFacts {
+                unit: MetricUnit::None,
+                kind: MetricKind::Gauge,
+                scope: MetricScope::Cgroup,
+                source: MetricSource::CgroupFs,
+            },
+            value_type: MetricValueType::U64,
+        }
+    }
+
+    fn raw(metric: &str, value_type: MetricValueType, value: Option<RawNumber>) -> RawInput {
+        RawInput {
+            metric: metric.to_string(),
+            value_type,
+            value,
+            quality: Quality::Ok,
+            source: MetricSource::CgroupFs,
+            unit: MetricUnit::None,
+            source_ref: None,
+            observed_mono_ns: None,
+            interval_mono_ns: None,
+        }
+    }
+
+    fn constraint(name: &str, value: ConstraintValue, unit: Option<MetricUnit>) -> ConstraintFact {
+        ConstraintFact {
+            name: name.to_string(),
+            value,
+            unit,
+            source_ref: None,
+            observed_mono_ns: None,
+        }
+    }
+
+    fn series_view() -> SeriesView {
+        SeriesView {
+            id: SeriesViewId(13),
+            tier: Tier::Hot,
+            step_ms: 1_000,
+            subjects: vec![7],
+            columns: vec![column("m_a")],
+            first: Some(SeriesPosition(0)),
+        }
+    }
+
+    fn proc_row(pid: u32, inc: u64, full: bool) -> ProcRow {
+        let text = full.then(|| "x".to_string());
+        ProcRow {
+            pid,
+            start_ticks: u64::from(pid),
+            inc,
+            comm: text.clone(),
+            ppid: full.then_some(4),
+            state: full.then_some(b'S'),
+            cpu_usec: full.then_some(5),
+            rss_bytes: full.then_some(6),
+            io_rbytes: full.then_some(7),
+            io_wbytes: full.then_some(8),
+            threads: full.then_some(9),
+            cmdline: text,
+        }
+    }
+
+    /// One present and one absent provenance cell: every integer, float and text constraint
+    /// kind, a multi-item raw and constraint list, a present and an absent interval, an age
+    /// that is a number and an age that is `null`, and both `missing_reason` forms.
+    #[test]
+    fn a_snapshot_body_spells_out_every_optional_field() {
+        let cell = CellProvenance {
+            inc: 7,
+            metric: "cpu".to_string(),
+            quality: Quality::Ok,
+            source: MetricSource::CgroupFs,
+            source_ref: Some("cgroup.cpu".to_string()),
+            observed_mono_ns: Some(5_000_000),
+            interval_mono_ns: None,
+            raw_inputs: Some(vec![
+                raw("r_a", MetricValueType::U64, Some(RawNumber::U64(3))),
+                raw("r_b", MetricValueType::I64, Some(RawNumber::I64(-4))),
+                raw("r_c", MetricValueType::F64, Some(RawNumber::F64(0.0))),
+                raw("r_d", MetricValueType::U64, None),
+            ]),
+            constraints: Some(vec![
+                constraint(
+                    "c_u",
+                    ConstraintValue::U64(1),
+                    Some(MetricUnit::Bytes),
+                ),
+                constraint("c_i", ConstraintValue::I64(-2), None),
+                constraint("c_f", ConstraintValue::F64(1.25), None),
+                constraint("c_s", ConstraintValue::String("shared".to_string()), None),
+            ]),
+        };
+        let absent = CellProvenance {
+            inc: 9,
+            metric: "cpu".to_string(),
+            quality: Quality::Absent,
+            source: MetricSource::CgroupFs,
+            source_ref: None,
+            observed_mono_ns: None,
+            interval_mono_ns: None,
+            raw_inputs: None,
+            constraints: None,
+        };
+        let meta = SnapshotMeta {
+            tier: Tier::Hot,
+            bucket_real_ns: 0,
+            step_ms: 1_000,
+            covered_ms: 1_000,
+            subjects: vec![
+                SnapshotSubjectMeta {
+                    inc: 7,
+                    label_len: 1,
+                },
+                SnapshotSubjectMeta {
+                    inc: 9,
+                    label_len: 1,
+                },
+            ],
+            columns: vec![column("cpu")],
+        };
+        let rendered = snapshot_result(&meta, Some(&[cell, absent]), 8_000_000);
+        assert!(rendered.contains("{\"metric\":\"r_a\""), "{rendered}");
+        assert!(rendered.contains("},{\"metric\":\"r_b\""), "{rendered}");
+        assert!(rendered.contains("\"interval_mono_ns\":null"), "{rendered}");
+        // -0.0 and 0.0 are the same wire number; a fraction keeps its exact text.
+        assert!(rendered.contains("\"value\":0,"), "{rendered}");
+        assert!(rendered.contains("\"value\":1.25,"), "{rendered}");
+        assert!(rendered.contains("\"value\":-4,"), "{rendered}");
+        assert!(rendered.contains("\"value\":null,"), "{rendered}");
+        assert!(rendered.contains("\"type\":\"i64\""), "{rendered}");
+        assert!(rendered.contains("\"type\":\"f64\""), "{rendered}");
+        assert!(rendered.contains("\"unit\":\"bytes\""), "{rendered}");
+        assert!(rendered.contains("\"name\":\"c_s\",\"type\":\"string\""), "{rendered}");
+        assert!(rendered.contains("\"age_ms\":3,"), "{rendered}");
+        assert!(rendered.contains("\"age_ms\":null,"), "{rendered}");
+        assert!(rendered.contains("\"missing_reason\":null"), "{rendered}");
+        assert!(
+            rendered.contains("\"missing_reason\":\"absent\""),
+            "{rendered}"
+        );
+        assert!(rendered.contains("},{"), "{rendered}");
+    }
+
+    /// A page's body lists every omitted metric, comma-separated after the first.
+    #[test]
+    fn a_series_page_body_lists_every_omitted_metric() {
+        let rendered = series_result(
+            &series_view(),
+            &["m_b".to_string(), "m_c".to_string()],
+        );
+        assert_eq!(
+            rendered,
+            "{\"tier\":\"hot\",\"step_ms\":1000,\"omitted\":[\"m_b\",\"m_c\"]}"
+        );
+    }
+
+    /// A process page renders every field in request order, present and absent, and names its
+    /// continuation token; the second row is comma-separated from the first.
+    #[test]
+    fn a_process_page_body_renders_every_field_present_and_absent() {
+        let rows = [proc_row(10, 7, true), proc_row(11, 8, false)];
+        let fields = [
+            ProcField::Comm,
+            ProcField::Ppid,
+            ProcField::State,
+            ProcField::CpuUsec,
+            ProcField::RssBytes,
+            ProcField::IoRbytes,
+            ProcField::IoWbytes,
+            ProcField::Threads,
+            ProcField::Cmdline,
+        ];
+        let view = ProcScanView {
+            id: ProcProjectionId(1),
+            scan_id: ProcScanId(1),
+            published_mono_ns: 0,
+            row_count: 2,
+            scanned: 6,
+            total: 2,
+            complete: true,
+        };
+        let rendered = procs_result(&rows, &fields, 5, &view, Some("c0000000000000001"));
+        assert!(rendered.contains("{\"pid\":10,\"start_ticks\":10,\"inc\":7"), "{rendered}");
+        assert!(rendered.contains("\"ppid\":4,"), "{rendered}");
+        assert!(rendered.contains("\"state\":\"S\""), "{rendered}");
+        assert!(rendered.contains("\"state\":null"), "{rendered}");
+        assert!(rendered.contains("\"threads\":9,"), "{rendered}");
+        assert!(rendered.contains("\"threads\":null,"), "{rendered}");
+        assert!(
+            rendered.contains("},{\"pid\":11,\"start_ticks\":11,\"inc\":8"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("\"scanned\":6,\"total\":2,\"scan_age_ms\":5,\"complete\":true"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.ends_with("\"next\":\"c0000000000000001\"}"),
+            "{rendered}"
+        );
+        let last = procs_result(&rows, &fields, 5, &view, None);
+        assert!(last.ends_with("\"next\":null}"), "{last}");
+    }
+}
