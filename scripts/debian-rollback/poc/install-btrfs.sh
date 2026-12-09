@@ -858,9 +858,10 @@ manual_cache_clean: true
 DR_CLOUD_CFG_HEREDOC
   run chmod 644 "$target/$CLOUD_CFG"
   run own_target "$target/$CLOUD_CFG"
-  # cloud-config.service retains its packaged network-online ordering. install_network_boot_policy enables the real
-  # ifupdown provider with a bounded timeout; this separate limit also prevents cloud-config.target's cloud-init-network
-  # dependency from holding the seed pipeline open. A failure does not disable cloud-init or skip local seed data.
+  # network-online.target still gates cloud-config.service; install_network_boot_policy enables
+  # ifupdown-wait-online.service with WAIT_ONLINE_TIMEOUT=2. This separate limit also prevents cloud-config.target's
+  # cloud-init-network dependency from holding the seed pipeline open. A failure does not disable cloud-init or skip
+  # local seed data.
   printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' \
     | write_file "$target/$CLOUD_INIT_NETWORK_DROPIN"
   run chmod 644 "$target/$CLOUD_INIT_NETWORK_DROPIN"
