@@ -435,6 +435,20 @@ under that dir also runs luna — pass the flags explicitly when it matters. Che
 refresh-token clobbering (pi refreshes and rewrites its own file; the codex copy is a safe re-seed
 source, not a shared live file).
 
+**Readiness is per agent dir, not per `HOME`.** pi selects the credential file with
+`PI_CODING_AGENT_DIR`, so `HOME=~/.pi-codex-github2 pi auth check` answers
+`credentials_not_configured` even for a healthy account — indistinguishable from a dead route.
+Always probe as `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`.
+Measured 2026-12-09: github2 ready (oauth), volker invalid, and `CODEX_ROUTE=sol` a 401 `token_expired`
+(a codex-route fact, not evidence about the pi accounts).
+
+**A `codex login` refreshes only the codex copy.** pi keeps its own `auth.json` and rewrites it on
+refresh, so after a login in one codex profile pi's copy can stay stale and `pi auth check` answers
+`invalid`. Re-seed it from the codex home with
+`scripts/controller/pi-auth-reseed.py --from-codex-home ~/.codex2 --pi-account github2`
+(`--dry-run` first): it refuses an API-key source and an already-expired token, and prints presence and
+expiry only, never a token. `pi-impl.sh` points at this tool when a subscription route is not ready.
+
 The existing `luna` route remains available for side-by-side implementation
 runs while the favored Pi route gathers operating experience.
 
