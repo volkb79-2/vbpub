@@ -2697,7 +2697,7 @@ mod tests {
     use hostobs_proto::dict::{
         Entry, MetricFacts, MetricKind, MetricScope, MetricSource, MetricUnit, MetricValueType,
     };
-    use serde_json::Value;
+    use crate::test_json::Value;
 
     use super::{
         bucket_floor, canonical_procs_arguments, canonical_series_arguments, plan_series_page,
@@ -2826,7 +2826,7 @@ mod tests {
     }
 
     fn fixture() -> Value {
-        serde_json::from_str(include_str!("../tests/fixtures/p5b3-series-plans.json"))
+        crate::test_json::parse(include_str!("../tests/fixtures/p5b3-series-plans.json").as_bytes())
             .expect("fixture")
     }
 

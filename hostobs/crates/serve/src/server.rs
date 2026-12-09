@@ -1440,7 +1440,6 @@ mod tests {
     use hostobs_proto::envelope::{check_end, check_rep};
     use hostobs_proto::frame::{decode_block_with, Block, FrameType};
     use hostobs_proto::stream_dicts::StreamDicts;
-    use serde_json::Value;
 
     use super::{Accept, Server, ServerLimits, SERVED};
     use crate::backend::{
@@ -1454,11 +1453,11 @@ mod tests {
     use crate::query::{
         CursorBinding, CursorTarget, HistoryBlockData, HistoryBucket, HistoryColumn, ProcField,
         ProcProjectionId, ProcRow, ProcScanId, ProcScanView, ProcsRequest, QueryBackend,
-        QueryBounds, QueryColumnMeta, QuerySourceError, QueryViewId, SeriesGroup, SeriesPlanInput,
-        SeriesPosition, SeriesRequest, SeriesView, SeriesViewId, SnapshotData, SnapshotMeta,
-        SnapshotRequest, SnapshotSubjectMeta, SnapshotView, SnapshotViewId, Tier, TierChoice,
-        CURSOR_LIFETIME_NS, MAX_CURSOR_ENTRIES,
+        QueryColumnMeta, QuerySourceError, QueryViewId, SeriesGroup, SeriesPosition, SeriesRequest,
+        SeriesView, SeriesViewId, SnapshotData, SnapshotMeta, SnapshotRequest, SnapshotSubjectMeta,
+        SnapshotView, SnapshotViewId, Tier, TierChoice, CURSOR_LIFETIME_NS, MAX_CURSOR_ENTRIES,
     };
+    use crate::test_json::Value;
     use crate::registry::{Delivery, SelectionCaps, SubKey};
     use crate::selection::{Sel, Selection};
     use crate::tick::BlockBounds;
@@ -4009,7 +4008,7 @@ mod tests {
     /// Fill `id`'s Query pool until an exact `frame` cannot fit. The occupancy is derived from
     /// the declared pool and frame bounds, and every synthetic block obeys `max_block_bytes`.
     fn fill_query_short_of_frame(d: &mut Driver, id: ConnId, frame: usize) -> usize {
-        let limits = d.server.limits().observe;
+        let limits = d.server.limits().probe;
         let pool = usize::try_from(limits.query_queue_bytes).expect("query pool");
         let max_block = usize::try_from(limits.max_block_bytes).expect("block bound");
         assert!(
@@ -4757,10 +4756,17 @@ mod tests {
         };
         let id = d.open(Level::Observe, 1);
         d.ready(id);
+        let metrics_json = format!(
+            "[{}]",
+            metrics
+                .iter()
+                .map(|metric| format!("\"{metric}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         let args = format!(
-            "{{\"selection\":{{\"entities\":[{{\"inc\":1}}],\"metrics\":{}}},\
-             \"real_ns\":0,\"tier\":\"hot\",\"provenance\":true}}",
-            serde_json::to_string(&metrics).expect("metrics")
+            "{{\"selection\":{{\"entities\":[{{\"inc\":1}}],\"metrics\":{metrics_json}}},\
+             \"real_ns\":0,\"tier\":\"hot\",\"provenance\":true}}"
         );
         d.send(id, &request(3, "snapshot_at", &args));
         d.pump(id, usize::MAX);
@@ -4977,7 +4983,7 @@ mod tests {
         assert_eq!(raw[0].0, FrameType::Rep.code());
         let body = frame_payload(&raw[0].2);
         check_rep(body, false).expect("procs REP");
-        serde_json::from_slice(body).expect("procs JSON")
+        crate::test_json::parse(body).expect("procs JSON")
     }
 
     fn procs_reply_once(backend: FixedBackend, args: &str) -> Vec<(u8, u32, Vec<u8>)> {
