@@ -250,23 +250,36 @@ def flag(sb, name, filename):
 
 
 def start(sb, stores, setup="", **kw):
-    """Start the real job in bash and keep its output for the assertions after it has been signalled."""
+    """Start the real job in bash; its whole output (stderr merged) goes to sb.tmp/job-stdout.txt, so a failure can print it."""
     path = render_job_file(sb, stores, setup, **kw)
-    return subprocess.Popen(["bash", str(path)], env=sb.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    out_path = sb.tmp / "job-stdout.txt"
+    out_path.write_text("")
+    handle = open(out_path, "w")  # a file, not a pipe: an orphaned job child cannot block the test on a full pipe
+    proc = subprocess.Popen(["bash", str(path)], env=sb.env, stdout=handle, stderr=subprocess.STDOUT)
+    proc.out_path, proc.out_handle = out_path, handle
+    return proc
+
+
+def job_dump(proc):
+    """The job's output as it stands: an assertion message must carry the line that says why, not a truncated repr."""
+    if not proc.out_handle.closed:
+        proc.out_handle.flush()
+    return proc.out_path.read_text()
 
 
 def wait_for(path, proc, timeout=120):
     """Wait for the flag a job step creates; a job that ended first, or a flag that never appears, is a named failure."""
     limit = time.monotonic() + timeout
     while not Path(path).exists():
-        assert proc.poll() is None, f"the job ended (rc {proc.returncode}) before {Path(path).name} appeared"
-        assert time.monotonic() < limit, f"{Path(path).name} did not appear within {timeout}s"
+        assert proc.poll() is None, f"the job ended (rc {proc.returncode}) before {Path(path).name} appeared\n--- job ---\n{job_dump(proc)}"
+        assert time.monotonic() < limit, f"{Path(path).name} did not appear within {timeout}s\n--- job ---\n{job_dump(proc)}"
         time.sleep(0.02)
 
 
 def finish(proc, timeout=180):
-    out = proc.communicate(timeout=timeout)[0]
-    return proc.returncode, out
+    proc.wait(timeout=timeout)
+    proc.out_handle.close()
+    return proc.returncode, proc.out_path.read_text()
 
 
 def stop(proc):
@@ -274,6 +287,8 @@ def stop(proc):
     if proc.poll() is None:
         proc.kill()
         proc.wait(timeout=30)
+    if not proc.out_handle.closed:
+        proc.out_handle.close()
 
 
 def store_archive_sums(sandbox):
@@ -295,7 +310,7 @@ def test_a_cancel_with_collect_store_packs_the_store_then_exits_143(sandbox):
         stop(proc)
     assert rc == 143, out
     assert (rgd(sandbox) / "rc").read_text().strip() == "143"
-    assert f"STORE-COLLECTED {STORE}" in out and "STORE-COLLECT-CUT-SHORT" not in out
+    assert f"STORE-COLLECTED {STORE}" in out and "STORE-COLLECT-CUT-SHORT" not in out, job_dump(proc)
     tgz = store_archive_sums(sandbox)
     assert not (rgd(sandbox) / "assay-store.tgz.part").exists() and not (rgd(sandbox) / "assay-store.err").exists()
     assert [n for n, _ in listing(tgz)] == sorted([STORE, f"{STORE}/a.json", f"{STORE}/empty", f"{STORE}/sub", f"{STORE}/sub/b.json", f"{STORE}/sub/blob.bin"])
@@ -317,7 +332,7 @@ def test_a_signal_during_the_runs_own_collection_leaves_the_archive_intact_and_e
         stop(proc)
     assert rc == 143, out
     assert (rgd(sandbox) / "rc").read_text().strip() == "143"
-    assert out.count("terminated by cancel") == 1 and "a store collection is already running" in out
+    assert out.count("terminated by cancel") == 1 and "a store collection is already running" in out, job_dump(proc)
     assert f"STORE-COLLECTED {STORE}" in out and "CUT-SHORT" not in out
     store_archive_sums(sandbox)
     assert not (rgd(sandbox) / "assay-store.tgz.part").exists()
@@ -338,7 +353,7 @@ def test_the_cancel_window_bounds_the_pack_and_names_the_window_not_the_tree(san
     finally:
         stop(proc)
     assert rc == 143, out
-    assert f"STORE-COLLECT-CUT-SHORT {STORE} cancel-window" in out  # the window stopped it, not the tree
+    assert f"STORE-COLLECT-CUT-SHORT {STORE} cancel-window" in out, job_dump(proc)  # the window stopped it, not the tree
     assert "STORE-COLLECT-FAILED" not in out and "STORE-COLLECTED" not in out
     assert not list(rgd(sandbox).glob("assay-store*"))  # no archive, no .part, no .sha256, no .err
     assert "done rc=143" in out and (rgd(sandbox) / "rc").read_text().strip() == "143"
@@ -355,7 +370,7 @@ def test_a_lane_that_ignores_the_cancel_cannot_hold_the_job_past_the_window(sand
         lane_go.touch()  # release the fake lane the job leaves behind: it ignores TERM by design
         stop(proc)
     assert rc == 143, out
-    assert "the lane did not stop within 5s; packing the store as it stands" in out
+    assert "the lane did not stop within 5s; packing the store as it stands" in out, job_dump(proc)
     assert "STORE-COLLECT-CUT-SHORT" in out and "STORE-COLLECTED" not in out
     assert not list(rgd(sandbox).glob("assay-store*"))
 
@@ -372,7 +387,7 @@ def test_a_pack_that_fails_on_its_own_is_still_collect_failed_inside_the_cancel_
     finally:
         stop(proc)
     assert rc == 143, out
-    assert f"STORE-COLLECT-FAILED {STORE} pack-failed tar: write error: No space left on device" in out
+    assert f"STORE-COLLECT-FAILED {STORE} pack-failed tar: write error: No space left on device" in out, job_dump(proc)
     assert "STORE-COLLECT-CUT-SHORT" not in out  # a tree failure is never blamed on the window
     assert not list(rgd(sandbox).glob("assay-store*"))
 
@@ -401,7 +416,7 @@ def test_a_cancel_before_the_checkout_exists_says_the_store_was_skipped(sandbox)
         stop(proc)
     assert rc == 143, out
     assert (rgd(sandbox) / "rc").read_text().strip() == "143"
-    assert "STORE-COLLECT-SKIPPED no-checkout" in out and "STORE-COLLECTED" not in out
+    assert "STORE-COLLECT-SKIPPED no-checkout" in out and "STORE-COLLECTED" not in out, job_dump(proc)
     assert not list(rgd(sandbox).glob("assay-store*"))
 
 

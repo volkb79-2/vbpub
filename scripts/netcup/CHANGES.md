@@ -5,6 +5,18 @@ All notable changes to scripts/netcup are recorded here.
 ## [Unreleased]
 
 ### Fixed
+- `remote-gate cancel` keeps the `--collect-store` store of the run it stops (plat-29): the job's TERM/INT handler stops the lane
+  first, then packs `assay-store.tgz` + `assay-store.tgz.sha256` while the throwaway checkout still exists, and exits 143 — before
+  this, `finish()` removed that checkout, so the store an interrupted mutation campaign would resume from was lost. An uncancelled
+  run is unchanged (same `STORE-*` lines, same archive bytes, same rc, no new bound). The whole handler is bounded by
+  `STORE_CANCEL_CAP_S` = 120 s (`remote-gate.py`), one window for the wait on the stopped lane and the pack; a lane that ignores TERM
+  or a pack that cannot finish inside it is reported, never waited for. `STORE-COLLECT-CUT-SHORT <rel> cancel-window` names a step the
+  WINDOW stopped (never blamed on the tree), `STORE-COLLECT-SKIPPED no-checkout` names a cancel that found no checkout left to pack,
+  and a store error keeps `STORE-COLLECT-FAILED`. `.part` is renamed only after a successful pack, so no half-written archive and no
+  successful `.sha256` can be left behind. A signal that arrives while the run's own collection is already packing is recorded and the
+  collection finishes untouched (the job then exits 143); a second TERM/INT is ignored. `collect` prints the `STORE-*` lines and exits
+  143 (verdict `CANCELLED`) for a cancelled run: a cut-short store is a line, never a `STORE_RC` (77) checksum failure, which stays the
+  code of a run that ended 0. Tests: `tests/test_remote_gate_store.py`.
 - `run-gate.toml` `[lanes.suite]` budget 5m -> 11m (P-plat-25): measured need, not a flakiness margin. Of 22 registered runs on 2026-11-24 before this change, 17 completed in 127-289 s and 5 on v1001 ended BUDGET_EXCEEDED at 300 s at 75-88% of their tests (slowest extrapolated need about 390 s); 11m = that need x 1.6, rounded up.
 - `runner/remote-gate.py` ships the controller checkout's `origin/main` (after `git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main`; `--base main` resolves to it too), not its local `main` branch, and the
   host job creates both `refs/remotes/origin/main` and `refs/heads/main` at it (NC-66). A lane with `base = "origin/main"` failed in 4 s with
