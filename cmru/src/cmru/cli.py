@@ -8039,6 +8039,88 @@ def _announce_gates_skipped(release_names: Sequence[str], reason: Optional[str])
         log_info(f"{name}: phase run-tests: skipped (operator: {reason})")
 
 
+def _resolve_versions_for_release(
+    repo_root: Path, candidate_root: Path, vargs, release_names: Sequence[str], *, expected_base: str,
+) -> bool:
+    """Resolve and commit version inputs only when the release option requests it."""
+    if getattr(vargs, "_release_versions_resolved", False):
+        return True
+    if not getattr(vargs, "resolve_versions", False) or not release_names:
+        return False
+
+    # release never resolves implicitly; this asks for it once.
+    dry_run = bool(getattr(vargs, "dry_run", False))
+    head = _git(repo_root, "rev-parse", "HEAD")
+    if head != expected_base:
+        raise UnsafeRecord(
+            "--resolve-versions requires the untouched committed release base; "
+            f"candidate HEAD is {head[:12]}, expected {expected_base[:12]}"
+        )
+    changed = _worktree_changed_paths(repo_root)
+    if changed:
+        raise RefusedBeforeChange(
+            "--resolve-versions requires a clean release candidate before resolution; "
+            "changed paths: " + ", ".join(changed[:8])
+        )
+
+    config_reference = getattr(vargs, "config", None)
+    if not config_reference:
+        raise UnsafeRecord(
+            "release transaction did not receive its pinned CMRU config path"
+        )
+    config_path = Path(config_reference).expanduser()
+    if not config_path.is_absolute():
+        config_path = candidate_root / config_path
+    resolved_config = config_path.resolve()
+    try:
+        resolved_config.relative_to(candidate_root.resolve())
+    except ValueError as exc:
+        raise RefusedBeforeChange(
+            "--resolve-versions requires the selected CMRU config to be committed "
+            "inside the release transaction; resolve external config before release"
+        ) from exc
+    config_path = resolved_config
+    config_relative = config_path.relative_to(candidate_root.resolve())
+    if not _git(
+        candidate_root, "ls-tree", "--name-only", expected_base,
+        "--", config_relative.as_posix(),
+    ):
+        raise RefusedBeforeChange(
+            "--resolve-versions requires the selected CMRU config to be tracked at the "
+            "release transaction's committed base"
+        )
+    argv = ["resolve"]
+    if config_path.name == ORCHESTRATION_CONFIG_FILENAME:
+        argv.append(",".join(release_names))
+    argv.extend(("--config", str(config_path)))
+    if dry_run:
+        argv.append("--dry-run")
+
+    from cmru.versions import main as versions_main
+
+    log_info(
+        "Resolving versions in the committed release candidate"
+        + (" (dry run)" if dry_run else "")
+    )
+    result = versions_main(argv)
+    if result not in (None, 0):
+        raise SystemExit(result)
+    vargs._release_versions_resolved = True
+    if dry_run:
+        return True
+
+    changed = _worktree_changed_paths(repo_root)
+    if not changed:
+        return True
+    subprocess.run(["git", "add", "-A", "--", *changed], cwd=repo_root, check=True)
+    run_local_git(
+        repo_root, "commit", "-m", "chore: resolve versions for release",
+        "-m", f"{RELEASE_CANDIDATE_TRAILER}: version resolution", check=True,
+    )
+    log_info("Committed resolved version inputs to the release candidate")
+    return True
+
+
 def _release_child(
     vargs, repo_root: Path, configs, ordered, project_order,
     selected_names: List[str], github_config, env_config, git_auth,
@@ -8096,6 +8178,11 @@ def _release_child(
         log_error(str(exc))
         transaction.mark_plan_refused(repo_root, _transaction_workspace_from_env(repo_root))
         sys.exit(exit_codes.REFUSED)
+    if vargs.dry_run:
+        _resolve_versions_for_release(
+            repo_root, Path(workspace.path), vargs, selected_names,
+            expected_base=workspace.base,
+        )
     if vargs.dry_run:
         # External version strategies read a fact emitted by prepare. Run
         # only that declared input-discovery step in this disposable
@@ -8183,6 +8270,11 @@ def _release_child(
         log_error(str(exc))
         transaction.mark_plan_refused(repo_root, _transaction_workspace_from_env(repo_root))
         sys.exit(exit_codes.REFUSED)
+
+    _resolve_versions_for_release(
+        repo_root, Path(workspace.path), vargs, release_names,
+        expected_base=workspace.base,
+    )
 
     # KI-130: CMRU-derived versions are already known, so retain the refusal
     # before prepare. External versions need the project's declared prepare
@@ -9212,7 +9304,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
 
 
 def _build_cli():
-    from cli_extended import ArgumentSpec, OptionSpec, Requires, VerbGroup, VerbSpec
+    from cli_extended import ArgumentSpec, Conflicts, OptionSpec, Requires, VerbGroup, VerbSpec
     from cmru.cli_support import cmru_registry, target_argument
 
     registry = cmru_registry(
@@ -9315,6 +9407,7 @@ def _build_cli():
         OptionSpec(("--minor",), "bump minor versions", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="version-override"),
         OptionSpec(("--major",), "bump major versions", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="version-override"),
         OptionSpec(("--set-version",), "set an explicit version (exactly one project must be selected)", metavar="VER", parser_kwargs={"default": None}, mutually_exclusive_group="version-override"),
+        OptionSpec(("--resolve-versions",), "explicitly resolve versions once inside the committed release candidate before building", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--no-build",), "tag and push only; skip build and publish", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--from-worktree",), "release the clean checked-out feature branch when origin/<branch> has the exact same commit; retain the generated origin candidate branch for a PR", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--secret-file",), "explicit root cmru.secret.toml path for this release; another worktree's file is never read automatically", metavar="PATH", parser_kwargs={"default": None}),
@@ -9336,7 +9429,7 @@ def _build_cli():
         config_opt,
         OptionSpec(("--ref",), "git ref used for status comparison", metavar="REF", parser_kwargs={"default": None}),
     )
-    registry.register(VerbSpec("release", description="Release selected projects from an isolated origin/main snapshot, or with --from-worktree from a clean feature branch already pushed to its same-named origin branch.", group=VerbGroup.MIXED.value, arguments=common_target, options=release_options, mutating=True, dry_run=True, include_confirmation=False, include_json=False, include_progress=False, handler=direct()))
+    registry.register(VerbSpec("release", description="Release selected projects from an isolated origin/main snapshot, or with --from-worktree from a clean feature branch already pushed to its same-named origin branch.", group=VerbGroup.MIXED.value, arguments=common_target, options=release_options, mutating=True, dry_run=True, include_confirmation=False, include_json=False, include_progress=False, handler=direct(), constraints=(Conflicts(("--resolve-versions", "--resume"), "a resumed release cannot change its committed version inputs"),)))
     registry.register(VerbSpec("status", description="Preview changed projects and their next versions (read-only).", group=VerbGroup.EXPLORATION.value, arguments=common_target, options=status_options, include_json=True, include_progress=False, handler=direct()))
     cleanup_options = (
         OptionSpec(("--policy",), "apply the configured [cleanup] policy per selected project: delete EVERY <prefix>-v* Release and Git tag except <prefix>-latest, keep_release_tags and (only when max_age_days is set) Releases published within that window; delete the packages in ghcr_delete_packages; run steps.clean and commit", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="cleanup-mode", mutually_exclusive_required=True),

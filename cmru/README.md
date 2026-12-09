@@ -184,6 +184,7 @@ and the complete config pair is in [CONSUMERS.md](docs/CONSUMERS.md#1-the-two-fi
 cmru status                       # preview changed projects + next versions (read-only)
 cmru release                      # isolated: prepare → gate → tag → build → publish → promote
 cmru release --dry-run            # preview release plan and known gate preconditions
+cmru release --resolve-versions   # explicitly refresh selected version pins in the transaction
 cmru release ciu                  # one project
 cmru changelog assay --backfill-tag assay-v0.1.0  # catalog a pre-history release
 cmru standards                    # strict config + project-framework conformance
@@ -720,6 +721,14 @@ whole Git worktree: a harmless edit in another project can otherwise make a whee
 The release child reads registered project configs from this isolated snapshot; when the central
 orchestration file is external, CMRU maps its project paths from the source Git root into the
 snapshot.
+
+Release reads the committed version records at that snapshot and never refreshes them implicitly.
+Pass `--resolve-versions` to run `cmru versions resolve` once inside the new transaction and
+commit its generated inputs before preparation and build. The refresh is refused with `--resume`;
+`--from-worktree` still requires the source branch and fetched `origin/<branch>` to name the same
+commit. A dry run performs resolver reads without writing the candidate.
+The selected config must be tracked inside the candidate; resolve external CMRU config before
+launching release so the refresh stays in the committed transaction.
 
 cmru ignores every uncommitted caller path, including a selected project's files: none can
 enter the remote snapshot. It instead rejects only committed local `main` changes not yet on
