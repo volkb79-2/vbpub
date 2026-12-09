@@ -67,7 +67,7 @@
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "description": "Before restoring, run interactive `mdt-tmux clean --all`. This offers normal cleanup candidates plus REVIEW candidates, not every tmux session; mdt-tmux still skips attached, current, and kept sessions and asks before ending each candidate."
+          "description": "Before restoring, run interactive `mdt-tmux clean --all`. This offers normal cleanup candidates plus REVIEW candidates, not every tmux session; mdt-tmux skips attached, current, and kept sessions. At a prompt, `a` approves the current and remaining candidates."
         }
       }
     }

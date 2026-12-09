@@ -733,6 +733,20 @@ def cmd_clean(args) -> int:
                     yes = True
                 elif answer != "y":
                     continue
+            # The preview and confirmations may take long enough for a client
+            # to attach or for a keep entry to change. Rebuild the eligible
+            # set immediately before each destructive action and skip stale
+            # candidates rather than ending them from the original snapshot.
+            current = next(
+                (candidate for candidate in suggested_views(args.all)
+                 if candidate.id == view.id),
+                None,
+            )
+            if current is None:
+                print(f"skipped  {view.id} {session_label(view)}: no longer eligible "
+                      "(it may be attached, current, kept, or active)")
+                continue
+            view = current
             result = tmux_run(["kill-session", "-t", view.id])
             if result.returncode == 0:
                 ended.append(view)

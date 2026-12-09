@@ -719,7 +719,8 @@ reads every session's processes to say which is which:
 ```bash
 mdt-tmux list                 # AGENT / LIVE / REVIEW / IDLE / OTHER, * = suggested for cleanup
 mdt-tmux clean --dry-run      # what `clean` would offer; nothing ends
-mdt-tmux clean                # per session: y / N / a (rest) / q
+mdt-tmux clean                # y / N per session; a approves the rest; q stops
+mdt-tmux clean --yes          # end all selected sessions without questions
 mdt-tmux go vbpub-core        # switch this terminal to that session; ends this tab's empty one
 mdt-tmux gather --dry-run     # preview moving detached session windows here
 mdt-tmux gather               # ask per source session, then gather into this session
@@ -736,11 +737,15 @@ and running processes stay intact. Attached source sessions are skipped unless `
 is passed; doing so can detach other clients when their source session loses its last window. Sessions
 in `tmux-keep` are always skipped.
 
-`clean` never offers the session this terminal is on, an attached one, or one named in
-`~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line). REVIEW
-(an empty shell that still holds a background job, typically a stopped `claude -p`) is offered only
-with `clean --all`. It returns non-zero if a selected session could not be ended. `go` takes a session
-name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
+`clean` excludes the session this terminal is on, attached sessions, and sessions named in
+`~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line) when it selects
+candidates. It refreshes eligibility before each end and skips a candidate that no longer qualifies
+at that check.
+REVIEW (an empty shell that still holds a background job, typically a stopped `claude -p`) is offered
+only with `clean --all`. By default, `y` ends one candidate, `N` skips it, `a` ends it and approves
+the remaining candidates, and `q` stops while keeping the remainder; `--yes` ends all selected
+candidates without questions. It returns non-zero if a selected session could not be ended. `go` takes a
+session name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
 of the session name, or an agent label. `mdt-tmux init` records client attach/detach events so
 `list` can tell a reattached tab from a live session after a reconnect, and the same attach hook runs
 `mdt-tmux prune`: it ends only an empty tab session (`vscode-<UTC>-<pid>`) that the record proves no
