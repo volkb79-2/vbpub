@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from types import SimpleNamespace
+import subprocess
 
 import pytest
 
@@ -63,6 +64,85 @@ def test_resume_target_defaults_to_the_saved_scope_and_rejects_widening(tmp_path
     assert cli._release_resume_target(
         config_path, "alpha", None, configs, project_order,
     ) == "alpha"
+
+
+def test_release_resolve_versions_is_registered_only_on_release(tmp_path, capsys):
+    missing = str(tmp_path / "cmru.toml")
+
+    assert cli.main(["release", "--resolve-versions", "--config", missing]) == 2
+    release_error = capsys.readouterr().err
+    assert "config file not found" in release_error
+
+    probes = (
+        ["build", "--resolve-versions", "--config", missing],
+        ["publish", "--from-checkout", "--resolve-versions", "--config", missing],
+    )
+    for argv in probes:
+        assert cli.main(argv) == 2
+        assert "--resolve-versions" in capsys.readouterr().err
+
+
+def test_release_resolve_versions_conflicts_with_resume(tmp_path, capsys):
+    assert cli.main([
+        "release", "--resolve-versions", "--resume", str(tmp_path / "candidate"),
+    ]) == 2
+    assert "--resolve-versions and --resume cannot be used together" in capsys.readouterr().err
+
+
+def test_release_version_resolution_is_opt_in_and_commits_only_resolver_outputs(
+    monkeypatch, tmp_path,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+    (repo / "cmru.toml").write_text("[project]\n", encoding="utf-8")
+    subprocess.run(["git", "add", "cmru.toml"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=repo, check=True)
+    base = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True,
+        capture_output=True, text=True,
+    ).stdout.strip()
+    calls = []
+
+    def resolve(argv):
+        calls.append(argv)
+        (repo / "versions.json").write_text("{}\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr("cmru.versions.main", resolve)
+    omitted = SimpleNamespace(resolve_versions=False, dry_run=False, config="cmru.toml")
+    assert not cli._resolve_versions_for_release(
+        repo, repo, omitted, ["demo"], expected_base=base,
+    )
+    assert calls == []
+
+    outside = tmp_path / "external" / "cmru.orchestration.toml"
+    outside.parent.mkdir()
+    outside.write_text("[versions]\n", encoding="utf-8")
+    external_config = SimpleNamespace(
+        resolve_versions=True, dry_run=False, config=str(outside),
+    )
+    with pytest.raises(cli.RefusedBeforeChange, match="inside the release transaction"):
+        cli._resolve_versions_for_release(
+            repo, repo, external_config, ["demo"], expected_base=base,
+        )
+    assert calls == []
+
+    requested = SimpleNamespace(resolve_versions=True, dry_run=False, config="cmru.toml")
+    assert cli._resolve_versions_for_release(
+        repo, repo, requested, ["demo"], expected_base=base,
+    )
+    assert calls == [["resolve", "--config", str(repo / "cmru.toml")]]
+    assert subprocess.run(
+        ["git", "show", "HEAD:versions.json"], cwd=repo, check=True,
+        capture_output=True, text=True,
+    ).stdout == "{}\n"
+    assert subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, check=True,
+        capture_output=True, text=True,
+    ).stdout == ""
 
 
 def test_cleanup_project_step_dry_run_and_execution_pass_version_and_environment(monkeypatch, tmp_path, capsys):

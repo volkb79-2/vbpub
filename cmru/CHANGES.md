@@ -32,6 +32,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
+- feat(cmru): `release --resolve-versions` explicitly refreshes selected version records against
+  the transaction's committed base and commits the generated inputs before release preparation
+  and build. Release remains pinned by default; the option is rejected with `--resume`, requires
+  a tracked config inside the candidate, and uses resolver no-write mode during dry runs.
 - feat(cmru) [BREAKING]: OCI source tables may declare `internal = true`; an internal target defaults to a
   zero-day age window unless it declares an explicit target window. The fact is recorded with each
   resolved result and is never inferred from the image name; older CMRU readers reject the new key.
