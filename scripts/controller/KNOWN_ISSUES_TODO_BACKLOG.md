@@ -101,6 +101,7 @@ together.
 | CTL-106 | an explicit-empty `PI_EXTRA_ARGS` was honoured but unscored: no mutant targeted `pi-impl.sh:275` and no test paired an empty caller value with a `controller.local.env` naming a flag | Minor | FIXED 2026-12-05 |
 | CTL-107 | RETRACTED: `check_retry_streams_into_run` is not red. I "reproduced" it in a bwrap pid namespace where `$$`=2 while /proc is the host's, so `readlink /proc/$$/fd/1` cannot resolve for ANY code; the gate host runs the unmutated file and passes | -- | RETRACTED 2026-12-05 |
 | CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
+| CTL-109 | the bwrap sandbox is still unconditional on the implementer path: `pi-impl.sh` loads `pi-pidns-extension.js` for every implementer run and refuses a launch whose wrapper probe fails, while the controller pane already defaults `PI_CTL_PIDNS=off`; every implementer's bash therefore runs sandboxed regardless of the configured value, and the pi-ctl monitor path uses the same wrapper | High | OPEN 2026-12-09 |
 
 ---
 
@@ -2850,3 +2851,35 @@ still be unscoreable, and the usual cause is that the harness has no seam to inj
 either it derives a path (here), or the guarded line is unreachable from the code under test (CTL-106), or a
 table stands in for a fact (the `TOPICS_WITH_HANDOFF` defect). When adding a guard, add the seam that lets a
 mutant reach it.
+
+## CTL-109 -- the bwrap sandbox is unconditional on the implementer path
+
+**State:** OPEN 2026-12-09 · **Severity:** high · **Found by:** operator directive, verified in the shipped code
+
+**Problem.** `PI_CTL_PIDNS` is a real switch on two paths only. `pi-ctl-pane.sh:139` and
+`pi-ctl-launch.sh:153` refuse anything but `on`/`off`, and `.env.controller:55` ships `PI_CTL_PIDNS=off`
+(operator 2026-12-05: "bwrap should be off by default"). The **implementer path ignores the value
+entirely**: `pi-impl.sh:1471` appends `--no-extensions -e "$pidns_extension"` for `run_mode == implementer`
+unconditionally, and `pi-impl.sh:1176-1198` refuses the launch when the wrapper probe fails. So every
+implementer's bash tool and every `!`/`!!` command runs in `pi-pidns-bash`'s bwrap no matter what is
+configured, and a host without working user/PID namespaces cannot run an implementer at all. The pi-ctl
+monitor path (`pi-ctl/core.mjs:378`, `PI_CTL_PIDNS_WRAPPER`) is the second site.
+
+**Measured cost of the unconditional sandbox** (README "A controller's tool shells are a sandbox"): an
+ephemeral tmpfs over the tmux socket directory (no tmux client reaches the server), a masked Docker socket,
+and a private `/tmp` per tool call, so `setsid nohup` dies with the call. Those are the boundaries that
+produced `relaunch-agctl.sh` (a workaround script whose entire rationale was needing the operator to stop a
+predecessor by hand), and the CTL-107 false defect (a namespace-translated `/proc` read taken as evidence).
+
+**Wanted.** One resolution of `PI_CTL_PIDNS` decides all model-facing shells, exactly as it already decides
+the controller pane: `off` (the shipped default) runs implementer bash and user commands unsandboxed, `on`
+opts in to the namespace wrapper, and an unrecognised value refuses the launch on every path, so a typo can
+move the boundary in neither direction silently. Tests and mutants move with it in both directions (off: no
+wrap, no probe, launch succeeds; on: wrap, probe, refusal on a probe failure), and the three user-facing
+documents plus `docs/CONFIGURATION.md` state the one default. Scope question for the operator: whether the
+monitor path joins this switch or keeps the wrapper as its own containment.
+
+**Why this is high.** The operator's 2026-12-09 directive is explicit ("make the default dont use, just opt
+in as needed"), and the gap is invisible from the configuration: `.env.controller` says `off` while every
+implementer runs wrapped. A switch that two of four paths ignore is the masked-default shape AGENTS.md
+forbids.
