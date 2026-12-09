@@ -1,6 +1,6 @@
 """Version policy CLI and native artifact writers (FEAT-03).
 
-Resolution is explicit and read-only check never writes. A root target is
+Resolution is explicit and read-only preview never writes. A root target is
 resolved once with root policy; a project target (including a project overlay
 of a root target) uses project policy and records its state in that project's
 cmru.toml.
@@ -19,7 +19,7 @@ import sys
 import tempfile
 import tomllib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -72,6 +72,10 @@ _REQUIREMENT = re.compile(
 class VersionsError(RuntimeError):
     """An invalid version command, policy, or generated output."""
 
+    def __init__(self, message: str, *, declined_candidates=()):
+        super().__init__(message)
+        self.declined_candidates = tuple(declined_candidates)
+
 
 class VersionsPrerequisiteError(VersionsError):
     """A required registry, environment value, or executable is unavailable."""
@@ -110,6 +114,16 @@ class VersionsOperationError(VersionsError):
 
 
 @dataclass(frozen=True)
+class DeclinedCandidate:
+    owner: str
+    target_id: str
+    source_type: str
+    candidate: Candidate
+    age_cutoff: datetime
+    rule: str = "age cutoff"
+
+
+@dataclass(frozen=True)
 class TargetResult:
     target_id: str
     version: str
@@ -124,6 +138,11 @@ class TargetResult:
     # `age_window_days` when declared, else the project's or the root's.
     # 0 means "no minimum age", and it is reported so a review can see it.
     age_window_days: int = DEFAULT_AGE_WINDOW_DAYS
+    declined_candidates: tuple[DeclinedCandidate, ...] = ()
+    record_digest: bool | None = None
+    digest_reason: str | None = None
+    internal: bool = False
+    resolved_regime: str | None = None
 
     def state(self) -> dict[str, object]:
         return {
@@ -134,6 +153,13 @@ class TargetResult:
             # (no minimum age) and an inherited window are both reviewable from
             # the committed record instead of only from the printed report.
             "age_window_days": self.age_window_days,
+            # Only the declared internal fact is worth recording: false is the
+            # silent default, so absence means false. This is intentionally the
+            # opposite of record_digest, where the unusual opt-out is recorded.
+            **({"internal": True} if self.internal else {}),
+            **({"resolved_regime": self.resolved_regime} if self.resolved_regime is not None else {}),
+            **({"record_digest": self.record_digest} if self.record_digest is not None else {}),
+            **({"digest_reason": self.digest_reason} if self.digest_reason else {}),
             "sources": {
                 source_type: {
                     "version": candidate.version,
@@ -150,6 +176,46 @@ class TargetResult:
 
 def _timestamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _declined_candidates(
+    owner: str,
+    target_id: str,
+    candidates_by_source: Mapping[str, Mapping[str, Candidate]],
+    age_cutoff: datetime,
+) -> tuple[DeclinedCandidate, ...]:
+    return tuple(
+        DeclinedCandidate(owner, target_id, source_type, candidate, age_cutoff)
+        for source_type, pool in sorted(candidates_by_source.items())
+        for _key, candidate in sorted(pool.items())
+        if candidate.released_at > age_cutoff
+    )
+
+
+def _declined_candidate_record(item: DeclinedCandidate) -> dict[str, str]:
+    candidate = item.candidate
+    return {
+        "owner": item.owner,
+        "target": item.target_id,
+        "source": item.source_type,
+        "version": candidate.version,
+        "released_at": _timestamp(candidate.released_at),
+        "age_cutoff": _timestamp(item.age_cutoff),
+        "rule": item.rule,
+        "age_source": candidate.age_source,
+        **({"tag": candidate.tag} if candidate.tag else {}),
+        **({"digest": candidate.digest} if candidate.digest else {}),
+    }
+
+
+def _declined_candidate_records(items) -> list[dict[str, str]]:
+    records = [_declined_candidate_record(item) for item in items]
+    return sorted(
+        records,
+        key=lambda item: (
+            item["owner"], item["target"], item["source"], item["version"], item["released_at"],
+        ),
+    )
 
 
 def _load_document(path: Path) -> dict[str, Any]:
@@ -557,15 +623,16 @@ def _target_sources(target: Mapping[str, object]) -> dict[str, Mapping[str, str]
 def _target_age_window(target: Mapping[str, object], default: int) -> int:
     """The window this target is judged by: its own value, else the inherited one.
 
-    KI-229: `age_window_days = 0` is the only way to say "no minimum age", and
-    it is declared per target on purpose. An own tool or own release is supposed
-    to be the latest, so its target opts out; an external tool keeps the
-    project's (or root's) window. A project-level 0 stays refused
-    (:func:`_age_window`), because it would exempt every external target in
-    that project at once.
+    An explicit target value always wins. Otherwise an explicitly declared
+    internal OCI source defaults to zero; external targets keep the project's
+    (or root's) window. A project-level 0 stays refused (:func:`_age_window`),
+    because it would exempt every external target in that project at once.
     """
     value = target.get("age_window_days")
     if value is None:
+        oci = target.get("oci")
+        if isinstance(oci, dict) and oci.get("internal", False):
+            return 0
         return default
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise VersionsError(
@@ -750,6 +817,7 @@ def _too_young_error(
     semver_template: str | None,
     cap_status: tuple[int | None, str],
     newest_eligible_tag: str | None = None,
+    declined_candidates: tuple[DeclinedCandidate, ...] = (),
 ) -> VersionsRefusedError:
     """The age-window refusal, in one place, so every refusal shape agrees (KI-230)."""
     warning = _age_evidence_warning(owner, target_id, candidate)
@@ -764,7 +832,10 @@ def _too_young_error(
         )
     )
     # The weak-evidence warning stays the tail of the refusal exactly as before.
-    return VersionsRefusedError(f"{message}; {warning}" if warning else message)
+    return VersionsRefusedError(
+        f"{message}; {warning}" if warning else message,
+        declined_candidates=declined_candidates,
+    )
 
 
 def _resolve_target(
@@ -774,7 +845,10 @@ def _resolve_target(
     age_window_days: int,
     resolved_at: datetime,
     owner: str,
+    resolved_regime: str = "released",
 ) -> TargetResult:
+    if resolved_regime not in {"dev-build", "released"}:
+        raise VersionsError(f"resolved_regime must be 'dev-build' or 'released', got {resolved_regime!r}")
     source_tables = _target_sources(target)
     if not source_tables:
         raise VersionsError(f"target {target_id!r} has no configured registry sources")
@@ -785,11 +859,32 @@ def _resolve_target(
     # timestamp for the uv/npm exclusion arithmetic.
     no_minimum_age = age_window_days == 0
     cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
+    oci_source = source_tables.get("oci")
+    internal = bool(oci_source.get("internal", False)) if isinstance(oci_source, dict) else False
+    # Recorded ONLY for a DECLARED OPT-OUT. Recording the digest is the default and is
+    # implied by an `.oci` table that does not say `digest = false`; emitting
+    # `record_digest: true` for every semver OCI target would churn every committed record
+    # without telling a reviewer anything the declaration does not already say.
+    record_digest = (
+        False
+        if isinstance(oci_source, dict)
+        and oci_source.get("selection", "semver") == "semver"
+        and oci_source.get("digest", True) is False
+        else None
+    )
+    digest_reason = str(oci_source["reason"]) if isinstance(oci_source, dict) and record_digest is False else None
+
+    def apply_digest_policy(source_type: str, candidate: Candidate) -> Candidate:
+        if source_type == "oci" and record_digest is False:
+            return replace(candidate, digest=None)
+        return candidate
+
     override = target.get("version")
     selected: dict[str, Candidate] = {}
     try:
-        oci_source = source_tables.get("oci")
         if isinstance(oci_source, dict) and oci_source.get("selection", "semver") == "rolling":
+            if oci_source.get("digest", True) is False:
+                raise VersionsError(f"target {target_id!r} rolling OCI selection cannot opt out of digest recording")
             if set(source_tables) != {"oci"} or target.get("mode") != "single" or constraint != "*":
                 raise VersionsError(
                     f"target {target_id!r} rolling OCI selection requires one OCI source, mode='single', and constraint='*'"
@@ -809,11 +904,15 @@ def _resolve_target(
                     owner=owner, subject=f"rolling OCI tag {candidate.tag!r}",
                     resolved_at=resolved_at, rolling=True, semver_template=semver_template,
                     cap_status=cap_status,
+                    declined_candidates=(DeclinedCandidate(owner, target_id, "oci", candidate, cutoff),),
                 )
             return TargetResult(
                 target_id=target_id, version=candidate.version, resolved_at=resolved_at,
                 age_cutoff=cutoff, sources={"oci": candidate}, override=False, reason=None,
                 expires=None, owner=owner, age_window_days=age_window_days,
+                record_digest=record_digest, digest_reason=digest_reason,
+                internal=internal,
+                resolved_regime=resolved_regime,
             )
         if override is not None:
             version = str(override)
@@ -822,7 +921,9 @@ def _resolve_target(
                     f"target {target_id!r} exact override {version!r} violates {constraint!r}"
                 )
             for source_type, source in source_tables.items():
-                selected[source_type] = candidate_for(source_type, source, version)
+                selected[source_type] = apply_digest_policy(
+                    source_type, candidate_for(source_type, source, version),
+                )
                 if normalized_version(selected[source_type].version) != normalized_version(version):
                     raise VersionsError(
                         f"target {target_id!r} source {source_type} does not publish exact version {version!r}"
@@ -865,15 +966,24 @@ def _resolve_target(
                     owner=owner, subject=f"exact override {version!r}",
                     resolved_at=resolved_at, rolling=False,
                     semver_template=semver_template, cap_status=cap_status,
+                    declined_candidates=tuple(
+                        DeclinedCandidate(owner, target_id, source_type, candidate, cutoff)
+                        for source_type, candidate in sorted(selected.items())
+                        if candidate.released_at > cutoff
+                    ),
                 )
             return TargetResult(
                 target_id=target_id, version=version, resolved_at=resolved_at,
                 age_cutoff=cutoff, sources=selected, override=True, reason=reason,
                 expires=str(expires) if expires is not None else None, owner=owner,
                 age_window_days=age_window_days,
+                record_digest=record_digest, digest_reason=digest_reason,
+                internal=internal,
+                resolved_regime=resolved_regime,
             )
 
         pools: dict[str, dict[str, Candidate]] = {}
+        declined: list[DeclinedCandidate] = []
         for source_type, source in source_tables.items():
             # A single-source OCI target needs only the newest age-eligible tag,
             # so let the scan stop there instead of fetching every tag's
@@ -883,6 +993,10 @@ def _resolve_target(
                 else ()
             )
             records = candidates(source_type, source, constraint, *scan_args)
+            records = {
+                key: apply_digest_policy(source_type, candidate)
+                for key, candidate in records.items()
+            }
             compatible = {
                 key: candidate for key, candidate in records.items()
                 if version_satisfies(candidate.version, constraint)
@@ -891,6 +1005,8 @@ def _resolve_target(
                 key: candidate for key, candidate in compatible.items()
                 if candidate.released_at <= cutoff
             }
+            refused = _declined_candidates(owner, target_id, {source_type: compatible}, cutoff)
+            declined.extend(refused)
             if not eligible:
                 if not compatible:
                     # Not an age refusal: no candidate satisfies the constraint at
@@ -925,7 +1041,8 @@ def _resolve_target(
                     # same message, after the remedies. It used to be spliced into
                     # the middle of the sentence, which is where the hollow
                     # "warning last" test name came from (REV-C2).
-                    + (f"; {warning}" if warning else "")
+                    + (f"; {warning}" if warning else ""),
+                    declined_candidates=tuple(declined),
                 )
             pools[source_type] = eligible
 
@@ -953,7 +1070,8 @@ def _resolve_target(
                         age_window_days=age_window_days, rolling=False,
                         semver_template=None, cap_status=(None, "no-template"),
                         newest_eligible_tag=None,
-                    )
+                    ),
+                    declined_candidates=tuple(declined),
                 )
             selected_key = max(
                 common,
@@ -972,6 +1090,10 @@ def _resolve_target(
             target_id=target_id, version=version, resolved_at=resolved_at,
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
             expires=None, owner=owner, age_window_days=age_window_days,
+            declined_candidates=tuple(declined),
+            record_digest=record_digest, digest_reason=digest_reason,
+            internal=internal,
+            resolved_regime=resolved_regime,
         )
     except RegistryRequestBudgetExceeded:
         raise
@@ -994,6 +1116,10 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "resolved_at": _timestamp(result.resolved_at),
         "age_cutoff": _timestamp(result.age_cutoff),
         "age_window_days": result.age_window_days,
+        **({"internal": True} if result.internal else {}),
+        **({"resolved_regime": result.resolved_regime} if result.resolved_regime is not None else {}),
+        **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+        **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "override": result.override,
         "reason": result.reason,
         "expires": result.expires,
@@ -1016,6 +1142,12 @@ def _parse_timestamp(value: str) -> datetime:
 
 
 def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
+    resolved_regime = record.get("resolved_regime")
+    if resolved_regime is not None and resolved_regime not in {"dev-build", "released"}:
+        raise ValueError("resolved_regime must be one of: dev-build, released")
+    internal = record.get("internal", False)
+    if type(internal) is not bool:
+        raise ValueError("internal must be a boolean")
     return TargetResult(
         target_id=record["target_id"], version=record["version"],
         resolved_at=_parse_timestamp(record["resolved_at"]),
@@ -1023,6 +1155,10 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
         override=bool(record["override"]), reason=record["reason"], expires=record["expires"],
         owner=record["owner"],
         age_window_days=int(record.get("age_window_days", DEFAULT_AGE_WINDOW_DAYS)),
+        record_digest=record.get("record_digest"),
+        digest_reason=record.get("digest_reason"),
+        internal=internal,
+        resolved_regime=resolved_regime,
         sources={
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
@@ -1064,9 +1200,12 @@ class _ResumeStore:
             pass
 
     @staticmethod
-    def fingerprint(target: Mapping[str, object], age_window_days: int, owner: str) -> str:
+    def fingerprint(
+        target: Mapping[str, object], age_window_days: int, owner: str,
+        resolved_regime: str = "released",
+    ) -> str:
         declared = {key: value for key, value in target.items() if key != "resolved"}
-        text = json.dumps([declared, age_window_days, owner], sort_keys=True, default=str)
+        text = json.dumps([declared, age_window_days, owner, resolved_regime], sort_keys=True, default=str)
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     @staticmethod
@@ -1147,7 +1286,11 @@ target.
 """
 
 
-def _report_sweep_failures(failures: list[TargetFailure]) -> None:
+def _report_sweep_failures(
+    failures: list[TargetFailure],
+    *,
+    additional_declined_candidates: tuple[DeclinedCandidate, ...] = (),
+) -> None:
     """Raise one report naming every blocker a sweep collected (KI-232 item 2).
 
     A sweep used to stop at the first blocker, so an operator learned about one
@@ -1170,7 +1313,9 @@ def _report_sweep_failures(failures: list[TargetFailure]) -> None:
     if not failures:
         return
     if len(failures) == 1:
-        raise failures[0][2]
+        failure = failures[0][2]
+        failure.declined_candidates = tuple(failure.declined_candidates) + additional_declined_candidates
+        raise failure
     refused_only = all(isinstance(error, VersionsRefusedError) for _owner, _target_id, error in failures)
     lines = [
         f"- {owner}/{target_id}: {error}" if target_id is not None else f"- {owner}: {error}"
@@ -1186,7 +1331,14 @@ def _report_sweep_failures(failures: list[TargetFailure]) -> None:
         )
     )
     error = f"{lead}:\n" + "\n".join(lines)
-    raise VersionsRefusedError(error) if refused_only else VersionsError(error)
+    declined = tuple(
+        candidate
+        for _owner, _target_id, failure in failures
+        for candidate in getattr(failure, "declined_candidates", ())
+    ) + additional_declined_candidates
+    if refused_only:
+        raise VersionsRefusedError(error, declined_candidates=declined)
+    raise VersionsError(error, declined_candidates=declined)
 
 
 def _resolve_targets(
@@ -1195,6 +1347,7 @@ def _resolve_targets(
     age_window_days: int,
     resolved_at: datetime,
     owner: str,
+    resolved_regime: str = "released",
     resume: _ResumeStore | None = None,
     failures: list[TargetFailure] | None = None,
     progress: bool = False,
@@ -1226,16 +1379,47 @@ def _resolve_targets(
             # entry instead of silently reusing a result resolved under the old one.
             effective_window = _target_age_window(target, age_window_days)
             usable = bool(resume) and resume.reusable(target)
-            fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
+            fingerprint = _ResumeStore.fingerprint(
+                target, effective_window, owner, resolved_regime,
+            ) if usable else ""
             cached = resume.get(owner, target_id, fingerprint) if usable else None
+            oci_declaration = target.get("oci")
+            expected_record_digest = (
+                bool(oci_declaration.get("digest", True))
+                if isinstance(oci_declaration, dict)
+                and oci_declaration.get("selection", "semver") == "semver"
+                else None
+            )
+            expected_digest_reason = (
+                str(oci_declaration["reason"])
+                if isinstance(oci_declaration, dict) and expected_record_digest is False else None
+            )
+            expected_internal = (
+                isinstance(oci_declaration, dict)
+                and oci_declaration.get("internal", False) is True
+            )
+            if cached is not None and (
+                cached.record_digest != expected_record_digest
+                or cached.digest_reason != expected_digest_reason
+                or cached.internal != expected_internal
+                or cached.resolved_regime != resolved_regime
+            ):
+                # Resume records written before digest recording was added do not
+                # carry the policy or semver OCI manifest digest. Resolve those
+                # targets again instead of committing an incomplete cached result.
+                cached = None
             if cached is not None:
                 results[target_id] = cached
                 reused += 1
                 report_progress(target_id, "reused")
                 continue
+            resolve_context = (
+                {"resolved_regime": resolved_regime}
+                if resolved_regime != "released" else {}
+            )
             results[target_id] = _resolve_target(
                 target_id, target, age_window_days=effective_window,
-                resolved_at=resolved_at, owner=owner,
+                resolved_at=resolved_at, owner=owner, **resolve_context,
             )
             if usable:
                 resume.put(owner, fingerprint, results[target_id])
@@ -1357,6 +1541,15 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
     recorded_version = current.get("version") if isinstance(current, dict) else current
     recorded_sources = current.get("sources", {}) if isinstance(current, dict) else {}
     matches = recorded_version == result.version
+    if matches and result.record_digest is not None:
+        matches = (
+            isinstance(current, dict)
+            and current.get("record_digest") is result.record_digest
+            and (
+                result.record_digest is not False
+                or current.get("digest_reason") == result.digest_reason
+            )
+        )
     if matches:
         for source_type, candidate in result.sources.items():
             if candidate.digest is None:
@@ -1377,6 +1570,8 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
         "expires": result.expires,
         "resolved_at": _timestamp(result.resolved_at),
         "age_window_days": result.age_window_days,
+        **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+        **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "age_cutoff": _timestamp(result.age_cutoff),
         "sources": {
             source_type: {
@@ -1590,6 +1785,8 @@ def _template_artifacts(
             "override": result.override,
             "reason": result.reason,
             "expires": result.expires,
+            **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+            **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
             "owner": result.owner,
             "age_cutoff": _timestamp(result.age_cutoff),
             "sources": {
@@ -1675,6 +1872,8 @@ def _native_output_files(
                     "released_at": _timestamp(candidate.released_at),
                     "age_source": candidate.age_source,
                     "reason": result.reason,
+                    **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+                    **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
                     **({"digest": candidate.digest} if candidate.digest else {}),
                 }
 
@@ -1934,23 +2133,60 @@ def _apply_resolved_state(path: Path, results: Mapping[str, TargetResult]) -> No
 
 def _render_report(records: list[dict]) -> str:
     if not records:
-        return "No version targets are configured. Run cmru versions init after declaring project dependencies."
+        return "No version targets are configured. Run cmru versions adopt after declaring project dependencies."
+    has_digest_policy = any(record.get("record_digest") is not None for record in records)
     headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE WINDOW", "AGE SOURCE")
+    if has_digest_policy:
+        headers += ("RECORD DIGEST", "DIGEST REASON")
     rows = []
     for record in records:
         age_sources = ",".join(sorted({source["age_source"] for source in record["sources"].values()}))
         # KI-229: the window that was actually applied, so a target's own
         # `age_window_days = 0` (no minimum age) is visible in review.
-        rows.append((
+        row = (
             str(record["owner"]), str(record["target"]), str(record["recorded_version"] or "—"),
             str(record["eligible_version"]), str(record["status"]),
             f"{record['age_window_days']}d", age_sources,
-        ))
+        )
+        if has_digest_policy:
+            row += (
+                "—" if record.get("record_digest") is None else "yes" if record["record_digest"] else "no",
+                str(record.get("digest_reason") or "—"),
+            )
+        rows.append(row)
     widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
     lines = ["  ".join(headers[i].ljust(widths[i]) for i in range(len(headers)))]
     lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
     lines.extend("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows)
     return "\n".join(lines)
+
+
+def _render_declined_report(records: list[dict[str, str]]) -> str:
+    if not records:
+        return ""
+    headers = ("OWNER", "TARGET", "SOURCE", "CANDIDATE", "RELEASED", "CUTOFF", "RULE")
+    rows = [(
+        item["owner"], item["target"], item["source"], item["version"],
+        item["released_at"], item["age_cutoff"], item["rule"],
+    ) for item in records]
+    widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
+    lines = ["DECLINED CANDIDATES"]
+    lines.append("  ".join(headers[i].ljust(widths[i]) for i in range(len(headers))))
+    lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
+    lines.extend("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows)
+    return "\n".join(lines)
+
+
+def _result_declines(
+    root_results: Mapping[str, TargetResult],
+    project_results: Mapping[str, Mapping[str, TargetResult]],
+) -> list[dict[str, str]]:
+    items = [item for result in root_results.values() for item in result.declined_candidates]
+    items.extend(
+        item for results in project_results.values()
+        for result in results.values() for item in result.declined_candidates
+    )
+    return _declined_candidate_records(items)
 
 
 def _resolve_context(config_arg: str | None) -> tuple[InvocationContext, ForgeConfig]:
@@ -1976,7 +2212,7 @@ def _resolve_context(config_arg: str | None) -> tuple[InvocationContext, ForgeCo
 
 
 
-def _versions_init(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -> list[str]:
+def _versions_adopt(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -> list[str]:
     summaries: list[str] = []
     pending: dict[Path, tuple[str, str]] = {}
     for name in projects:
@@ -2038,7 +2274,11 @@ def _versions_init(forge: ForgeConfig, projects: list[str], *, dry_run: bool) ->
                     )
                 shared.append(target_id)
                 continue
-            targets[target_id] = {"mode": "single", "constraint": constraint, family: source}
+            targets[target_id] = {
+                "mode": "single",
+                "constraint": constraint,
+                family: source,
+            }
             added.append(target_id)
         if not added:
             if shared:
@@ -2837,11 +3077,12 @@ def _resolve_all_for_command(
     resume: _ResumeStore | None = None,
     target_ids: set[str] | None = None,
     progress: bool = False,
+    resolved_regime: str = "released",
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     try:
         return _resolve_all_targets(
             forge, projects, resolved_at=resolved_at, resume=resume,
-            target_ids=target_ids, progress=progress,
+            target_ids=target_ids, progress=progress, resolved_regime=resolved_regime,
         )
     except VersionsRateLimitedError as exc:
         if resume is None:
@@ -2867,6 +3108,7 @@ def _resolve_all_targets(
     resume: _ResumeStore | None,
     target_ids: set[str] | None = None,
     progress: bool = False,
+    resolved_regime: str = "released",
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
@@ -2882,6 +3124,7 @@ def _resolve_all_targets(
         age_window_days=_age_window(forge.versions),
         resolved_at=resolved_at,
         owner="root",
+        resolved_regime=resolved_regime,
         resume=resume,
         failures=failures,
         progress=progress,
@@ -2903,6 +3146,7 @@ def _resolve_all_targets(
             age_window_days=_age_window(versions),
             resolved_at=resolved_at,
             owner=name,
+            resolved_regime=resolved_regime,
             resume=resume,
             failures=failures,
             progress=progress,
@@ -2919,7 +3163,13 @@ def _resolve_all_targets(
             )
         except VersionsError as exc:
             failures.append((name, None, exc))
-    _report_sweep_failures(failures)
+    completed_declines = tuple(
+        item for result in root_results.values() for item in result.declined_candidates
+    ) + tuple(
+        item for results in project_results.values()
+        for result in results.values() for item in result.declined_candidates
+    )
+    _report_sweep_failures(failures, additional_declined_candidates=completed_declines)
     return root_results, project_results, declarations
 
 
@@ -2993,6 +3243,7 @@ def _run_resolve(
     *,
     dry_run: bool,
     target_ids: set[str] | None = None,
+    resolved_regime: str = "released",
 ) -> list[str]:
     resolved_at = datetime.now(timezone.utc).replace(microsecond=0)
     resume = _ResumeStore(_resume_path(context.config_path), resolved_at, persist=not dry_run)
@@ -3000,6 +3251,7 @@ def _run_resolve(
         root_results, project_results, declarations = _resolve_all_for_command(
             forge, projects, resolved_at=resolved_at, resume=resume,
             target_ids=target_ids, progress=registry.request_budget_enabled(),
+            resolved_regime=resolved_regime,
         )
     except RegistryRequestBudgetExceeded as exc:
         saved = len(resume.entries)
@@ -3176,7 +3428,7 @@ def versions_cli():
         "Resolve declared package versions under a supply-chain age window.",
         expected_exceptions=(VersionsOperationError, OSError),
     )
-    for action in ("init", "resolve", "check"):
+    for action in ("adopt", "resolve", "preview"):
         options = [OptionSpec(
             ("--config",),
             f"path to {PROJECT_CONFIG_FILENAME} or {ORCHESTRATION_CONFIG_FILENAME}",
@@ -3184,6 +3436,11 @@ def versions_cli():
         )]
         if action == "resolve":
             options.extend((
+                OptionSpec(
+                    ("--dev-build",),
+                    "record these results in the dev-build regime; `release` refuses internal targets recorded this way",
+                    parser_kwargs={"action": "store_true", "default": False},
+                ),
                 OptionSpec(
                     ("--target",),
                     "TARGET ID to resolve (not a project; projects are selected positionally); "
@@ -3199,17 +3456,17 @@ def versions_cli():
         registry.register(VerbSpec(
             action,
             description={
-                "init": "Derive version targets from supported project manifests.",
+                "adopt": "Derive version targets from supported project manifests.",
                 "resolve": "Resolve declared versions and write their records and artifacts.",
-                "check": "Compare recorded and currently eligible versions without writing.",
+                "preview": "Compare recorded and currently eligible versions and explain declined candidates.",
             }[action],
-            group=VerbGroup.EXPLORATION.value if action == "check" else VerbGroup.MODIFICATION.value,
-            mutating=action != "check",
-            dry_run=action != "check",
+            group=VerbGroup.EXPLORATION.value if action == "preview" else VerbGroup.MODIFICATION.value,
+            mutating=action != "preview",
+            dry_run=action != "preview",
             include_confirmation=False,
             arguments=(target_argument(),),
             options=tuple(options),
-            include_json=action == "check",
+            include_json=action == "preview",
             include_progress=False,
             handler=_run_versions,
         ))
@@ -3273,27 +3530,44 @@ def _dispatch_versions(args) -> int | None:
     context = resolve_invocation_context(context_path)
     forge = load_forge_config(context.config_path)
     projects = _selected_projects(forge, context, args.target)
-    if action == "init":
-        for line in _versions_init(forge, projects, dry_run=args.dry_run):
+    if action == "adopt":
+        for line in _versions_adopt(forge, projects, dry_run=args.dry_run):
             print(line)
         return None
-    if action == "check":
+    if action == "preview":
         now = datetime.now(timezone.utc).replace(microsecond=0)
-        root_results, project_results, declarations = _resolve_all_for_command(
-            forge, projects, resolved_at=now,
-        )
+        try:
+            root_results, project_results, declarations = _resolve_all_for_command(
+                forge, projects, resolved_at=now,
+            )
+        except (VersionsError, ValueError) as exc:
+            declined = _declined_candidate_records(getattr(exc, "declined_candidates", ()))
+            if declined:
+                if args.json:
+                    print(json.dumps({
+                        "schema_version": 1, "targets": [], "declined_candidates": declined,
+                    }, indent=2, sort_keys=True))
+                else:
+                    print(_render_declined_report(declined))
+            raise
         _emit_age_evidence_warnings(root_results, project_results)
         records = _recorded_versions(forge, root_results, project_results, declarations)
+        declined = _result_declines(root_results, project_results)
         if args.json:
             # Deliberately not ``runtime.output.primary``: the report keeps its
             # sorted, indented form (a stable-order contract for consumers).
-            print(json.dumps({"schema_version": 1, "targets": records}, indent=2, sort_keys=True))
+            print(json.dumps({
+                "schema_version": 1, "targets": records, "declined_candidates": declined,
+            }, indent=2, sort_keys=True))
         else:
-            print(_render_report(records))
+            report = _render_report(records)
+            declined_report = _render_declined_report(declined)
+            print(f"{report}\n\n{declined_report}" if declined_report else report)
         return None
     target_ids = _selected_version_target_ids(forge, projects, getattr(args, "target_ids", None))
     for line in _run_resolve(
         forge, context, projects, dry_run=args.dry_run, target_ids=target_ids,
+        resolved_regime="dev-build" if args.dev_build else "released",
     ):
         print(line)
     return None

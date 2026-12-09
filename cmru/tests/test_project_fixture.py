@@ -304,6 +304,14 @@ NONLITERAL_READS = {
         ("topos/cmru.toml", "nyxloom/cmru.toml"),
         "loops over exactly topos and nyxloom, both declared ESTATE_CONFIG_FIXTURES",
     ),
+    ("test_versions_internal_targets.py", "<non-literal>"): (
+        (
+            "cmru/cmru.toml", "nyxloom/cmru.toml", "run-gate-project/cmru.toml",
+            "topos/cmru.toml",
+        ),
+        "scans copied project configs; the fixture carries the CMRU project, run-gate "
+        "provider, and two estate configs",
+    ),
     ("test_w2_integ.py", "<non-literal>"): (
         (), "REPO_ROOT / caller, behind `if (REPO_ROOT / caller).is_file()`",
     ),
