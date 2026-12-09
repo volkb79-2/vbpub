@@ -511,11 +511,15 @@ fn graceful_stop<B: Turn + QueryBackend>(
 ///
 /// An error polling the wake or signal descriptor. Socket errors are local to the connection
 /// and finish it without stopping the process.
+pub(crate) struct PollDescriptors {
+    pub(crate) wake: OwnedFd,
+    pub(crate) signal: OwnedFd,
+}
+
 pub(crate) fn run<B: Turn + QueryBackend>(
     mut server: Server<B>,
     mut listeners: Vec<(Level, UnixListener)>,
-    wake: OwnedFd,
-    signal: OwnedFd,
+    descriptors: PollDescriptors,
     stop: Arc<AtomicBool>,
     proc_root: &Path,
     cgroup_root: &Path,
@@ -541,10 +545,10 @@ pub(crate) fn run<B: Turn + QueryBackend>(
             );
             let mut keys = Vec::with_capacity(fds.capacity());
 
-            fds.push(PollFd::new(&wake, PollFlags::IN));
+            fds.push(PollFd::new(&descriptors.wake, PollFlags::IN));
             keys.push(PollKey::Wake);
 
-            fds.push(PollFd::new(&signal, PollFlags::IN));
+            fds.push(PollFd::new(&descriptors.signal, PollFlags::IN));
             keys.push(PollKey::Signal);
 
             for (index, (_level, listener)) in listeners.iter().enumerate() {
@@ -629,7 +633,7 @@ pub(crate) fn run<B: Turn + QueryBackend>(
         }
 
         if ready.wake {
-            drain_wake(&wake)?;
+            drain_wake(&descriptors.wake)?;
         }
 
         let now_ns = now_ns();
@@ -688,7 +692,7 @@ mod tests {
 
     use super::{
         cgroup_path_identity, parse_comm, peer_from_ucred, read_bounded, read_cgroup_key,
-        read_cgroup_key_from, run, MAX_CGROUP_BYTES,
+        read_cgroup_key_from, run, PollDescriptors, MAX_CGROUP_BYTES,
     };
     use hostobs_serve::backend::{
         AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, FixedBackend,
@@ -895,8 +899,7 @@ mod tests {
 
     struct Rig {
         addresses: Vec<(Level, SocketAddr)>,
-        wake: OwnedFd,
-        signal: OwnedFd,
+        descriptors: PollDescriptors,
         stop: Arc<AtomicBool>,
         seq: Arc<AtomicU64>,
         now: Arc<AtomicU64>,
@@ -962,8 +965,10 @@ mod tests {
                 run(
                     server,
                     listeners,
-                    wake,
-                    sampler_signal,
+                    PollDescriptors {
+                        wake,
+                        signal: sampler_signal,
+                    },
                     sampler_stop,
                     &proc_root,
                     &cgroup_root,
@@ -973,8 +978,10 @@ mod tests {
 
             Rig {
                 addresses,
-                wake: sampler_wake,
-                signal,
+                descriptors: PollDescriptors {
+                    wake: sampler_wake,
+                    signal,
+                },
                 stop,
                 seq,
                 now,
@@ -1021,13 +1028,13 @@ mod tests {
             let next = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
             assert_eq!(self.seq.load(Ordering::SeqCst), next);
             self.now.fetch_add(1_000, Ordering::SeqCst);
-            rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("wake eventfd");
+            rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes()).expect("wake eventfd");
         }
 
         fn stop_and_join(&mut self) -> io::Result<()> {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
-                rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("stop wake");
+                rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes()).expect("stop wake");
                 let stopped_by_signal = join.join().expect("driver thread does not panic")?;
                 assert!(
                     !stopped_by_signal,
@@ -1044,7 +1051,7 @@ mod tests {
         fn drop(&mut self) {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
-                let _ = rustix::io::write(&self.wake, &1u64.to_le_bytes());
+                let _ = rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes());
                 let _ = join.join();
             }
         }
@@ -1399,7 +1406,8 @@ mod tests {
         let mut client = rig.connect(Level::Observer);
         client.hello();
 
-        rustix::io::write(&rig.signal, &1u64.to_le_bytes()).expect("write signal eventfd");
+        rustix::io::write(&rig.descriptors.signal, &1u64.to_le_bytes())
+            .expect("write signal eventfd");
         let stopped_by_signal = rig
             .join
             .take()

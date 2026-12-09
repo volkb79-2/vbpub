@@ -138,8 +138,7 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
     let result = driver::run(
         server,
         listeners,
-        wake,
-        signal,
+        driver::PollDescriptors { wake, signal },
         stop,
         Path::new(PROC_ROOT),
         &config.cgroup_root,
