@@ -565,7 +565,7 @@ and this note adds no field, no value and no rule to it.
 
 4.8 **snapshot_at** — args `{"selection": Selection, "real_ns": i64, "tier": "auto|hot|warm|cold",
 "provenance": bool}`. REP result `{"resolved": {"tier": str, "bucket_real_ns": i64, "step_ms": u32,
-"covered_ms": u32}, "provenance": [object] (≤ 64 objects, each ≤ 1 KiB encoded) | null}`; one live-shaped BLOCK (rows + columns,
+"covered_ms": u32}, "provenance": [object] (≤ 64 objects, each ≤ 4 KiB encoded) | null}`; one live-shaped BLOCK (rows + columns,
 `t_off_us = 0`, header `real_ns = bucket_real_ns`); END `complete`; the one-block refusals of §5.1
 apply. Outside retention: `not-found`.
 
@@ -839,7 +839,7 @@ below the bound. Worst cases at 3× per client-supplied string (§4.2) and 6× p
   `cmdline` < 600 B, so a full 256-item page (< 154 KB) always fits.
 - fixed-shape replies: `hello` < 4 KiB (≤ 32 verbs, ≤ 8 quality codes, 19 limit keys), `status` <
   2 KiB (≤ 8 tiers), `series_batch` REP ≤ 64 omitted names × 67 + 100 < 4.5 KB, `snapshot_at` with
-  `provenance` ≤ 64 objects × 1 KiB < 66 KiB, every other REP and every error envelope (message ≤ 256 B,
+  `provenance` ≤ 64 objects × 4 KiB + < 1 KiB fixed JSON < 257 KiB, every other REP and every error envelope (message ≤ 256 B,
   detail < 2 KiB) < 3 KiB; END < 1 KiB (a cursor is ≤ 256 B).
 EVT streams (`session.watch`, M5/M6, §4.13) MUST define their own bound before they land; in M2 the only
 EVT is `closing`.
