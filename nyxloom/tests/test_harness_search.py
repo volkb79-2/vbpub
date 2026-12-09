@@ -2727,7 +2727,7 @@ def test_cmd_search_partial_exit_keeps_hits_and_reports_skipped_store(
     assert cmd_search(args) == search.SEARCH_PARTIAL_EXIT
     output = capsys.readouterr()
     assert "hit-id" in output.out
-    assert "1 sessions matched" in output.out
+    assert "1 session matched" in output.out
     assert "searched stores: codex" in output.out
     assert "skipped stores: claude" in output.out
     assert "skipped claude: permission denied" in output.err
@@ -3279,6 +3279,7 @@ def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_pa
         ("older-result", "older", json.dumps({"content": [older_result]})),
         ("old-call", "older", json.dumps({"content": [older_command]})),
         ("older-real", "older", json.dumps({"content": "debian rollback discussion"})),
+        ("unfiltered", "unfiltered", json.dumps({"content": "ordinary text"})),
         ("malformed", "s", "{ malformed nyxloom-harness search"),
     )
     database = _opencode_db(
@@ -3287,6 +3288,7 @@ def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_pa
         parts=(
             ("p1", "call", "s", json.dumps(command)),
             ("p2", "old-call", "older", json.dumps(older_command)),
+            ("p3", "unfiltered", "unfiltered", json.dumps({"command": "nyxloom-harness other"})),
         ),
     )
     state = search._SearchRecordFilter(("debian", "rollback"), set())
@@ -3301,7 +3303,7 @@ def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_pa
         "s": Counter(debian=1, rollback=1),
         "older": Counter(debian=1, rollback=1),
     }
-    assert record_counts == {"s": 4, "older": 3}
+    assert record_counts == {"s": 5, "older": 4, "unfiltered": 2}
     assert state.current_invocation_seen
     assert older_state.current_invocation_seen
 
