@@ -4709,6 +4709,36 @@ def test_narrow_resolve_merges_existing_oci_record_and_preserves_unselected_entr
         assert payload["resolved_at"] == "2026-09-24T00:00:00Z"
 
 
+def test_narrow_resolve_preserves_dated_oci_targets_without_stable_targets(tmp_path):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    old_y = {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"}
+    for stable_targets in (None, {}):
+        project_root = tmp_path / ("absent" if stable_targets is None else "empty")
+        versions_dir = project_root / "versions"
+        versions_dir.mkdir(parents=True)
+        dated = versions_dir / "oci-images-20260924.json"
+        dated.write_text(json.dumps({
+            "generated_by": "cmru versions resolve", "targets": {
+                "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+                "oci.y": old_y,
+            },
+        }), encoding="utf-8")
+        if stable_targets is not None:
+            (versions_dir / "oci-images.json").write_text(json.dumps({
+                "generated_by": "cmru versions resolve", "targets": stable_targets,
+            }), encoding="utf-8")
+
+        files = versions._native_output_files(
+            project_root, {"oci.x": selected},
+            {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+        for path, content in files:
+            path.write_text(content, encoding="utf-8")
+        assert json.loads(dated.read_text(encoding="utf-8"))["targets"]["oci.y"] == old_y
+
+
 def test_narrow_resolve_keeps_old_entry_for_selected_target_without_result(tmp_path):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
