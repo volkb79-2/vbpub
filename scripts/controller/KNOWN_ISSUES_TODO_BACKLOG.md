@@ -101,7 +101,7 @@ together.
 | CTL-106 | an explicit-empty `PI_EXTRA_ARGS` was honoured but unscored: no mutant targeted `pi-impl.sh:275` and no test paired an empty caller value with a `controller.local.env` naming a flag | Minor | FIXED 2026-12-05 |
 | CTL-107 | RETRACTED: `check_retry_streams_into_run` is not red. I "reproduced" it in a bwrap pid namespace where `$$`=2 while /proc is the host's, so `readlink /proc/$$/fd/1` cannot resolve for ANY code; the gate host runs the unmutated file and passes | -- | RETRACTED 2026-12-05 |
 | CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
-| CTL-109 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
+| CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
 
 ---
 
@@ -2854,7 +2854,7 @@ mutant reach it.
 
 ---
 
-## CTL-109 — the harness umask is scoped to nothing: every tool-shell command writes 0600/0700, so every checkout it creates is unreadable to another uid
+## CTL-110 — the harness umask is scoped to nothing: every tool-shell command writes 0600/0700, so every checkout it creates is unreadable to another uid
 
 **State:** OPEN 2026-12-09 · **Severity:** Major (recurring, silent, and already paid for twice; it does not crash anything, it makes a checkout silently unusable after a copy) · **Found by:** `hostobs-umask-inv`, investigating a gate-image build that died on a `COPY`ed script
 
