@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+### Added (P5b-3 bounded history and process query serving; `HOB-54` stays open)
+
+- **`crates/serve/src/query.rs`**: the independent `QueryBackend` source seam and the normative
+  typed views (`TierCatalog`, snapshot subjects/columns/data, series groups/plans/blocks, process
+  projections/rows, the closed source-outcome set and `QueryViewId`). The module owns checked
+  Euclidean bucket floors, metadata-only frame sizing, canonical history dictionaries,
+  deterministic largest-prefix packing, provenance and process REP rendering, canonical cursor
+  bindings and the bounded 256-entry view/cursor reference table. Planning and final encoding use
+  the same checked history frame-length helper.
+- **`crates/serve/src/server.rs`**: `snapshot_at`, `series_batch` and `procs` serve through one
+  REP, zero or more BLOCKs and the exact END. The server validates configured tiers and source
+  metadata, derives `omitted` from aggregation masks, derives provenance cardinality from checked
+  subject×column counts, preflights exact Query room before any value read, reserves only a proven
+  continuation, and releases active views and unexposed reservations on success, failure, close and
+  finish. A history continuation repeats the dictionary form and replans its own cap.
+- **`crates/serve/src/{classify,conn}.rs` and the request path**: the three verbs are parsed,
+  announced at observe/operator and answered in the turn that accepted them (D-W49/D-W50: no
+  request waits and no retry pass). `snapshot_at` and a first series block are refused after
+  resolution and before any value read; a series page pre-plans what fits and ends early with
+  `next`. Minor-0 history, observer `cmdline`, malformed schemas, unknown tier steps and
+  wrong-level or JSON block requests keep their WIRE precedence ahead of backend work.
+- **Production sources (P5c, `HOB-62`).** The live and test backends declare
+  `unavailable_query_backend!`: no production store, `/proc`, cgroup-membership or provenance
+  reader exists yet, so these three verbs answer `budget` (rows/procs) until P5c lands.
+- **Ported package.** The sans-IO core lives in the `hostobs-serve` crate
+  (`crates/serve/src/{query,server,conn,classify,args}.rs`) and `bins/probe` is the driver over it
+  (`main.rs`/`driver.rs`/`live.rs`). `docs/WIRE.md` §4.3/§5.1 now state the served verb table (in
+  `crates/serve/src/verbs.rs` order) and the Query/`procs` refusal rules;
+  `docs/P5B-SERVER-DESIGN.md` names the crate paths and records that socket transport ships while
+  `HOB-54` stays open; `docs/CONSUMERS.md` and `docs/LIVE-DEMO.md` say `procs` is served at
+  operator while its production source is not.
+
 - **Changed (assay B560):** the hand-run `assay-r2` lane's cargo-mutants timeout floor is 25 s (multiplier 10 unchanged), so a hung mutant costs seconds; assay's consumer template landed the same floor (q399 `3eec6a78b`).
 - Added the CMRU release contract and a source tarball builder that computes its Cargo.lock pin; `steps.build` builds the release wheel with CMRU's `wheel-build` handler from `python/`.
 - **Added (M3 B7):** `spans` derives closed and open intervals from the event ring by stored span id, with begin-context filtering and displacement-aware paging.

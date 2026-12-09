@@ -21,6 +21,7 @@ use hostobs_serve::backend::Turn;
 use hostobs_serve::conn::{CgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
 use hostobs_serve::limits::Level;
+use hostobs_serve::query::QueryBackend;
 use hostobs_serve::server::{Accept, Server};
 
 /// The longest one poll call waits, in milliseconds.
@@ -225,7 +226,7 @@ struct PeerRoots<'a> {
     cgroup: &'a Path,
 }
 
-fn accept_ready<B: Turn>(
+fn accept_ready<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     listeners: &mut [(Level, UnixListener)],
     sockets: &mut BTreeMap<ConnId, Open>,
@@ -301,7 +302,7 @@ fn drain_wake(wake: &OwnedFd) -> io::Result<()> {
     }
 }
 
-fn read_ready<B: Turn>(
+fn read_ready<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     ready: &BTreeSet<ConnId>,
@@ -340,7 +341,7 @@ fn write_final(sockets: &mut BTreeMap<ConnId, Open>, id: ConnId, bytes: &[u8]) {
     }
 }
 
-fn finish_if_closed<B: Turn>(
+fn finish_if_closed<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     id: ConnId,
@@ -356,7 +357,11 @@ fn finish_if_closed<B: Turn>(
     true
 }
 
-fn write_ready<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>, now_ns: u64) {
+fn write_ready<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+    now_ns: u64,
+) {
     let ids: Vec<ConnId> = sockets.keys().copied().collect();
     for id in ids {
         if finish_if_closed(server, sockets, id) {
@@ -405,7 +410,7 @@ fn write_ready<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, O
     }
 }
 
-fn finish_broken<B: Turn>(
+fn finish_broken<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     broken: &BTreeSet<ConnId>,
@@ -418,7 +423,10 @@ fn finish_broken<B: Turn>(
     }
 }
 
-fn graceful_stop<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>) {
+fn graceful_stop<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+) {
     let swept = server.shutdown();
     drop_finished(sockets, &swept);
     for id in server.ids() {
@@ -440,7 +448,7 @@ fn graceful_stop<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId,
 ///
 /// An error polling the wake descriptor. Socket errors are local to the connection and
 /// finish it without stopping the process.
-pub(crate) fn run<B: Turn>(
+pub(crate) fn run<B: Turn + QueryBackend>(
     mut server: Server<B>,
     mut listeners: Vec<(Level, UnixListener)>,
     wake: OwnedFd,
@@ -611,6 +619,7 @@ mod tests {
     use hostobs_serve::conn::{CgroupKey, Peer};
     use hostobs_serve::encode::{control_frame, server_prefix};
     use hostobs_serve::limits::Level;
+    use hostobs_serve::query::QueryBackend;
     use hostobs_serve::selection::Selection;
     use hostobs_serve::server::{Server, ServerLimits};
     use hostobs_serve::tick::{query_block, BlockBounds};
@@ -666,6 +675,14 @@ mod tests {
         }
     }
 
+    #[cfg(test)]
+    hostobs_serve::unavailable_query_backend!(
+        TestBackend,
+        hostobs_serve::codes::Pool::Rows,
+        hostobs_serve::codes::Pool::Procs
+    );
+
+    #[cfg(test)]
     impl Backend for TestBackend {
         fn identity(&self) -> Identity {
             self.fixed.identity()
@@ -739,6 +756,14 @@ mod tests {
         closed: OwnedFd,
     }
 
+    #[cfg(test)]
+    hostobs_serve::unavailable_query_backend!(
+        ProbeCloseBackend,
+        hostobs_serve::codes::Pool::Rows,
+        hostobs_serve::codes::Pool::Procs
+    );
+
+    #[cfg(test)]
     impl Backend for ProbeCloseBackend {
         fn identity(&self) -> Identity {
             self.inner.identity()
@@ -813,7 +838,7 @@ mod tests {
             build_backend: impl FnOnce(OwnedFd, Arc<AtomicU64>, Arc<AtomicU64>) -> B,
         ) -> Rig
         where
-            B: Backend + Turn + Send + 'static,
+            B: Backend + Turn + QueryBackend + Send + 'static,
         {
             let wake =
                 eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("wake eventfd");
