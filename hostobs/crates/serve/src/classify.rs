@@ -1295,6 +1295,7 @@ mod tests {
                 min_ms: 1_000,
                 tick_ms: 1_000,
             },
+            ..ConnFacts::default()
         }
     }
 
