@@ -26,6 +26,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from cmru import exit_codes
+from cmru import version_registry as registry
 from cmru.process_run import run_process
 from cmru.config import (
     ForgeConfig,
@@ -48,6 +49,7 @@ from cmru.version_registry import (
     MAX_OCI_TAG_MATCHES,
     Candidate,
     RegistryError,
+    RegistryRequestBudgetExceeded,
     RegistryRateLimitedError,
     candidates,
     candidate_for,
@@ -77,6 +79,16 @@ class VersionsPrerequisiteError(VersionsError):
 
 class VersionsRateLimitedError(VersionsPrerequisiteError):
     """A registry rate limit stopped resolution; exits ``RATE_LIMITED`` (5), distinct from 3."""
+
+
+class VersionsRequestBudgetExceeded(VersionsError):
+    """A caller-selected registry request ceiling stopped resolution cleanly."""
+
+    def __init__(self, budget: int, requests: int, resume_path: Path, message: str):
+        super().__init__(message)
+        self.budget = budget
+        self.requests = requests
+        self.resume_path = resume_path
 
 
 class VersionsRefusedError(VersionsError, RefusedBeforeChange):
@@ -961,6 +973,8 @@ def _resolve_target(
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
             expires=None, owner=owner, age_window_days=age_window_days,
         )
+    except RegistryRequestBudgetExceeded:
+        raise
     except RegistryError as exc:
         message = str(exc)
         if isinstance(exc, RegistryRateLimitedError):
@@ -1087,15 +1101,41 @@ class _ResumeStore:
         self.entries[self._key(owner, result.target_id)] = {
             "fingerprint": fingerprint, "result": _result_record(result),
         }
+        self.save()
+
+    def save(self) -> bool:
+        """Persist current entries, returning whether the resume file was written."""
         if not self.persist:
-            return
+            return False
         try:
             _write_text_atomic(self.path, json.dumps({"schema": 1, "entries": self.entries}, indent=1, sort_keys=True) + "\n")
         except OSError:
-            pass
+            return False
+        return True
 
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
+
+    def finish_successful_resolve(
+        self,
+        root_results: Mapping[str, TargetResult],
+        project_results: Mapping[str, Mapping[str, TargetResult]],
+        *,
+        target_ids: set[str] | None,
+    ) -> None:
+        if target_ids is None:
+            # An unfiltered resolve covers the whole configured target set, so it can clear the cache.
+            self.clear()
+            return
+        for target_id in root_results:
+            self.entries.pop(self._key("root", target_id), None)
+        for owner, results in project_results.items():
+            for target_id in results:
+                self.entries.pop(self._key(owner, target_id), None)
+        if self.entries:
+            self.save()
+        else:
+            self.clear()
 
 
 TargetFailure = tuple[str, str | None, Exception]
@@ -1157,6 +1197,7 @@ def _resolve_targets(
     owner: str,
     resume: _ResumeStore | None = None,
     failures: list[TargetFailure] | None = None,
+    progress: bool = False,
 ) -> dict[str, TargetResult]:
     """Resolve this owner's targets, collecting per-target blockers.
 
@@ -1167,6 +1208,15 @@ def _resolve_targets(
     results: dict[str, TargetResult] = {}
     reused = 0
     collected: list[TargetFailure] = [] if failures is None else failures
+
+    def report_progress(target_id: str, status: str) -> None:
+        if progress:
+            print(
+                f"CMRU versions: target {owner}:{target_id}: {registry.request_count()} "
+                f"registry request(s) so far; {status}",
+                file=sys.stderr,
+            )
+
     for target_id, target in targets.items():
         try:
             if not isinstance(target, dict):
@@ -1181,6 +1231,7 @@ def _resolve_targets(
             if cached is not None:
                 results[target_id] = cached
                 reused += 1
+                report_progress(target_id, "reused")
                 continue
             results[target_id] = _resolve_target(
                 target_id, target, age_window_days=effective_window,
@@ -1188,17 +1239,24 @@ def _resolve_targets(
             )
             if usable:
                 resume.put(owner, fingerprint, results[target_id])
+        except RegistryRequestBudgetExceeded:
+            report_progress(target_id, "fresh resolution stopped by request budget")
+            raise
         except (VersionsPrerequisiteError, VersionsOperationError):
             # 3, 5 and 1 are answers about the run, not about this target: a
             # registry that could not be read, a 429, or an operation that failed
             # after it started. Each stops the sweep. A partial report must not
             # hide the retry-after answer (KI-121), and the collect rule must not
             # turn exit 5 into a mixed report that exits 2/4.
+            report_progress(target_id, "fresh resolution failed")
             raise
         except (VersionsError, ValueError) as exc:
             # KI-232 item 2: a declaration problem or an age-window refusal is a
             # per-target blocker. Keep sweeping so one run names them all.
             collected.append((owner, target_id, exc))
+            report_progress(target_id, "fresh resolution failed")
+        else:
+            report_progress(target_id, "freshly resolved")
     if reused:
         print(f"cmru versions: reused {reused} target(s) from an earlier interrupted run ({owner})", file=sys.stderr)
     if failures is None:
@@ -1223,6 +1281,25 @@ def _selected_projects(forge: ForgeConfig, context: InvocationContext, target: o
         )
     except TargetSelectionError as exc:
         raise VersionsError(str(exc)) from exc
+
+
+def _selected_version_target_ids(
+    forge: ForgeConfig, projects: list[str], requested: list[str] | None,
+) -> set[str] | None:
+    """Validate repeated ``--target`` IDs within the already selected projects."""
+    if not requested:
+        return None
+    valid: set[str] = set()
+    for project_name in projects:
+        valid.update(_target_declarations_for_project(forge, project_name))
+    unknown = sorted(set(requested) - valid)
+    if unknown:
+        valid_text = ", ".join(sorted(valid)) if valid else "(none)"
+        raise VersionsError(
+            f"unknown --target ID(s) {', '.join(unknown)}; valid target IDs for the selected "
+            f"project(s): {valid_text}"
+        )
+    return set(requested)
 
 
 def _project_root(forge: ForgeConfig, name: str) -> Path:
@@ -1414,11 +1491,89 @@ def _safe_relative_path(root: Path, value: str, *, label: str) -> Path:
     return candidate
 
 
+class _MissingTemplateTarget(RuntimeError):
+    def __init__(self, target_id: object):
+        super().__init__(str(target_id))
+        self.target_id = str(target_id)
+
+
+class _TemplateTargets(dict):
+    def __init__(self, values: Mapping[str, object], target_selection: set[str] | None):
+        super().__init__(values)
+        self.target_selection = target_selection
+
+    def __getitem__(self, target_id):
+        if self.target_selection is not None and target_id not in self:
+            raise _MissingTemplateTarget(target_id)
+        return super().__getitem__(target_id)
+
+    def get(self, target_id, default=None):
+        # A default argument does not excuse a missing target in a narrowed resolve.
+        if self.target_selection is not None and target_id not in self:
+            raise _MissingTemplateTarget(target_id)
+        return super().get(target_id, default)
+
+
+def _template_target_from_state(
+    state: Mapping[str, object], declaration: Mapping[str, object], owner: str | None,
+) -> dict[str, object] | None:
+    if not isinstance(state.get("version"), str):
+        return None
+    raw_sources = state.get("sources", {})
+    sources: dict[str, dict[str, object]] = {}
+    if isinstance(raw_sources, dict):
+        for source_type, raw_source in sorted(raw_sources.items()):
+            if not isinstance(raw_source, dict):
+                continue
+            sources[source_type] = {
+                "version": raw_source.get("version"),
+                "released_at": raw_source.get("released_at"),
+                "age_source": raw_source.get("age_source"),
+                **({"tag": raw_source["tag"]} if "tag" in raw_source else {}),
+                **({"digest": raw_source["digest"]} if "digest" in raw_source else {}),
+            }
+    return {
+        "version": state["version"],
+        "override": declaration.get("version") is not None,
+        "reason": state.get("provenance", declaration.get("reason")),
+        "expires": declaration.get("expires"),
+        "owner": owner,
+        "age_cutoff": state.get("age_cutoff"),
+        "sources": sources,
+    }
+
+
+def _template_target_from_oci_record(
+    record: Mapping[str, object], declaration: Mapping[str, object], owner: str | None,
+) -> dict[str, object] | None:
+    if not isinstance(record.get("version"), str):
+        return None
+    source = {
+        "version": record.get("version"),
+        "released_at": record.get("released_at"),
+        "age_source": record.get("age_source"),
+        **({"tag": record["tag"]} if "tag" in record else {}),
+        **({"digest": record["digest"]} if "digest" in record else {}),
+    }
+    return {
+        "version": record["version"],
+        "override": declaration.get("version") is not None,
+        "reason": record.get("reason", declaration.get("reason")),
+        "expires": declaration.get("expires"),
+        "owner": owner,
+        "age_cutoff": None,
+        "sources": {"oci": source},
+    }
+
+
 def _template_artifacts(
     project_root: Path,
     outputs: Mapping[str, Mapping[str, str]],
     results: Mapping[str, TargetResult],
     date_string: str,
+    *,
+    extra_targets: Mapping[str, Mapping[str, object]] | None = None,
+    target_selection: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
     if not outputs:
         return []
@@ -1429,29 +1584,32 @@ def _template_artifacts(
             "configured [versions.outputs] require Jinja2; install CMRU with its "
             "versions-templates extra"
         ) from exc
+    target_context = {
+        target_id: {
+            "version": result.version,
+            "override": result.override,
+            "reason": result.reason,
+            "expires": result.expires,
+            "owner": result.owner,
+            "age_cutoff": _timestamp(result.age_cutoff),
+            "sources": {
+                source_type: {
+                    "version": item.version,
+                    "released_at": _timestamp(item.released_at),
+                    "age_source": item.age_source,
+                    "tag": item.tag,
+                    "digest": item.digest,
+                }
+                for source_type, item in sorted(result.sources.items())
+            },
+        }
+        for target_id, result in sorted(results.items())
+    }
+    for target_id, target in (extra_targets or {}).items():
+        target_context.setdefault(target_id, dict(target))
     context = {
         "resolved_at": max((_timestamp(item.resolved_at) for item in results.values()), default=None),
-        "targets": {
-            target_id: {
-                "version": result.version,
-                "override": result.override,
-                "reason": result.reason,
-                "expires": result.expires,
-                "owner": result.owner,
-                "age_cutoff": _timestamp(result.age_cutoff),
-                "sources": {
-                    source_type: {
-                        "version": item.version,
-                        "released_at": _timestamp(item.released_at),
-                        "age_source": item.age_source,
-                        "tag": item.tag,
-                        "digest": item.digest,
-                    }
-                    for source_type, item in sorted(result.sources.items())
-                },
-            }
-            for target_id, result in sorted(results.items())
-        },
+        "targets": _TemplateTargets(target_context, target_selection),
     }
     environment = Environment(undefined=StrictUndefined, autoescape=False)
     artifacts: list[tuple[Path, str]] = []
@@ -1467,6 +1625,12 @@ def _template_artifacts(
             raise VersionsError(f"could not read version template {output_id!r}: {exc}") from exc
         try:
             rendered = environment.from_string(source).render(**context)
+        except _MissingTemplateTarget as exc:
+            selection = ", ".join(sorted(target_selection or ()))
+            raise VersionsError(
+                f"could not render version output {output_id!r}: target {exc.target_id!r} "
+                f"has no resolved state or prior OCI record in the narrowed --target selection [{selection}]"
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             # The one justified broad catch (CMRU-C): the render evaluates
             # user-authored template expressions, which may raise anything
@@ -1490,6 +1654,8 @@ def _native_output_files(
     now: datetime,
     outputs: Mapping[str, Mapping[str, str]],
     oci_results: Mapping[str, TargetResult] | None = None,
+    target_ids: set[str] | None = None,
+    target_owners: Mapping[str, str] | None = None,
 ) -> list[tuple[Path, str]]:
     files: list[tuple[Path, str]] = []
     date_string = now.astimezone(timezone.utc).strftime("%Y%m%d")
@@ -1512,29 +1678,78 @@ def _native_output_files(
                     **({"digest": candidate.digest} if candidate.digest else {}),
                 }
 
-    if oci_items:
+    stable_oci_path: Path | None = None
+    previous_oci_targets: dict[str, object] = {}
+    dated_oci_targets: dict[str, object] = {}
+    oci_paths: tuple[Path, Path] | None = None
+    if oci_items or target_ids is None or outputs and target_ids is not None:
+        stable_oci_path = _safe_relative_path(project_root, "versions/oci-images.json", label="generated OCI path")
+    if oci_items or target_ids is None:
+        assert stable_oci_path is not None
+        oci_paths = (
+            _safe_relative_path(project_root, f"versions/oci-images-{date_string}.json", label="generated OCI path"),
+            stable_oci_path,
+        )
+    paths_to_check = oci_paths or ((stable_oci_path,) if stable_oci_path is not None else ())
+    for path in paths_to_check:
+        if not path.exists():
+            continue
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}") from exc
+        if not isinstance(previous, dict) or previous.get("generated_by") != "cmru versions resolve":
+            raise VersionsError(f"refusing to overwrite an OCI output not generated by CMRU: {path}")
+        previous_targets = previous.get("targets", {})
+        if not isinstance(previous_targets, dict):
+            raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}")
+        if path == stable_oci_path:
+            previous_oci_targets = previous_targets
+        else:
+            dated_oci_targets = previous_targets
+
+    if not previous_oci_targets:
+        previous_oci_targets = dated_oci_targets
+
+    if oci_items or target_ids is None:
+        assert oci_paths is not None
+        merged_oci_items = {**previous_oci_targets, **oci_items} if target_ids is not None else oci_items
         payload = {
             "schema_version": 1,
             "generated_by": "cmru versions resolve",
             "resolved_at": _timestamp(now),
-            "targets": oci_items,
+            "targets": merged_oci_items,
         }
         content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        oci_paths = (
-            _safe_relative_path(project_root, f"versions/oci-images-{date_string}.json", label="generated OCI path"),
-            _safe_relative_path(project_root, "versions/oci-images.json", label="generated OCI path"),
-        )
-        for path in oci_paths:
-            if path.exists():
-                try:
-                    previous = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}") from exc
-                if not isinstance(previous, dict) or previous.get("generated_by") != "cmru versions resolve":
-                    raise VersionsError(f"refusing to overwrite an OCI output not generated by CMRU: {path}")
-        files.extend((path, content) for path in oci_paths)
+        files.extend((path, content) for path in oci_paths if oci_items or path.exists())
 
-    files.extend(_template_artifacts(project_root, outputs, results, date_string))
+    template_targets: dict[str, dict[str, object]] = {}
+    owners = target_owners or {}
+    for target_id, declaration in declarations.items():
+        if target_id in results or not isinstance(declaration, Mapping):
+            continue
+        state = declaration.get("resolved")
+        if isinstance(state, dict):
+            context_target = _template_target_from_state(state, declaration, owners.get(target_id))
+            if context_target is not None:
+                template_targets[target_id] = context_target
+    template_oci_targets = (
+        oci_items if target_ids is None else {**previous_oci_targets, **oci_items}
+    )
+    for target_id, record in template_oci_targets.items():
+        if target_id in results or target_id in template_targets or not isinstance(record, dict):
+            continue
+        declaration = declarations.get(target_id, {})
+        if not isinstance(declaration, Mapping):
+            declaration = {}
+        context_target = _template_target_from_oci_record(record, declaration, owners.get(target_id))
+        if context_target is not None:
+            template_targets[target_id] = context_target
+
+    files.extend(_template_artifacts(
+        project_root, outputs, results, date_string,
+        extra_targets=template_targets, target_selection=target_ids,
+    ))
     _assert_unique_output_paths(files)
     return files
 
@@ -1552,6 +1767,7 @@ def _compile_python_constraints(
     project_root: Path,
     results: Mapping[str, TargetResult],
     declarations: Mapping[str, Mapping[str, object]],
+    required_pypi_target_ids: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
     selected: dict[str, tuple[str, str, TargetResult, Mapping[str, str]]] = {}
     for target_id, result in results.items():
@@ -1571,6 +1787,14 @@ def _compile_python_constraints(
         selected[name] = (candidate.version, target_id, result, source)
     if not selected:
         return []
+    if required_pypi_target_ids is not None:
+        selected_pypi = {item[1] for item in selected.values()}
+        unselected_pypi = sorted(required_pypi_target_ids - selected_pypi)
+        if unselected_pypi:
+            raise VersionsError(
+                "cannot regenerate Python constraints for a narrowed --target selection; "
+                f"unselected PyPI target(s): {', '.join(unselected_pypi)}"
+            )
 
     registries = {str(item[3]["registry"]).rstrip("/") for item in selected.values()}
     if len(registries) != 1:
@@ -2611,9 +2835,14 @@ def _resolve_all_for_command(
     *,
     resolved_at: datetime,
     resume: _ResumeStore | None = None,
+    target_ids: set[str] | None = None,
+    progress: bool = False,
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     try:
-        return _resolve_all_targets(forge, projects, resolved_at=resolved_at, resume=resume)
+        return _resolve_all_targets(
+            forge, projects, resolved_at=resolved_at, resume=resume,
+            target_ids=target_ids, progress=progress,
+        )
     except VersionsRateLimitedError as exc:
         if resume is None:
             raise
@@ -2636,10 +2865,14 @@ def _resolve_all_targets(
     *,
     resolved_at: datetime,
     resume: _ResumeStore | None,
+    target_ids: set[str] | None = None,
+    progress: bool = False,
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
         root_targets = {}
+    if target_ids is not None:
+        root_targets = {key: value for key, value in root_targets.items() if key in target_ids}
     # KI-232 item 2: every selected project is swept, and every blocker is
     # reported in one run with its own per-target reason. `_run_resolve` writes
     # only after this returns, so a report still means nothing was written.
@@ -2651,12 +2884,15 @@ def _resolve_all_targets(
         owner="root",
         resume=resume,
         failures=failures,
+        progress=progress,
     )
     project_results: dict[str, dict[str, TargetResult]] = {}
     declarations: dict[str, dict[str, dict[str, object]]] = {}
     for name in projects:
         declarations[name] = _target_declarations_for_project(forge, name)
         local_targets = _local_target_overlays(forge, name)
+        if target_ids is not None:
+            local_targets = {key: value for key, value in local_targets.items() if key in target_ids}
         versions = _versions_for_project(forge, name)
         # `_resolve_targets` raises a prerequisite/operation error itself and puts
         # a collected per-target blocker in `failures`, so nothing here may
@@ -2669,6 +2905,7 @@ def _resolve_all_targets(
             owner=name,
             resume=resume,
             failures=failures,
+            progress=progress,
         )
         try:
             # The manifest check is project-scoped: a project whose manifest
@@ -2755,12 +2992,30 @@ def _run_resolve(
     projects: list[str],
     *,
     dry_run: bool,
+    target_ids: set[str] | None = None,
 ) -> list[str]:
     resolved_at = datetime.now(timezone.utc).replace(microsecond=0)
     resume = _ResumeStore(_resume_path(context.config_path), resolved_at, persist=not dry_run)
-    root_results, project_results, declarations = _resolve_all_for_command(
-        forge, projects, resolved_at=resolved_at, resume=resume,
-    )
+    try:
+        root_results, project_results, declarations = _resolve_all_for_command(
+            forge, projects, resolved_at=resolved_at, resume=resume,
+            target_ids=target_ids, progress=registry.request_budget_enabled(),
+        )
+    except RegistryRequestBudgetExceeded as exc:
+        saved = len(resume.entries)
+        wrote_resume = resume.save()
+        # _run_versions rejects request budgets with --dry-run before this path.
+        if wrote_resume:
+            resume_note = f"resume data for {saved} target(s) is available at {resume.path}"
+        else:
+            resume_note = f"could not write resume data for {saved} target(s) to {resume.path}"
+        raise VersionsRequestBudgetExceeded(
+            exc.budget,
+            exc.requests,
+            resume.path,
+            f"registry request budget {exc.budget} reached after {exc.requests} registry request(s); "
+            f"{resume_note}; rerun the same command to continue",
+        ) from exc
     _emit_age_evidence_warnings(root_results, project_results)
     if dry_run:
         records = _recorded_versions(forge, root_results, project_results, declarations)
@@ -2788,6 +3043,21 @@ def _run_resolve(
         native_results_by_project[name], oci_results_by_project[name] = _native_results_for_project(
             forge, name, project_root, results_by_project[name], declarations[name],
         )
+        local_target_ids = set(_local_target_overlays(forge, name))
+        target_owners = {
+            target_id: name if target_id in local_target_ids else "root"
+            for target_id in declarations[name]
+        }
+        required_pypi_target_ids = None
+        if target_ids is not None:
+            project_has_python = _project_has_python_manifest(project_root)
+            required_pypi_target_ids = {
+                target_id
+                for target_id, declaration in declarations[name].items()
+                if isinstance(declaration, Mapping)
+                and isinstance(declaration.get("pypi"), Mapping)
+                and (target_id in local_target_ids or project_has_python)
+            }
         prepared_native[name] = _native_output_files(
             project_root,
             results_by_project[name],
@@ -2795,12 +3065,15 @@ def _run_resolve(
             now=resolved_at,
             outputs=outputs_by_project[name],
             oci_results=oci_results_by_project[name],
+            target_ids=target_ids,
+            target_owners=target_owners,
         )
         prepared_native[name].extend(
             _compile_python_constraints(
                 project_root,
                 native_results_by_project[name].get("pypi", {}),
                 declarations[name],
+                required_pypi_target_ids,
             )
         )
         _assert_unique_output_paths(prepared_native[name])
@@ -2883,7 +3156,7 @@ def _run_resolve(
         transaction.rollback()
         raise
 
-    resume.clear()
+    resume.finish_successful_resolve(root_results, project_results, target_ids=target_ids)
     records = _recorded_versions(forge, root_results, project_results, declarations)
     for record in records:
         record["recorded_version"] = record["eligible_version"]
@@ -2909,6 +3182,20 @@ def versions_cli():
             f"path to {PROJECT_CONFIG_FILENAME} or {ORCHESTRATION_CONFIG_FILENAME}",
             metavar="FILE", parser_kwargs={"default": None},
         )]
+        if action == "resolve":
+            options.extend((
+                OptionSpec(
+                    ("--target",),
+                    "TARGET ID to resolve (not a project; projects are selected positionally); "
+                    "repeat to select the union",
+                    metavar="ID", parser_kwargs={"action": "append", "default": None, "dest": "target_ids"},
+                ),
+                OptionSpec(
+                    ("--request-budget",),
+                    "cap registry requests at N; if the cap interrupts resolution, keep resume data and exit 5",
+                    metavar="N", parser_kwargs={"type": int, "default": None},
+                ),
+            ))
         registry.register(VerbSpec(
             action,
             description={
@@ -2932,15 +3219,29 @@ def versions_cli():
 def _run_versions(args, _runtime) -> int | None:
     """Run one verb; domain failures keep their documented exit codes.
 
-    5 = a registry rate limit stopped resolution (partial results saved; rerun),
+    5 = a registry rate limit or request budget stopped resolution (partial results saved; rerun),
     3 = a prerequisite or registry is unavailable, 4 = an age-window refusal (the
     release exists but is too young, so nothing was written and a rerun after the
     window succeeds), 2 = invalid configuration or selection, 1 = the operation
     failed (rendered by the library from ``expected_exceptions``:
     :class:`VersionsOperationError`, ``OSError``).
     """
+    registry.reset_request_state()
     try:
+        request_budget = getattr(args, "request_budget", None)
+        if request_budget is not None:
+            if request_budget < 1:
+                raise VersionsError("--request-budget must be a positive integer")
+            if getattr(args, "dry_run", False):
+                raise VersionsError(
+                    "--request-budget cannot be combined with --dry-run because dry runs do not save resume data"
+                )
+            registry.install_request_budget(registry.RequestBudget(request_budget))
         return _dispatch_versions(args)
+    except VersionsRequestBudgetExceeded as exc:
+        raise CliFailure(
+            f"CMRU versions: {exc}", exit_code=exit_codes.RATE_LIMITED,
+        ) from exc
     except (VersionsRateLimitedError, RegistryRateLimitedError) as exc:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.RATE_LIMITED,
@@ -2962,6 +3263,8 @@ def _run_versions(args, _runtime) -> int | None:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.CONFIG_ERROR,
         ) from exc
+    finally:
+        registry.reset_request_state()
 
 
 def _dispatch_versions(args) -> int | None:
@@ -2988,6 +3291,9 @@ def _dispatch_versions(args) -> int | None:
         else:
             print(_render_report(records))
         return None
-    for line in _run_resolve(forge, context, projects, dry_run=args.dry_run):
+    target_ids = _selected_version_target_ids(forge, projects, getattr(args, "target_ids", None))
+    for line in _run_resolve(
+        forge, context, projects, dry_run=args.dry_run, target_ids=target_ids,
+    ):
         print(line)
     return None

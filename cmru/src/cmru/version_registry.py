@@ -7,9 +7,11 @@ missing evidence into "nothing newer exists".
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -33,6 +35,17 @@ MAX_REGISTRY_ITEMS = 5000
 # because that is the set whose manifests this command would fetch.
 MAX_OCI_TAG_MATCHES = MAX_REGISTRY_ITEMS
 
+# The mirror warning is deduplicated per resolve (the CLI runs one resolve per
+# process), so a sweep across many Docker Hub targets gets one line per reason.
+_MANIFEST_FALLBACK_WARNINGS: set[tuple[str, str]] = set()
+
+
+def reset_request_state() -> None:
+    """Reset process-local budget and warning state between resolves and in tests."""
+    global _REQUEST_BUDGET
+    _REQUEST_BUDGET = None
+    _MANIFEST_FALLBACK_WARNINGS.clear()
+
 
 class RegistryError(RuntimeError):
     """A registry request or its age evidence could not be trusted."""
@@ -51,10 +64,61 @@ class RegistryRateLimitedError(RegistryError):
     operator how long a rerun has to wait.
     """
 
-    def __init__(self, message: str, *, retry_after: int | None = None, window: int | None = None):
+    def __init__(
+        self, message: str, *, retry_after: int | None = None, window: int | None = None,
+        url: str | None = None,
+    ):
         super().__init__(message)
         self.retry_after = retry_after
         self.window = window
+        self.url = url
+
+
+class RegistryRequestBudgetExceeded(RegistryError):
+    """A resolve reached its explicit registry-request ceiling."""
+
+    def __init__(self, budget: int, requests: int, *, message: str | None = None):
+        super().__init__(message or f"registry request budget {budget} reached after {requests} request(s)")
+        self.budget = budget
+        self.requests = requests
+
+
+class RequestBudget:
+    """One resolve's process-local cap for every HTTP hop, redirects, retries, and mirror requests."""
+
+    def __init__(self, limit: int):
+        if limit < 1:
+            raise ValueError("registry request budget must be a positive integer")
+        self.limit = limit
+        self.requests = 0
+
+    def start_request(self) -> None:
+        if self.requests >= self.limit:
+            raise RegistryRequestBudgetExceeded(self.limit, self.requests)
+        self.requests += 1
+
+
+# One process, one resolve: versions.py installs this module-level budget for a
+# single command. Both network chokepoints count here, across OCI and other sources.
+_REQUEST_BUDGET: RequestBudget | None = None
+
+
+def install_request_budget(budget: RequestBudget | None) -> None:
+    global _REQUEST_BUDGET
+    _REQUEST_BUDGET = budget
+
+
+def request_budget_enabled() -> bool:
+    return _REQUEST_BUDGET is not None
+
+
+def request_count() -> int:
+    return _REQUEST_BUDGET.requests if _REQUEST_BUDGET is not None else 0
+
+
+def _count_registry_request() -> None:
+    if _REQUEST_BUDGET is not None:
+        _REQUEST_BUDGET.start_request()
 
 
 # A 429 that carries a short Retry-After is retried; anything longer (or no
@@ -71,20 +135,32 @@ def _rate_limited(url: str, headers: Mapping[str, str]) -> RegistryRateLimitedEr
     raw_retry = lowered.get("retry-after", "").strip()
     if raw_retry.isdigit():
         retry_after = int(raw_retry)
+
+    def rate_header(name: str) -> tuple[str | None, str | None]:
+        # Docker Hub was measured sending both spellings with identical values;
+        # prefer x-ratelimit-* if a response ever disagrees.
+        for spelling in (f"x-{name}", name):
+            if spelling in lowered:
+                return spelling, lowered[spelling]
+        return None, None
+
+    limit_name, limit_value = rate_header("ratelimit-limit")
+    remaining_name, remaining_value = rate_header("ratelimit-remaining")
     window: int | None = None
-    window_match = re.search(r"w=(\d+)", lowered.get("ratelimit-limit", "") + ";" + lowered.get("ratelimit-remaining", ""))
+    window_text = ";".join(value for value in (limit_value, remaining_value) if value is not None)
+    window_match = re.search(r"w=(\d+)", window_text)
     if window_match:
         window = int(window_match.group(1))
     parts = []
-    if "ratelimit-limit" in lowered:
-        parts.append(f"ratelimit-limit {lowered['ratelimit-limit']}")
-    if "ratelimit-remaining" in lowered:
-        parts.append(f"ratelimit-remaining {lowered['ratelimit-remaining']}")
+    if limit_name is not None and limit_value is not None:
+        parts.append(f"{limit_name} {limit_value}")
+    if remaining_name is not None and remaining_value is not None:
+        parts.append(f"{remaining_name} {remaining_value}")
     if retry_after is not None:
         parts.append(f"Retry-After {retry_after}s")
     detail = f" ({', '.join(parts)})" if parts else ""
     return RegistryRateLimitedError(
-        f"registry rate limit (HTTP 429) for {url}{detail}", retry_after=retry_after, window=window,
+        f"registry rate limit (HTTP 429) for {url}{detail}", retry_after=retry_after, window=window, url=url,
     )
 
 
@@ -164,6 +240,15 @@ class _RegistryRedirectHandler(urllib.request.HTTPRedirectHandler):
         source_origin = self._origin(req.full_url)
         destination_origin = self._origin(newurl)
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            try:
+                _count_registry_request()
+            except RegistryRequestBudgetExceeded as exc:
+                raise RegistryRequestBudgetExceeded(
+                    exc.budget,
+                    exc.requests,
+                    message=f"registry request budget {exc.budget} reached while following a redirect to {newurl}",
+                ) from exc
         if redirected is not None and source_origin != destination_origin:
             for request_headers in (redirected.headers, redirected.unredirected_hdrs):
                 for name in tuple(request_headers):
@@ -179,6 +264,7 @@ def _urlopen(request: urllib.request.Request, *, timeout: int):
 
 
 def _request(url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes, dict[str, str]]:
+    _count_registry_request()
     request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     request_headers.update(headers or {})
     request = urllib.request.Request(url, headers=request_headers)
@@ -190,7 +276,14 @@ def _request(url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes,
             return body, {key.lower(): value for key, value in response.headers.items()}
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
-            raise _rate_limited(url, exc.headers) from exc
+            body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""
+            excerpt = body[:500].decode("utf-8", errors="replace").replace("\n", " ")
+            error = _rate_limited(exc.url or url, exc.headers)
+            if excerpt:
+                error = RegistryRateLimitedError(
+                    f"{error}: {excerpt}", retry_after=error.retry_after, window=error.window, url=error.url,
+                )
+            raise error from exc
         body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""
         excerpt = body[:500].decode("utf-8", errors="replace").replace("\n", " ")
         detail = f": {excerpt}" if excerpt else ""
@@ -547,11 +640,71 @@ class _OCIClient:
                 return self._authorized_request_once(url, headers)
             except RegistryRateLimitedError as exc:
                 if exc.retry_after is None or exc.retry_after > MAX_RETRY_AFTER_SECONDS or attempt >= MAX_RATE_LIMIT_RETRIES:
-                    raise
+                    return self._mirror_manifest_fallback(url, headers, exc)
                 attempt += 1
                 _sleep(max(exc.retry_after, 1))
+            except RegistryError as exc:
+                if _is_unreachable_registry_error(exc, url):
+                    return self._mirror_manifest_fallback(url, headers, exc)
+                raise
+
+    def _mirror_manifest_fallback(
+        self,
+        url: str,
+        headers: Mapping[str, str] | None,
+        primary_error: RegistryError,
+    ) -> tuple[bytes, dict[str, str]]:
+        mirror_url = _docker_hub_manifest_mirror_url(url)
+        if (
+            mirror_url is None
+            or self.source.get("token_env")
+            or self.source.get("username_env")
+        ):
+            raise primary_error
+        # the URL check keeps an auth.docker.io failure from being mirrored
+        if isinstance(primary_error, RegistryRateLimitedError):
+            if primary_error.url != url:
+                raise primary_error
+
+        parsed = urllib.parse.urlsplit(url)
+        reason = "rate-limited" if isinstance(primary_error, RegistryRateLimitedError) else "unreachable"
+        # The mirror is an anonymous Docker Hub cache, not a generic OCI mirror:
+        # ghcr.io and mcr.microsoft.com requests never enter this path.
+        mirror_headers = {
+            name: value for name, value in (headers or {}).items()
+            if name.casefold() != "authorization"
+        }
+        try:
+            response = _request(mirror_url, mirror_headers)
+        except RegistryRequestBudgetExceeded:
+            raise
+        except RegistryError as mirror_error:
+            # Keep the mirror's host and response detail in this message. The
+            # original Hub failure remains the cause; a mirror quota is not a
+            # Docker Hub hourly-limit answer.
+            raise RegistryError(
+                f"mirror.gcr.io failed for Docker Hub manifest {parsed.path}: {mirror_error}"
+            ) from primary_error
+
+        manifest_body, manifest_headers = response
+        mirror_digest = manifest_headers.get("docker-content-digest", "")
+        if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", mirror_digest):
+            raise RegistryError(
+                "mirror.gcr.io returned a manifest without a valid sha256 "
+                "docker-content-digest header"
+            )
+        measured_digest = f"sha256:{hashlib.sha256(manifest_body).hexdigest()}"
+        if mirror_digest.casefold() != measured_digest:
+            raise RegistryError(
+                "mirror.gcr.io returned a manifest whose body does not match "
+                f"its docker-content-digest header ({mirror_digest})"
+            )
+
+        _warn_manifest_mirror_fallback(self.registry, self.repository, reason, primary_error)
+        return response
 
     def _authorized_request_once(self, url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes, dict[str, str]]:
+        _count_registry_request()
         request_headers = {"User-Agent": USER_AGENT, **dict(headers or {})}
         if self.token:
             request_headers["Authorization"] = f"Bearer {self.token}"
@@ -566,7 +719,7 @@ class _OCIClient:
                 return body, {key.lower(): value for key, value in response.headers.items()}
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                raise _rate_limited(url, exc.headers) from exc
+                raise _rate_limited(exc.url or url, exc.headers) from exc
             challenge = _parse_bearer_challenge(exc.headers.get("WWW-Authenticate", ""))
             if exc.code != 401 or challenge is None or self.source.get("token_env"):
                 body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""
@@ -630,6 +783,12 @@ class _OCIClient:
         Callers that count a ceiling do it on their own filtered set, so the raw
         length is never accumulated here: ``docker.io/library/node`` lists 9357
         tags and no caller needs all of them.
+
+        Do not mirror this listing. On 2026-12-05, the same
+        ``library/node`` ``{version}-slim`` / ``>=26,<27`` selection matched 128
+        Docker Hub tags but only 55 mirror tags; other measured repositories were
+        also incomplete. A mirror listing could silently choose an older version.
+        The fallback is intentionally limited to manifest reads.
         """
         url = f"{self.registry}/v2/{self.repository}/tags/list?n=1000"
         expected = urllib.parse.urlsplit(url)
@@ -794,6 +953,53 @@ def _is_docker_attestation_descriptor(descriptor: Mapping[str, object]) -> bool:
     return (
         isinstance(annotations, dict)
         and annotations.get("vnd.docker.reference.type") == "attestation-manifest"
+    )
+
+
+def _docker_hub_manifest_mirror_url(url: str) -> str | None:
+    """Map only Docker Hub manifest URLs to the byte-identical public GCR cache."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if (
+            parts.scheme.lower() != "https"
+            or parts.hostname is None
+            or parts.hostname.lower() != "registry-1.docker.io"
+            or parts.port is not None
+            or parts.netloc.endswith(":")
+            or "/manifests/" not in parts.path
+        ):
+            return None
+    except ValueError:
+        return None
+    # ``mirror.gcr.io`` serves Docker Hub repositories at /v2/<bare-repo>/...;
+    # it is not /v2/docker.io/<repo>, and it does not serve ghcr.io or MCR.
+    return urllib.parse.urlunsplit(("https", "mirror.gcr.io", parts.path, parts.query, ""))
+
+
+def _is_unreachable_registry_error(error: RegistryError, url: str) -> bool:
+    cause = error.__cause__
+    return (
+        isinstance(cause, (urllib.error.URLError, TimeoutError, OSError))
+        and url in str(error)
+    )
+
+
+def _warn_manifest_mirror_fallback(
+    registry: str, repository: str, reason: str, primary_error: RegistryError,
+) -> None:
+    key = (registry, reason)
+    if key in _MANIFEST_FALLBACK_WARNINGS:
+        return
+    _MANIFEST_FALLBACK_WARNINGS.add(key)
+    window = (
+        f" (quota window {primary_error.window} seconds)"
+        if isinstance(primary_error, RegistryRateLimitedError) and primary_error.window is not None
+        else ""
+    )
+    print(
+        f"CMRU versions: warning: {registry} manifest read for {repository} was {reason}{window}; "
+        "mirror.gcr.io answered instead",
+        file=sys.stderr,
     )
 
 

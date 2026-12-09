@@ -5782,6 +5782,32 @@
       "signature": "sha256:4764b75ab63bcf91780206bfde06f27281cb4bdb1ed4d0dc47828191cfaca866"
     },
     {
+      "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--request-budget/--request-budget",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/resolve/--request-budget"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/resolve",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/resolve/--request-budget",
+        "spelling": "--request-budget"
+      },
+      "signature": "sha256:0dfc035878f5297380590fc8bd54fbe6e6dfe6e119fddaa621310241fc83b933"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--target/--target",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/resolve/--target"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/resolve",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/resolve/--target",
+        "spelling": "--target"
+      },
+      "signature": "sha256:a29b613f4a62c29cbb24254e7173254541c718bad1e33ff3717f960416afb60b"
+    },
+    {
       "id": "case:route:entrypoint:cmru/worktrees/minimum",
       "kind": "minimum",
       "members": [
@@ -17477,6 +17503,91 @@
           "required": false,
           "scope": "verb-local",
           "type": null
+        },
+        {
+          "action": "argparse._AppendAction",
+          "before_nested_subcommand": false,
+          "canonical": "--target",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "TARGET ID to resolve (not a project; projects are selected positionally); repeat to select the union",
+          "dest": "target_ids",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--target"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/resolve/--target",
+          "kind": "option",
+          "metavar": "ID",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "action": "append",
+            "default": null,
+            "dest": "target_ids"
+          },
+          "parser_path": [
+            "versions",
+            "resolve"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--request-budget",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "cap registry requests at N; if the cap interrupts resolution, keep resume data and exit 5",
+          "dest": "request_budget",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--request-budget"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/resolve/--request-budget",
+          "kind": "option",
+          "metavar": "N",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null,
+            "type": {
+              "callable": "builtins.int"
+            }
+          },
+          "parser_path": [
+            "versions",
+            "resolve"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": {
+            "callable": "builtins.int"
+          }
         }
       ],
       "aliases": [],

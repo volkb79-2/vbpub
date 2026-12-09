@@ -1009,15 +1009,31 @@ write a dated and stable JSON record at `versions/oci-images-YYYYMMDD.json` and
 version/tag, timestamp, evidence source, and override reason. Existing built-in constraints and
 OCI outputs are overwritten only when they carry CMRU's generated marker.
 
+Target selection and request budget. Repeat `--target ID` to resolve the union of those target IDs within the selected
+projects; for example, `cmru versions resolve nyxloom --target oci.node-agent --request-budget 50`. `--request-budget N`
+must be a positive integer and caps every registry HTTP hop, including retries, redirects, and mirror requests. It cannot
+be combined with `--dry-run`; if exhausted, resolve exits 5 and saves its resume progress when writable so the same
+command can continue from the saved targets.
+A narrowed resolve preserves unselected entries in existing OCI output records and updates the record-wide
+`resolved_at` timestamp.
+If a narrowed selection would regenerate a project's shared constraints files from only some of the PyPI targets that
+feed them, resolve refuses before updating project files and names the omitted target IDs; those files cannot be safely
+regenerated from a subset.
+
 Registry request economy (OCI). A single-source OCI target lists the tags (Docker Hub does not meter `tags/list`),
 filters them by template and constraint, sorts newest-first and fetches manifests only until the first tag at or
 older than the age cutoff, so a target costs the index plus per-platform manifests of the few newest candidates instead
 of every matching tag. Aligned (multi-source) targets still scan every matching tag. Docker Hub meters manifest GETs:
 100 per 3600 s anonymous per IP, 200 authenticated (`username_env`/`password_env`); a 21-target project can still need
-more than one window. A registry HTTP 429 with a `Retry-After` of at most 60 s is retried (3 times); any other 429 (Docker
-Hub sends `ratelimit-limit`/`ratelimit-remaining` and no `Retry-After`) stops the run with **exit 5** and a message naming
-the limit headers. The retry bound is per request (3 retries of at most 60 s each, so at most 180 s for one request), not
-per run: there is no cumulative sleep budget, and Docker Hub sends no `Retry-After`, so against Hub a 429 fails at once.
+more than one window. A registry HTTP 429 with a `Retry-After` of at most 60 s is retried (3 times); a terminal 429
+normally stops the run with **exit 5** and a message naming the limit headers. The exception is an uncredentialed Docker
+Hub manifest read: after a terminal 429 or an unreachable primary, CMRU may read the manifest from `mirror.gcr.io`,
+warns once per failure reason, and accepts it only when the mirror's `sha256` `docker-content-digest` header matches the
+SHA-256 of the raw response bytes. The Hub bearer token from an anonymous challenge is not sent to the mirror.
+Configured `token_env` or `username_env`/`password_env` sources, tag listings, and non-Hub registries do not use this
+fallback; a mirror request failure or missing, invalid, or mismatched digest still stops the resolve. The retry bound is
+per request (3 retries of at most 60 s each, so at most 180 s for one request), not per run: there is no cumulative
+sleep budget.
 `cmru versions resolve` and `init` edit `cmru.toml` as text: only the `resolved` values and the target tables they
 create change, and every comment, blank line, multi-line value and key order stays byte-identical. When a target is
 written in a shape they cannot edit as text they refuse before writing and name the edit to make by hand. cmru does not
@@ -1026,16 +1042,20 @@ committed manifest pins, one run lists all of them with the exact `package.json`
 `cmru versions resolve` saves every target it finished to
 `$XDG_CACHE_HOME/cmru/versions-resume-<hash>.json` (default `~/.cache`; outside the repository), and the same command
 rerun after the window reuses those targets (unchanged declaration, same age window, saved within 24 h) and resolves only
-the rest; a completed non-dry-run resolve deletes the file. Rolling-tag targets and overrides whose `expires` falls within
+the rest; a completed full resolve deletes the file, while a narrowed resolve removes only entries for targets it
+resolved and keeps progress for unselected targets. Rolling-tag targets and overrides whose `expires` falls within
 the 24 h window are never saved or reused (re-resolved every run), and `--dry-run` never writes the file. `versions check`
 never reads it.
 
 Optional Jinja2 outputs let a project render another format from the same resolution. Each
 `versions.outputs.<id>` table has `template`, `path`, and `dated_path`; both output paths are
 relative to the project, and `dated_path` contains `{date}`. The template receives `resolved_at`
-and a `targets` mapping with each selected version, override/reason/expiry, owner, cutoff, and
-per-source version, timestamp, evidence source, and OCI tag. These explicitly configured files
-are replaced on resolve. Install CMRU with the `versions-templates` extra to use this feature.
+and a `targets` mapping with each selected result plus unselected targets available from stored
+`resolved` state or the prior OCI record. Each target has version, override/reason/expiry, owner,
+cutoff, and per-source version, timestamp, evidence source, and OCI tag. A narrowed resolve refuses
+with the missing target ID and selection when a template indexes a target absent from both sources.
+These explicitly configured files are replaced on resolve. Install CMRU with the
+`versions-templates` extra to use this feature.
 
 For Python targets, CMRU runs `uv pip compile` with the selected direct packages pinned and the
 target cutoff supplied as `--exclude-newer`; project-specific cutoffs use uv's per-package age
