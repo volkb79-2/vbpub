@@ -4956,7 +4956,7 @@ is a network + 15-minute operation, and a merge would have to reproduce every re
 project and asserts that the run refuses naming the unselected target before invoking uv or
 changing the project config.
 
-## KI-237 - the `check` → `preview` rename breaks two live consumer release gates, and cmru's own refusal text still says `init`
+## KI-237 - the `check` → `preview` rename breaks two live consumer release gates in other repos
 
 **Status:** OPEN (filed 2026-12-09, found by the U4 consumer survey; dstdns found at 13:36Z after the
 first sweep missed it). Blocking for the release that ships the rename.
@@ -4978,11 +4978,11 @@ new cmru reaches them. My first sweep grepped only `*/cmru.toml` in vbpub and fo
 sweep across `/workspaces/{vbpub,dstdns,netcup-api-filter}` found dstdns too. There may be more in
 repos outside those three; the survey records only what it measured.
 
-**Third defect, inside cmru itself.** `src/cmru/versions.py:1937` still tells the operator
-`"Run cmru versions init after declaring project dependencies."` — a stale message in shipped code
-that names a verb the same release renames to `adopt`. This one IS cmru's to fix, in the same
-commit as the rename, and the rename's own `rg` sweep (which searched routes, not message strings)
-did not catch it.
+**Third candidate, checked and NOT a defect.** I expected `src/cmru/versions.py` to still tell the
+operator to run `versions init` in its "no targets configured" refusal. It does not: U3's rename
+commit `084cc9242` already changed it to `adopt` (now at `versions.py:2101`), found via
+`git log -S "Run cmru versions adopt"`. Recording the negative result so a later reader does not
+re-file it; the rename's sweep DID cover message strings, contrary to my first guess.
 
 **Why cmru cannot fix the first two.** They are different repos with their own controllers and gates.
 What cmru CAN do is stop shipping a hard rename with no way for a consumer to learn about it before
@@ -4997,7 +4997,6 @@ honest boundary.
 
 **Done when.** (1) The rename's upgrade note names `dstdns/cmru.toml:144` and
 `netcup-api-filter/cmru.toml:63` explicitly. (2) Both `argv`s read `versions preview` before the
-release reaches those checkouts. (3) `versions.py:1937` names `adopt`, with a test pinning it — a
-message test is cheap and this is the second stale-verb message found in the same file.
-The U4 survey (`docs/SURVEY-consumer-regimes.md`) records both call sites.
+release reaches those checkouts. The U4 survey (`docs/SURVEY-consumer-regimes.md`) records both
+call sites.
 
