@@ -2792,7 +2792,9 @@ def test_cmd_search_without_a_progress_renderer_keeps_search_options(
     monkeypatch.setattr(
         search,
         "search_sessions",
-        lambda query, **kwargs: calls.append((query, kwargs)) or [result],
+        lambda query, **kwargs: calls.append((query, kwargs)) or search.SearchResults(
+            [result], searched_clients=("codex",),
+        ),
     )
     args = SimpleNamespace(
         words=["debian", "qcow"], client=["codex"], sort_by="best",

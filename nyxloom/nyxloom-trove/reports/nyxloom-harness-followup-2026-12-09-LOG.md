@@ -47,8 +47,25 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
   stays open pending field/family ranking work. No transcript content was
   printed or copied into this report.
 
-Pending: final `tester-unified` verdict, independent review, merge commit, and
-post-merge verification.
+### Follow-up review and gate
+
+- The complete series through `8aefd1e604ad7b0c1004e15702a55e57edc73865`
+  passed `tester-unified` on `v1001`: R0 and R1 passed, with 1662/1662
+  changed executable lines and 472/472 changed branches covered. Receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T164117-v1001.log`;
+  verdict JSON is beside it.
+- Pi OpenDesign Volker reviewed the exact series from base
+  `7a126a580fabadd1569853f9526e09687cd665bb` through that head. The review
+  approved the series and identified six minor follow-ups; this revision fixes
+  the stale search contract, empty Pi-store diagnosis, CLI guard, duplicate
+  disclosure, and traceability. NL-84 keeps only the schema-required
+  `type: feature` normalization; its unrelated formatting changes were
+  reverted.
+- Review report:
+  `/tmp/nyxloom-pi-volker-review-20261209-8aefd1e-report.md`.
+
+Pending: gate this review follow-up, final Codex2 GPT-6-Sol medium series
+review, local merge, and post-merge verification.
 
 ### First implementation gate
 

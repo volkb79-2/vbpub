@@ -2,14 +2,13 @@
 kind: backlog-entry
 schema_version: 1
 id: NL-84
-title: Recover lost controller state (HANDOFF/STATE blocks) from Claude Code session
-  transcripts
+title: "Recover lost controller state (HANDOFF/STATE blocks) from Claude Code session transcripts"
 status: open
 type: feature
-severity: medium
-component: successor-recovery
-provenance: vbpub-cmru, 2026-12-05, after a peer session overwrote .controller-state/HANDOFF.md
-filed_date: '2026-12-05'
+severity: "medium"
+component: "successor-recovery"
+provenance: "vbpub-cmru, 2026-12-05, after a peer session overwrote .controller-state/HANDOFF.md"
+filed_date: "2026-12-05"
 ---
 
 ## Observed mechanism and reproduction

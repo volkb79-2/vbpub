@@ -109,8 +109,20 @@ def list_agents(
                 )
             from .locate import _pi_sessions_roots
 
+            roots = _pi_sessions_roots()
+            supplied_path = path.resolve(strict=False)
+            is_configured_root = any(
+                root.expanduser().resolve(strict=False) == supplied_path
+                for root in roots
+            )
+            if is_configured_root:
+                raise ValueError(
+                    f"no Pi sessions found under configured Pi session root {path}; "
+                    "the directory is not treated as a project working directory."
+                )
+
             return list_pi_sessions_from_roots(
-                _pi_sessions_roots(), project=path, recurse=recurse,
+                roots, project=path, recurse=recurse,
             )
         if fmt in (None, "claude-code", "codex"):
             return _list_agents_in_directory(path, fmt, recurse=recurse)

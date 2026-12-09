@@ -558,11 +558,9 @@ no per-session file mtime; without an ID, search may still return other
 matching records from that session. Recognized search-call/result pairs are
 filtered in every session when their records match Nyxloom's search signature,
 including historical invocations. `--include-current` disables session
-exclusion but keeps the call/result-pair filter. Only
-`CLAUDE_CODE_SESSION_ID` is confirmed by the controller integration; secondary
-Claude/Codex names and the OpenCode name still need validation (NL-88 and
-NL-86). Search exits 1 if no stores are searchable and 3 if it can search only
-some selected stores. Search words are case-insensitive and
+exclusion but keeps the call/result-pair filter. Search exits 1 if no stores
+are searchable and 3 if it can search only some selected stores. Search words
+are case-insensitive and
 punctuation-delimited, so a hyphenated term contributes each component word.
 Search reports progress on stderr and creates no index; when ripgrep is
 installed, it uses ripgrep to stream candidate records, and otherwise uses a
