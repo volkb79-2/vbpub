@@ -347,6 +347,116 @@ def test_release_without_resolve_versions_keeps_orchestration_records_stale(
     } == before
 
 
+def test_release_version_resolution_refuses_stale_or_dirty_candidates_and_missing_config(
+    monkeypatch, tmp_path,
+):
+    base = "expected-base"
+    vargs = SimpleNamespace(resolve_versions=True, dry_run=False, config="cmru.toml")
+    monkeypatch.setattr(cli, "_git", lambda *_args: "different-base")
+    with pytest.raises(cli.UnsafeRecord, match="untouched committed release base"):
+        cli._resolve_versions_for_release(
+            tmp_path, tmp_path, vargs, ["demo"], expected_base=base,
+        )
+
+    monkeypatch.setattr(cli, "_git", lambda *_args: base)
+    monkeypatch.setattr(cli, "_worktree_changed_paths", lambda _root: ["changed.txt"])
+    with pytest.raises(cli.RefusedBeforeChange, match="clean release candidate"):
+        cli._resolve_versions_for_release(
+            tmp_path, tmp_path, vargs, ["demo"], expected_base=base,
+        )
+
+    monkeypatch.setattr(cli, "_worktree_changed_paths", lambda _root: [])
+    vargs.config = None
+    with pytest.raises(cli.UnsafeRecord, match="did not receive its pinned CMRU config path"):
+        cli._resolve_versions_for_release(
+            tmp_path, tmp_path, vargs, ["demo"], expected_base=base,
+        )
+
+
+def test_release_version_resolution_requires_a_tracked_config_and_reuses_completed_work(
+    monkeypatch, tmp_path,
+):
+    base = "expected-base"
+    vargs = SimpleNamespace(
+        _release_versions_resolved=True, resolve_versions=True, dry_run=False,
+        config="cmru.toml",
+    )
+    monkeypatch.setattr(cli, "_git", lambda *_args: pytest.fail("completed resolution must return early"))
+    assert cli._resolve_versions_for_release(
+        tmp_path, tmp_path, vargs, ["demo"], expected_base=base,
+    ) is True
+
+    vargs._release_versions_resolved = False
+    monkeypatch.setattr(
+        cli, "_git",
+        lambda _root, *args: base if args == ("rev-parse", "HEAD") else "",
+    )
+    monkeypatch.setattr(cli, "_worktree_changed_paths", lambda _root: [])
+    with pytest.raises(cli.RefusedBeforeChange, match="tracked at the .* committed base"):
+        cli._resolve_versions_for_release(
+            tmp_path, tmp_path, vargs, ["demo"], expected_base=base,
+        )
+
+
+def test_release_version_resolution_dry_run_failure_and_no_change_paths(
+    monkeypatch, tmp_path,
+):
+    base = "expected-base"
+    git_result = lambda _root, *args: base if args == ("rev-parse", "HEAD") else "cmru.toml"
+    monkeypatch.setattr(cli, "_git", git_result)
+    monkeypatch.setattr(cli, "_worktree_changed_paths", lambda _root: [])
+    calls = []
+    monkeypatch.setattr("cmru.versions.main", lambda argv: calls.append(list(argv)) or 0)
+    dry_run = SimpleNamespace(resolve_versions=True, dry_run=True, config="cmru.toml")
+
+    assert cli._resolve_versions_for_release(
+        tmp_path, tmp_path, dry_run, ["demo"], expected_base=base,
+    ) is True
+    assert calls == [["resolve", "--config", str(tmp_path / "cmru.toml"), "--dry-run"]]
+    assert dry_run._release_versions_resolved is True
+
+    monkeypatch.setattr("cmru.versions.main", lambda _argv: 7)
+    failed = SimpleNamespace(resolve_versions=True, dry_run=False, config="cmru.toml")
+    with pytest.raises(SystemExit) as exited:
+        cli._resolve_versions_for_release(
+            tmp_path, tmp_path, failed, ["demo"], expected_base=base,
+        )
+    assert exited.value.code == 7
+
+    monkeypatch.setattr("cmru.versions.main", lambda _argv: 0)
+    assert cli._resolve_versions_for_release(
+        tmp_path, tmp_path,
+        SimpleNamespace(resolve_versions=True, dry_run=False, config="cmru.toml"),
+        ["demo"], expected_base=base,
+    ) is True
+
+
+def test_cleanup_project_step_copies_parsed_no_progress_policy(monkeypatch, tmp_path):
+    base_step = runner.StepConfig(
+        name="clean", commands=[], bake_set_prefix=None, bake_set_vars=[],
+        no_cache_env=None, clean_dirs=[], required_env=[], login=None,
+        step_env={}, env_command=None, registries=[], quiet=True,
+        no_progress_timeout_seconds=None, no_progress_timeout_source=None,
+    )
+    parsed_step = runner.StepConfig(
+        name="clean", commands=[], bake_set_prefix=None, bake_set_vars=[],
+        no_cache_env=None, clean_dirs=[], required_env=[], login=None,
+        step_env={}, env_command=None, registries=[], quiet=False,
+        no_progress_timeout_seconds=7.5,
+        no_progress_timeout_source="steps.clean.no_progress_timeout_seconds",
+    )
+    captured = {}
+    monkeypatch.setattr(cli, "_build_step_config", lambda *_args: base_step)
+    monkeypatch.setattr(runner, "execute_step", lambda step, *_args, **_kwargs: captured.setdefault("step", step))
+    project = cli.ProjectConfig(
+        "demo", {}, {"clean": []}, runner_steps={"clean": parsed_step},
+    )
+
+    assert cli.cleanup_project_step(tmp_path, project, "1.2.3", False) is True
+    assert captured["step"].no_progress_timeout_seconds == 7.5
+    assert captured["step"].no_progress_timeout_source == "steps.clean.no_progress_timeout_seconds"
+
+
 def test_cleanup_project_step_dry_run_and_execution_pass_version_and_environment(monkeypatch, tmp_path, capsys):
     command = cli.Command("clean", ["echo", "clean"], tmp_path)
     project = cli.ProjectConfig("demo", {"BASE": "yes"}, {"clean": [command]})
