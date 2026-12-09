@@ -2903,6 +2903,39 @@ def test_narrow_python_constraints_refuse_unselected_pypi_targets(
     assert not (project_root / "constraints" / "constraints.txt").exists()
 
 
+def test_narrow_python_constraints_allow_selection_covering_every_pypi_target(
+    monkeypatch, tmp_path,
+):
+    # Complement of the refusal above: a narrowed --target selection that still names
+    # EVERY PyPI target must proceed (the guard exists to stop a partial constraints
+    # file, not to block narrowing). This covers the non-refusal side of the check.
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
+    )
+    resolved: list[str] = []
+    compile_calls: list[tuple[object, object]] = []
+
+    def resolve_one(target_id, _target, *, resolved_at, owner, **_kwargs):
+        resolved.append(target_id)
+        return _target_result_at(target_id, owner, resolved_at)
+
+    def compile_one(*args, **kwargs):
+        compile_calls.append((args, kwargs))
+        return types.SimpleNamespace(returncode=0, stdout="alpha==1.2.3\nbeta==1.2.3\n", stderr="")
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+    monkeypatch.setattr(versions, "run_process", compile_one)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config),
+        "--target", "pypi.alpha", "--target", "pypi.beta",
+    ]) == 0
+    assert resolved == ["pypi.alpha", "pypi.beta"]
+    assert len(compile_calls) == 1
+    assert (project_root / "constraints" / "constraints.txt").exists()
+
+
 def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
     root_config, _project_root = _estate(
         tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
