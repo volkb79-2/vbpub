@@ -1,0 +1,21 @@
+# Inline-default exceptions for tests/test-config-centralized.sh.
+#
+# Format, one per line, TAB separated: <path> <reason> <owner>
+# <path> is relative to scripts/controller/ and names a FILE, not a line: the
+# finding it excuses may move inside the file without the exception changing.
+#
+# TWO RULES FOR THIS FILE (either of them makes the check fail):
+#   1. an entry whose path has NO finding is STALE -- delete it. A stale
+#      exception is a permanent loophole for the next default in that file.
+#      This is why the file is empty by design: PHASE 2 OF THE
+#      `controller-config-sweep` PACKAGE empties it, after the parallel change
+#      that owns these three files lands on main.
+#   2. a path that is not a real file, or an entry with missing fields, is a
+#      FAIL, not a skip.
+#
+# The three entries below are exactly the files IN FLIGHT in a parallel change
+# (the pi PID-namespace block and the pi-ctl monitor-wrapper wiring). They are
+# swept in phase 2, not here: editing them now would conflict with that change.
+pi-impl.sh	the PID-namespace block and the launch preflight are being replaced by the opt-in-sandbox follow-up (phase 2 of this package)	controller expertise: pi run
+pi-ctl/extension.mjs	the monitor-wrapper wiring is changing in the same follow-up (phase 2 of this package)	controller expertise: pi run
+pi-ctl/core.mjs	the monitor-wrapper wiring is changing in the same follow-up (phase 2 of this package)	controller expertise: pi run
