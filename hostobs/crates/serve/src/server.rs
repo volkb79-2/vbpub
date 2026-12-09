@@ -1168,14 +1168,6 @@ impl<B: Backend + QueryBackend> Server<B> {
             now_ns,
             &mut self.hub,
         );
-        // ORACLE BREAK (red-first evidence, reverted later): a second END for the same corr.
-        conn.push_query_end(
-            corr,
-            crate::encode::EndReason::Complete,
-            state.next_token.as_deref(),
-            now_ns,
-            &mut self.hub,
-        );
         if conn.is_closed() && state.next_token_owned {
             if let Some(token) = state.next_token.as_deref() {
                 if let Some(view) = self.cursors.abort_reservation(token) {
