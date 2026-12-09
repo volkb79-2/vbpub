@@ -293,6 +293,9 @@ MAX_MEMORY_PSI_FULL_AVG10 = 1.0
 MAX_EXTRA_DISKS = 8
 INSPECTOR_CGROUP_MOUNT = "/sys/fs/cgroup"
 INSPECTOR_DBUS_MOUNT = "/run/dbus/system_bus_socket"
+INSPECTOR_LABEL = "io.vbpub.hostctx"
+SECURE_BOOT_CODE_FILENAME = "OVMF_CODE_4M.secboot.fd"
+SECURE_BOOT_VARS_MARKER = b"Microsoft Corporation"
 HOST_CGROUP_ROOT = Path("/sys/fs/cgroup")
 HOST_PROC_ROOT = Path("/proc")
 SYSTEMD_UNREADABLE_UINT64 = 2**64 - 1  # systemd reports an unreadable counter as UINT64_MAX.
@@ -797,11 +800,17 @@ def _read_only_mount_problem(mounts: list[dict[str, Any]], source: str, descript
 
 
 def find_cgroup_inspector() -> str:
-    ids = docker_run(["docker", "ps", "-q", "--no-trunc"]).stdout.splitlines()
+    ids = docker_run(
+        ["docker", "ps", "-q", "--no-trunc", "--filter", f"label={INSPECTOR_LABEL}=1"]
+    ).stdout.splitlines()
     matches: list[str] = []
+    matched_names: list[str] = []
     rejected: list[str] = []
     for container_id in ids:
         inspected = docker_inspect(container_id)
+        labels = inspected.get("Config", {}).get("Labels") or {}
+        if labels.get(INSPECTOR_LABEL) != "1":
+            continue
         mounts = inspected.get("Mounts", [])
         problems = [
             problem
@@ -811,15 +820,28 @@ def find_cgroup_inspector() -> str:
             )
             if problem is not None
         ]
+        name = (inspected.get("Name") or container_id).lstrip("/")
         if not problems:
             matches.append(container_id)
-        elif _has_mount(mounts, INSPECTOR_CGROUP_MOUNT) or _has_mount(mounts, INSPECTOR_DBUS_MOUNT):
-            rejected.append(f"{container_id}: {'; '.join(problems)}")
-    if len(matches) != 1:
-        detail = f" Rejected candidates: {'; '.join(rejected)}." if rejected else ""
+            matched_names.append(name)
+        else:
+            rejected.append(f"{name}: {'; '.join(problems)}")
+    labelled_count = len(matches) + len(rejected)
+    if labelled_count != 1 or rejected:
+        details = []
+        if len(matched_names) > 1:
+            details.append(f" Labelled containers: {', '.join(matched_names)}.")
+        if rejected:
+            details.append(f" Invalid labelled containers: {'; '.join(rejected)}.")
+        detail = "".join(details)
+        remedy = (
+            f" Start exactly one host cgroup inspector with Docker label {INSPECTOR_LABEL}=1."
+            if labelled_count == 0
+            else " Keep exactly one labelled inspector and make its cgroup and system D-Bus mounts read-only."
+        )
         raise RunnerError(
-            "expected one running Docker container with read-only host /sys/fs/cgroup and system D-Bus mounts; "
-            f"found {len(matches)}.{detail} Start the host cgroup inspector before launching a VM."
+            f"expected one running Docker container labelled {INSPECTOR_LABEL}=1 with read-only host "
+            f"/sys/fs/cgroup and system D-Bus mounts; found {labelled_count}.{detail}{remedy}"
         )
     return matches[0]
 
@@ -2231,10 +2253,58 @@ def validate_readonly_media_value(value: str | None) -> None:
     raise RunnerError("--readonly-media needs a path; omit the option for a start without media")
 
 
+def validate_secure_boot_firmware(code_source: str, vars_source: str) -> None:
+    """Require the enrolled Debian OVMF pair when `start --secure-boot` is requested."""
+    plain_pair = "OVMF_CODE_4M.fd + OVMF_VARS_4M.fd (omit --secure-boot for a plain guest)"
+    try:
+        code = Path(code_source).resolve(strict=True)
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code is unavailable at {code_source!r}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if not code.is_file():
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code is not a regular firmware file: {code}; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+    if code.name != SECURE_BOOT_CODE_FILENAME:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code resolves to {code.name!r}, not "
+            f"{SECURE_BOOT_CODE_FILENAME}; plain firmware alternative: {plain_pair}"
+        )
+    try:
+        variables = Path(vars_source).resolve(strict=True)
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars is unavailable at {vars_source!r}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if not variables.is_file():
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars is not a regular variable-store file: {variables}; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+    try:
+        enrolled_variables = variables.read_bytes()
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars cannot be read at {variables}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if SECURE_BOOT_VARS_MARKER not in enrolled_variables:
+        raise RunnerError(
+            "Secure Boot requested but --ovmf-vars has no Microsoft-enrolled PK/KEK/db entries; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+
+
 def cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     require_unprivileged_start()
     validate_readonly_media_value(getattr(args, "readonly_media", None))
     profile = resolve_profile(profile, args)
+    if getattr(args, "secure_boot", False):
+        validate_secure_boot_firmware(args.ovmf_code, args.ovmf_vars)
     with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
         return _cmd_start(profile, args)
 
@@ -3008,6 +3078,14 @@ def build_parser(
     )
     start.add_argument("--ovmf-code", required=True, help="local OVMF_CODE_4M.fd source file")
     start.add_argument("--ovmf-vars", required=True, help="local OVMF_VARS_4M.fd template file")
+    start.add_argument(
+        "--secure-boot",
+        action="store_true",
+        help=(
+            f"require --ovmf-code to resolve to {SECURE_BOOT_CODE_FILENAME} and --ovmf-vars to contain "
+            "Microsoft-enrolled PK/KEK/db entries; otherwise start refuses before Docker or guest-state writes"
+        ),
+    )
     add_state_dir(start, starting=True)
     if profile.sizing_from_cli:
         start.add_argument(
