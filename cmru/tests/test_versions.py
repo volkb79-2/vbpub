@@ -4596,10 +4596,8 @@ age_source = "fixture"
         versions.exit_codes.CONFIG_ERROR
     ) == 2
     error = capsys.readouterr().err
-    assert (
-        "targets.pypi.requests.resolved.internal = true has no "
-        "targets.pypi.requests.oci table to declare it internal"
-    ) in error
+    assert "targets.pypi.requests.resolved.internal = true has no " in error
+    assert "targets.pypi.requests.oci table to declare it internal" in error
     assert "oci.internal = false" not in error
 
 
