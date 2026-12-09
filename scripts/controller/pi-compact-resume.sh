@@ -99,7 +99,7 @@ if (( ! confirmed )); then
 fi
 (( confirmed )) || { say "ERROR compaction not finished within 60 min; resume prompt NOT sent"; exit 4; }
 say "compaction confirmed; footer: $(pi_foot_of | tr '\n' '|')"
-sleep "$settle"
+sleep "$pi_settle"
 idle_or_exit "$idle_tries" 5 "pane busy for 30 min after the compaction; resume prompt NOT sent"
 send_text "$(cat -- "$prompt_file")"
 sleep "$final_wait"
