@@ -214,7 +214,9 @@ def _validate_auth_fields(raw: dict, where: str, *, allow_partial: bool) -> None
         _fail(f"{where}: use token_env or username_env/password_env, not both")
 
 
-def _resolved(raw: object, where: str) -> dict:
+def _resolved(
+    raw: object, where: str, *, target_oci: dict | None = None, validate_target_internal: bool = True,
+) -> dict:
     if not isinstance(raw, dict):
         _fail(f"{where} must be a table")
     _keys(
@@ -279,6 +281,13 @@ def _resolved(raw: object, where: str) -> dict:
     internal = raw.get("internal")
     if internal is not None and not isinstance(internal, bool):
         _fail(f"{where}.internal must be a boolean")
+    target_internal = target_oci.get("internal", False) if target_oci is not None else False
+    if validate_target_internal and internal is True and target_internal is not True:
+        target_where = where.removesuffix(".resolved")
+        _fail(
+            f"{where}.internal = true disagrees with "
+            f"{target_where}.oci.internal = {str(target_internal).lower()}"
+        )
     record_digest = raw.get("record_digest")
     digest_reason = raw.get("digest_reason")
     if record_digest is not None and not isinstance(record_digest, bool):
@@ -402,7 +411,10 @@ def parse_versions_section(raw: object, where: str, *, allow_partial: bool = Fal
             if version is not None:
                 _fail(f"{target_where}.oci.selection = 'rolling' does not support exact version overrides")
         if "resolved" in target_raw:
-            clean["resolved"] = _resolved(target_raw["resolved"], f"{target_where}.resolved")
+            clean["resolved"] = _resolved(
+                target_raw["resolved"], f"{target_where}.resolved", target_oci=oci,
+                validate_target_internal=not allow_partial,
+            )
         clean_targets[target_id] = clean
     result["targets"] = clean_targets
 

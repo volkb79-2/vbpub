@@ -4443,6 +4443,61 @@ age_source = "fixture"
     assert "resolved_regime must be one of: dev-build, released" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("internal_declaration", ["", "internal = false\n"])
+def test_recorded_internal_true_exits_two_when_oci_target_is_external(
+    internal_declaration, tmp_path, capsys,
+):
+    project_versions = _semver_oci_project_versions(internal_declaration) + '''
+[versions.targets."oci.node-agent".resolved]
+version = "1.2.3"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+internal = true
+
+[versions.targets."oci.node-agent".resolved.sources.oci]
+version = "1.2.3"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+tag = "v1.2.3"
+'''
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    assert "targets.oci.node-agent.resolved.internal = true" in error
+    assert "targets.oci.node-agent.oci.internal = false" in error
+
+
+def test_recorded_internal_matches_oci_declaration_and_legacy_external_record_loads():
+    resolved_record = '''
+[versions.targets."oci.node-agent".resolved]
+version = "1.2.3"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+internal = true
+
+[versions.targets."oci.node-agent".resolved.sources.oci]
+version = "1.2.3"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+tag = "v1.2.3"
+'''
+    internal_project = _semver_oci_project_versions("internal = true\n") + resolved_record
+    internal_versions = tomllib.loads(internal_project)["versions"]
+    internal_target = parse_versions_section(internal_versions, "project")[
+        "targets"]["oci.node-agent"]
+    assert internal_target["resolved"]["internal"] is True
+
+    legacy_record = resolved_record.replace("internal = true\n", "")
+    external_project = _semver_oci_project_versions() + legacy_record
+    external_versions = tomllib.loads(external_project)["versions"]
+    external_target = parse_versions_section(external_versions, "project")[
+        "targets"]["oci.node-agent"]
+    assert "internal" not in external_target["resolved"]
+
+
 # Only a DECLARED opt-out records a policy. `digest = true` is the default and must read
 # exactly like an undeclared `.oci` table, so neither one gains `record_digest`.
 @pytest.mark.parametrize(
