@@ -87,6 +87,16 @@ check_sender_override() {
     || fail 'PI_CTL_SEND_FROM was not honoured'
   id=$(<"$out")
   [[ -f $STATE/inbox/hostobs/$id-from-edge.msg ]] || fail 'PI_CTL_SEND_FROM did not change the file name'
+  # The default sender is CONFIGURATION, not a literal in the script: this CLI
+  # loads the layered config (`.env.controller`, then the host's
+  # controller.local.env, then the caller), so a host can set its own sender
+  # without an export. Without the load this case wrote `main` instead of `host`.
+  mkdir -p "$ROOT/home/controller"
+  printf 'PI_CTL_SEND_FROM=host\n' > "$ROOT/home/controller/controller.local.env"
+  run_send "$WORK" -- hostobs 'from the host config' > "$out" 2>&1 \
+    || fail 'a sender from controller.local.env was not honoured'
+  id=$(<"$out")
+  [[ -f $STATE/inbox/hostobs/$id-host.msg ]] || fail 'controller.local.env did not supply the sender'
 }
 
 check_name_and_body_refusals() {
