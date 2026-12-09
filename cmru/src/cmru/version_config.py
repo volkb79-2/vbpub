@@ -282,10 +282,10 @@ def _resolved(
     if internal is not None and not isinstance(internal, bool):
         _fail(f"{where}.internal must be a boolean")
     target_internal = target_oci.get("internal", False) if target_oci is not None else False
-    if validate_target_internal and internal is True and target_internal is not True:
+    if validate_target_internal and internal is not None and internal is not target_internal:
         target_where = where.removesuffix(".resolved")
         _fail(
-            f"{where}.internal = true disagrees with "
+            f"{where}.internal = {str(internal).lower()} disagrees with "
             f"{target_where}.oci.internal = {str(target_internal).lower()}"
         )
     record_digest = raw.get("record_digest")
