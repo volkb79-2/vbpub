@@ -3515,7 +3515,7 @@ check_pidns_switch() {
   clean_worktree
   argv_reset
   : > "$PI_PIDNS_PROBE_LOG"
-  ( export PI_CTL_PIDNS=off; wait_launch pidns-off deepseek-pi-volker pi-success /dev/null )
+  PI_CTL_PIDNS=off wait_launch pidns-off deepseek-pi-volker pi-success /dev/null
   argv_has --no-extensions 'off keeps extension discovery disabled'
   argv_has_pair -e "$ctx" 'off still loads the context extension'
   argv_absent "$extension" 'off loads no PID namespace extension'
@@ -3524,7 +3524,7 @@ check_pidns_switch() {
   clean_worktree
   argv_reset
   : > "$PI_PIDNS_PROBE_LOG"
-  ( export PI_CTL_PIDNS=on; wait_launch pidns-on deepseek-pi-volker pi-success /dev/null )
+  PI_CTL_PIDNS=on wait_launch pidns-on deepseek-pi-volker pi-success /dev/null
   argv_has_pair -e "$extension" 'on loads the fixed PID namespace extension'
   [[ $(pidns_probe_count) == 1 ]] || fail 'on did not probe the shell wrapper exactly once'
 
