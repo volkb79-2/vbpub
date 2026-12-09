@@ -74,9 +74,9 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
   executable lines and 474/474 changed branches covered. Receipt:
   `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T171003-v1001.log`;
   verdict JSON is beside it.
-- The gate immediately before the pre-review evidence-log update at
-  `417d07453542386e47a132cbfb33380c1740a7f9` passed `tester-unified` on `v1001`
-  with R0 and R1 passing and the same
+- The gate of `417d07453542386e47a132cbfb33380c1740a7f9`
+  (`docs(nyxloom): record review follow-up gate`), the last gate before the
+  pre-review head, passed `tester-unified` on `v1001` with R0 and R1 passing and
   1673/1673 executable lines and 474/474 branches covered. Receipt:
   `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T171428-v1001.log`;
   verdict JSON is beside it.
@@ -93,10 +93,14 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
   `nyxloom-trove/reports/nyxloom-pi-review-2026-12-09-harness-follow-up.md`.
 - Compared with the full-series base, NL-84's only content change remains
   `type: "feature"`, required by the backlog schema.
+- Pi OpenDesign Volker verified the record/document fixes through `dc178918` and
+  approved them, with one final correction to the gate ordering phrase above.
+  Verification report:
+  `nyxloom-trove/reports/nyxloom-pi-review-2026-12-09-harness-record-fix-verification.md`.
+- Add the `dc178918` receipt (`T173523`) to the final merge entry.
 
-Pending: Pi OpenDesign Volker verification of these record/document fixes,
-final Codex2 GPT-6-Sol medium series review, local merge, and post-merge
-verification.
+Pending: final Codex2 GPT-6-Sol medium series review, local merge, and
+post-merge verification.
 
 ### First implementation gate
 
