@@ -5036,6 +5036,17 @@ def test_narrow_resolve_template_get_refuses_missing_target_even_with_default(
         )
 
 
+def test_template_targets_get_returns_value_when_not_refused():
+    stored = {"version": "1.0.0"}
+    narrowed = versions._TemplateTargets({"oci.x": stored}, {"oci.x"})
+    assert narrowed.get("oci.x") is stored
+
+    full = versions._TemplateTargets({"oci.x": stored}, None)
+    assert full.get("oci.x") is stored
+    assert full.get("oci.missing", "default") == "default"
+    assert full.get("oci.missing") is None
+
+
 def test_template_target_projection_handles_malformed_saved_shapes():
     assert versions._template_target_from_state({"version": 2.0}, {}, None) is None
     no_source_map = versions._template_target_from_state(
