@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-202: every release now posts `make_latest: "false"`, so a release never takes the repository-wide GitHub "Latest" badge. In a monorepo with per-tool tag prefixes that badge follows whichever tool released last — measured 2026-12-09, `releases/latest` returned the thin pointer release `cmru-latest`. To clear a badge an existing release already holds (this touches OTHER tools' releases, so it is documented, never run automatically): `gh api -X PATCH repos/volkb79-2/vbpub/releases/<id> -f make_latest=false` (`gh api repos/volkb79-2/vbpub/releases/latest --jq .tag_name` names the current holder). The installer `get.py` single-page `resolve_latest_tag` limit stays open as its own item.
+
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
      KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
