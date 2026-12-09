@@ -1733,7 +1733,10 @@ def _native_output_files(
             context_target = _template_target_from_state(state, declaration, owners.get(target_id))
             if context_target is not None:
                 template_targets[target_id] = context_target
-    for target_id, record in previous_oci_targets.items():
+    template_oci_targets = (
+        oci_items if target_ids is None else {**previous_oci_targets, **oci_items}
+    )
+    for target_id, record in template_oci_targets.items():
         if target_id in results or target_id in template_targets or not isinstance(record, dict):
             continue
         declaration = declarations.get(target_id, {})

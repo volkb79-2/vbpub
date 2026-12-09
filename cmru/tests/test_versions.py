@@ -3057,6 +3057,56 @@ def test_full_resolve_clears_last_oci_target_records_and_narrow_preserves(
         assert payload["targets"] == old_targets
 
 
+def test_full_resolve_template_context_excludes_deleted_dated_oci_target(
+    monkeypatch, tmp_path,
+):
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ targets['oci.y'].version }}", encoding="utf-8")
+    rendered_contexts: list[dict[str, object]] = []
+
+    class Rendered:
+        def render(self, **context):
+            rendered_contexts.append(context)
+            return "rendered"
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, source):
+            assert source == "{{ targets['oci.y'].version }}"
+            return Rendered()
+
+    monkeypatch.setitem(
+        sys.modules, "jinja2",
+        types.SimpleNamespace(Environment=Environment, StrictUndefined=object()),
+    )
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    resolved_x = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    versions_dir = tmp_path / "versions"
+    versions_dir.mkdir()
+    (versions_dir / "oci-images-20260924.json").write_text(json.dumps({
+        "generated_by": "cmru versions resolve",
+        "targets": {
+            "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+            "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0"},
+        },
+    }), encoding="utf-8")
+
+    versions._native_output_files(
+        tmp_path, {"oci.x": resolved_x},
+        {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+        now=now,
+        outputs={"custom": {
+            "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+        }},
+        oci_results={"oci.x": resolved_x},
+    )
+
+    assert rendered_contexts
+    assert all("oci.y" not in context["targets"] for context in rendered_contexts)
+
+
 def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
     root_config, _project_root = _estate(
         tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
