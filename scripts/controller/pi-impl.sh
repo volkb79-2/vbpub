@@ -1372,6 +1372,8 @@ if [[ -n $pi_subscription_subaccount ]]; then
       >/dev/null 2>&1; then
     printf 'pi subscription route: %s is not ready (run: PI_CODING_AGENT_DIR=%s pi auth check --provider openai-codex)\n' \
       "openai-codex" "$pi_agent_dir" >&2
+    printf '  a codex login refreshes ONLY the codex copy; reseed pi with: %s/pi-auth-reseed.py --from-codex-home <codex-home> --pi-account %s\n' \
+      "${BASH_SOURCE[0]%/*}" "$pi_subscription_subaccount" >&2
     exit 2
   fi
   # The agent dir owns this subscription's defaults (defaultProvider,

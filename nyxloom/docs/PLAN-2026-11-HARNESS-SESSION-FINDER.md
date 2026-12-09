@@ -7,6 +7,15 @@ reasoning, the code map and the order of work.
 Backlog entries: NL-79, NL-80, NL-81, NL-82 (new, 2026-11-17); NL-46..50, NL-62 (older, with
 2026-11-17 notes). Read NL-79..82 first, then the notes on NL-50.
 
+## Progress — 2026-12-09
+
+- P0-A (NL-79) and P0-B (NL-80) are implemented and recorded fixed in the managed backlog.
+- P0-C (NL-81) now counts distinct matching records and ranks with length-normalized BM25.
+  The measured real-store target ranked 22nd with subagent rows present and 3rd after those
+  rows were omitted from the captured ranking, so it misses the rank-1/2 acceptance oracle;
+  NL-81 remains open. See the dated backlog update and the harness follow-up work log.
+- P1 session cards and the later family/field ranking work remain open; this plan stays active.
+
 ## 1. Intention
 
 The operator asked "find the Claude session about `debian-rollback` so I can continue it".

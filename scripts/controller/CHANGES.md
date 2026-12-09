@@ -6,6 +6,30 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### A missing pi role rules file explains itself; a stale subscription token can be reseeded (2026-12-09)
+- The operator ran `pi-ctl-launch.sh vbpub-assay` (the tmux session name) and got `role rules file
+  is missing: .../PRIME-vbpub-assay.md`: true, but it did not say that the role is the bare topic,
+  which roles exist, or how a new role is started. The refusal now prints all three, including
+  `PI_CTL_PRIME=<abs path>` for a new role; the launch still refuses rather than starting a role with
+  no rules (a role's rules are the contract its context is built from).
+- `pi-impl.sh`'s subscription-route refusal now names `pi-auth-reseed.py`: a `codex login` refreshes
+  only the codex copy, so pi's per-account `auth.json` can stay stale (`invalid`) while the codex
+  route is live. The tool (committed here, previously untracked in the main checkout) re-seeds it, refuses
+  an API-key or already-expired source, and never prints a token.
+- Readiness is measured per agent dir: `PI_CODING_AGENT_DIR=... pi auth check`, not `HOME=...`, whose
+  `credentials_not_configured` is indistinguishable from a dead route (measured 2026-12-09: github2
+  ready/oauth, volker invalid, and a codex `sol` 401 `token_expired` is a codex-route fact only).
+- `tests/test-pi-ctl.sh`: the pane-dies fixture no longer writes the ready file it is meant to die
+  without (the launcher reported success and the lane went red), and the new refusal wording is pinned
+  (session name -> bare role, `PI_CTL_PRIME`). `run-suite.sh` syntax-checks `pi-auth-reseed.py`.
+
+### A tmux session that already exists no longer blocks a pi restart (operator 2026-12-09)
+- The operator held three windows in `vbpub-hostobs` and found the restart refused: `pi-ctl-launch.sh` treated tmux `has-session` as "a pi is running", so quitting pi left no supported way back into the role.
+- The role's liveness fact is its kernel flock (`locks/<role>.lock`, taken by the pane and inherited by pi), which is also what the pane's extension verifies in `/proc/self/fdinfo`. Now: a live lock still refuses (same message, naming the lock); with no session the launcher creates one as before; with a session it adds a DETACHED new window (`tmux new-window -d -P -F '#{window_id}'`), leaving the operator's windows and their current window untouched. It prints `added-window-to-existing-session` or `created-session` on stderr.
+- The readiness loop follows the window id from `-P -F` (`list-panes -t @N`) instead of `has-session`, which with a reused session never goes false: a pane that died would otherwise be reported as a slow start after the full timeout. The failures now have distinct wording (`exited before signalling extension session_start` vs `did not signal ... within N seconds` vs, for a pane that wrote its token and then vanished, `signalled extension session_start but its pane is no longer running`), and the saved session id is unchanged in all three, so the next launch resumes the same conversation.
+- Readiness is a signal, not a life: the launcher confirms the pane window still exists after the token matches, because the lane caught it announcing `Started` for a controller that had already exited. `Started` may only claim what the comparison behind it proves.
+- `tests/test-pi-ctl.sh`: the old "existing tmux session was not refused" assertion is inverted — the fake tmux gains `new-window`, `list-panes` and `-P -F` window ids, and the test pins that a reused session gets a window (not a second session), keeps the saved id, forwards no ambient key, and that a dying pane reports an exit rather than a timeout. The fake also records each launch call's pane command in its own file: after a launch the launcher calls `list-panes`, so "the last argument of all tmux calls" is the window id, and the lane below caught exactly that assumption.
+- Docs: `README.md` (WHAT, in the pi-sub-controller section), `docs/CONSUMERS.md` "Restart a pi sub-controller whose tmux session already exists" (paste-ready recipe, and why the command belongs in the operator's shell rather than in a tool call), `docs/DESIGN-GUIDE.md` "Why the tmux session is not a liveness fact" (WHY).
 ### Every controller default has one home, and a check keeps it there (config sweep, operator 2026-12-09)
 - The operator's directive — "centralize the config into config file, move every config setting/hard coded value out of all controller scripts so we have a single point to look at and no surprises" — is the rule `AGENTS.md` already states, but it was enforced by `tests/test-controller-config.sh` over five entrypoints and a fixed key list. **53 literal defaults** therefore survived in 17 other scripts, including `RESUME_READ_CAP_*`, `CONTROLLER_REMOTE_*`, the remote gate slot model, the pi-ctl CLI's sizes and the status thresholds.
 - All of them are now keys in `.env.controller` with the SAME value and the same meaning, each carrying an `@source <file>:<line>` provenance comment, and the scripts read them with `${KEY:?}` so a missing configuration refuses loudly instead of inventing a value. Two scripts that never loaded the configuration now do (`pi-ctl-send.sh`, `resume-read.sh`), and `dev` imports the two `AGENT_DEV_*` keys it needs through the loader it already used for the host list.

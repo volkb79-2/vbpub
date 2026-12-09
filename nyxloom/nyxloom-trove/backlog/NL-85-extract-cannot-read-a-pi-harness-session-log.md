@@ -2,13 +2,20 @@
 kind: backlog-entry
 schema_version: 1
 id: NL-85
-title: "`nyxloom extract` cannot read a pi harness session log; --format has no pi reader"
-status: open
-type: "enhancement"
-severity: "medium"
-component: "session-extract"
-provenance: "vbpub-rollback, 2026-12-05, while reading back the AGC-6 interview from a pi-launched session"
-filed_date: "2026-12-05"
+title: '`nyxloom extract` cannot read a pi harness session log; --format has no pi
+  reader'
+status: fixed
+type: feature
+severity: medium
+component: session-extract
+provenance: vbpub-rollback, 2026-12-05, while reading back the AGC-6 interview from
+  a pi-launched session
+filed_date: '2026-12-05'
+closed_date: '2026-12-09'
+closed_reason: Pi is now registered for auto-detected and explicit extract, lossless,
+  report, and session-list use; the adapter handles stored sessions and Pi JSON run
+  streams, and the CLI supports its readback presets. The 2026-12-09 work adds grammar
+  freshness and adapter coverage.
 ---
 
 ## Observed mechanism and reproduction

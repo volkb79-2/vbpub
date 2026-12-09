@@ -53,7 +53,7 @@ paths); `test_probe_failures_and_unreadable_metadata_degrade_to_a_result_never_a
   probe now passes `python=sys.executable`: without it the library puts its own install directory first on
   `PYTHONPATH`, and in the gate image that directory holds an older installed cmru, so the probe tested the wrong
   code (coverage lane failure `top-level help omits registered verb 'doctor'`, fixed).
-- **T5** `tests/test_w2_pkg5_exploration_verbs.py`: for worktrees, status, resolve, versions check, doctor,
+- **T5** `tests/test_w2_pkg5_exploration_verbs.py`: for worktrees, status, resolve, the former versions check (now preview), doctor,
   skills list/check, handler wheel-validate/tarball-validate and dependencies/standards/tool-deps WITHOUT their write
   flag, a fixture git repo (valid orchestration config, committed) is snapshotted before and after: every file (path,
   mode, sha256, symlink target), `for-each-ref`, HEAD, `status --porcelain --ignored`, `worktree list`, `stash list`.
@@ -240,9 +240,9 @@ left; the "unchanged" clusters were classified from their function and message, 
 - **#3**: T5's fixture is now a two-project config (`beta` vendors a tool dependency on `alpha`; the root declares a
   `pypi.requests` version target). `handler wheel-validate`/`tarball-validate` pass `--prefix`, set the env they need
   and fake `validate_latest_release`, so they run and print `alpha latest: 1.0.0` (asserted). `tool-deps` prints
-  `integrity PASS` for the vendored file; `versions check` reaches the declared pypi URL and refuses offline (asserted
+  `integrity PASS` for the vendored file; the former `versions check` reaches the declared pypi URL and refuses offline (asserted
   on stderr). Found while doing it: the old fixture patched only `cmru.release.urlopen`, so `tool-deps` and
-  `versions check` reached the REAL network (GitHub 404, pypi). The fixture now patches `cmru.release/tool_deps/cli/ghcr`
+  the former `versions check` reached the REAL network (GitHub 404, pypi). The fixture now patches `cmru.release/tool_deps/cli/ghcr`
   `urlopen` and `version_registry._urlopen`, and blocks `socket.connect` and `getaddrinfo`.
 - **#4**: three tests in `test_cli_spec_inventory.py`: every verb the "Verb semantics" table names is registered; every
   registered leaf has a row or is on the explicit `_GRAMMAR_ONLY` list (`skills *`, `doctor`); the list itself may not

@@ -13,6 +13,8 @@ filed_by: "Claude (cgprofile 1.1.0 pre-release review)"
 spec_owner: "cgroup-profiler gate"
 priority: 3
 filed_date: "2026-10-27"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (b23a13f0a). `requirements-report.txt` now pins `coverage==7.16.2` (7.17.0 was released 2026-10-22, under the 14-day buffer; 7.16.2 is the newest qualifying release). Only that line was added rather than a full `--relock` …"
 ---
 
 ## Observed

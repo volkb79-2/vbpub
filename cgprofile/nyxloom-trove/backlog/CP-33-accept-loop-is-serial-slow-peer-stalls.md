@@ -13,6 +13,8 @@ filed_by: "Claude (cgprofile 1.1.0 pre-release review)"
 spec_owner: "cgroup-profiler daemon"
 priority: 2
 filed_date: "2026-10-27"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (05ea66bda). `_accept_loop` hands every connection to its own thread (`_admit_connection`); a reader slot (32) covers only the request-line read, a handler slot (16) wraps `_dispatch` (`_dispatch_admitted`), a watch slot …"
 ---
 
 ## Observed (code reading, not a live incident)

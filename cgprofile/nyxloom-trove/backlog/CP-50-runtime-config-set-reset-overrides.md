@@ -12,6 +12,7 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler daemon"
 priority: 2
 filed_date: "2026-11-04"
+closed_reason: "FIXED, daemon half (cgp2 package 3: 994ecb972 daemon_config, 1c7df3d53 / d9347fe21 `config`, `config-set`, `config-reset` verbs with the persisted overrides layer, bef71678a `cgpd config check` / `reload [--reset-overrides]`). The cgpctl …"
 ---
 
 ## Problem
