@@ -11,6 +11,7 @@ from fleetd.cli import main
 from fleetd import cli
 from fleetd.contracts import ContractError
 from fleetd.transport import FakeTransport
+from host_facts_v2 import write_host_facts_v2, write_host_set_v2
 from test_campaign import _plan
 
 
@@ -23,10 +24,10 @@ def test_facts_validate_cli_reports_valid_record(capsys):
     assert capsys.readouterr().out == "valid host-facts/1\n"
 
 
-def test_guard_validate_cli_reports_valid_file(capsys):
-    status = main(["guard", "validate", str(FIXTURES / "guard.valid.toml")])
-    assert status == 0
-    assert capsys.readouterr().out == "valid guard.toml\n"
+def test_facts_validate_cli_reports_host_facts_v2(tmp_path, capsys):
+    facts = write_host_facts_v2(FIXTURES / "host-facts.valid.json", tmp_path / "host-facts-v2.json")
+    assert main(["facts", "validate", str(facts)]) == 0
+    assert capsys.readouterr().out == "valid host-facts/2\n"
 
 
 @pytest.mark.parametrize(
@@ -34,8 +35,6 @@ def test_guard_validate_cli_reports_valid_file(capsys):
     [
         ["facts", "validate", str(FIXTURES / "work-request.valid.json")],
         ["facts", "validate", str(FIXTURES / "missing.json")],
-        ["guard", "validate", str(FIXTURES / "missing.toml")],
-        ["guard", "validate", str(FIXTURES / "work-request.valid.json")],
     ],
 )
 def test_cli_validation_errors_are_reported_with_nonzero_status(argv, capsys):
@@ -46,12 +45,7 @@ def test_cli_validation_errors_are_reported_with_nonzero_status(argv, capsys):
     assert capsys.readouterr().err.startswith("[ERROR] ")
 
 
-def test_non_utf8_guard_file_and_oversized_integers_are_input_errors_not_tracebacks(tmp_path, capsys):
-    binary = tmp_path / "guard.toml"
-    binary.write_bytes(b"\xff\xfe")
-    assert main(["guard", "validate", str(binary)]) == 2
-    assert capsys.readouterr().err.startswith("[ERROR] ")
-
+def test_oversized_integers_are_input_errors_not_tracebacks(tmp_path, capsys):
     # A candidate memory figure too large for float arithmetic is refused with exit 2.
     candidates = tmp_path / "candidates.json"
     candidates.write_text(
@@ -65,8 +59,9 @@ def test_non_utf8_guard_file_and_oversized_integers_are_input_errors_not_traceba
         "unit_seconds_ref=95\nefficient_upper_bound=2\n",
         encoding="utf-8",
     )
+    hosts = write_host_set_v2(FIXTURES / "fleet-host-set.valid.json", tmp_path / "hosts-v2.json")
     status = main([
-        "plan", "r2", "--candidates", str(candidates), "--hosts", str(FIXTURES / "fleet-host-set.valid.json"),
+        "plan", "r2", "--candidates", str(candidates), "--hosts", str(hosts),
         "--demand", str(demand),
     ])
     assert status == 2
@@ -126,12 +121,13 @@ def test_plan_cli_pins_clean_execution_context_and_rejects_unknown_transport(mon
         "unit_seconds_ref=95\nefficient_upper_bound=2\n",
         encoding="utf-8",
     )
+    hosts = write_host_set_v2(FIXTURES / "fleet-host-set.valid.json", tmp_path / "hosts-v2.json")
     monkeypatch.setattr(cli, "_execution_context", lambda: {
         "schema": "fleet-plan-execution/1", "commit": "a" * 40, "project": "."
     })
     args = [
         "plan", "r2", "--candidates", str(candidates), "--hosts",
-        str(FIXTURES / "fleet-host-set.valid.json"), "--demand", str(demand),
+        str(hosts), "--demand", str(demand),
     ]
     assert main(args) == 0
     plan = json.loads(capsys.readouterr().out)

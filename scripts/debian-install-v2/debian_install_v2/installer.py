@@ -19,8 +19,16 @@ import urllib.request
 from collections.abc import Iterable
 
 from . import inuse_partition_editor
+from . import root_backends
 from .actions import ActionError, ActionTimeout, ActionUnreapable, HostActions
-from .config import Config, ConfigError, load_config, persisted_config_data, resolve_notify_backend
+from .config import (
+    IO_BENCHMARK_OUTER_TIMEOUT_S,
+    Config,
+    ConfigError,
+    load_config,
+    persisted_config_data,
+    resolve_notify_backend,
+)
 from .disk_layout import GIB, automatic_swap_size_gb
 from . import layout_policy
 from .host_facts import _code, collect_host_facts, format_facts_html
@@ -97,6 +105,7 @@ CLOUD_INIT_USER_DATA_CACHE_FILES = (
 # Fixed outside cloud-init's cache and independent of the profile-selected
 # state_dir. A retained NoCloud ISO can run runcmd again after `cloud-init clean`.
 INSTALL_COMPLETE_MARKER = "/var/lib/vbpub/install-v2-complete"
+ROLLBACK_STATE_COMMAND = "/usr/local/sbin/dr-state"
 
 # LT-F-r1002-01: stage2's apt-get exited 100 because unattended-upgrade (started
 # by apt-daily-upgrade.service 4 s earlier) held the dpkg lock. Every apt-get the
@@ -135,10 +144,10 @@ _APT_SERVICES = ("apt-daily.service", "apt-daily-upgrade.service")
 # with it are ever pruned by a successful stage2.
 CONTROLLER_KEY_MARKER = "vbpub-controller-ephemeral-"
 
-# Installer iobench runs against the planned, unformatted raw partition.
-# iobench's veryquick profile has a 210 s hard budget; this outer bound leaves
-# room for process startup and result persistence without an unbounded wait.
-IOBENCH_OUTER_TIMEOUT_S = 270
+# Installer iobench temporarily uses the planned, unformatted tail-swap span.
+# The rung is config.io_benchmark_profile; its outer bound is iobench's own
+# hard budget for that rung plus 60 s (config.IO_BENCHMARK_OUTER_TIMEOUT_S, the
+# one table). That bound only stops an unbounded wait; it is not the budget.
 IOBENCH_RESULT_KEYS = ("rbps", "rseqiops", "rrandiops", "wbps", "wseqiops", "wrandiops")
 # A terminal step status means cleanup was already verified; resume skips it.
 # "failed" is deliberately NOT terminal: it means cleanup could not be
@@ -204,6 +213,30 @@ def _is_docker_interface(name: object) -> bool:
     return isinstance(name, str) and re.fullmatch(r"docker0|br-[0-9a-f]{12}|veth[0-9a-f]+", name) is not None
 
 
+def _swap_total_clause(requested_gb: int | None, achieved_mib: int | None) -> str:
+    """The one sentence naming both the requested and the achieved swap total.
+
+    The target is split into aligned 1 MiB tail partitions and each partition
+    is floored again, so a plan can allocate less than the configured target
+    (2 GiB over 3 partitions reaches 2046 of 2048 MiB). The requested figure
+    alone therefore overstates the plan, and the achieved figure alone hides
+    what was configured. Both surfaces that show a swap total and the
+    swap-activation step detail render THIS text, so they cannot drift apart.
+
+    The wording names the pair neutrally, and says "short of" only when the
+    plan really holds less than was requested: a retained pre-root swap larger
+    than the target yields MORE than the configured total (5 GiB retained
+    against a 4 GiB request), and "5120 of 4096 MiB achieved" read as a
+    shortfall clause while describing an over-delivery (review finding D3).
+    """
+    if requested_gb is None or achieved_mib is None:
+        return ""
+    requested_mib = requested_gb * 1024
+    if achieved_mib < requested_mib:
+        return f"achieved {achieved_mib} MiB against a requested {requested_mib} MiB, short of the target"
+    return f"achieved {achieved_mib} MiB against a requested {requested_mib} MiB"
+
+
 def _split_for_telegram(message: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
     """Split `message` into <= `limit`-char chunks for Telegram's sendMessage.
 
@@ -239,6 +272,7 @@ class Installer:
     ):
         self.config = config
         self.actions = actions
+        self._inspect_on_resume = False
         self.state = StateStore(config.state_dir)
         self.state.dry_run = actions.dry_run
         self._notify_stage = "stage1"
@@ -247,6 +281,7 @@ class Installer:
         # One line for the "Install complete" milestone (scores + result URL; never the claim link).
         self._cpu_benchmark_note = ""
         self.release = ""
+        self.root_fs = "ext4"
         self.root_disk = ""
         self.root_partition_path = ""
         self.root_number = 0
@@ -261,13 +296,23 @@ class Installer:
         # True while the failure guard runs its bookkeeping: telegram-verbose
         # step posts are suppressed so the ONE failure post is the first message.
         self._in_failure_handling = False
+        self._completion_marker = Path(config.state_dir) / "stage2_done"
+        self._stage2_complete = (
+            self._completion_marker.exists() or self._completion_marker.is_symlink()
+        )
         if inspect_host:
             self.inspect()
+
+    @property
+    def stage2_complete(self) -> bool:
+        """Whether a completed stage two makes resume a pure no-op."""
+        return self._stage2_complete
 
     def inspect(self) -> None:
         """Read release and root device from the host (can raise: call it inside failure_guard)."""
         self.release = self._detect_release()
         self.root_disk, self.root_partition_path, self.root_number = self._discover_root()
+        self._validate_root_config()
 
     def _run(
         self,
@@ -306,14 +351,77 @@ class Installer:
 
     def _discover_root(self) -> tuple[str, str, int]:
         if self.actions.dry_run:
+            self.root_fs = "ext4"
             return "vda", "/dev/vda3", 3
-        root = self._run(["/usr/bin/findmnt", "-n", "-o", "SOURCE", "/"], "find root device")
-        if not root.startswith("/dev/"):
-            raise HostIdentityRefusal(f"root is not a plain block-device mount: {root!r}")
-        match = re.fullmatch(r"/dev/(?P<disk>.+?)(?:p)?(?P<number>[0-9]+)", root)
+        output = self._run(
+            ["/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE", "--nofsroot", "/"],
+            "find root device and filesystem type",
+        )
+        lines = [line for line in output.splitlines() if line.strip()]
+        if len(lines) != 1:
+            raise HostIdentityRefusal(f"root mount discovery did not return exactly one row: {output!r}")
+        fields = lines[0].split()
+        if len(fields) != 2:
+            raise HostIdentityRefusal(f"root mount discovery is malformed: {lines[0]!r}")
+        source, filesystem = fields
+        self.root_fs = filesystem
+        if "[" in source or "]" in source:
+            raise HostIdentityRefusal(
+                f"root mount source still contains a btrfs subvolume suffix: {source!r}; "
+                "findmnt --nofsroot is required"
+            )
+        if filesystem == "zfs":
+            # Discovered here so the root-aware config check can refuse it with
+            # layout_policy's named root_fs_unsupported code before state or
+            # any host mutation.
+            return "", source, 0
+        if not source.startswith("/dev/"):
+            raise HostIdentityRefusal(f"root is not a plain block-device mount: {source!r}")
+        match = re.fullmatch(r"/dev/(?P<disk>.+?)(?:p)?(?P<number>[0-9]+)", source)
         if not match:
-            raise HostIdentityRefusal(f"cannot derive root disk and partition number from {root!r}")
-        return match.group("disk"), root, int(match.group("number"))
+            raise HostIdentityRefusal(f"cannot derive root disk and partition number from {source!r}")
+        if filesystem == "btrfs":
+            self._require_single_btrfs_device(source)
+        return match.group("disk"), source, int(match.group("number"))
+
+    def _require_single_btrfs_device(self, source: str) -> None:
+        output = self._run(
+            ["/usr/bin/btrfs", "filesystem", "show", "--raw", source],
+            "verify the btrfs root backing-device count",
+        )
+        device_ids = re.findall(r"^\s*devid\s+([0-9]+)\b", output, re.MULTILINE)
+        if len(device_ids) > 1:
+            raise HostIdentityRefusal(
+                "root_multi_device: a btrfs root must be backed by exactly one device"
+            )
+        if len(device_ids) != 1:
+            raise HostIdentityRefusal(
+                "root_device_list_unavailable: cannot establish the btrfs backing-device list"
+            )
+
+    def _validate_root_config(self) -> None:
+        """Apply the discovered root filesystem before state or host mutation."""
+        if (
+            self.root_fs == "ext4"
+            and self.config.schema_version == 1
+            and not self.config.run_io_benchmark
+        ):
+            # Legacy ext4 plans keep their pre-btrfs validation and error
+            # ordering, including direct Config construction in old tests.
+            return
+        try:
+            self._disk_spec()
+        except InstallerError as exc:
+            # A root/config mismatch is still a "do not touch this host" refusal:
+            # the failure guard posts it without installing a key or state.
+            raise HostIdentityRefusal(str(exc)) from exc
+
+    def _is_btrfs_root(self) -> bool:
+        return getattr(self, "root_fs", "ext4") == "btrfs"
+
+    def _root_backend(self) -> root_backends.RootBackend:
+        """The filesystem-specific half of the plan (see root_backends.py)."""
+        return root_backends.backend_for(getattr(self, "root_fs", "ext4"))
 
     @property
     def _partition_base(self) -> str:
@@ -343,13 +451,16 @@ class Installer:
         )
         retained_swap = ""
         tail_swap = ""
+        achieved_swap = ""
         if plan["swap_policy"] == "on":
             retained_swap = f"{plan['swap_retained_before_root_gb']:.2f} GiB kept before root"
             tail_swap = f"{plan['swap_after_root_gb']:.2f} GiB after root"
+            achieved_swap = _swap_total_clause(plan["swap_total_gb"], plan.get("swap_achieved_mib"))
+        root_detail = f"-> {plan['new_root_size_sectors']} sectors"
         plan_lines = [
             "<b>Install plan</b>",
             f"Release: {_code(self.release)} | Root: {_code(plan['root_device'])} "
-            f"-> {plan['new_root_size_sectors']} sectors",
+            f"{root_detail}",
             f"Disk policy: root={_code(str(plan['root_policy']))}, "
             f"swap={_code(str(plan['swap_policy']))}, "
             f"swap total={_code(swap_total)}",
@@ -357,8 +468,15 @@ class Installer:
         if plan["partitioning"]:
             plan_lines.append(
                 f"Partitioning: {_code(json.dumps(plan['partitioning'], sort_keys=True))}; "
-                f"{len(plan['data_partitions'])} planned data/raw partition(s) in front of the end-of-disk swap "
+                f"{len(plan['data_partitions'])} planned data-area partition(s) in front of the end-of-disk swap "
                 "(see README \"Disk layout\")"
+            )
+        if plan.get("data_subvolumes"):
+            plan_lines.append(
+                "Btrfs data subvolumes: " + ", ".join(
+                    f"{_code(volume['name'])} -> {_code(volume['mount'])}"
+                    for volume in plan["data_subvolumes"]
+                )
             )
         plan_lines.append("Resolved disk table (GiB):")
         plan_lines.extend(
@@ -369,6 +487,7 @@ class Installer:
             plan_lines.append(
                 f"Swap allocation: {_code(retained_swap)}, {_code(tail_swap)} "
                 f"({plan['swap_partition_count']} partitions)"
+                + (f"; {_code(achieved_swap)}" if achieved_swap else "")
             )
         for swap in plan["swap_partitions"]:
             plan_lines.append(f"Swap partition: {_code(swap['device'])} ({swap['sectors']} sectors)")
@@ -566,7 +685,17 @@ class Installer:
                 _LOG.warning("could not build/send initial report notification: %s", exc)
         self._stage1()
 
-    def resume(self) -> None:
+    def resume(self) -> bool:
+        if self._completion_marker.exists() or self._completion_marker.is_symlink():
+            self._stage2_complete = True
+            # A rerun after completion is a pure no-op: no plan, notifications,
+            # host actions, or another host-setup snapshot.
+            return False
+        if self._inspect_on_resume and self.root_partition_path == "":
+            # The resume CLI constructs without inspection so a completed
+            # rerun stays a no-op. Every unfinished run still needs the root's
+            # filesystem type to choose the btrfs or ext4 stage-two path.
+            self.inspect()
         # Stage2 appends to custom_script.output2 (systemd StandardOutput=append:
         # creates it 0644), so restrict /root/custom_script* before anything can
         # write to or fail around it.
@@ -597,6 +726,7 @@ class Installer:
             telegram_chat_id=self.config.telegram_chat_id,
             mattermost_webhook_url=self.config.mattermost_webhook_url,
         )
+        self._validate_root_config()
         if self.config.credential_mode == "systemd":
             # systemd supplies this path for LoadCredential= entries. Resolve
             # that runtime fact rather than guessing its private directory.
@@ -633,14 +763,20 @@ class Installer:
                 self.state.save(telegram_thread_id=thread_id)
         self.state.save(phase="stage2", status="running")
         self._notify("<b>Resumed stage2</b> after reboot.", event="resumed after reboot", status="run")
+        stage2_returned = False
         try:
             self._stage2()
-            self.state.save(status="success", phase="done")
-            if not self.actions.dry_run:
-                Path(self.config.state_dir, "stage2_done").touch(mode=0o600)
+            stage2_returned = True
+            if not self._is_btrfs_root():
+                self.state.save(status="success", phase="done")
+                if not self.actions.dry_run:
+                    self._completion_marker.touch(mode=0o600)
+            self._stage2_complete = True
+            # The host-setup snapshot is the last change to the OS state.
             # Only NOW, after the marker external pollers watch for already
-            # exists on disk: this used to run inside _stage2() itself,
-            # BEFORE this marker was ever touched. Live-confirmed
+            # exists on disk, revoke the controller key: this used to run
+            # inside _stage2() itself, BEFORE this marker was ever touched.
+            # Live-confirmed
             # 2026-09-09 (v1001 round 12, the first fully successful
             # install this whole effort): scp-api-install-host.py's own
             # completion poller authenticates with this exact controller
@@ -666,12 +802,17 @@ class Installer:
                 io_event = f", {self._iocost_note}" if self._iocost_note else ""
                 cpu_note = f"\n\n{_code(self._cpu_benchmark_note)}" if self._cpu_benchmark_note else ""
                 cpu_event = f", {self._cpu_benchmark_note}" if self._cpu_benchmark_note else ""
+                skip_note = self._completion_skip_summary()
+                skip_text = f"\n\n{_code(skip_note)}" if skip_note else ""
                 self._notify(
                     f"<b>Install complete</b> (duration: {duration})"
-                    f"{key_note}{io_note}{cpu_note}\n\n{facts_html}",
+                    f"{key_note}{io_note}{cpu_note}{skip_text}\n\n{facts_html}",
                     event=f"install complete (duration {duration}){key_event}{io_event}{cpu_event}", status="ok",
                 )
         except BaseException as exc:
+            if self._is_btrfs_root() and not stage2_returned:
+                self._completion_marker.unlink(missing_ok=True)
+                self._stage2_complete = False
             self.state.save(status="failed", phase="stage2", last_error=str(exc))
             self._restore_apt_timers_after_failure()
             try:
@@ -688,6 +829,27 @@ class Installer:
             if delivered:
                 self.state.save(failure_notified_at=datetime.now(timezone.utc).isoformat())
             raise
+        return True
+
+    def _completion_skip_summary(self) -> str:
+        """Return the operator-visible btrfs skip summary for the completed run."""
+        if not self._is_btrfs_root():
+            return ""
+        try:
+            steps = self.state.load().get("steps", {})
+        except Exception:
+            return ""
+        names = (
+            "root_shrink", "root_resize", "root_cap_guards",
+            "swap_partitions", "io_benchmark", "iocost",
+            "health_gate", "cloud_init_cache_cleanup", "host_setup_snapshot",
+        )
+        shown = []
+        for name in names:
+            step = steps.get(name, {})
+            if step.get("status") in {"skipped", "warned", "failed"} and step.get("detail"):
+                shown.append(f"{name}: {step['detail']}")
+        return "Btrfs skips/warnings: " + "; ".join(shown) if shown else ""
 
     def status(self) -> dict[str, object]:
         state = self.state.load()
@@ -708,6 +870,19 @@ class Installer:
         }
 
     def show_plan(self) -> dict[str, object]:
+        preview_partitioning = {
+            key: value for key, value in (self.config.partitioning or {}).items()
+            if key != "iobench_raw_gb"
+        }
+        if self._is_btrfs_root() and self.actions.dry_run:
+            # TODO B1: a btrfs root plan is made of the LIVE root partition's
+            # geometry, which a dry run does not have (`_disk_facts` would
+            # invent an ext4-shaped disk). Refuse rather than preview a table
+            # that describes a host nobody measured.
+            raise InstallerError(
+                "btrfs_plan_requires_real_geometry: a btrfs root plan needs the live disk "
+                "geometry, which a dry run does not have; run the plan against the host"
+            )
         partitions, new_root_size, shrink_needed = self._resolve_swap_plan()
         plan_path = Path(self.config.state_dir) / "partition-plan.sfdisk"
         if plan_path.is_file():
@@ -749,8 +924,7 @@ class Installer:
         add_row("root", self.root_number, root_start, new_root_size,
                 f"PARTLABEL={root_name}" if root_name else "")
         for (number, start, size), data in zip(planned, spec.entries()):
-            add_row("iobench raw" if data.partlabel == layout_policy.IOBENCH_PARTLABEL else "data",
-                    number, start, size, f"PARTLABEL={data.partlabel}")
+            add_row("data", number, start, size, f"PARTLABEL={data.partlabel}")
         if self.config.swap_policy == "on":
             planned_swaps = [
                 (number, int(entry["start"]), int(entry["size"]), f"vbpub-swap-pre{offset}")
@@ -771,7 +945,7 @@ class Installer:
         # Represent free space between planned extents explicitly. This is
         # normally the intentional reserve or the alignment gap after a kept root.
         managed = sorted(
-            (row for row in table_rows if row["entry"] in {"root", "data", "iobench raw", "swap"}),
+            (row for row in table_rows if row["entry"] in {"root", "data", "swap"}),
             key=lambda row: int(row["start"]),
         )
         for left, right in zip(managed, managed[1:]):
@@ -790,6 +964,16 @@ class Installer:
             if self.config.swap_policy == "on"
             else None
         )
+        # The ACHIEVED total: what the planned partition table actually holds,
+        # retained pre-root swaps included. Reported beside `swap_total_gb`
+        # (the configured target) rather than in place of it, because
+        # _initial_report_message() and bootstrap._render_plan() both render
+        # swap_total_gb as the target.
+        swap_achieved_mib = (
+            sum(size for _number, _start, size, _label in planned_swaps) // layout_policy.MIB_SECTORS
+            if self.config.swap_policy == "on"
+            else None
+        )
         tail_total_gb = (
             sum(size for number, _start, size, _label in planned_swaps if number not in retained) * 512 / GIB
             if self.config.swap_policy == "on"
@@ -798,6 +982,7 @@ class Installer:
         return {
             "run_id": self.state.load().get("run_id") if (Path(self.config.state_dir) / "state.json").is_file() else "",
             "release": self.release,
+            **self._root_fs_plan_keys(spec),
             "root_device": self.root_partition_path,
             "new_root_size_sectors": new_root_size,
             "root_shrink_check": (
@@ -806,22 +991,16 @@ class Installer:
                 else "not required"
             ),
             "root_policy": self._root_policy(),
-            "partitioning": self.config.partitioning or {},
+            "partitioning": preview_partitioning,
             "data_partitions": [
                 {"device": f"{self._partition_base}{number}", "start": start, "sectors": size,
                  "partlabel": data.partlabel}
                 for (number, start, size), data in zip(planned, spec.entries())
-                if data.partlabel != layout_policy.IOBENCH_PARTLABEL
             ],
-            "iobench_partition": next((
-                {"device": f"{self._partition_base}{number}", "start": start, "sectors": size,
-                 "partlabel": data.partlabel}
-                for (number, start, size), data in zip(planned, spec.entries())
-                if data.partlabel == layout_policy.IOBENCH_PARTLABEL
-            ), None),
             "plan_table": table_rows,
             "swap_policy": self.config.swap_policy,
             "swap_total_gb": swap_total,
+            "swap_achieved_mib": swap_achieved_mib,
             "swap_retained_before_root_gb": retained_total_gb,
             "swap_after_root_gb": tail_total_gb,
             "swap_partition_count": len(planned_swaps),
@@ -830,6 +1009,24 @@ class Installer:
                 for number, start, size, label in planned_swaps
             ],
             "sfdisk_plan": plan_text,
+        }
+
+    def _root_fs_plan_keys(self, spec: layout_policy.DiskSpec) -> dict[str, object]:
+        """The plan keys that name the discovered root filesystem (and, on
+        btrfs, its data subvolumes).
+
+        Both roots now return the SAME resolved plan (root growth, data-area
+        partitions, swap): only these two keys differ, so a caller cannot get a
+        layout-free preview for a btrfs root.
+        """
+        if not self._is_btrfs_root():
+            return {}
+        return {
+            "root_fs": "btrfs",
+            "data_subvolumes": [
+                {"name": volume.name, "mount": volume.mount, "nocow": volume.nocow}
+                for volume in spec.data.volumes
+            ],
         }
 
     def verify(self) -> None:
@@ -1877,23 +2074,35 @@ MaxFileSec=1month
         detail = self.config.zswap_compressor + (f"; best-effort apply failed: {'; '.join(errors)}" if errors else "")
         self._mark_step("zswap_config", "warned" if errors else "success", detail)
 
-    def _load_io_benchmark_result(self) -> dict[str, int] | None:
-        """The persisted benchmark coefficients, or None when absent/invalid."""
+    def _read_io_benchmark_record(self) -> tuple[dict[str, int] | None, list[str]]:
+        """The persisted coefficients (None unless all six are positive) and the keys that are not.
+
+        One reader for the step and for io.cost: the runner writes these once,
+        and no consumer may invent a value for a key the record does not carry.
+        """
         path = Path(self.config.state_dir) / "io-benchmark.json"
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
-            return None
+            return None, list(IOBENCH_RESULT_KEYS)
         results = record.get("results") if isinstance(record, dict) else None
         if not isinstance(results, dict):
-            return None
+            return None, list(IOBENCH_RESULT_KEYS)
         values: dict[str, int] = {}
+        missing: list[str] = []
         for key in IOBENCH_RESULT_KEYS:
             value = results.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                return None
+                missing.append(key)
+                continue
             values[key] = value
-        return values
+        if missing:
+            return None, missing
+        return values, []
+
+    def _load_io_benchmark_result(self) -> dict[str, int] | None:
+        """The persisted benchmark coefficients, or None when absent/invalid."""
+        return self._read_io_benchmark_record()[0]
 
     def _remove_iocost_units(self) -> None:
         """Drop a previously installed io.cost unit (no valid result any more)."""
@@ -1906,6 +2115,17 @@ MaxFileSec=1month
 
     def _configure_iocost(self) -> None:
         """io.cost for the root disk from the benchmark; skipped (not failed) without a result."""
+        if self._is_btrfs_root():
+            # IC-M1a has no supported install benchmark target and does not import a Q-A
+            # result. A stale file from another run must not configure io.cost
+            # behind that contract.
+            self._remove_iocost_units()
+            note = (
+                "iocost_not_configured_btrfs: install-time benchmark import on a btrfs root is pending"
+            )
+            self._mark_step("iocost", "skipped", note)
+            self._iocost_note = note
+            return
         if not self.config.iocost_enabled:
             # A re-run with iocost off must not leave an earlier unit configuring io.cost at boot.
             self._remove_iocost_units()
@@ -2089,10 +2309,11 @@ MaxFileSec=1month
         return entries
 
     @staticmethod
-    def _geometry_for_comparison(attrs: dict[str, str]) -> dict[str, str | None]:
-        """Project a parsed partition-entry dict down to the fields a
-        write plan actually controls (start/size/type), case-folding
-        type. Live-confirmed 2026-09-09 (v1001 round 9, this same
+    def _geometry_for_comparison(
+        attrs: dict[str, str], *, include_name: bool = True,
+    ) -> dict[str, str | None]:
+        """Project parsed entries to controlled geometry, optionally including the GPT name.
+        Type is case-folded. Live-confirmed 2026-09-09 (v1001 round 9, this same
         readback-verification diagnostic's own first live outing): a
         raw dict `!=` between the in-memory plan and a real `sfdisk
         --dump` readback flags EVERY real write as a mismatch, not just
@@ -2103,11 +2324,14 @@ MaxFileSec=1month
         differences, undoing otherwise-successful partitioning. Compare
         only what the plan itself constrains.
         """
-        return {
+        geometry: dict[str, str | None] = {
             "start": attrs.get("start"),
             "size": attrs.get("size"),
             "type": (attrs.get("type") or "").upper(),
         }
+        if include_name:
+            geometry["name"] = attrs.get("name")
+        return geometry
 
     @staticmethod
     def _partition_number_ranges(numbers: Iterable[int]) -> list[str]:
@@ -2130,6 +2354,9 @@ MaxFileSec=1month
         current: dict[int, dict[str, str]],
         plan: dict[int, dict[str, str]],
         new_root_size: int,
+        *,
+        allow_swap_span: bool = False,
+        expected_swap_span: tuple[int, int, int] | None = None,
     ) -> None:
         root_current = current.get(self.root_number)
         root_plan = plan.get(self.root_number)
@@ -2166,6 +2393,7 @@ MaxFileSec=1month
             if (
                 number != self.root_number and start >= before_end
                 and not self._is_swap_partition(entry) and not self._is_data_partition(entry)
+                and not (allow_swap_span and self._is_swap_span_partition(entry))
             ):
                 raise InstallerError(
                     f"unsupported disk layout: non-swap partition {number} follows root"
@@ -2196,6 +2424,24 @@ MaxFileSec=1month
             expected_numbers = self._tail_swap_numbers(len(tail_numbers), before_root)
             if tail_numbers != expected_numbers:
                 raise InstallerError(f"partition plan has unexpected swap numbering: {tail_numbers!r}")
+        current_spans = [(number, entry) for number, entry in current.items() if self._is_swap_span_partition(entry)]
+        planned_spans = [(number, entry) for number, entry in plan.items() if self._is_swap_span_partition(entry)]
+        if current_spans or planned_spans:
+            if not allow_swap_span or expected_swap_span is None:
+                raise InstallerError("io_benchmark_swap_span_geometry_mismatch: unplanned swap-span entry")
+            expected_number, expected_start, expected_size = expected_swap_span
+            for number, entry in [*current_spans, *planned_spans]:
+                if (
+                    number != expected_number
+                    or entry.get("name") != layout_policy.SWAP_SPAN_PARTLABEL
+                    or (entry.get("type") or "").lower() != layout_policy.LINUX_FS_TYPE_GUID.lower()
+                    or entry.get("start") != str(expected_start)
+                    or entry.get("size") != str(expected_size)
+                ):
+                    raise InstallerError(
+                        "io_benchmark_swap_span_geometry_mismatch: the span must replace exactly "
+                        "the planned tail swaps"
+                    )
 
     def _plan_swap_partitions(
         self,
@@ -2222,8 +2468,10 @@ MaxFileSec=1month
             ]
             if incomplete_swap:
                 raise InstallerError(
-                    "cannot safely retain or replace swap partition(s) with incomplete geometry: "
-                    + ", ".join(map(str, sorted(incomplete_swap)))
+                    self._swap_span_geometry_refusal(
+                        "cannot safely retain or replace swap partition(s) with incomplete geometry: "
+                        + ", ".join(map(str, sorted(incomplete_swap)))
+                    )
                 )
         spec = self._disk_spec()
         policy = self._root_policy()
@@ -2234,8 +2482,10 @@ MaxFileSec=1month
         ]
         if unknown_geometry:
             raise InstallerError(
-                "cannot safely resize root because partition geometry is missing for "
-                + ", ".join(map(str, sorted(unknown_geometry)))
+                self._swap_span_geometry_refusal(
+                    "cannot safely resize root because partition geometry is missing for "
+                    + ", ".join(map(str, sorted(unknown_geometry)))
+                )
             )
         overlapping_root = [
             number for number, entry in entries.items()
@@ -2246,17 +2496,25 @@ MaxFileSec=1month
         ]
         if overlapping_root:
             raise InstallerError(
-                "partition(s) overlap the current root extent "
-                f"({', '.join(map(str, sorted(overlapping_root)))}); refusing disk changes"
+                self._swap_span_geometry_refusal(
+                    "partition(s) overlap the current root extent "
+                    f"({', '.join(map(str, sorted(overlapping_root)))}); refusing disk changes"
+                )
             )
         unknown_after_root = [
             number for number, entry in entries.items()
             if number != self.root_number
             and not self._is_swap_partition(entry)
             and not self._is_data_partition(entry)
+            and not self._is_swap_span_partition(entry)
             and "start" in entry and int(entry["start"]) >= root_end
         ]
         if unknown_after_root:
+            if self.config.run_io_benchmark:
+                raise InstallerError(
+                    "io_benchmark_swap_span_state_mismatch: non-swap partition(s) follow root "
+                    f"({', '.join(map(str, sorted(unknown_after_root)))}); refusing to move or overwrite them"
+                )
             raise InstallerError(
                 "unsupported disk layout: non-swap partition(s) follow root "
                 f"({', '.join(map(str, sorted(unknown_after_root)))}); refusing to move or overwrite them"
@@ -2402,15 +2660,33 @@ MaxFileSec=1month
                 )
         return partitions, target_root_size
 
+    def _swap_span_geometry_refusal(self, message: str) -> str:
+        """Name malformed live geometry as a swap-span refusal when benchmarking."""
+        if self.config.run_io_benchmark:
+            return f"io_benchmark_swap_span_geometry_mismatch: {message}"
+        return message
+
     def _disk_spec(self) -> layout_policy.DiskSpec:
         """The only supported root/data/swap geometry plan."""
         try:
-            return layout_policy.disk_spec(self.config.partitioning)
+            return layout_policy.disk_spec(
+                self.config.partitioning,
+                root_fs=getattr(self, "root_fs", "ext4"),
+                schema_version=self.config.schema_version,
+                swap_policy=self.config.swap_policy,
+                swap_partition_count=self.config.swap_partition_count,
+                run_io_benchmark=self.config.run_io_benchmark,
+            )
         except layout_policy.LayoutPolicyError as exc:
             raise InstallerError(str(exc)) from exc
 
     def _root_policy(self) -> str:
-        """Root resize behaviour is derived exclusively from partitioning.root."""
+        """Root resize behaviour is derived exclusively from partitioning.root.
+
+        One rule for every root filesystem: a btrfs root is grown by the same
+        plan (its backend only changes HOW the filesystem is grown), so
+        `root: "*"` means resize there too.
+        """
         return self._disk_spec().root_policy
 
     def _root_guarded(self) -> bool:
@@ -2475,6 +2751,11 @@ MaxFileSec=1month
         wanted = {(e.type_guid.lower(), e.partlabel) for e in self._disk_spec().entries()}
         return ((entry.get("type") or "").lower(), entry.get("name", "")) in wanted
 
+    @staticmethod
+    def _is_swap_span_partition(entry: dict[str, str]) -> bool:
+        """The temporary, unformatted GPT partition that occupies the planned tail-swap extent."""
+        return entry.get("name") == layout_policy.SWAP_SPAN_PARTLABEL
+
     def _pool_end(self, swap_partitions: list[tuple[int, int]]) -> int:
         """End of root/data/raw pool: first swap start or shared GPT-safe disk boundary."""
         if swap_partitions:
@@ -2484,9 +2765,7 @@ MaxFileSec=1month
         return layout_policy.pool_end(disk_sectors)
 
     def _planned_before_root(self) -> dict[int, dict[str, str]]:
-        """Partitions wholly before root (they keep their numbers); empty when no data area needs numbering."""
-        if not self._disk_spec().partition_count:
-            return {}
+        """Partitions wholly before root (they keep their numbers), even without a data area."""
         disk_sectors, root_start, root_size = self._disk_facts()
         before_root = self._partitions_before_root(
             self._live_partition_entries(disk_sectors, root_start, root_size), root_start
@@ -2862,7 +3141,13 @@ MaxFileSec=1month
             f"stopping before swap placement rather than guessing"
         )
 
-    def _write_sfdisk_plan(self, partitions: list[tuple[int, int]], new_root_size: int) -> str:
+    def _write_sfdisk_plan(
+        self,
+        partitions: list[tuple[int, int]],
+        new_root_size: int,
+        *,
+        tail_swap_span: bool = False,
+    ) -> str:
         prefix = self._partition_base
         if self.actions.dry_run:
             _disk_sectors, root_start, root_size = self._disk_facts()
@@ -2947,13 +3232,282 @@ MaxFileSec=1month
                 f"{prefix}{number} : start={start}, size={size}, type={data.type_guid}, "
                 f'name="{data.partlabel}"'
             )
-        for number, (start, size) in zip(
-            self._tail_swap_numbers(len(partitions), preserved_before_root), partitions
-        ):
-            lines.append(f"{prefix}{number} : start={start}, size={size}, type={SWAP_TYPE_GUID}")
+        swap_numbers = self._tail_swap_numbers(len(partitions), preserved_before_root)
+        if tail_swap_span and partitions:
+            if len(swap_numbers) != len(partitions):
+                raise InstallerError(
+                    "io_benchmark_swap_span_geometry_mismatch: no partition number for the planned tail span"
+                )
+            start = partitions[0][0]
+            end = partitions[-1][0] + partitions[-1][1]
+            if any(
+                next_start != previous_start + previous_size
+                for (previous_start, previous_size), (next_start, _next_size)
+                in zip(partitions, partitions[1:])
+            ):
+                raise InstallerError(
+                    "io_benchmark_swap_span_geometry_mismatch: planned tail swaps are not contiguous"
+                )
+            lines.append(
+                f'{prefix}{swap_numbers[0]} : start={start}, size={end - start}, '
+                f'type={layout_policy.LINUX_FS_TYPE_GUID}, name="{layout_policy.SWAP_SPAN_PARTLABEL}"'
+            )
+        else:
+            for number, (start, size) in zip(swap_numbers, partitions):
+                lines.append(f"{prefix}{number} : start={start}, size={size}, type={SWAP_TYPE_GUID}")
         return "\n".join(lines) + "\n"
 
-    def _apply_known_swap_shape(self) -> None:
+    def _planned_tail_swap_span(
+        self,
+        partitions: list[tuple[int, int]],
+        before_root: dict[int, dict[str, str]],
+    ) -> tuple[int, int, int] | None:
+        """Return (first swap number, start, full span size) for a contiguous tail."""
+        if not partitions:
+            return None
+        numbers = self._tail_swap_numbers(len(partitions), before_root)
+        if len(numbers) != len(partitions) or any(
+            next_start != previous_start + previous_size
+            for (previous_start, previous_size), (next_start, _next_size)
+            in zip(partitions, partitions[1:])
+        ):
+            raise InstallerError(
+                "io_benchmark_swap_span_geometry_mismatch: planned tail swaps are not one contiguous span"
+            )
+        start = partitions[0][0]
+        end = partitions[-1][0] + partitions[-1][1]
+        return numbers[0], start, end - start
+
+    def _validate_swap_span_table_replacement(
+        self,
+        current: dict[int, dict[str, str]],
+        partitions: list[tuple[int, int]],
+        before_root: dict[int, dict[str, str]],
+        new_root_size: int,
+        *,
+        allow_replaceable_tail_swaps: bool = False,
+    ) -> tuple[str, tuple[int, int, int]]:
+        """Accept only a fresh tail, the exact planned swaps, or their exact span replacement."""
+        expected_span = self._planned_tail_swap_span(partitions, before_root)
+        if expected_span is None:
+            raise InstallerError(
+                "io_benchmark_requires_tail_swap_span: the current plan has no tail swaps to benchmark"
+            )
+        span_number, span_start, span_size = expected_span
+        spans = [(number, entry) for number, entry in current.items() if self._is_swap_span_partition(entry)]
+        if len(spans) > 1:
+            raise InstallerError(
+                "io_benchmark_swap_span_state_mismatch: more than one vbpub-swap-span partition exists"
+            )
+        _disk_sectors, root_start, root_size = self._disk_facts()
+        root_end = root_start + root_size
+        actual_tail_swaps = {
+            number: entry for number, entry in current.items()
+            if number != self.root_number and self._is_swap_partition(entry)
+            and int(entry.get("start", "-1")) >= root_end
+        }
+        expected_tail_swaps = {
+            number: (start, size, SWAP_TYPE_GUID)
+            for number, (start, size) in zip(
+                self._tail_swap_numbers(len(partitions), before_root), partitions
+            )
+        }
+        actual_swap_shape = {
+            number: (
+                int(entry.get("start", "-1")),
+                int(entry.get("size", "-1")),
+                (entry.get("type") or "").lower(),
+            )
+            for number, entry in actual_tail_swaps.items()
+        }
+        expected_swap_shape = {
+            number: (start, size, type_guid.lower())
+            for number, (start, size, type_guid) in expected_tail_swaps.items()
+        }
+        replaced_numbers: set[int]
+        if spans:
+            number, entry = spans[0]
+            if (
+                number != span_number
+                or entry.get("start") != str(span_start)
+                or entry.get("size") != str(span_size)
+                or (entry.get("type") or "").lower() != layout_policy.LINUX_FS_TYPE_GUID.lower()
+                or actual_tail_swaps
+            ):
+                raise InstallerError(
+                    "io_benchmark_swap_span_geometry_mismatch: live span does not exactly replace "
+                    "the planned tail swaps"
+                )
+            shape = "span"
+            replaced_numbers = {number}
+        elif actual_swap_shape == expected_swap_shape:
+            shape = "swaps"
+            replaced_numbers = set(actual_tail_swaps)
+        else:
+            data_after_root = [
+                entry for number, entry in current.items()
+                if number != self.root_number and self._is_data_partition(entry)
+                and int(entry.get("start", "-1")) >= root_end
+            ]
+            if data_after_root or (actual_tail_swaps and not allow_replaceable_tail_swaps):
+                raise InstallerError(
+                    "io_benchmark_swap_span_state_mismatch: live tail is neither the planned swaps nor their exact span"
+                )
+            if actual_tail_swaps:
+                shape = "replaceable-swaps"
+                replaced_numbers = set(actual_tail_swaps)
+            else:
+                shape = "fresh"  # root and preserved pre-root entries exist
+                replaced_numbers = set()
+
+        span_end = span_start + span_size
+        for other_number, other in current.items():
+            if other_number in replaced_numbers or other_number == self.root_number:
+                continue
+            if "start" not in other or "size" not in other:
+                raise InstallerError(
+                    "io_benchmark_swap_span_geometry_mismatch: another partition has incomplete geometry"
+                )
+            other_start = int(other["start"])
+            other_end = other_start + int(other["size"])
+            if other_start < span_end and other_end > span_start:
+                raise InstallerError(
+                    "io_benchmark_swap_span_geometry_mismatch: another partition intersects the planned span"
+                )
+        if shape in {"swaps", "span"}:
+            current_root_size = int(current[self.root_number]["size"])
+            regular_plan = self._parse_partition_entries(
+                self._write_sfdisk_plan(partitions, min(new_root_size, current_root_size))
+            )
+            tail_numbers = set(self._tail_swap_numbers(len(partitions), before_root))
+            expected_unaffected = {
+                number: self._geometry_for_comparison(entry)
+                for number, entry in regular_plan.items()
+                if number not in tail_numbers
+            }
+            current_excluded = tail_numbers if shape == "swaps" else {span_number}
+            current_unaffected = {
+                number: self._geometry_for_comparison(entry)
+                for number, entry in current.items()
+                if number not in current_excluded
+            }
+            if current_unaffected != expected_unaffected:
+                raise InstallerError(
+                    "io_benchmark_swap_span_state_mismatch: non-tail partition geometry differs from the plan"
+                )
+        return shape, expected_span
+
+    def _assert_swap_span_partitions_quiescent(
+        self,
+        current: dict[int, dict[str, str]],
+        affected_numbers: Iterable[int],
+    ) -> None:
+        """Refuse a span conversion while any affected device is mounted, active, or foreign-signed."""
+        if self.actions.dry_run:
+            return
+        devices = {
+            f"{self._partition_base}{number}"
+            for number in set(affected_numbers)
+            if number in current and (
+                self._is_swap_partition(current[number])
+                or self._is_swap_span_partition(current[number])
+            )
+        }
+        if not devices:
+            return
+        mounted = self._run(
+            ["/usr/bin/findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE"],
+            "verify affected swap-span partitions are not mounted",
+            dangerous=False,
+        )
+        for line in mounted.splitlines():
+            fields = line.split()
+            if fields and any(os.path.realpath(fields[0]) == os.path.realpath(device) for device in devices):
+                raise InstallerError(
+                    f"io_benchmark_swap_span_partition_in_use: refusing table conversion while {fields[0]} is mounted"
+                )
+        active = self._active_swap_sources()
+        for source in active:
+            if any(os.path.realpath(source) == os.path.realpath(device) for device in devices):
+                raise InstallerError(
+                    f"io_benchmark_swap_span_partition_in_use: refusing table conversion while {source} is in /proc/swaps"
+                )
+        for device in sorted(devices):
+            signature = self._blkid_value(device, "TYPE")
+            if signature and signature.lower() != "swap":
+                raise InstallerError(
+                    f"io_benchmark_swap_span_foreign_signature: refusing table conversion; {device} has {signature}"
+                )
+            partition_table = self._blkid_value(device, "PTTYPE")
+            if partition_table:
+                raise InstallerError(
+                    "io_benchmark_swap_span_foreign_signature: refusing table conversion; "
+                    f"{device} contains a nested {partition_table} partition table"
+                )
+
+    @staticmethod
+    def _swap_span_extent_recovery(disk_device: str, offset_bytes: int, size_bytes: int) -> str:
+        """Operator recovery bound to one disk extent; the planned partition may not exist."""
+        return (
+            f"manual recovery (never run `wipefs -a` on {disk_device}: it erases the disk's partition table): "
+            "preserve any needed data in this extent; attach only the extent with "
+            f"`losetup --find --show --offset {offset_bytes} --sizelimit {size_bytes} {disk_device}` "
+            "(it prints a /dev/loopN); list its signatures, which changes nothing, with `wipefs /dev/loopN`; "
+            "only then erase them on that loop device with `wipefs -a /dev/loopN`; "
+            "detach it with `losetup -d /dev/loopN`; resume"
+        )
+
+    def _probe_swap_span_extent(self, start: int, size: int) -> None:
+        """Read-only low-level signature probe over the planned disk extent."""
+        if self.actions.dry_run:
+            return
+        disk_device = f"/dev/{self.root_disk}"
+        offset_bytes = start * 512
+        size_bytes = size * 512
+        try:
+            output = self._run(
+                [
+                    "/usr/sbin/blkid", "-p", "-o", "export",
+                    "-O", str(offset_bytes), "-S", str(size_bytes), disk_device,
+                ],
+                "probe the planned swap-span extent for existing signatures",
+                dangerous=False,
+            )
+        except ActionError as exc:
+            if "action failed (2)" in str(exc):
+                return
+            raise InstallerError(
+                f"cannot probe planned swap-span extent on {disk_device} bytes "
+                f"{offset_bytes}-{offset_bytes + size_bytes - 1}: {exc}; "
+                f"{self._swap_span_extent_recovery(disk_device, offset_bytes, size_bytes)}"
+            ) from exc
+        tags = {
+            key: value
+            for line in output.splitlines()
+            if "=" in line
+            for key, _separator, value in (line.partition("="),)
+        }
+        signature = tags.get("TYPE", "")
+        partition_table = tags.get("PTTYPE", "")
+        if (signature and signature.lower() != "swap") or partition_table:
+            detail = ", ".join(
+                f"{key}={value}"
+                for key, value in (("TYPE", signature), ("PTTYPE", partition_table))
+                if value
+            )
+            raise InstallerError(
+                "io_benchmark_swap_span_foreign_signature: refusing to write the span over "
+                f"{disk_device} bytes {offset_bytes}-{offset_bytes + size_bytes - 1} ({detail}); "
+                f"{self._swap_span_extent_recovery(disk_device, offset_bytes, size_bytes)}"
+            )
+
+    def _apply_known_swap_shape(
+        self,
+        *,
+        tail_swap_span: bool = False,
+        record_in_dry_run: bool = False,
+        allow_replaceable_tail_swaps: bool = False,
+    ) -> None:
         partitions, new_root_size = self._plan_swap_partitions()
         _disk_sectors, _root_start, current_root_size = self._disk_facts()
         if not self.actions.dry_run and new_root_size < current_root_size:
@@ -2965,30 +3519,107 @@ MaxFileSec=1month
         # through an exact per-partition sfdisk update. Never publish a larger mounted-root partition in
         # this raw full-table write.
         write_root_size = min(new_root_size, current_root_size)
-        preflight = self._preflight_disk_transaction()
         if self.actions.dry_run:
             _disk_sectors, root_start, root_size = self._disk_facts()
             current_dump = self._current_partition_dump(root_start, current_root_size)
         else:
             current_dump = self._run(["/usr/sbin/sfdisk", "--dump", f"/dev/{self.root_disk}"], dangerous=False)
         current_entries = self._parse_partition_entries(current_dump)
-        plan_text = self._write_sfdisk_plan(partitions, write_root_size)
+        before_root = self._partitions_before_root(
+            current_entries, int(current_entries[self.root_number]["start"])
+        )
+        current_has_span = any(self._is_swap_span_partition(entry) for entry in current_entries.values())
+        expected_swap_span = None
+        if current_has_span and not tail_swap_span and not self.config.run_io_benchmark:
+            raise InstallerError(
+                "io_benchmark_swap_span_state_mismatch: a temporary span exists while benchmarking is disabled"
+            )
+        if tail_swap_span or current_has_span:
+            _current_shape, expected_swap_span = self._validate_swap_span_table_replacement(
+                current_entries,
+                partitions,
+                before_root,
+                new_root_size,
+                allow_replaceable_tail_swaps=allow_replaceable_tail_swaps,
+            )
+            affected_numbers = self._tail_swap_numbers(len(partitions), before_root)
+            current_root_end = int(current_entries[self.root_number]["start"]) + int(
+                current_entries[self.root_number]["size"]
+            )
+            affected_numbers.extend(
+                number for number, entry in current_entries.items()
+                if self._is_swap_partition(entry)
+                and int(entry.get("start", "-1")) >= current_root_end
+            )
+            if expected_swap_span:
+                affected_numbers.append(expected_swap_span[0])
+            if tail_swap_span and not current_has_span and expected_swap_span:
+                self._probe_swap_span_extent(*expected_swap_span[1:])
+            self._assert_swap_span_partitions_quiescent(current_entries, affected_numbers)
+        # Check the affected devices first so a mounted, active or foreign-signed
+        # swap/span gets the specific refusal below instead of the broader disk
+        # transaction mount diagnostic. The full disk preflight still runs before
+        # any backup or table write.
+        preflight = self._preflight_disk_transaction()
+        plan_text = self._write_sfdisk_plan(
+            partitions, write_root_size, tail_swap_span=tail_swap_span
+        )
         plan_entries = self._parse_partition_entries(plan_text)
-        self._validate_plan_geometry(current_entries, plan_entries, write_root_size)
+        self._validate_plan_geometry(
+            current_entries,
+            plan_entries,
+            write_root_size,
+            allow_swap_span=tail_swap_span or current_has_span,
+            expected_swap_span=expected_swap_span,
+        )
         backup_dir = Path(self.config.state_dir) / "backups"
-        timestamp = int(time.time())
+        timestamp = time.time_ns()
         backup_name = f"ptable-{timestamp}.sfdisk"
         checksum_name = f"{backup_name}.sha256"
-        plan_path = str(Path(self.config.state_dir) / "partition-plan.sfdisk")
+        plan_name = "partition-plan-iobench-span.sfdisk" if tail_swap_span else "partition-plan.sfdisk"
+        plan_path = str(Path(self.config.state_dir) / plan_name)
         if self.actions.dry_run:
             self.actions.write_file(plan_path, plan_text)
+            old_numbers = {
+                number for number, entry in current_entries.items()
+                if self._is_swap_partition(entry) or self._is_data_partition(entry)
+                or self._is_swap_span_partition(entry)
+            }
+            new_numbers = {
+                number for number, entry in plan_entries.items()
+                if self._is_swap_partition(entry) or self._is_data_partition(entry)
+                or self._is_swap_span_partition(entry)
+            }
+            changed_numbers = {
+                number for number in old_numbers & new_numbers
+                if self._geometry_for_comparison(
+                    current_entries[number], include_name=tail_swap_span or current_has_span
+                ) != self._geometry_for_comparison(
+                    plan_entries[number], include_name=tail_swap_span or current_has_span
+                )
+            }
+            if tail_swap_span or record_in_dry_run:
+                self._write_and_verify_partition_plan(
+                    current_dump=current_dump,
+                    plan_text=plan_text,
+                    plan_entries=plan_entries,
+                    new_numbers=new_numbers - old_numbers,
+                    delete_numbers=old_numbers - new_numbers,
+                    update_numbers=changed_numbers,
+                    backup_path=str(backup_dir / backup_name),
+                    record_in_dry_run=True,
+                )
         else:
             current_geometry = {
-                number: self._geometry_for_comparison(entry)
+                number: self._geometry_for_comparison(
+                    entry, include_name=tail_swap_span or current_has_span
+                )
                 for number, entry in current_entries.items()
             }
             plan_geometry = {
-                number: self._geometry_for_comparison(entry)
+                number: self._geometry_for_comparison(
+                    entry, include_name=tail_swap_span or current_has_span
+                )
                 for number, entry in plan_entries.items()
             }
             if current_geometry != plan_geometry:
@@ -3000,15 +3631,20 @@ MaxFileSec=1month
                 old_numbers = {
                     number for number, entry in current_entries.items()
                     if self._is_swap_partition(entry) or self._is_data_partition(entry)
+                    or self._is_swap_span_partition(entry)
                 }
                 new_numbers = {
                     number for number, entry in plan_entries.items()
                     if self._is_swap_partition(entry) or self._is_data_partition(entry)
+                    or self._is_swap_span_partition(entry)
                 }
                 changed_numbers = {
                     number for number in old_numbers & new_numbers
-                    if self._geometry_for_comparison(current_entries[number])
-                    != self._geometry_for_comparison(plan_entries[number])
+                    if self._geometry_for_comparison(
+                        current_entries[number], include_name=tail_swap_span or current_has_span
+                    ) != self._geometry_for_comparison(
+                        plan_entries[number], include_name=tail_swap_span or current_has_span
+                    )
                 }
                 self._write_and_verify_partition_plan(
                     current_dump=current_dump,
@@ -3076,9 +3712,10 @@ MaxFileSec=1month
     ) -> None:
         """Forward sfdisk write + partx -a + udevadm settle + readback verify.
 
-        Shared by _apply_known_swap_shape() for the final planned pool and
-        swap entries, so there is exactly ONE raw-sfdisk write path. On a readback
-        mismatch it restores ``current_dump`` through _restore_partition_table()
+        Shared by _apply_known_swap_shape() for the planned pool, tail-swap
+        span, and regular swap entries, so there is exactly ONE raw-sfdisk
+        write path. On a readback mismatch it restores ``current_dump`` through
+        _restore_partition_table()
         and raises. Extracted verbatim from _apply_known_swap_shape(); the
         live-bug annotations below belong to that original block.
 
@@ -3292,10 +3929,219 @@ MaxFileSec=1month
             )
         self._run(["/usr/bin/udevadm", "settle"], "wait for udev after rollback")
 
+    def _restore_pre_change_table(self, dump: str, backup_path: str) -> str:
+        """Roll a refused root grow back; return the sentence the refusal ends with.
+
+        `sfdisk -N` edits the table BEFORE any boundary check runs, so every
+        refusal past it would otherwise leave a live table whose root already
+        covers a partition that starts at the OLD root end -- and then every
+        later run refuses with "overlap the current root extent", leaving a
+        manual `sfdisk` restore as the only way out (review finding M1).
+
+        `dump` is the table captured before `sfdisk -N`, so it always exists at
+        a call site: the capture runs before the edit, and a failure there
+        aborts the grow before the table is touched. ``backup_path`` is that
+        same capture persisted on disk just before the edit, so a failed
+        restore can name a file that provably exists (review finding D2).
+
+        The rollback has TWO halves and both are checked here: the TABLE is
+        read back with `sfdisk --dump`, and the KERNEL's own view of the root
+        (`blockdev --getsize64`) must be back at the pre-change size. `sfdisk
+        --no-reread` alone leaves the kernel holding the ENLARGED root -- the
+        stale-kernel hazard `_restore_partition_table`'s own docstring names --
+        so the restore passes ``update_numbers`` to `partx -u` the root, and
+        the sentence never says "restored and confirmed" unless both halves
+        are. A refusal never claims a restore it did not confirm.
+
+        The FAILURE arm reads the live table back too, because
+        `_restore_partition_table` writes the table FIRST and rescans the kernel
+        second: one `except` covers a failed table write, a failed `partx`
+        rescan after a successful write, and a failed `udevadm settle`. WHICH
+        call raised does not say WHICH half is stale, so the sentence derives
+        that from the live table (review, L1 fix run 7): a table that is still
+        grown keeps the "could NOT be restored" wording and the persisted
+        backup's `sfdisk` remedy, while a table that reads back correct may
+        only be offered the `partx -u` its stale kernel actually needs. A
+        read-back that FAILS is not evidence of a restore either.
+        """
+        expected_kernel_sectors = self._root_sectors_of(dump)
+        try:
+            self._restore_partition_table(
+                dump, (),
+                "restore the pre-change partition table after a refused root grow",
+                update_numbers=(self.root_number,),
+            )
+        except ActionError as exc:  # ActionTimeout/ActionUnreapable are ActionError subclasses
+            return self._failed_restore_sentence(
+                exc, dump, backup_path, expected_kernel_sectors=expected_kernel_sectors
+            )
+        try:
+            expected, actual = self._table_readback(
+                dump, "read the partition table back after the restore"
+            )
+        except ActionError as exc:
+            return (
+                f"; the pre-change partition table was written back but could NOT be read back ({exc}), "
+                "so the restore is unconfirmed; check the live table before re-running"
+            )
+        if actual != expected:
+            return (
+                "; the pre-change partition table was written back but the read-back does NOT match it "
+                f"(expected {expected}, read back {actual}), so the restore is unconfirmed; check the live "
+                "table before re-running"
+            )
+        # The TABLE half is confirmed; the KERNEL half is a SEPARATE fact. An
+        # unreadable kernel size is not a confirmation either, so the root's
+        # own size falls into the "check before re-running" sentence below.
+        if expected_kernel_sectors is None:
+            return (
+                "; the pre-change partition table was written back and matches it, but the captured "
+                "table does not state the root partition's size, so the kernel half of the restore "
+                "cannot be confirmed; check the live table before re-running"
+            )
+        try:
+            kernel_sectors = self._kernel_partition_sectors()
+        except (ActionError, InstallerError) as exc:
+            return (
+                "; the pre-change partition table was written back and matches it, but the kernel's "
+                f"root size could not be read back ({exc}), so the restore is unconfirmed; check the "
+                "live table and the kernel's view before re-running"
+            )
+        if kernel_sectors != expected_kernel_sectors:
+            return (
+                "; the pre-change partition table was restored and the read-back matches it, but the "
+                f"KERNEL still reports {kernel_sectors} sectors for the root partition instead of "
+                f"{expected_kernel_sectors}, so the restore is unconfirmed; the kernel is still holding "
+                f"the grown root, so run `partx -u --nr {self.root_number} /dev/{self.root_disk}` "
+                "(or reboot) and check the live table before re-running"
+            )
+        return "; the pre-change partition table was restored and confirmed (table and kernel)"
+
+    def _failed_restore_sentence(
+        self,
+        exc: ActionError,
+        dump: str,
+        backup_path: str,
+        *,
+        expected_kernel_sectors: int | None,
+    ) -> str:
+        """The failure arm's sentence, derived from the live table (never assumed).
+
+        `_restore_partition_table` writes the table and THEN rescans the kernel,
+        so a raising call may have left either half stale. The read-back below
+        is what decides which sentence is true; every branch names the evidence
+        it read, and a read-back that could not run claims nothing.
+        """
+        try:
+            expected, actual = self._table_readback(
+                dump, "read the partition table back after the failed restore"
+            )
+        except ActionError:
+            return (
+                f"; the pre-change partition table could NOT be restored ({exc}): the live table could "
+                "not be read back to confirm it, so treat the growth as still live; the pre-change table "
+                f"is persisted at {backup_path}"
+            )
+        if actual != expected:
+            return (
+                f"; the pre-change partition table could NOT be restored ({exc}): the live table still "
+                f"does not match the pre-change one (expected {expected}, read back {actual}), so the "
+                f"growth is still live; restore it by hand from {backup_path}"
+            )
+        # The TABLE half IS restored. The failure that reached this arm was a
+        # rescan (`partx -d/-u/-a`) or a `udevadm settle`, so the KERNEL is the
+        # half that may still hold the grown root -- and it is read, not assumed.
+        remedy = (
+            f"run `partx -u --nr {self.root_number} /dev/{self.root_disk}` (or reboot) and check the "
+            "live table"
+        )
+        if expected_kernel_sectors is None:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the restore "
+                f"still reported a failure ({exc}) and the captured table does not state the root "
+                "partition's size, so the kernel half cannot be confirmed; "
+                f"{remedy} and the kernel's view before re-running"
+            )
+        try:
+            kernel_sectors = self._kernel_partition_sectors()
+        except (ActionError, InstallerError) as kernel_exc:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the restore "
+                f"still reported a failure ({exc}) and the kernel's root size could not be read back "
+                f"({kernel_exc}), so the kernel half is unconfirmed; {remedy} and the kernel's view before "
+                "re-running"
+            )
+        if kernel_sectors != expected_kernel_sectors:
+            return (
+                f"; the pre-change partition table IS restored (the read-back matches it), but the KERNEL "
+                f"is still stale: it reports {kernel_sectors} sectors for the root partition instead of "
+                f"{expected_kernel_sectors} ({exc}); {remedy} before re-running"
+            )
+        # Both halves read back clean, so the failure changed neither: say that,
+        # and do not offer a restore command that would be a no-op.
+        return (
+            f"; the pre-change partition table IS restored (the read-back matches it) and the kernel "
+            f"reports the pre-change root size, so the failure ({exc}) left neither a stale table nor a "
+            "stale kernel; both were re-read before this sentence, so re-run once the cause is clear"
+        )
+
     # ------------------------------------------------------------------
-    # Installer benchmark: iobench uses the planned raw partition in place.
-    # It is never formatted, mounted, added temporarily, or removed.
+    # Installer benchmark: iobench temporarily uses the full tail-swap span.
+    # The stage-two transaction later wipes it and restores the regular swaps.
     # ------------------------------------------------------------------
+
+    def _table_readback(
+        self, dump: str, why: str
+    ) -> tuple[
+        dict[int, dict[str, str | None]], dict[int, dict[str, str | None]],
+    ]:
+        """Read the live table back and project it beside the captured one.
+
+        One `sfdisk --dump` plus the same `_geometry_for_comparison` mapping the
+        success path already uses, so a comparison can never be made against a
+        differently-projected pair of tables. Raises ActionError when the
+        read-back itself fails: an unread table is not a compared one.
+        """
+        readback = self._run(
+            ["/usr/sbin/sfdisk", "--dump", f"/dev/{self.root_disk}"], why
+        )
+        expected = {
+            number: self._geometry_for_comparison(entry)
+            for number, entry in self._parse_partition_entries(dump).items()
+        }
+        actual = {
+            number: self._geometry_for_comparison(entry)
+            for number, entry in self._parse_partition_entries(readback).items()
+        }
+        return expected, actual
+
+    def _root_sectors_of(self, dump: str) -> int | None:
+        """The root partition's size in the given table dump, or None when unstated."""
+        try:
+            return int(self._parse_partition_entries(dump)[self.root_number]["size"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _persist_pre_change_table(self, dump: str) -> str:
+        """Write the captured pre-change table to disk; return the path.
+
+        `sfdisk -N` edits the table before any boundary check runs, so the
+        capture must be ON DISK before that edit: a run killed between the edit
+        and the check would otherwise leave the grown root live with nothing to
+        restore from. The pair (backup, `.sha256` sibling, 0600/0644) is the
+        same shape the disk transaction writes, and the path is returned rather
+        than recomputed so a refusal's remedy can only name the file that was
+        actually written (review finding D2). In a dry run `write_file` records
+        the write in `dry_run_writes`, so the planned-action trace stays honest.
+        """
+        backup_dir = Path(self.config.state_dir) / "backups"
+        backup_name = f"ptable-{time.time_ns()}.sfdisk"
+        backup_path = backup_dir / backup_name
+        content = dump.rstrip("\n") + "\n"
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        self.actions.write_file(str(backup_path), content, 0o600)
+        self.actions.write_file(str(backup_path) + ".sha256", f"{digest}  {backup_name}\n", 0o644)
+        return str(backup_path)
 
     def _current_partition_dump(self, root_start: int, root_size: int) -> str:
         if self.actions.dry_run:
@@ -3440,47 +4286,104 @@ MaxFileSec=1month
         except OSError:
             return "unknown"
 
-    def _raw_iobench_partition(self) -> tuple[int, int, int, str]:
-        """Resolve the raw benchmark partition from the plan and verify its PARTLABEL."""
-        spec = self._disk_spec()
-        if spec.iobench_raw_gb is None:
-            raise InstallerError("run_io_benchmark requires the planned iobench raw partition")
-        entries = spec.entries()
-        raw_index = next((i for i, item in enumerate(entries) if item.partlabel == layout_policy.IOBENCH_PARTLABEL), None)
-        if raw_index is None:
-            raise InstallerError("the disk plan has no iobench raw partition")
-        live: dict[int, dict[str, str]] | None = None
+    def _swap_span_partition(self) -> tuple[int, int, int, str, str]:
+        """Resolve the exact temporary span entry and its nonblank PARTUUID."""
+        partitions, _target_root = self._plan_swap_partitions()
+        before_root = self._planned_before_root()
+        expected = self._planned_tail_swap_span(partitions, before_root)
+        if expected is None:
+            raise InstallerError(
+                "io_benchmark_requires_tail_swap_span: the plan has no end-of-disk swap span"
+            )
+        number, start, size = expected
+        device = f"{self._partition_base}{number}"
+        if self.actions.dry_run:
+            return number, start, size, device, "dry-run"
+        disk_sectors, root_start, root_size = self._disk_facts()
+        live = self._live_partition_entries(disk_sectors, root_start, root_size)
+        labelled = [
+            (part_number, entry) for part_number, entry in live.items()
+            if entry.get("name") == layout_policy.SWAP_SPAN_PARTLABEL
+        ]
+        if len(labelled) != 1:
+            raise InstallerError(
+                "io_benchmark_swap_span_identity_mismatch: expected exactly one partition with "
+                f"PARTLABEL={layout_policy.SWAP_SPAN_PARTLABEL}; found {len(labelled)}"
+            )
+        actual_number, entry = labelled[0]
+        if (
+            actual_number != number
+            or (entry.get("type") or "").lower() != layout_policy.LINUX_FS_TYPE_GUID.lower()
+            or entry.get("start") != str(start)
+            or entry.get("size") != str(size)
+        ):
+            raise InstallerError(
+                "io_benchmark_swap_span_identity_mismatch: live partition does not match the planned "
+                f"number, Linux type, start and size for {device}"
+            )
+        end = start + size
+        for other_number, other in live.items():
+            if other_number == number:
+                continue
+            if "start" not in other or "size" not in other:
+                raise InstallerError(
+                    "io_benchmark_swap_span_geometry_mismatch: another partition has incomplete geometry"
+                )
+            other_start = int(other["start"])
+            other_end = other_start + int(other["size"])
+            if other_start < end and other_end > start:
+                raise InstallerError(
+                    "io_benchmark_swap_span_geometry_mismatch: another partition intersects the planned span"
+                )
+        partuuid = self._run(
+            ["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", device],
+            "read the temporary swap-span PARTUUID",
+            dangerous=False,
+        ).strip()
+        if not partuuid:
+            raise InstallerError(
+                f"io_benchmark_swap_span_identity_mismatch: planned span {device} has no PARTUUID"
+            )
+        return number, start, size, device, partuuid
+
+    @staticmethod
+    def _swap_span_detail_identity(detail: str) -> tuple[str, int, int] | None:
+        match = re.search(r"PARTUUID=([^\s;]+) start=(\d+) size=(\d+)", detail)
+        if not match:
+            return None
+        return match.group(1), int(match.group(2)), int(match.group(3))
+
+    def _wipe_swap_span(self) -> None:
+        """Erase filesystem signatures only after the runner has finished or warned."""
+        number, start, size, device, partuuid = self._swap_span_partition()
+        step = self.state.load().get("steps", {}).get("io_benchmark", {})
+        status = step.get("status")
+        if not self.actions.dry_run and status not in IOBENCH_FINAL_STATUSES:
+            raise InstallerError(
+                "io_benchmark_swap_span_resume_state: refusing to wipe before the benchmark step is final"
+            )
+        recorded = self._swap_span_detail_identity(str(step.get("detail", "")))
+        if not self.actions.dry_run and recorded != (partuuid, start, size):
+            raise InstallerError(
+                "io_benchmark_swap_span_identity_changed: the live span identity differs from the benchmark record"
+            )
+        live = None
         if not self.actions.dry_run:
             disk_sectors, root_start, root_size = self._disk_facts()
             live = self._live_partition_entries(disk_sectors, root_start, root_size)
-            labelled = [entry for entry in live.values() if entry.get("name") == layout_policy.IOBENCH_PARTLABEL]
-            if len(labelled) != 1:
-                raise InstallerError(
-                    f"expected exactly one disk partition with PARTLABEL={layout_policy.IOBENCH_PARTLABEL}; "
-                    f"found {len(labelled)}"
-                )
-        partitions, _target_root = self._plan_swap_partitions()
-        before_root = self._planned_before_root()
-        geometry = self._data_area_layout(partitions, before_root)
-        numbers = self._tail_numbers(spec.partition_count, before_root)
-        if raw_index >= len(geometry) or raw_index >= len(numbers):
-            raise InstallerError("the iobench raw partition is outside the resolved plan")
-        number = numbers[raw_index]
-        _planned_number, start, size = geometry[raw_index]
-        device = f"{self._partition_base}{number}"
+        affected = [number]
         if live is not None:
-            entry = live.get(number, {})
-            if (
-                entry.get("name") != layout_policy.IOBENCH_PARTLABEL
-                or (entry.get("type") or "").lower() != layout_policy.LINUX_FS_TYPE_GUID.lower()
-                or entry.get("start") != str(start)
-                or entry.get("size") != str(size)
-            ):
-                raise InstallerError(
-                    f"planned raw benchmark partition {device} does not match PARTLABEL="
-                    f"{layout_policy.IOBENCH_PARTLABEL} and its expected geometry"
-                )
-        return number, start, size, device
+            affected.extend(
+                part_number for part_number, entry in live.items()
+                if self._is_swap_partition(entry)
+                and int(entry.get("start", "-1")) >= root_start + root_size
+            )
+        self._assert_swap_span_partitions_quiescent(live or {}, affected)
+        self._run(
+            ["/usr/sbin/wipefs", "-a", device],
+            f"wipe benchmark signatures from temporary swap span {device}",
+            dangerous=True,
+        )
 
     @staticmethod
     def _format_iocost_summary(results: dict[str, int]) -> str:
@@ -3490,73 +4393,141 @@ MaxFileSec=1month
             f"wseqiops {results['wseqiops']}, wrandiops {results['wrandiops']} IOPS"
         )
 
+    def _io_benchmark_state_dir(self) -> Path:
+        """One iobench state directory per rung: a rung never reuses another rung's record."""
+        return Path(self.config.state_dir) / "iobench" / self.config.io_benchmark_profile
+
+    def _unreapable_iobench_recovery(self) -> str:
+        return (
+            "operator recovery: reboot, confirm no iobench-install-runner or fio child remains, "
+            f"then set steps.io_benchmark.status to 'warned' in {Path(self.config.state_dir) / 'state.json'} "
+            "and resume; this skips io.cost calibration and restores the planned swaps"
+        )
+
     def _run_io_benchmark(self) -> None:
-        """Run iobench veryquick on the planned, unformatted raw partition."""
+        """Run the configured iobench rung on the unformatted temporary tail-swap span."""
         if not self.config.run_io_benchmark:
             return
+        profile = self.config.io_benchmark_profile
         state = self.state.load()
         previous = state.get("steps", {}).get("io_benchmark")
         if previous and previous.get("status") in IOBENCH_FINAL_STATUSES:
             return
-        _number, _start, size, device = self._raw_iobench_partition()
+        partitions, _target_root = self._plan_swap_partitions()
+        if not partitions:
+            self._mark_step(
+                "io_benchmark", "warned",
+                "no_tail_swap_span: all configured swap capacity is retained before root",
+            )
+            return
+        number, start, size, device, partuuid = self._swap_span_partition()
         size_gib = size * 512 / GIB
-        self._mark_step("io_benchmark", "started", f"PARTLABEL={layout_policy.IOBENCH_PARTLABEL} {device}")
+        identity = (
+            f"PARTLABEL={layout_policy.SWAP_SPAN_PARTLABEL} {device} PARTUUID={partuuid} "
+            f"start={start} size={size} sectors profile={profile}"
+        )
+        disk_sectors, root_start, root_size = self._disk_facts()
+        live = self._live_partition_entries(disk_sectors, root_start, root_size)
+        before_root = self._partitions_before_root(live, root_start)
+        expected_span = self._planned_tail_swap_span(partitions, before_root)
+        if expected_span is None or number != expected_span[0]:
+            raise InstallerError(
+                "io_benchmark_swap_span_geometry_mismatch: benchmark target is outside the planned tail span"
+            )
+        affected = self._tail_swap_numbers(len(partitions), before_root)
+        affected.append(number)
         try:
-            if not self.actions.dry_run:
-                mounted = self._run(
-                    ["/usr/bin/findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE"],
-                    "verify the raw benchmark partition is not mounted",
-                    dangerous=False,
-                )
-                if any(line.split() and os.path.realpath(line.split()[0]) == os.path.realpath(device)
-                       for line in mounted.splitlines()):
-                    raise InstallerError(f"refusing to wipe mounted raw benchmark partition {device}")
-                if device in self._active_swap_sources():
-                    raise InstallerError(f"refusing to wipe active swap partition {device}")
+            self._assert_swap_span_partitions_quiescent(live, affected)
+        except InstallerError as exc:
+            detail = str(exc)
+            self._mark_step("io_benchmark", "failed", f"{identity}; {detail}")
+            raise
+        self._mark_step(
+            "io_benchmark", "started",
+            identity,
+        )
+        try:
             self._packages(["fio"], "io_benchmark")
-            self._run(
-                ["/usr/sbin/wipefs", "-a", device],
-                f"wipe signatures from planned raw benchmark partition {device}",
-                dangerous=True,
+        except ActionUnreapable as exc:
+            detail = (
+                f"fio package installation could not be reaped: {exc}; the span is not wiped and "
+                "the iobench runner has not started; operator recovery: wait for apt/dpkg to exit "
+                "or reboot, then resume stage two"
             )
-            partuuid = (
-                "00000000-0000-0000-0000-000000000000"
-                if self.actions.dry_run
-                else self._run(["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", device])
+            self._mark_step("io_benchmark_packages", "failed", detail)
+            raise InstallerError(detail) from exc
+        except Exception as exc:
+            detail = (
+                f"{identity}; iobench {profile} failed (advisory): {str(exc).splitlines()[0][:400]}; "
+                f"{self._write_advisory_log('io_benchmark', exc)}"
             )
-            if not partuuid:
-                raise InstallerError(f"planned raw benchmark partition has no PARTUUID: {device}")
+            self._mark_step("io_benchmark", "warned", detail)
+            if not self.config.telegram_verbose_progress:
+                self._notify(f"<b>io benchmark</b>: {_code(detail)}", event=detail, status="run")
+            return
+
+        verified = self._swap_span_partition()
+        if verified != (number, start, size, device, partuuid):
+            raise InstallerError(
+                "io_benchmark_swap_span_identity_changed: the live span changed during fio package setup"
+            )
+        disk_sectors, root_start, root_size = self._disk_facts()
+        live = self._live_partition_entries(disk_sectors, root_start, root_size)
+        self._assert_swap_span_partitions_quiescent(live, affected)
+        self._run(
+            ["/usr/sbin/wipefs", "-a", device],
+            f"clear blank-or-swap signatures from temporary span before iobench {device}",
+            dangerous=True,
+        )
+        try:
             runner = Path(__file__).resolve().parents[1] / "tools" / "iobench-install-runner"
-            output = self._run(
+            self._run(
                 [
                     str(runner),
+                    "--profile", profile,
                     "--target", device,
                     "--expect-size", str(size * 512),
                     "--expect-partuuid", partuuid,
-                    "--state-dir", str(Path(self.config.state_dir) / "iobench"),
+                    "--state-dir", str(self._io_benchmark_state_dir()),
+                    "--output", str(Path(self.config.state_dir) / "io-benchmark.json"),
                 ],
-                f"run iobench veryquick on {device}",
+                f"run iobench {profile} on {device}",
                 dangerous=True,
-                timeout=IOBENCH_OUTER_TIMEOUT_S,
+                timeout=IO_BENCHMARK_OUTER_TIMEOUT_S[profile],
             )
             if self.actions.dry_run:
-                summary = f"dry-run: would run iobench veryquick on {device} ({size_gib:.1f} GiB)"
+                summary = (
+                    f"{identity}; dry-run would run iobench {profile} on {device} "
+                    f"({size_gib:.1f} GiB, outer timeout {IO_BENCHMARK_OUTER_TIMEOUT_S[profile]} s)"
+                )
                 self._mark_step("io_benchmark", "planned", summary)
                 return
             results = self._load_io_benchmark_result()
             if results is None:
-                raise InstallerError("iobench completed without six usable io.cost coefficients")
-            summary = f"{self._format_iocost_summary(results)} on {device} ({size_gib:.1f} GiB, iobench veryquick)"
+                # Never a crash, never a partial model: name the coefficients
+                # this run did not produce and leave io.cost unconfigured.
+                missing = self._read_io_benchmark_record()[1]
+                raise InstallerError(
+                    f"iobench {profile} produced no usable io.cost coefficient(s): "
+                    f"{', '.join(missing)} missing or invalid; io.cost stays unconfigured"
+                )
+            summary = (
+                f"{identity}; {self._format_iocost_summary(results)} on {device} "
+                f"({size_gib:.1f} GiB, iobench {profile})"
+            )
             self._mark_step("io_benchmark", "success", summary)
             if not self.config.telegram_verbose_progress:
                 self._notify(f"<b>io benchmark</b>: {summary}", event=f"io benchmark: {summary}", status="ok")
         except ActionUnreapable as exc:
-            detail = f"iobench could not be reaped; raw partition {device} may still be in use: {exc}"
+            detail = (
+                f"{identity}; iobench could not be reaped; span {device} may still be in use: {exc}; "
+                f"{self._unreapable_iobench_recovery()}"
+            )
             self._mark_step("io_benchmark", "failed", detail)
             raise InstallerError(detail) from exc
         except Exception as exc:
             detail = (
-                f"iobench failed (advisory): {str(exc).splitlines()[0][:400]}; "
+                f"{identity}; iobench {profile} failed (advisory): {str(exc).splitlines()[0][:400]}; "
                 f"{self._write_advisory_log('io_benchmark', exc)}"
             )
             self._mark_step("io_benchmark", "warned", detail)
@@ -3583,8 +4554,14 @@ MaxFileSec=1month
                 raise InstallerError(f"health gate failed: zswap {name} is {actual!r}, expected {want!r}")
 
     def _health_gate_swap_devices(self, *, mark_step: bool = True) -> None:
-        fstab_path = Path("/etc/fstab")
-        fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
+        if self._is_btrfs_root():
+            # A btrfs root activates the same tail swaps, so the gate verifies
+            # exactly the ext4 facts below; only the reader of /etc/fstab
+            # differs, because a btrfs data-subvolume run rewrites it itself.
+            fstab_lines = self._read_fstab_lines()
+        else:
+            fstab_path = Path("/etc/fstab")
+            fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
         fstab_swap_lines = [
             line for line in fstab_lines
             if line.strip() and len(line.split()) >= 3 and line.split()[2].lower() == "swap"
@@ -3669,25 +4646,39 @@ MaxFileSec=1month
             for number, (start, size) in zip(tail_numbers, tail_partitions)
         )
         layout.sort(key=lambda item: item[1])
+        backend = self._root_backend()
         fstab_entries = []
-        discard = ",discard=once" if self.config.swap_discard else ""
         for offset, (number, _start, _size, was_retained) in enumerate(layout, start=1):
             path = f"{prefix}{number}"
             label = f"vbpub-swap-pre{offset}" if was_retained else f"vbpub-swap{offset}"
             partuuid = "dry-run" if self.actions.dry_run else self._run(["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", path])
             if not self.actions.dry_run and not partuuid:
                 raise InstallerError(f"expected swap partition has no PARTUUID after partitioning: {path}")
-            self._run(["/usr/sbin/mkswap", "-L", label, path], f"format {path}", dangerous=True)
+            backend.format_swap(self, path=path, label=label)
             self._run(["/usr/sbin/swapon", "-p", str(self.config.swap_priority), path], f"enable {path}", dangerous=True)
             refreshed = partuuid if self.actions.dry_run else self._run(["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", path])
             if not refreshed:
                 raise InstallerError(f"PARTUUID disappeared after mkswap: {path}")
-            fstab_entries.append(f"PARTUUID={refreshed} none swap sw,pri={self.config.swap_priority}{discard} 0 0")
+            fstab_entries.append(backend.fstab_swap_row(
+                partuuid=refreshed, priority=self.config.swap_priority, discard=self.config.swap_discard
+            ))
         self._persist_fstab(fstab_entries)
+        # The achieved total is the SAME figure show_plan() publishes, from the
+        # SAME partition list, in the planner's own MiB unit. The clause is
+        # appended only when it is non-empty (it is empty when either figure is
+        # unknown), so an unrenderable clause never leaves a dangling "; " on
+        # the operator-facing record.
+        achieved = _swap_total_clause(
+            # The disk facts are already in hand above; passing them keeps
+            # this read on the same measurement the plan itself used.
+            self._effective_swap_total_gb(disk_sectors * 512),
+            sum(size for _number, _start, size, _was_retained in layout) // layout_policy.MIB_SECTORS,
+        )
+        detail = f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root)"
         self._mark_step(
             "swap_partitions",
             "planned" if self.actions.dry_run else "success",
-            f"{len(layout)} native GPT swaps activated ({len(retained)} retained before root)",
+            detail + (f"; {achieved}" if achieved else ""),
         )
 
     def _blkid_value(self, device: str, tag: str) -> str:
@@ -3731,11 +4722,199 @@ MaxFileSec=1month
         options = "noatime,user_subvol_rm_allowed,nofail" if fs == "btrfs" else "defaults,nofail"
         return f"{source} {mount} {fs} {options} 0 2" if fs == "ext4" else f"{source} {mount} {fs} {options} 0 0"
 
+    def _require_btrfs_top_level(self) -> None:
+        try:
+            row = self._run(
+                ["/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE,FSROOT", "/.top"],
+                "verify /.top is the root filesystem's btrfs subvolume id 5",
+            )
+        except ActionError as exc:
+            raise InstallerError(
+                "btrfs_top_level_required: /.top is not mounted; IC-M1a requires the "
+                "ISO top-level subvolume at subvolid 5"
+            ) from exc
+        fields = row.split()
+        source = fields[0].split("[", 1)[0] if fields else ""
+        if (
+            len(fields) != 3
+            or source != self.root_partition_path
+            or fields[1] != "btrfs"
+            or fields[2] != "/"
+        ):
+            raise InstallerError(
+                "btrfs_top_level_required: /.top must be btrfs subvolid 5 on the "
+                f"root partition {self.root_partition_path}; found {row!r}"
+            )
+
+    def _btrfs_subvolume_exists(self, path: str) -> bool:
+        try:
+            self._run(
+                ["/usr/bin/btrfs", "subvolume", "show", path],
+                f"inspect btrfs subvolume {path}",
+            )
+            return True
+        except ActionError as exc:
+            if self.actions.exists(path):
+                raise InstallerError(
+                    f"btrfs_subvolume_properties_differ: {path} exists but is not a btrfs subvolume"
+                ) from exc
+            return False
+
+    def _btrfs_nocow(self, path: str) -> bool:
+        try:
+            attributes = self._run(
+                ["/usr/bin/lsattr", "-d", path],
+                f"read btrfs NOCOW property of {path}",
+            )
+        except ActionError as exc:
+            raise InstallerError(
+                f"btrfs_subvolume_properties_unreadable: cannot read lsattr for {path}"
+            ) from exc
+        fields = attributes.split()
+        if not fields:
+            raise InstallerError(
+                f"btrfs_subvolume_properties_unreadable: lsattr returned no flags for {path}"
+            )
+        return "C" in fields[0]
+
+    def _btrfs_subvolume_is_empty(self, path: str) -> bool:
+        try:
+            entries = self._run(
+                ["/usr/bin/find", path, "-mindepth", "1", "-maxdepth", "1", "-print", "-quit"],
+                f"check whether btrfs subvolume {path} is empty",
+            )
+        except ActionError as exc:
+            raise InstallerError(
+                f"btrfs_subvolume_properties_unreadable: cannot inspect entries in {path}: {exc}"
+            ) from exc
+        return not entries
+
+    def _ensure_btrfs_subvolume(self, name: str, nocow: bool) -> str:
+        path = f"/.top/{name}"
+        exists = self._btrfs_subvolume_exists(path)
+        if not exists:
+            self._run(
+                ["/usr/bin/btrfs", "subvolume", "create", path],
+                f"create top-level btrfs subvolume {path}",
+                dangerous=True,
+            )
+        else:
+            current_nocow = self._btrfs_nocow(path)
+            if current_nocow != nocow:
+                if nocow and self._btrfs_subvolume_is_empty(path):
+                    self._run(
+                        ["/usr/bin/chattr", "+C", path],
+                        f"recover NOCOW on empty btrfs subvolume {path}",
+                        dangerous=True,
+                    )
+                    current_nocow = True
+                if current_nocow != nocow:
+                    raise InstallerError(
+                        "btrfs_subvolume_properties_differ: "
+                        f"{path} NOCOW={current_nocow}, expected NOCOW={nocow}"
+                    )
+        # chattr +C is valid only while the new subvolume is empty. Nothing
+        # writes into it between create and this call.
+        if nocow and not exists:
+            self._run(
+                ["/usr/bin/chattr", "+C", path],
+                f"set NOCOW on empty btrfs subvolume {path}",
+                dangerous=True,
+            )
+        return path
+
+    def _root_btrfs_fstab(self) -> tuple[str, str]:
+        for line in self._read_fstab_lines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            fields = stripped.split()
+            if len(fields) >= 4 and fields[1] == "/" and fields[2] == "btrfs":
+                return fields[0], fields[3]
+        raise InstallerError(
+            "btrfs_root_fstab_entry_missing: /etc/fstab has no btrfs root entry "
+            "to derive the data-subvolume source and option set"
+        )
+
+    def _btrfs_subvolume_fstab_entry(self, source: str, options: str, volume: layout_policy.DataVolume) -> str:
+        option_parts = [part for part in options.split(",") if part and not part.startswith("subvol=")]
+        if "user_subvol_rm_allowed" not in option_parts:
+            option_parts.append("user_subvol_rm_allowed")
+        option_parts.append(f"subvol={volume.name}")
+        return f"{source} {volume.mount} btrfs {','.join(option_parts)} 0 0"
+
+    def _configure_btrfs_subvolumes(self, area: layout_policy.DataArea) -> None:
+        self._require_btrfs_top_level()
+        self._packages(layout_policy.data_area_packages(area), "data-area")
+        subvolume_paths = [
+            self._ensure_btrfs_subvolume(volume.name or "", volume.nocow)
+            for volume in area.volumes
+        ]
+        source, root_options = self._root_btrfs_fstab()
+        entries = [
+            self._btrfs_subvolume_fstab_entry(source, root_options, volume)
+            for volume in area.volumes
+        ]
+        wanted = {volume.mount for volume in area.volumes}
+        retained = [
+            line for line in self._read_fstab_lines()
+            if not (
+                line.strip()
+                and not line.lstrip().startswith("#")
+                and len(line.split()) >= 2
+                and line.split()[1] in wanted
+            )
+        ]
+        safe_rows = [self._swap_fstab_entry(line) for line in [*retained, *entries]]
+        self.actions.write_file("/etc/fstab", "\n".join(safe_rows + [""]), 0o644)
+        self._run(["/usr/bin/systemctl", "daemon-reload"], "reload fstab-generated units")
+        for volume in area.volumes:
+            mount = volume.mount or ""
+            self._run(["/usr/bin/mkdir", "-p", mount], f"create {mount}")
+            mounted = False
+            try:
+                row = self._run(
+                    ["/usr/bin/findmnt", "-rn", "-o", "SOURCE,FSTYPE,TARGET,FSROOT", mount],
+                    f"verify the existing btrfs mount at {mount}",
+                ).split()
+                expected_root = f"/{volume.name}"
+                source = row[0].split("[", 1)[0] if row else ""
+                if (
+                    len(row) != 4
+                    or source != self.root_partition_path
+                    or row[1] != "btrfs"
+                    or row[2] != mount
+                    or row[3] != expected_root
+                ):
+                    found = " ".join(row) or "<empty>"
+                    raise InstallerError(
+                        f"btrfs_subvolume_mount_differs: {mount} must be btrfs "
+                        f"subvolume {expected_root} of {self.root_partition_path}; found {found!r}"
+                    )
+                mounted = True
+            except ActionError:
+                # findmnt exits 1 for "not mounted"; any mounted path is
+                # verified above before it is accepted.
+                mounted = False
+            if not mounted:
+                self._run(["/usr/bin/mount", mount], f"mount {mount}", dangerous=True)
+        self._mark_step(
+            "data_area",
+            "planned" if self.actions.dry_run else "success",
+            "btrfs top-level subvolumes: "
+            + ", ".join(
+                f"{path} -> {volume.mount}" for path, volume in zip(subvolume_paths, area.volumes)
+            ),
+        )
+
     def _configure_data_area(self) -> None:
         """Create filesystem / LVM on the data-area partition the table already holds, mount it, persist fstab."""
         area = self._data_area_cfg()
         if area.kind == "none":
             self._mark_step("data_area", "not_needed", "no data area in partitioning")
+            return
+        if area.kind == "subvolumes":
+            self._configure_btrfs_subvolumes(area)
             return
         self._packages(layout_policy.data_area_packages(area), "data-area")
         disk_sectors, root_start, root_size = self._disk_facts()
@@ -3824,7 +5003,8 @@ MaxFileSec=1month
             if not (line.strip() and not line.lstrip().startswith("#") and len(line.split()) >= 2 and line.split()[1] in wanted)
         ]
         entries = [self._data_mount_entry(source, mount, fs) for source, mount, fs in mounts]
-        self.actions.write_file("/etc/fstab", "\n".join(retained + entries + [""]), 0o644)
+        safe_rows = [self._swap_fstab_entry(line) for line in [*retained, *entries]]
+        self.actions.write_file("/etc/fstab", "\n".join(safe_rows + [""]), 0o644)
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload fstab-generated units")
         for _source, mount, _fs in mounts:
             self._run(["/usr/bin/mkdir", "-p", mount], f"create {mount}")
@@ -3864,11 +5044,24 @@ MaxFileSec=1month
             and (self.actions.dry_run or self._kernel_partition_sectors() == current_size)
         ):
             return
-        # The planner only grows supported ext filesystems. This read-only
+        # The planner only grows supported root filesystems. This read-only
         # probe also refuses unknown root filesystems before sfdisk edits GPT.
-        self._root_filesystem_facts()
+        backend = self._root_backend()
+        backend.probe_growable_root(self)
         self._mark_step("root_resize", "started", f"current={current_size} target={target_size}")
         if target_size > current_size:
+            # Capture the table BEFORE `sfdisk -N` edits it, and put that capture
+            # ON DISK in the same call: every refusal below happens after the
+            # edit, and a table left with a grown root over a partition that
+            # starts at the OLD root end makes every later run refuse with
+            # "overlap the current root extent" (a manual `sfdisk` restore was
+            # the only way out -- review finding M1). The persisted copy is what
+            # a refusal's remedy can name: the transaction manifest is written
+            # by stage two only, so a resumed stage-one/offline path need not
+            # have one and the remedy could have named a file that is not there
+            # (review finding D2).
+            pre_change_table = self._current_partition_dump(root_start, current_size)
+            pre_change_backup = self._persist_pre_change_table(pre_change_table)
             self._run(
                 ["/usr/sbin/sfdisk", "--no-reread", "--no-tell-kernel", "-N", str(self.root_number),
                  f"/dev/{self.root_disk}"],
@@ -3882,11 +5075,7 @@ MaxFileSec=1month
                 dangerous=True,
             )
         if self.actions.dry_run:
-            self._run(
-                ["/usr/sbin/resize2fs", self.root_partition_path],
-                "grow root filesystem to the enlarged partition",
-                dangerous=True,
-            )
+            backend.grow_root(self, dry_run=True)
             self._mark_step("root_resize", "planned", f"grow root partition/filesystem to {target_size} sectors")
             return
         if target_size > current_size:
@@ -3900,22 +5089,50 @@ MaxFileSec=1month
                 if "start" not in entry or "size" not in entry:
                     raise InstallerError(
                         f"cannot verify root growth boundary: partition {number} has incomplete geometry"
+                        + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                     )
                 start = int(entry["start"])
                 size = int(entry["size"])
+                # A partition that begins AT the old root's end does not
+                # overlap the root: it is the boundary the grow must stop at
+                # (the first swap, or the data area, is normally there). Only
+                # a partition that starts INSIDE the old root extent overlaps it.
                 if start < original_root_end and start + size > root_start:
                     raise InstallerError(
                         f"partition {number} overlaps the original root extent; refusing root growth"
+                        + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                     )
                 if start >= original_root_end:
                     following_starts.append(start)
             permitted_end = min(following_starts) if following_starts else disk_sectors
             maximum_size = min(permitted_end - root_start, target_size)
+            if root_start + grown_size > permitted_end:
+                # A partition that starts at the OLD root end is not an
+                # overlap of the old root, but it does sit inside the extent
+                # the grown root now claims: the grow may not swallow it, and
+                # `maximum_size` above must be enforced, not only printed.
+                covering = sorted(
+                    number for number, entry in entries.items()
+                    if number != self.root_number and int(entry["start"]) < root_start + grown_size
+                )
+                raise InstallerError(
+                    f"the grown root extent ends at {root_start + grown_size} sectors but partition(s) "
+                    f"{covering} start before it; the plan permits at most {maximum_size} sectors "
+                    f"({permitted_end} on the disk); refusing to resize the filesystem over them"
+                    + self._restore_pre_change_table(pre_change_table, pre_change_backup)
+                )
+            # This exact-size check IS the end-at-plan proof: the grown root must
+            # END where the plan ends it, and `root_start` is unchanged, so
+            # `grown_size == target_size` is the same statement. Do not add a
+            # second `root_start + grown_size != root_start + target_size`
+            # refusal for it -- two integers of equal value give equal sums, so
+            # a comparison built that way can never fire (review finding M2).
             if grown_size != target_size:
                 raise InstallerError(
                     f"sfdisk produced root size {grown_size} sectors; the plan requires exactly "
                     f"{target_size} and the next partition/disk boundary permits at most {maximum_size}; "
                     "refusing to resize the filesystem to an unexpected boundary"
+                    + self._restore_pre_change_table(pre_change_table, pre_change_backup)
                 )
         else:
             grown_size = current_size
@@ -3936,20 +5153,10 @@ MaxFileSec=1month
                     f"kernel reports root partition {kernel_sectors} sectors but the table says {grown_size} "
                     "after partx -u; refusing to resize the filesystem or record success (reboot, then re-run)"
                 )
-        self._run(
-            ["/usr/sbin/resize2fs", self.root_partition_path],
-            "grow root filesystem to fill its partition",
-            dangerous=True,
-        )
-        fs_bytes = self._root_filesystem_bytes()
-        partition_bytes = kernel_sectors * 512
-        # resize2fs fills the partition up to a partial block/group; a filesystem more than 1 MiB + 0.1 percent
-        # short of the partition means the resize did not happen.
-        if fs_bytes > partition_bytes or partition_bytes - fs_bytes > 1048576 + partition_bytes // 1000:
-            raise InstallerError(
-                f"root filesystem is {fs_bytes} bytes but the partition is {partition_bytes} bytes after resize2fs; "
-                "refusing to record root_resize success"
-            )
+        backend.grow_root(self, dry_run=False)
+        refusal = backend.grown_root_refusal(self, partition_sectors=kernel_sectors)
+        if refusal:
+            raise InstallerError(refusal)
         self._mark_step("root_resize", "success", f"root partition/filesystem grown to {grown_size} sectors")
 
     def _kernel_partition_sectors(self) -> int:
@@ -3988,7 +5195,7 @@ MaxFileSec=1month
         disk_sectors, root_start, root_size = self._disk_facts()
         current_dump = self._current_partition_dump(root_start, root_size)
         preflight = self._preflight_disk_transaction()
-        timestamp = int(time.time())
+        timestamp = time.time_ns()
         backup_dir = Path(self.config.state_dir) / "backups"
         backup_name = f"ptable-{timestamp}.sfdisk"
         checksum_name = f"{backup_name}.sha256"
@@ -4209,8 +5416,22 @@ MaxFileSec=1month
             line for line in existing_lines
             if not (line.strip() and len(line.split()) >= 3 and line.split()[2].lower() == "swap")
         ]
-        content = "\n".join(retained + entries + [""])
+        safe_rows = [self._swap_fstab_entry(line) for line in [*retained, *entries]]
+        content = "\n".join(safe_rows + [""])
         self.actions.write_file("/etc/fstab", content, 0o644)
+
+    @staticmethod
+    def _swap_fstab_entry(entry: str) -> str:
+        """Make installer-written swap rows non-fatal while a later table write is recovered."""
+        fields = entry.split()
+        if len(fields) < 4 or fields[2].lower() != "swap":
+            return entry
+        options = fields[3].split(",")
+        for required in ("nofail", "x-systemd.device-timeout=5s"):
+            if required not in options:
+                options.append(required)
+        fields[3] = ",".join(options)
+        return " ".join(fields)
 
     def _install_stage2(self) -> None:
         python = shutil.which("python3") or "/usr/bin/python3"
@@ -4297,6 +5518,7 @@ MaxFileSec=1month
         self.actions.write_file(env_file, env, 0o600)
         service = STAGE2_SERVICE.format(
             state_dir=self.config.state_dir,
+            completion_marker=f"{self.config.state_dir}/stage2_done",
             env_file=env_file,
             python=python,
             entrypoint=entrypoint,
@@ -4657,6 +5879,12 @@ MaxFileSec=1month
             self._configure_apt_auto_upgrade()
         # LT-UPG: upgrade BEFORE the root-shrink hook install and the reboot.
         self._upgrade_at_install()
+        if self._is_btrfs_root():
+            self._mark_btrfs_stage1_layout_skips()
+            self._configure_control_plane_memory_min()
+            self._install_stage2()
+            self._reboot()
+            return
         # First validate any root shrink while the old swap backing is still
         # present. In particular, do not let deleting a swapfile lower the
         # measured filesystem usage and hide blocks that may be interleaved
@@ -4686,6 +5914,17 @@ MaxFileSec=1month
         self._configure_control_plane_memory_min()
         self._install_stage2()
         self._reboot()
+
+    def _mark_btrfs_stage1_layout_skips(self) -> None:
+        """Record the one stage-one layout step a btrfs root cannot do.
+
+        Only the SHRINK is absent on btrfs (there is no shrink hook): the cap
+        guards are now the same shared decision as on ext4 (`_root_guarded()`
+        reads partitioning.root). The record names the absent step, not a
+        refusal code: `btrfs_root_resize_unsupported` is retired (CHANGES.md),
+        and a step detail is read by an operator, not by a refusal handler.
+        """
+        self._mark_step("root_shrink", "skipped", "no btrfs shrink hook: the root cannot be shrunk")
 
     def _swap_partitions_already_planned_in_table(self) -> bool:
         """Whether the configured swap policy already matches live disk geometry."""
@@ -4754,6 +5993,13 @@ MaxFileSec=1month
         mode = self.config.cloud_init_cleanup_mode
         if mode == "retain":
             return
+        if not self.actions.dry_run and not self.actions.exists("/usr/bin/cloud-init"):
+            self._mark_step(
+                "cloud_init_cache_cleanup",
+                "skipped",
+                "cloud_init_absent: /usr/bin/cloud-init is not installed; nothing to clean",
+            )
+            return
 
         step = "cloud_init_cache_cleanup"
         self._mark_step(step, "run", mode)
@@ -4774,6 +6020,74 @@ MaxFileSec=1month
             raise
         self._mark_step(step, "success", mode)
 
+    def _snapshot_host_setup_once(self) -> None:
+        """Take the one final host-setup checkpoint when the rollback layer manages this root."""
+        previous = self.state.load().get("steps", {}).get("host_setup_snapshot", {})
+        if previous.get("status") == "success":
+            return
+        if not self.actions.exists(ROLLBACK_STATE_COMMAND):
+            self._mark_step(
+                "host_setup_snapshot",
+                "skipped",
+                "rollback_layer_absent: /usr/local/sbin/dr-state is not installed",
+            )
+            return
+        try:
+            states = self._run(
+                ["/usr/bin/env", "-u", "DR_STATE", ROLLBACK_STATE_COMMAND, "list"],
+                "read rollback states before the host-setup snapshot",
+            )
+        except ActionError as exc:
+            raise InstallerError(f"rollback_layer_unreadable: dr-state list failed: {exc}") from exc
+        managed_running = False
+        for line in states.splitlines():
+            row = re.match(r"^(\S+)(?:\s+\(([^)]*)\))?(?=\s|$)", line)
+            if row is None:
+                continue
+            state_name = row.group(1)
+            labels = {label.strip() for label in (row.group(2) or "").split(",") if label.strip()}
+            if (
+                re.fullmatch(r"@os-[0-9]{6}-\d{8}-\d{6}Z-[A-Za-z0-9_.+-]+", state_name)
+                and "running" in labels
+                and "unmanaged" not in labels
+            ):
+                managed_running = True
+                break
+        if not managed_running:
+            self._mark_step(
+                "host_setup_snapshot",
+                "skipped",
+                "rollback_layer_unmanaged: dr-state reports no managed running root",
+            )
+            return
+        self._mark_step(
+            "host_setup_snapshot",
+            "run",
+            "dr-state snapshot --reason host-setup",
+        )
+        try:
+            self._run(
+                [
+                    "/usr/bin/env",
+                    "-u",
+                    "DR_STATE",
+                    ROLLBACK_STATE_COMMAND,
+                    "snapshot",
+                    "--reason",
+                    "host-setup",
+                ],
+                "write the one post-install rollback checkpoint",
+                dangerous=True,
+            )
+        except Exception as exc:
+            self._mark_step("host_setup_snapshot", "failed", str(exc))
+            raise
+        self._mark_step(
+            "host_setup_snapshot",
+            "success",
+            "dr-state snapshot --reason host-setup",
+        )
+
     def _configure_root_cap_boot_guards(self) -> None:
         """Keep cloud-init and initramfs from growing a capped root later."""
         if not self._root_guarded():
@@ -4784,7 +6098,85 @@ MaxFileSec=1month
         )
         self.actions.write_file("/etc/growroot-disabled", "")
 
+    def _prepare_swap_span_benchmark(self) -> None:
+        """Resume from the live table and leave the regular planned swaps installed."""
+        partitions, _target_root_size = self._plan_swap_partitions()
+        if not partitions:
+            disk_sectors, root_start, root_size = self._disk_facts()
+            live = self._live_partition_entries(disk_sectors, root_start, root_size)
+            if any(self._is_swap_span_partition(entry) for entry in live.values()):
+                raise InstallerError(
+                    "io_benchmark_swap_span_state_mismatch: a span exists but the plan has no tail swaps"
+                )
+            if any(
+                self._is_swap_partition(entry) and int(entry.get("start", "-1")) >= root_start + root_size
+                for entry in live.values()
+            ):
+                raise InstallerError(
+                    "io_benchmark_swap_span_state_mismatch: tail swaps exist but the plan has no tail span"
+                )
+            if not self._swap_partitions_already_planned_in_table():
+                self._apply_known_swap_shape()
+            self._mark_step(
+                "io_benchmark", "warned",
+                "no_tail_swap_span: all configured swap capacity is retained before root",
+            )
+            return
+
+        disk_sectors, root_start, root_size = self._disk_facts()
+        live = self._live_partition_entries(disk_sectors, root_start, root_size)
+        before_root = self._partitions_before_root(live, root_start)
+        step = self.state.load().get("steps", {}).get("io_benchmark", {})
+        if step.get("status") == "failed" and "iobench could not be reaped" in str(step.get("detail", "")):
+            raise InstallerError(
+                "io_benchmark_unreapable_span: prior runner could not be reaped; preserving the live span; "
+                f"{self._unreapable_iobench_recovery()}"
+            )
+        shape, _expected_span = self._validate_swap_span_table_replacement(
+            live,
+            partitions,
+            before_root,
+            _target_root_size,
+            allow_replaceable_tail_swaps=not bool(step),
+        )
+        final = step.get("status") in IOBENCH_FINAL_STATUSES
+
+        if self.actions.dry_run:
+            self._apply_known_swap_shape(tail_swap_span=True)
+            self._run_io_benchmark()
+            self._wipe_swap_span()
+            self._apply_known_swap_shape(record_in_dry_run=True)
+            return
+
+        if shape == "swaps":
+            if final:
+                return
+            self._apply_known_swap_shape(tail_swap_span=True)
+        elif shape == "replaceable-swaps":
+            self._apply_known_swap_shape(
+                tail_swap_span=True,
+                allow_replaceable_tail_swaps=True,
+            )
+        elif shape == "fresh":
+            if final:
+                raise InstallerError(
+                    "io_benchmark_swap_span_resume_state: a final benchmark has no matching span or swap table"
+                )
+            self._apply_known_swap_shape(tail_swap_span=True)
+        elif shape != "span":
+            raise InstallerError(
+                "io_benchmark_swap_span_state_mismatch: unsupported live partition-table state"
+            )
+
+        if not final:
+            self._run_io_benchmark()
+        self._wipe_swap_span()
+        self._apply_known_swap_shape()
+
     def _stage2(self) -> None:
+        if self._is_btrfs_root():
+            self._stage2_btrfs()
+            return
         # Also apply this on a resumed stage-two run whose stage-one work was
         # completed by an older installer revision.
         self._configure_control_plane_memory_min()
@@ -4815,12 +6207,13 @@ MaxFileSec=1month
             self._configure_fstrim()
         if self.config.run_auto_reboot:
             self._configure_auto_reboot()
-        if not swap_partitions_already_written:
+        if self.config.run_io_benchmark:
+            self._prepare_swap_span_benchmark()
+        elif not swap_partitions_already_written:
             self._apply_known_swap_shape()
         self._ensure_disk_transaction_manifest()
-        # Run against the final, already-planned raw partition before any data
-        # volume or swap partition is formatted or activated.
-        self._run_io_benchmark()
+        if not self.config.run_io_benchmark:
+            self._run_io_benchmark()
         # The iocost model consumes the coefficients produced by the install
         # benchmark. Configure it only after that result is available.
         self._configure_iocost()
@@ -4845,3 +6238,62 @@ MaxFileSec=1month
         # _remove_controller_ssh_key() deliberately does NOT happen here --
         # see resume(), which calls it only after the stage2_done marker
         # file exists. See that comment for why.
+
+    def _stage2_btrfs(self) -> None:
+        """Stage two for an ISO-installed btrfs root: the same layout, filesystem half from the seam.
+
+        There is no shrink hook on btrfs (stage one records that skip), but the
+        table write, the root grow, the swap activation and the data area are
+        the shared plan: `sfdisk`/`partx` for the partition, and the root
+        backend for the filesystem.
+        """
+        self._configure_control_plane_memory_min()
+        self._packages(["btrfs-progs", "util-linux"], "stage2")
+        # Never rewrite a partition table that still backs active swap.
+        swap_partitions_already_written = self._swap_partitions_already_planned_in_table()
+        self._disable_active_swap()
+        if self.config.run_zswap_config:
+            self._configure_zswap()
+        if self.config.run_cgroup2_config:
+            self._configure_cgroup2_flags()
+        if self.config.run_ksm:
+            self._configure_ksm()
+        if self.config.run_oomd_config:
+            self._configure_oomd()
+        if self.config.run_fstrim:
+            self._configure_fstrim()
+        if self.config.run_auto_reboot:
+            self._configure_auto_reboot()
+        self._mark_step(
+            "io_benchmark", "skipped",
+            "iobench_raw_unavailable_on_btrfs: no supported temporary benchmark span on btrfs; Q-A import is pending",
+        )
+        if not swap_partitions_already_written:
+            self._apply_known_swap_shape()
+        self._ensure_disk_transaction_manifest()
+        # The iocost model consumes the coefficients produced by the install
+        # benchmark. Configure it only after that result is available.
+        self._configure_iocost()
+        self._grow_root_to_plan()
+        self._configure_root_cap_boot_guards()
+        self._activate_swap_partitions()
+        if self._data_area_cfg().kind != "none":
+            self._configure_data_area()
+        self._health_gate_swap_devices()
+        self._verify_control_plane_memory_min()
+        self._run_cpu_benchmark()
+        self._release_apt_timers()
+        self.actions.write_file(
+            INSTALL_COMPLETE_MARKER,
+            f"schema_version={self.config.schema_version}\n",
+            0o600,
+        )
+        self._cleanup_cloud_init_cache()
+        self.state.save(phase="done", status="success")
+        # A dry run must not create the marker a real run's pollers watch for
+        # (TODO B2): stage two now writes the partition table and the swaps on
+        # a btrfs root, so "what a dry run planned" and "this host is done"
+        # must not be confused.
+        if not self.actions.dry_run:
+            self._completion_marker.touch(mode=0o600)
+        self._snapshot_host_setup_once()

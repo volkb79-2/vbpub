@@ -13,6 +13,8 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler resource observer"
 priority: 1
 filed_date: "2026-10-11"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (fix-cgp-2-20261104, hygiene). Contract 2 with local and hierarchical event counters shipped in 1.1.0 and the ancestor-local counters were extended by CP-40 (`lib/ancestor_events.py`, merged to main in `2d1f0a6cf`). …"
 ---
 
 ## Problem

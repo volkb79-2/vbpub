@@ -4,6 +4,252 @@ All notable changes to debian-install-v2 are recorded here.
 
 ## [Unreleased]
 
+### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
+- A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
+  and filesystem are grown to the planned size, the tail swap partitions are
+  placed at the end of the disk, and the data area is laid out as configured.
+  `layout_policy.disk_spec` applies the shared shape rules to btrfs and keeps
+  only `btrfs_config_requires_schema_version_2`; the retired codes are
+  `btrfs_root_resize_unsupported`, `btrfs_reserve_unsupported`,
+  `btrfs_data_kind_unsupported` and `btrfs_swap_needs_p3`. The schema-2
+  `swap_partition_count == 0` config guard is gone: each root filesystem's own
+  named plan rule refuses that shape (ext4 keeps
+  `ext4_swap_partition_count_required`).
+- `root_backends.py` gains `BtrfsBackend` (`btrfs filesystem resize max /`,
+  verified by the backing device size from `btrfs filesystem show --raw`,
+  because btrfs has no `dumpe2fs` block-count equivalent). `btrfs filesystem
+  resize` joined the argv allowlist.
+- Stage two now APPLIES the plan on a btrfs root: the guarded table write, the
+  root grow through the backend, the tail-swap activation (`mkswap` +
+  `swapon -p` + the shared fstab row) and the btrfs data-subvolume area, in the
+  same order as ext4. The `btrfs_swap_stage_two_pending` and
+  `btrfs_root_grow_stage_two_pending` records are gone, and the btrfs health
+  gate verifies the activated swaps (PARTUUID, active, present in fstab)
+  instead of naming a skip.
+- `_grow_root_to_plan` refuses a grown root extent that covers a partition
+  starting at the old root end, and an exact-size guard refuses a root the
+  table did not grow to the planned size (`maximum_size` is now enforced, not
+  only reported). This holds for every root filesystem; the ext4 proofs are
+  unchanged. The pre-change table is captured before `sfdisk -N`, PERSISTED to
+  `<state_dir>/backups/ptable-<time_ns>.sfdisk` (+ its `.sha256` sibling)
+  before that edit, and every refusal past it restores that table AND passes
+  `update_numbers` to the restore's `partx -u`, so the kernel's own view of
+  the root shrinks back too; the refusal says "restored and confirmed (table
+  and kernel)" only when both are read back at the captured size, and a failed
+  restore names the persisted backup file instead of a transaction manifest a
+  resumed stage-one/offline path need not have.
+- An ext4 root's `swap_policy: "on"` with `swap_partition_count: 0` on schema 2
+  changed its error contract: it used to fail at load with exit 2
+  (`invalid installation configuration`); it now loads and fails during
+  `inspect()` as an exit-1 `InstallerError` carrying
+  `ext4_swap_partition_count_required`. `validate_config` cannot know the
+  discovered root filesystem, so the refusal has to wait for it.
+- `show_plan` returns the resolved plan for both root filesystems (only
+  `root_fs`/`data_subvolumes` differ). A dry-run btrfs preview refuses with
+  `btrfs_plan_requires_real_geometry` instead of printing an invented table.
+- Swap totals now report the ACHIEVED figure beside the REQUESTED one. Each
+  tail swap partition is floored to whole MiB, so the table a plan writes can
+  hold less than the configured target (2 GiB over 3 partitions reaches 2046
+  of 2048 MiB); only the requested figure was shown, so the plan read as
+  exactly the target. `show_plan` gained the `swap_achieved_mib` key, and the
+  start report, the live `plan` rendering (built from `show_plan`'s output) and
+  the `swap_partitions` step detail each
+  append the same `"achieved <achieved> MiB against a requested <requested> MiB"`
+  sentence (`short of the target` added when the plan holds less), which
+  the earlier surfaces computed separately. `swap_total_gb` keeps its
+  meaning (the configured target). The offline `plan --disk-size` preview is
+  unchanged and carries no achieved figure: it resolves an imaginary layout
+  with no device to read.
+
+### Changed (WP-10 P3: benchmark the temporary tail swap span)
+- Removed the permanent `iobench-raw` allocation. On ext4, install-time
+  iobench temporarily uses a guarded `vbpub-swap-span` partition covering the
+  contiguous tail swaps, then clears signatures and restores regular swaps.
+  Added resume handling for the live table/step state and fail-closed handling
+  for in-use, foreign-signed, or unreapable targets. Installer-written swap
+  fstab rows now include `nofail,x-systemd.device-timeout=5s`.
+- The legacy `partitioning.iobench_raw_gb` key is accepted only when absent or
+  `false`; integer values fail with `iobench_raw_removed`. The install runner
+  opts into iobench `raw_write` while retaining its exact size and PARTUUID
+  guard. Btrfs swap/benchmark and installed-host re-benchmarking remain outside
+  this package.
+- Fix round 1: probe the planned span extent before its first table write,
+  reject nested partition tables and foreign signatures, and clear
+  blank-or-swap signatures with `wipefs -a` before and after iobench. The
+  first-MiB zeroing command is removed; the marker remains in the last MiB of
+  the last swap and a later init overwrites it. Fresh installs can replace
+  eligible existing tail swaps; resume shapes remain strict. Btrfs benchmark
+  requests with the legacy raw key absent or false are accepted and skipped in
+  stage two. The GPT partition cap now counts both boot and root slots.
+
+### Changed (R2 is a native Assay lane: shardable, resumable, load-independent)
+- `run-gate.toml`'s `[lanes.r2]` is `kind = "assay"` with `assay_lane = "r2"`
+  instead of a `kind = "command"` lane that drove Assay by hand (DIV2-BL-22). A
+  command lane could not shard: Run-Gate refuses `--shard`, `--merge-shards`,
+  `--carry-over` and `--only-candidates` on anything but a native R2 lane.
+  The lane declares `environment = "tester-unified"` (ephemeral),
+  `resource_observer = "cgprofile"`, `jobs = 2`, `clean_tree = false`, `budget =
+  "450m"` and `resources = {pids = 8192, memory = "2g", io_sync = "durable"}`
+  (no `resources.shared`: Run-Gate refuses sharding on a lane that declares
+  one). `io_sync = "durable"` REPLACES tester-unified's inherited `relaxed` and
+  refuses every `--io-sync` override, `strict` included (`run_gate.py:1187-1194`
+  and `:2188-2193`; `SPEC.md:961-966`), so every shard, merge and resume of this
+  lane runs under ONE mode and the installer's own `os.fsync` writes stay real
+  (`debian_install_v2/state.py:26`, `actions.py:388`, `config.py:733`,
+  `failure_notify.py:232`). Assay's own store writes are unaffected: they use
+  the raw `SYS_fsync` of `assay/src/assay/_durable.py:96-107`, which the relaxed
+  preload cannot intercept. The judge binds from the judged worktree's own
+  `assay/` source (RG-285), never a pinned zipapp.
+- `assay.toml`'s `[lanes.r2]` keeps its scope, rigor, argv, isolation and judge
+  policy, and its env is now DECLARED and checkout-RELATIVE
+  (`PYTHONPATH = ".:../../libraries/cowtree/src"`, `env_passthrough = ["PATH"]`).
+  `PYTHONPATH` is no longer a PASSTHROUGH at all, so no passthrough value can
+  carry a checkout path into `judge_sha256` and a seeded resume in a new
+  checkout keeps its records. That is a stronger statement than the earlier
+  one in this file (a checkout-relative passthrough value is stable too, but
+  only because of the value it happens to hold): the absolute `{worktree}`
+  value existed from `c2d7d6729` to `2ea1912ca` and produced the 14-record
+  rejection of 2026-11-24; `c17b2f5f9` made it relative the same evening and
+  the base commit `f57ae80e2` already carried that relative value, so the later
+  186-record rejection of 2026-11-25 happened WITH it. Its cause (from code and
+  recorded fingerprints, not reproduced): the old lane ran with liveness on,
+  Assay prepends a per-run `assay-liveness-*` temp dir to `PYTHONPATH`, and the
+  passthrough fingerprinted that effective value, so every run was a new judge.
+  cli-extended is deliberately NOT on that path: the tester-unified image installs
+  the released wheel, so the lane tests against it (AC-25, as `ciu/assay.toml`
+  does).
+- `judge.mutation.budget_per_candidate = "10m"`, explicit, replacing `auto`
+  (DIV2-BL-22). `auto` derives the bound from the baseline measured at START
+  (`max(3 x baseline, baseline + 60)`), so a quiet baseline (46.5 s -> 139.6 s)
+  followed by a loaded host ended eight `layout_policy.py` candidates as
+  `budget_exceeded` where a loaded baseline (97.8 s -> 293 s) let the same head
+  finish. 10m is twice that 293 s bound, under which all 194 candidates
+  completed: a CEILING for a slow or contended mutant, not a target. It is part
+  of the judge identity, so changing it rebinds every stored record.
+  `liveness = false`, as `libraries/iobench`'s `iobench-diff` lane declares: the
+  explicit 10m ceiling still ends a hung candidate, but without liveness it is
+  recorded exactly like a slow one and costs the full 600 s per attempt.
+- The shard artifacts are `.assay/verdict-r2.r2.shard<K>of3.json` and
+  `.assay/progress-r2.r2.shard<K>of3.jsonl`; the declared `artifacts` list keeps
+  the UNSHARDED spelling (`.assay/verdict-r2.json`, `.assay/progress-r2.jsonl`)
+  as `libraries/iobench/run-gate.toml` does -- Run-Gate appends the shard suffix
+  itself, and the list is disclosure only.
+- New `docs/R2-RUNBOOK.md` (the procedure the two TOML files point at): plan the
+  split, the three shard commands with `--base` and `--collect-store`, the merge
+  run seeded from all three stores with `--merge-shards 3` (the binding verdict),
+  and a seeded resume proved from the progress stream (`resumed_total > 0`;
+  the verdict JSON has no such field). No campaign was run from this change:
+  the documented plan is whole 194 / shards 58 + 72 + 64, and the host proof
+  stays DIV2-BL-22's open half.
+- The `installer.py:4044` survivor test now also asserts that NO create-path
+  `btrfs subvolume create` argv is planned (`actions.planned`), the same class of
+  assertion the other survivors got.
+
+### Changed (R2 lane budget)
+- The `r2` budgets are 430m (assay) and 450m (run-gate). This is headroom for
+  slow or loaded hosts, not a measured need: complete 194-candidate runs took
+  174 to 224 min at 2 jobs. The `LANE_TIMEOUT` runs of 2026-11-25 never reached
+  the lane bound (`814c5129` ended after 166 min under a 310m bound): their
+  candidates exceeded the derived per-candidate bound, which follows the
+  baseline measured at start (DIV2-BL-22). Both figures were measured on the
+  preceding command lane, which declared no `io_sync` and therefore ran under
+  tester-unified's RELAXED mode -- they are history for the sizing, not
+  measurements of the native lane's `durable` mode.
+
+### Added (WP-10 P2, `io_benchmark_profile`)
+- New config key `io_benchmark_profile` next to `run_io_benchmark`, accepted
+  values `veryquick`, `quick` and `standard`, default `quick` (operator
+  decision 2026-11-10). Anything else is refused at load with
+  `io_benchmark_profile must be one of: veryquick, quick, standard`; the key is
+  accepted and unused when the benchmark is off. The configuration wizard
+  offers the three rungs.
+- One outer-timeout table replaces the hard-coded `IOBENCH_OUTER_TIMEOUT_S`:
+  `config.IO_BENCHMARK_OUTER_TIMEOUT_S` = veryquick 270 s, quick 780 s,
+  standard 3660 s (each rung's iobench budget + 60 s). This supersedes
+  DIV2-BL-05's 5/12/45 min ladder, whose 45 min was below standard's own
+  budget. `IOBENCH_OUTER_TIMEOUT_S` is **REMOVED, with no alias**: the per-rung
+  table above is the only timeout source, and a caller that needs the bound
+  for a rung reads `IO_BENCHMARK_OUTER_TIMEOUT_S[profile]`; a second name would
+  be a shadowing default that silently kept the old single 270 s.
+- `tools/iobench-install-runner` takes `--profile` and `--output` instead of
+  the hard-coded veryquick and `state_dir/../io-benchmark.json`; the installer
+  passes `state_dir/iobench/<rung>` as the state directory, so one rung can
+  never reuse or overwrite another rung's record (the runner refuses with
+  `state_dir_profile_mismatch`). The output file names the rung in `profile`.
+- A rung that finishes without all six io.cost coefficients no longer fails
+  the step with a generic message: it is recorded `warned` with the missing
+  key names, and io.cost stays unconfigured (never a crash, never a partial
+  model). The `io_benchmark` step detail names the rung in every summary.
+- The action allowlist covers the new runner argv shape (13 arguments: profile,
+  target, size, PARTUUID, state dir, output), still refuses the retired shape
+  and an unreleased rung, and now accepts only the exact pair the installer
+  builds: `--state-dir <state_dir>/iobench/<rung>` and `--output
+  <state_dir>/io-benchmark.json`. An arbitrary absolute path as the output is
+  refused, so a caller bug can never have the root runner replace another file.
+
+### Fixed (v2 r2 fix-forward)
+- IC-M1a's measured R2 campaign planned 179 candidates (about 137 s each in
+  its first chunk, about 96 s each in the 31-candidate run) and judged 31
+  (21 killed, 10 survived) before a 50-minute bound. The new
+  regression tests cover all ten survivors without changing installer behavior.
+  The full 194-candidate campaign then ran at `--jobs 2` and finished in
+  2 h 53 m, killing 147 and leaving 47 survivors (this package's subject).
+  Chunked resume had rejected every prior record because `PYTHONPATH` embedded
+  the throwaway `{worktree}` and was in Assay's `env_passthrough`, so
+  `judge_sha256` changed on every run (Assay B577; Run-Gate RG-314). The change
+  below did not fix this: on 2026-11-25 a run seeded with the records of an
+  earlier run at the same commit reused none of them (`resumed_total: 0`,
+  `rejected_total: 186`; the `PYTHONPATH` passthrough digest differed), so
+  B577 is still open. The R2 lane now passes checkout-relative library roots, runs with `--jobs 2`
+  (`jobs_max = 2`), and sizes the measured 179 x 137 / 2 x 1.5 = about
+  306.5-minute campaign at 310 minutes in Assay and 330 minutes in Run-Gate.
+- Round two of the survivor work pins 43 of those 47: one test per mutant
+  (two for `installer.py:3803`, three for `installer.py:4068`, two for
+  `installer.py:4100`), and a near-miss per line for the six `Or->And`
+  runner allow-list checks (`actions.py:189-200`), each breaking exactly one
+  half of the condition so only the mutated `and` lets the argv through. The
+  four remaining survivors are recorded as equivalent by proof, not waived:
+  `installer.py:807/811` (`return ""` whose sole caller tests truthiness),
+  `installer.py:4109` (`mounted` is reassigned on both paths before it is
+  read), and `layout_policy.py:236` (the only `DataVolume` construction whose
+  `nocow` field is read always passes it explicitly). No installer behaviour
+  changed.
+
+### Added (IC-M1a, btrfs-root configuration)
+- v2 now configures a single-device btrfs root installed by the rollback ISO
+  without writing a partition table or resizing the filesystem. Root discovery
+  uses `findmnt --nofsroot`, multi-device btrfs is refused, and ZFS is detected
+  and refused with `root_fs_unsupported`.
+- Config loading now also accepts `schema_version: 2`, which carries the
+  root-aware validation. Schema 1 remains the default for existing ext4
+  configurations and keeps its legacy ext4 meaning; an ISO-installed btrfs
+  root requires schema 2. On btrfs, only root `"*"`, reserve 0, data kind
+  `none` or `subvolumes`, no raw benchmark partition, and `swap_policy: "off"`
+  with `swap_partition_count: 0` are accepted; each unsupported shape has a
+  named refusal.
+- Config load applies `unsafe_state_path` to every root, ext4 included:
+  `state_dir` must be absolute and contain only characters matching
+  `[A-Za-z0-9._/-]`, with no `..` segment and no trailing slash.
+- `data.kind: "subvolumes"` creates top-level `@...` children under `/.top`,
+  verifies idempotent NOCOW properties before writing the setting, reapplies
+  `chattr +C` to an empty subvolume after an interrupted create, writes fstab
+  rows from the root's source/options plus `user_subvol_rm_allowed` and
+  `subvol=<name>`, and verifies an already-mounted target is the configured
+  subvolume. The r1002 `@cow` at `/srv/cow` example is documented.
+- v2 stage environments export `DR_STATE=none`. A completing btrfs stage two
+  writes the done marker first, then ends with one checked
+  `dr-state snapshot --reason host-setup` when the layer manages the running
+  root; layer absence/unmanaged roots are named skips. A snapshot failure
+  removes the marker and propagates, and a rerun after the marker takes no
+  snapshot.
+- The stage-two unit removes only `/root/.vbpub/firstboot.json` and
+  `/root/.vbpub/firstboot.started` after the completion marker exists, using
+  one literal `ExecStartPost` command. v2's existing install guard is unchanged.
+- Btrfs skips ext4 shrink/growth/root-cap work. Swapfiles and permanent
+  `iobench-raw` partitions are not implemented: WP-10 P3 and the Q-A import
+  remain follow-ups, and the benchmark/io.cost skips are named in state.
+  IC-M1b/c remain outside this package.
+
 ### Changed (rp-04, shared paths from the repo path config)
 - The VM test harness (`testing/vm/run-vm-harness.sh`, `vmctl`, `testing/download-base-image.sh`) no longer
   hardcodes `artifacts/vm-lab` and `downloads/`: the host folders come from the repo path resolver

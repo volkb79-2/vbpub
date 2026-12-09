@@ -12,7 +12,7 @@ together.
 
 | ID | Summary | Severity | Status |
 |---|---|---|---|
-| CTL-01 | OpenCode and incomplete Codex run-name guards can reuse stale completion or mixed run records | Major | OPEN 2026-11-12 |
+| CTL-01 | OpenCode and incomplete Codex run-name guards can reuse stale completion or mixed run records | Major | SUPERSEDED by CTL-37 (2026-11-24) |
 | CTL-02 | Host queue status is read from the configured controller home; retained queue state must move with that home before purge | Minor | OPEN 2026-11-13 |
 | CTL-03 | `pi-impl.sh` passes the whole prompt file as one argv element; a prompt above about 128 KiB fails to start, and a leading `@` may be read as a file reference | Minor | OPEN 2026-11-14 |
 | CTL-04 | The parallel-start test rarely fails without the account-state lock, and no mutant depends on it | P2 | OPEN 2026-11-15 |
@@ -45,12 +45,71 @@ together.
 | CTL-31 | `ctl-doctor.sh` reads `controller.local.env` line by line (a multi-line assignment reads as a stray line) and does not run the identity check | Nice-to-have | OPEN |
 | CTL-32 | `ctl-state-backup.sh` has no restore helper, and keys/pins are outside the archive by design | Nice-to-have | OPEN |
 | CTL-33 | The local gate slots are hardcoded to two (`CONTROLLER_GATE_LOCK`/`CONTROLLER_GATE2_LOCK`); the count should be configurable | Should-fix | DONE 2026-11-18 |
+| CTL-37 | A run is ten loose files keyed by a caller name | Must-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-38 | Auto-continued Codex runs lose the final answer | Must-fix | FIXED 2026-11-24 (0c366bf2fa11743281cf4bbcddb0cc981ebba5d1; r1 follow-ups 93fe8963d, 2f52b9793) |
+| CTL-39 | Routes in about nine places | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-40 | agctl package; bash frozen | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-41 | ctl-clean treats the symptom | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-42 | Limit note on the launch path | Should-fix | PARTIAL 2026-11-24 (0c366bf2fa11743281cf4bbcddb0cc981ebba5d1; sol + wrapper wording fixed; limits-reader and OD ordering remain OPEN) |
+| CTL-43 | Live ctx hook untracked, contradicts AG-HANDOVER-PRIORITY | Must-fix | FIXED-pending-wiring 2026-11-24 (P-plat-05: tracked `hooks/ctx-hooks.py`) |
+| CTL-44 | HANDOFF is an append-only log | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-45 | Launcher twins | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-46 | Four readers of run records | Nice-to-have | OPEN 2026-11-24 (Opus design review) |
+| CTL-47 | Credential loading differs per launcher | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-48 | remote-gate local worktree | Nice-to-have | OPEN 2026-11-24 (Opus design review) |
+| CTL-49 | agctl DESIGN behind the operator | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-50 | Brief house rules | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-51 | Three tree-shipping transports | Nice-to-have | OPEN 2026-11-24 (Opus design review) |
+| CTL-52 | Dev container is hostobs-only and admits one job host-wide | Must-fix | FIXED 2026-11-24 (P-plat-02: generic `scripts/controller/dev`) |
+| CTL-53 | Worktree sprawl | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-54 | Backlogs and SPECs are append-only | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-55 | `test-pi-impl.sh` `check_live_snapshot` waits a fixed ~10 s of wall clock for the live sidecar, so the suite fails under host load | Should-fix | FIXED 2026-11-24 |
+| CTL-56 | P-plat-04 r1 leftovers: locale oracle, interim-message fake, misplaced Pi mutant reference, Unicode continuation digits | Should-fix | OPEN 2026-11-24 |
+| CTL-61 | P-plat-21 r1 leftovers: resume-helper prompt limits, test gaps, fail-open input check, live smoke before relying on clear-resume (B2-B13) | Should-fix | OPEN 2026-11-24 |
+| CTL-57 | `gate-run.sh` local admission only queues on the slot locks; it starts a gate while the cockpit is at the memory-PSI stop signal | Must-fix | FIXED 2026-11-24 |
+| CTL-58 | `push-image.sh` destroys the host's rollback image: `docker load` untags the old `<image:tag>` and no `:prev-*` tag is kept | Should-fix | OPEN 2026-11-24 |
+| CTL-59 | P-plat-02 r2 leftovers (dev tool) | Nice-to-have | OPEN 2026-11-24 (Opus r2 review) |
+| CTL-60 | P-plat-20 r1 leftovers: fourth-snapshot assertion, never-started sidecar reported as inconclusive, no-PSI host refused with 75, chain-run shows 75 as STOPPED-ON-FAIL | Should-fix | OPEN 2026-11-24 |
+| CTL-62 | remote-gate admission holds the admit ticket while waiting, is not PSI-only, and lets an identical live launch through | Must-fix | OPEN 2026-11-24 |
+| CTL-63 | `ctl-hygiene.sh` B1 is blind to 6 of the 21 tracked backlogs: `**State:** DONE` files and files without any status line read as all-open, and the `unparsed` report fires only at 0 entries | Nice-to-have | OPEN 2026-11-24 |
+| CTL-64 | `ctl-hygiene.sh` reads the backlogs (B1) of the checkout that holds the script, the state of the main checkout: a lagging worktree reports stale B1 numbers next to fresh state numbers | Nice-to-have | OPEN 2026-11-24 |
+| CTL-65 | The pi PID namespace guard's same-user-writable assets can be edited by an implementer, changing how later commands launch | Known limit | BY DESIGN 2026-11-27 (H2 ruling) |
+| CTL-67 | P-plat-26d review follow-ups: guard test gaps, no live isolation coverage, a process-group kill in a test, a missing mutant file counting as killed | Nice-to-have | OPEN |
+| CTL-68 | P-plat-35 review follow-ups: progress lines stop while the mutation queue drains; a missing runner mutant file counts as killed | Nice-to-have | OPEN |
+| CTL-69 | Pi automatic compaction summaries grow without bound and omit older in-flight status | Medium | OPEN 2026-11-27 |
+| CTL-79 | `pi-ctl-send.sh` has a check-then-use window after its symlink scan | Known limit | BY DESIGN 2026-11-28 (main ruling) |
+| CTL-80 | `compact-resume.sh` can deliver `/compact` as pasted text and then send the resume prompt although no compaction ran | High | FIXED 2026-11-28 (P-plat-CTL80 r3) |
+| CTL-81 | A fresh pi controller session saves the previous session's monitor-restart notice as its original goal | Medium | FIXED 2026-11-28 (P-plat-CTL80) |
+| CTL-82 | An IDE selection chip in an empty Claude Code prompt row is read as typed input | Medium | OPEN 2026-11-28 (main smoke evidence) |
+| CTL-85 | `controller.local.env` and launcher-specific route/environment precedence | Known limit | BY DESIGN 2026-11-28 (main decision) |
+| CTL-86 | `start_job` prints `job-check.sh` with the requested Codex route, not the effective configured route | Medium | OPEN |
+| CTL-87 | pi implementers got no yield block unless the controller pasted an untracked file, so a run auto-compacted instead of yielding | Medium | FIXED 2026-11-29 (P-plat-CTX item 1) |
+| CTL-88 | A headless pi implementer cannot see its context size, so it spends tool calls reading `.live` or never yields | High | FIXED 2026-11-29 (extension); remainders in CTL-90 |
+| CTL-89 | the yield block told the agent to read a `<run>.live` gauge file, and `pi-impl.sh` defaulted to `max` thinking, so implementers spent their output on reasoning | Medium | FIXED 2026-11-29 (P-plat-CTX item 2); its precedence sentence is false, see CTL-92 |
+| CTL-90 | remainders of the pi context extension (CTL-88): preflight, docs ties, unused mutation targets | Low | OPEN 2026-11-29 |
+| CTL-91 | remainders of the review of P-plat-CTX items 1+2 (L2, L3, L5, L7, L9, L10, L11) | Low | OPEN 2026-11-29 |
+| CTL-92 | a caller's non-empty launch variable loses to `controller.local.env` (`set -a`, only two restored), so the stated precedence (caller, then local file, then `start_job` effort) is false for `PI_THINKING`, `E021_SOFT`/`E021_HARD` and `CONTROLLER_LOGS_DIR` | Medium | OPEN 2026-11-30 |
+| CTL-93 | remainders of the 2026-11-30 Sonnet review of `59006efce..c9f459ae6` (L1-L7 and the "Beyond the questions" bullets) | Low | OPEN 2026-11-30 |
+| CTL-94 | open Lows of the guidance review (L2, N2, N3, N4) and the unchanged 9e `return 1` guard | Low | OPEN 2026-11-30 |
+| CTL-95 | a controller cannot steer, abort or compact a running pi implementer or reviewer (print mode has no input channel) | Medium | OPEN 2026-11-30 (RPC transport shipped; steer, abort, abort during compaction and compaction shown live 2026-12-01; a dialog and both commands in one inbox pass still unproven) |
+| CTL-96 | pi runs: written command bans do not hold; a mechanical command guard is wanted (a guard was written but is PARKED, NOT MERGED; its further gaps are CTL-97) | High | OPEN 2026-12-01 (parked; no guard on main judges the command text) |
+| CTL-98 | pi RPC run control: remaining gaps — the series review's L1, L2, L3, L7, L9, the unverified `LC_CTYPE` question and `job-check.sh`'s aborted settle, plus the R1-R5 follow-ups of the re-check at `6843db395`, the undocumented `finish` exit-1 rule and `ps` failing inside the implementer's PID namespace | Low | OPEN 2026-12-01 |
+| CTL-102 | `codex-impl.sh` lacks the pi wrappers' implementer scaffolding: no E-021 yield block with the priming-brief path, no `--report`/`NO-REPORT`, no `.live` progress sidecar, no steering, and no prompt-rules append. Measured 2026-12-05 from the operator's switch to Codex-luna implementers: a luna fix run stopped after its first subtask with **no report and no `.prime.md`**, so the successor-priming discipline did not exist for it | High | OPEN 2026-12-05 |
+| CTL-103 | `pi-review.sh` derives the reviewed diff from `merge-base HEAD origin/main`, which on a long-lived branch is the FORK POINT, not the series base: an L4 Secure Boot review was handed 46 commits and 23 files including L2's cloud-init/CIDATA work and then reported out-of-scope changes as a finding (the true series diff is 18 commits, 13 files, 0 CIDATA). Every review through this wrapper is silently widened or narrowed | High | OPEN 2026-12-05 |
+| CTL-104 | `start_job` resolves the repository from the controller's LAUNCH cwd, so a controller launched with `PI_CTL_CWD` inside a git worktree treats that worktree as the repository and refuses every job with `ENOENT ... lstat '<worktree>/.worktrees'`; the whole dispatch path is dead for a sub-controller that legitimately sits in its own worktree, and no `cd` in a tool call can fix it | High | OPEN 2026-12-05 |
+| CTL-105 | `resume-read.sh` has a fixed role list, so a project sub-controller role reads nothing after a compaction: the hook's own first command exits 2 with a usage line | Minor | FIXED 2026-12-05 |
+| CTL-106 | an explicit-empty `PI_EXTRA_ARGS` was honoured but unscored: no mutant targeted `pi-impl.sh:275` and no test paired an empty caller value with a `controller.local.env` naming a flag | Minor | FIXED 2026-12-05 |
+| CTL-107 | RETRACTED: `check_retry_streams_into_run` is not red. I "reproduced" it in a bwrap pid namespace where `$$`=2 while /proc is the host's, so `readlink /proc/$$/fd/1` cannot resolve for ANY code; the gate host runs the unmutated file and passes | -- | RETRACTED 2026-12-05 |
+| CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
+| CTL-109 | the bwrap sandbox is still unconditional on the implementer path: `pi-impl.sh` loads `pi-pidns-extension.js` for every implementer run and refuses a launch whose wrapper probe fails, while the controller pane already defaults `PI_CTL_PIDNS=off`; every implementer's bash therefore runs sandboxed regardless of the configured value, and the pi-ctl monitor path uses the same wrapper | High | OPEN 2026-12-09 |
+| CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
+| CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 |
 
 ---
 
 ## CTL-01 — a reused run name silently consumes stale completion and report records
 
-**Status:** OPEN (filed 2026-11-12); severity: major (a caller can report a completed or passing job while the new child is still running or has failed). `codex-impl.sh` now refuses a new run when `.done`, `.jsonl`, or `.err` exists unless `CONTROLLER_RUN_FORCE=1`; the remaining record-set and OpenCode gaps below are open.
+**Status:** SUPERSEDED by CTL-37 (2026-11-24). Was: OPEN (filed 2026-11-12); severity: major (a caller can report a completed or passing job while the new child is still running or has failed). `codex-impl.sh` now refuses a new run when `.done`, `.jsonl`, or `.err` exists unless `CONTROLLER_RUN_FORCE=1`; the remaining record-set and OpenCode gaps below are open.
 
 **Problem.** The current Codex launcher checks only `.done`, `.jsonl`, and `.err` before a new run; other name-owned records such as `.last.txt`, `.wt`, `.route`, `.thread`, and auto-resume records are not part of that check. `opencode-impl.sh` has no collision preflight: it truncates the named `.jsonl` and `.err` files, then writes `.done` only after the child exits. A previous `<run>.done` therefore remains visible while the new OpenCode child runs, so `job-check.sh` can observe a stale `EXIT=0`, evaluate a stale report or gate log, and present a completed result for a job that has only just started. Brief/report paths can also be silently replaced or mixed across jobs. Two controller incidents observed the collision behavior with the run names `review-rg-selftest-fix` and `r2-jobs-fix`.
 
@@ -1488,3 +1547,1495 @@ interim only.
 **Close when.** Done: `git grep -n CONTROLLER_GATE_SLOTS -- scripts/controller` shows
 `gate-run.sh`, `ctl-doctor.sh`, the docs and the tests. Open question for the fleet
 daemon: retire the static count when its admission exists.
+
+## CTL-37 — a run is ten loose files keyed by a caller name
+
+**Status:** OPEN (filed 2026-11-24).
+
+Generated id, a synchronous `RUN <id>` before `--detach`, `runs/<id>/run.json` plus stream and `last.txt`, one runs dir. *Supersedes CTL-01.*
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H1
+
+## CTL-38 — auto-continued Codex runs lose the final answer
+
+**Status:** FIXED 2026-11-24 (commit
+`0c366bf2fa11743281cf4bbcddb0cc981ebba5d1`; filed from the same-day design
+review).
+
+A new Codex run used `-o` for `.last.txt`, but manual `resume` and automatic
+continuation did not. A reasoning-only first turn therefore left either no final
+text or the previous invocation's text, including after the continuation produced
+the actual final answer.
+
+`codex-impl.sh` now has one `codex_extract_last_text` function used after the new,
+manual-resume and each auto-continue child exits. It takes the last completed
+`agent_message` item from that child's JSON stream, replaces `.last.txt`
+atomically, and removes an older file when the stream has no final text. The new
+run no longer passes `-o`; the child exit and `.done` classification are unchanged.
+
+`check_ctl38_last_text_all_paths` covers `FINAL-A` to `FINAL-B` on resume across a
+reasoning-only first turn, automatic continuation, and stale-file removal for a
+no-text stream. The wrapper suite also asserts a positive new-run extraction.
+A hand mutant that removed the resume extraction was killed by the focused gate
+test (`CTL-38 resume did not derive exactly FINAL-B from its stream`).
+
+Review r1 closed two remaining gaps. Commit `93fe8963d` removes the old
+`.done` and `.last.txt` before a resume launch and extracts from the current
+stream on the EXIT/signal path; its focused test holds a resumed child, verifies
+the old text is gone, recreates it once, and then SIGTERMs the wrapper.
+Commit `2f52b9793` extracts from this invocation's accumulated `$name.jsonl`
+after an auto-continuation, so a later empty attempt does not erase text already
+produced by attempt 1.
+
+**Close when.** Done: all Codex exec paths derive `.last.txt` from their own
+stream, and the no-text and stale-file cases are tested.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H1
+
+## CTL-39 — routes in about nine places
+
+**Status:** OPEN (filed 2026-11-24).
+
+`routes.toml` plus a local overlay, read by the launchers, job-check, the limits reader and the docs; no effort override.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H2
+
+## CTL-40 — agctl package; bash frozen
+
+**Status:** OPEN (filed 2026-11-24).
+
+Stdlib package on cli-extended (`runs`, `routes`, `streams`, `config`). Port opendesign-accounts and ctl-limits first; skills via `register_skills_verbs`.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H3
+
+## CTL-41 — ctl-clean treats the symptom
+
+**Status:** OPEN (filed 2026-11-24).
+
+Drop the branch; RG-294/295 plus the assay p23 prune; one-off cleanup after OK.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H4
+
+## CTL-42 — limit note on the launch path
+
+**Status:** PARTIAL 2026-11-24 (commit
+`0c366bf2fa11743281cf4bbcddb0cc981ebba5d1`; sol and wrapper wording fixed,
+limits-reader and Open Design ordering remain open); filed from the same-day
+design review.
+
+The unmerged `ctl-routes-limits-20261118` branch was reviewed as two separable
+changes. Its useful route correction was re-applied by hand: `codex-impl.sh`
+accepts `sol` with the independent review home, Luna defaults to `$HOME/.codex2`,
+and `CODEX_HOME_OVERRIDE` wins for Luna and explicit `CODEX_ROUTE=sol` Codex
+launches. `codex-review.sh` deliberately chooses `CODEX_HOME_REVIEW`, which wins
+for reviews. The env example, config/consumer docs, and AGENTS.md wording now
+name the wrapper rather than a Codex home.
+
+The branch's launch-path limits note, standalone limits reader, reader test, and
+detached reader fix were not carried. Tests `route-home-luna`, `route-home-sol`,
+both override cases, and the review-route assertion exercise the salvaged
+behavior. A hand mutant restoring the Pi Open Design default from `max` to `high`
+was killed by the focused gate test.
+
+Remaining open work: make the read-only limits reader consume the planned
+`routes.toml` and run registry and cover Pi routes, and make Open Design
+`blocked_until` an ordering hint rather than a refusal based on stale local state.
+
+**Close when.** The limits reader has the new sources and Pi coverage, and the
+Open Design picker treats local blocking as ordering with the provider's 402 as
+authority.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H5
+
+## CTL-43 — live ctx hook untracked, contradicts AG-HANDOVER-PRIORITY
+
+**Status:** FIXED-pending-wiring 2026-11-24 (package P-plat-05): `scripts/controller/hooks/ctx-hooks.py` is a drop-in for the untracked `.controller-state/hooks/ctx.py`. Remaining controller steps: the operator swaps the five hook paths in `.claude/settings.local.json` (path only, mode words unchanged); `.controller-state/hooks/ctx.py` is deleted after one clean day. AGENTS.md "Context pressure ladder" and the controller-handover skill step 7 now name `ctx-hooks.py` (review r1 fix). Swapping drops the live `state-*.json` cadence state, so each live session gets one extra note at its current step.
+
+Wire `hooks/ctx-hooks.py` and delete the copy. Ceiling per model; past the soft threshold, handover, READY, end of turn.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H6
+
+## CTL-44 — HANDOFF is an append-only log
+
+**Status:** OPEN (filed 2026-11-24).
+
+One current file plus an archive, with a generated header. `plan.yaml` gets one `state` key and a schema check; PROGRESS entries move out.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md H7
+
+## CTL-45 — launcher twins
+
+**Status:** OPEN (filed 2026-11-24).
+
+`agctl run --route` with adapters and a shared classifier; the old names become shims.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md M1
+
+## CTL-46 — four readers of run records
+
+**Status:** OPEN (filed 2026-11-24).
+
+`agctl status`/`check`; `check` also flags direct hx.sh/docker/pytest use in implementer streams.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md M2
+
+## CTL-47 — credential loading differs per launcher
+
+**Status:** OPEN (filed 2026-11-24).
+
+Load only the route's `key_var`.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md M3
+
+## CTL-48 — remote-gate local worktree
+
+**Status:** OPEN (filed 2026-11-24).
+
+`--commit <sha>` bundles from the repo; drop `CONTROLLER_REMOTE_GATE_WORKROOT`.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md M4
+
+## CTL-49 — agctl DESIGN behind the operator
+
+**Status:** OPEN (filed 2026-11-24).
+
+Rev 4: slice 1 = registry, handover cycle and hook; finalize/prime second; §8a reduced to one threshold. *Absorbs informal CTL-36, drops the CTL-34 `.env.<name>` rename, folds CTL-35 into run dirs.*
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md M6
+
+## CTL-50 — brief house rules
+
+**Status:** OPEN (filed 2026-11-24).
+
+Compile and test via the remote dev container before each commit; contract plus target size; at most 2 review rounds; explicit launch effort until CTL-39; unique run names; resumed runs verified from git until CTL-38.
+
+Source: .controller-state/design-review-2026-11-24/hostobs.md F4; SYNTHESIS.md T14
+
+## CTL-51 — three tree-shipping transports
+
+**Status:** OPEN (filed 2026-11-24).
+
+One shared host runner, home fleetd (`fleet host …` agent + client) for remote-gate, the dev tool, fleetd and the dr runner; carries `.assay/r2-store/<lane>/`.
+
+Source: .controller-state/design-review-2026-11-24/fleetd.md H4; SYNTHESIS.md T11
+
+## CTL-52 — dev container is hostobs-only and admits one job host-wide
+
+**Status:** FIXED 2026-11-24 (package P-plat-02; guide `scripts/controller/docs/DEV.md`).
+
+Generic `scripts/controller/dev` with Python and Rust profiles (`scripts/controller/dev-profiles.toml`). Admission is host-local and memory-PSI-only (host-admission/1: memory `full` avg10 >= 3 waits, bounded by `AGENT_DEV_WAIT_S`, then exit 75); RAM overcommit (finite MemoryMax, large swap) is by design. `gc`, a NOT-EVIDENCE banner, and the hostobs shim.
+
+Source: .controller-state/design-review-2026-11-24/hostobs.md F4; operator 2026-11-24
+
+## CTL-53 — worktree sprawl
+
+**Status:** OPEN (filed 2026-11-24).
+
+43 merged worktrees plus 2 rgw worktrees. One-off removal by exact path after dirty and ignored checks; later `agctl worktrees prune`.
+
+Source: .controller-state/PROGRAM-2026-11-24/PROGRAM.md §5
+
+## CTL-54 — backlogs and SPECs are append-only
+
+**Status:** OPEN (filed 2026-11-24).
+
+`docs/BACKLOG-FORMAT.md` plus `agctl backlog index|check`. Pilot on scripts/controller and mdt-cockpit.
+
+Source: .controller-state/PROGRAM-2026-11-24/PROGRAM.md §6
+
+## CTL-55 — the live-sidecar test waits a fixed wall-clock time
+
+**Status:** FIXED (2026-11-24, P-plat-20: `check_live_snapshot` waits on sidecar progress; the 300 s hang guard is reported as inconclusive).
+
+`tests/test-pi-impl.sh` `check_live_snapshot` polls 100 × `sleep 0.1` (about 10 s of wall clock) for `"tool_in_flight": "bash"` in the `.live` sidecar, which is written every `PI_LIVE_INTERVAL_SECONDS=1` by a process tree started under the same load. On 2026-11-24 the `suite` lane at 0314fdf1b (a docs-only change) failed with `the live sidecar never reported the tool call in flight` while another session's mutation lane loaded the host (load average ~6 on 8 cores). Against the estate rule that verdicts do not depend on host load. Fix: wait on a progress condition instead of a clock, for example until the fake pi's own "tool started" marker exists AND the sidecar has completed at least two write cycles (a sidecar sequence counter), with only a generous outer bound (minutes) that reports "inconclusive under load" separately from "never reported".
+
+Source: suite lane log of 2026-11-24 (run-gate lane `suite`, head 0314fdf1b).
+
+## CTL-56 — P-plat-04 r1 leftovers
+
+**Status:** OPEN (filed 2026-11-24).
+
+- Finding 4: the locale test does not discriminate on glibc ≥2.28 or the
+  tester-unified `C.UTF-8` locale; the explicit ASCII digit list is correct, but
+  the oracle needs a locale where the old range admits `٣`, or a direct
+  validator-list check.
+- The CTL-38 fake resume stream has no interim `agent_message` before
+  `FINAL-B`, so a first-message-wins extractor could still pass.
+- CTL-42's text still cites the Pi `max` mutant, which belongs to the launcher
+  effort change rather than the route-salvage item.
+- `CODEX_AUTO_CONTINUE` is ASCII-checked in shell and then passed to Python
+  `int()`, which accepts Unicode digits; reject those explicitly at the wrapper
+  boundary.
+
+Source: P-plat-04 r1 Opus review findings 4 and 9, explicitly deferred by the
+controller.
+
+## CTL-61 — P-plat-21 r1 leftovers (resume helpers)
+
+**Status:** OPEN (filed 2026-11-24 from the Opus r1 and r2 reviews `.controller-state/platform/reviews/plat-21-r1-opus.md`, `plat-21-r2-opus.md`; F1-F3, R1 and R2 fixed).
+
+Not blocking, for `compact-resume.sh`, `clear-resume.sh`, `resume-lib.sh` and their tests:
+- **B2 prompt limits undocumented:** keep prompt and guidance short (the tmux client refuses a command line over about 16 KiB, "command too long"), no trailing `;` (tmux drops it as a command separator), no leading `/` or `!` (Claude Code treats them as commands) and no trailing `@mention` (Enter accepts the completion). Document in AGENTS.md; consider refusing such input with exit 2.
+- **B3 test gaps:** a compact scenario where the spinner appears only after 3 or more idle polls (pins `START_TRIES` and the start-wait loop), a frame with the `Compacting` line 5-6 lines up (pins `FOOT_LINES=6`), and the stub recording the `capture-pane` target (a wrong `-t` survives today).
+- **B4 defaults unpinned:** no test pins poll 2 s, idle 900, clear 30, start 60, done 1800 (surviving mutants `IDLE_TRIES 900->5`, `CLEAR_TRIES 30->1`, `poll 2->0.01`, `START_TRIES 60->2`, `$idle_tries` used in place of `$done_tries` in the done wait).
+- **B5 missing lib:** `source resume-lib.sh` failing under `set -u` ends as exit 3 "never idle" with nothing sent; use `|| exit 2`.
+- **B6 broad shellcheck disables:** the file-wide `disable=SC1091,SC2034,SC2154` in both helpers hides real unused/unassigned variables; run `shellcheck -x` in `tests/run-suite.sh` and narrow them.
+- **B7 DESIGN 6a:** a compaction is not a "fresh session" (step 3 framing); the SessionStart[compact] note of section 6.4 ("the handover predates it") will false-alarm on every deliberate compact; `agctl successor <pane> <prompt-file> [--clear]` needs a guidance argument for the default compact mode.
+- **B8 self-compaction example** uses the relative `scripts/controller/...` and `>/dev/null 2>&1`: launched from the wrong cwd it fails invisibly after the session has ended its turn. Give an absolute or tools-relative path (the controller tools run from `.worktrees/controller-tools`) and log to a file.
+- **B9 fail-open input check:** a pane with NO `❯` row counts as ready (the cleared fixtures depend on it), so a permission or selection menu with an indented cursor could receive our Enter. Measure the real empty row (`❯` plus NBSP) and treat "no input row" as not ready.
+- **B10 live smoke before relying on clear-resume again:** neither helper's empty-input check has been observed on a live pane. a plain `capture-pane -p` drops attributes, so dim suggestion text in an empty input box read as typed text (all five live helpers hung on 2026-11-24); the check now captures with `-e` and drops dim runs (stub-tested only). Other dim placeholders after `/clear` or a reverse-video cursor cell are unmeasured. One operator-watched run of EACH helper settles it.
+- **B11 type/Enter race:** text the operator types between the third ready check and the send, or during the `type_pause` before Enter, merges into ours; inherent to polling, document it.
+- **B12 first-line-empty input:** an input whose first line is empty with text only on continuation lines (Shift+Enter first) reads as empty.
+- **B13 timeout classification:** `wait_idle` reports 3 or 5 from the LAST poll only, so a pane that had text for 29 min and was busy at the final poll reports 3 (cosmetic).
+
+Source: Opus r1 review of P-plat-21 at head 4b9563cbd and r2 review at head b2162f3f1.
+## CTL-57 — gate-run.sh starts local gates at the memory-PSI stop signal
+
+**Status:** FIXED (2026-11-24, P-plat-20: `gate-run.sh` waits for memory PSI `full` avg10 < 3 after taking a slot, bounded by `CONTROLLER_GATE_PSI_WAIT_S`; exit 75 "not admitted, nothing ran", unreadable PSI exits 75 at once).
+
+**Update 2026-11-27 (operator via main):** the threshold is now memory PSI `full` avg60 >= 10; avg10 spikes are ignored. Still open: one rule for `gate-run.sh`, `dev` host-admission/1 (`full` avg10 >= 3) and `remote-gate.py` (memory `some` / io `full` avg10 > 25); see CTL-62, whose avg10 >= 3 wording predates this decision. The text below records the original defect.
+
+`gate-run.sh` admitted a local gate as soon as one of its slot locks was free. At 07:50Z on 2026-11-24 the cockpit host ran 4 local gates at memory PSI `full` avg10 3-6, above the programme's only stop signal (>= 3). Sessions can be told to stop, but external codex implementers that call `gate-run.sh` mid-run cannot. Same semantics as host-admission/1 of `scripts/controller/dev` (CTL-52, package P-plat-02), so one rule covers both.
+
+Source: vbpub-main-controller, 2026-11-24 07:50Z (cockpit PSI 3-6 with 4 local gates).
+
+## CTL-58 — push-image.sh destroys the host's rollback image
+
+**Status:** OPEN (filed 2026-11-24, routed from vbpub-core / T2 via the main controller).
+
+`scripts/controller/push-image.sh <host> <image:tag>` streams the image and runs `docker load` on the host. When the tag already exists there, docker untags the old image ("The image tester-unified:local already exists, renaming the old one with ID sha256:04ad9c4010f4… to empty string"), and the host keeps no `:prev-*` tag, so a host-side rollback is impossible without re-pushing the old image from the cockpit. Seen 2026-11-24 pushing tester-unified:local = dcaf4222c68d to v1001 and r1002; on the cockpit, `tester-unified/promote-image.sh` kept `tester-unified:prev-20261124b`, the hosts have no such tag.
+
+Wanted: before `docker load`, retag the host's current `<image:tag>` as `<image>:prev-<date>`, never overwriting an existing prev tag (the same rule as `tester-unified/promote-image.sh`); print the kept image id. Test at a fake docker boundary (current tag present / absent / prev tag already present).
+
+Interim rollback path: push `tester-unified:prev-20261124b` from the cockpit.
+
+## CTL-59 — P-plat-02 r2 leftovers (dev tool)
+
+**Status:** OPEN (filed 2026-11-24, from the Opus r2 review of `scripts/controller/dev`, bound to aaa56b27e).
+
+Six small items, none of which blocks the tool:
+
+1. A signal that arrives before the cidfile is written orphans the container: `cleanup` finds no cid, and the background `timeout`/docker client goes on to create and run it with nobody waiting. Bounded by `max_s`; the next call exits 3 "container exists, use dev stop". Fix: with an empty cid, `docker rm -f "$NAME"` (safe under the lock after the exists check) and/or kill the background job.
+2. A few host steps still fail with errexit's code 1 or 2 and no `dev: exit 3` line: `rm -rf "$W"`, `rm -rf`/`mkdir` of `.git/hooks`, and the upload `tar -xf - -C "$UP"` in `upload_text`. Wrap them in `step`/`own 3` like the sync steps.
+3. `--dry-run` shows the image tag in its argv, while a real run uses the host image id. Say so in DEV.md or print "image id resolved at preflight".
+4. The signal test's assertion message "removed only after the client ended" says the opposite of what it checks; reword it.
+5. The docker command is built in two places (`build_docker_argv` for dry-run and tests, `container_command_text` for the run), so the read-only `.git` mount had to be added at both and the `dev-git-ro` mutant covers only one. Derive the run text from the arrays.
+6. `dev` is 552 lines against DESIGN §0's "~250 lines on top of the moved code" and is at the bash freeze limit (CTL-40): grow in Python (`dev_profile.py`), not in the shell.
+
+## CTL-60 — P-plat-20 r1 leftovers
+
+**Status:** OPEN (filed 2026-11-24, from the P-plat-20 round-1 Opus review; CTL-56 here is P-plat-04's; the older plat-docs-20261124 CTL-56 (remote-gate admission) is now CTL-62 and its duplicate CTL-55/CTL-57 were dropped).
+
+1. `check_live_snapshot` asserts on the third distinct snapshot only; a `tool_in_flight` that decays on idle ticks is caught only by the fourth, the first guaranteed idle tick. Also assert on it (about 1 s).
+2. A sidecar that never starts, dies at once or writes to the wrong `--out` is reported after 300 s as `inconclusive: no sidecar progress`. Detect that the held marker exists, the wrapper lives and no pi-live child is left, and fail with a definite message.
+3. A host without PSI (`CONFIG_PSI` off, `psi=0`) makes every local `gate-run.sh` exit 75, "retry later" for a permanent condition. ctl-doctor should report PSI readability and the docs should say what to do.
+4. `chain-run.sh` reports a `gate-run.sh` exit 75 ("not admitted, nothing ran") as `STOPPED-ON-FAIL: lane exited 75`, which reads like a lane verdict. It needs its own marker.
+
+## CTL-62 — remote-gate admission: ticket held while waiting, not PSI-only, duplicate launches
+
+**Status:** OPEN (filed 2026-11-24; package P-plat-14b; renumbered from CTL-56 when plat-docs-20261124 merged, because CTL-56 is P-plat-04's).
+
+Wanted: the admit ticket is never held while waiting; admission is memory-PSI-only (programme rule: memory `full` avg10 >= 3 waits), so `CONTROLLER_REMOTE_SLOTS` / `CONTROLLER_REMOTE_BUDGET_MB` become no-ops, `remote-gate.py` `mem_admit_ok` becomes PSI-only, and its host-side `psi_high` / `--wait-psi` check (today memory `some` > 25 or io `full` > 25) moves to memory `full` avg10 >= 3; the anti-starvation ticket design in the `remote-gate.sh` header is retired with it; a second identical live launch (host + project + lane + sha + args digest) is refused with exit 2; the run name (today second-resolution and fixed before the host-side wait) gets a pid/random suffix so it is unique, and a refused run prints REFUSED, never another run's result.
+
+Source: P-plat-14b plan; observations in runs rgw-assay-first-release-r2-20261124T054814-v1001 (vbpub-assay) and rgw-r0-r1-20261124T060903-v1001 (vbpub-hostobs).
+
+## CTL-63 — ctl-hygiene.sh B1 cannot see 6 of the 21 tracked backlogs
+
+**Status:** OPEN (filed 2026-11-24, P-plat-22b-C review r1 F4; a spec decision for the controller).
+
+B1 counts an entry as closed only from a `Status:` line (or a closed word in the heading's parentheses). `fleetd` (46 entries), `scripts/debian-rollback` (36) and `vm-lab` (30) use `**State:** DONE|open` instead; `hostobs` (58), `tls-edge` (10) and `scripts/truenas` (10) carry no status line at all. Every entry then counts as open and B1 stays silent, and the `unparsed` report only fires for a file with 0 entries. Cheap fix that keeps the spec's closed-word rule: also report `B1 <path>: unparsed: <n> entries but no Status line` when a file has entries, no Status line and no closed heading. Whether `State:` becomes an accepted alias for `Status:` is the controller's call.
+
+## CTL-64 — ctl-hygiene.sh B1 reads the script's own checkout, the state comes from the main checkout
+
+**Status:** OPEN (filed 2026-11-24, P-plat-22b-C review r1 F6).
+
+`ctl-hygiene.sh` resolves `state_dir` to the main checkout's `.controller-state` but leaves `repo` at the checkout that holds the script. Run from a lagging worktree such as `.worktrees/controller-tools`, B1 reports stale backlog numbers beside fresh state numbers. Fix: resolve the default `repo` to the main checkout too (`${common%/.git}`), or say in the header that B1 follows the script's checkout.
+
+## CTL-65 — the same-user implementer can edit the Pi signal guard for later commands
+
+**Status:** BY DESIGN (filed 2026-11-27; controller and main ruling on P-plat-26d H2).
+
+The extension, Python bootstrap, Bash worker, and launcher live in the
+controller checkout writable by the implementer. The bootstrap runs Python
+interpreter startup before bwrap with `-I -S`, which ignores `PYTHON*`
+interpreter settings and skips site initialization; its original environment
+is still passed through to the command. The guard prevents accidental signal
+commands from an agent using the current launch path, but it does not stop a
+same-user agent from editing those files and changing how a later command
+starts. This is a documented limit, not a tamper-resistance guarantee.
+
+No stronger same-user protection is part of P-plat-26d. If that guarantee is
+needed later, the enforcement assets must be installed somewhere the agent UID
+cannot modify and mounted or owned read-only to that UID.
+
+Source: P-plat-26d final safety review H2; controller and main ruling, 2026-11-27.
+
+## CTL-66 — remote-gate admission line prints `slice_oom_kill_delta=-1` for "could not read"
+
+**Status:** OPEN (filed 2026-11-27 by vbpub-core on main's request). Do not fix with this entry.
+
+Run rgw-r2-20261127T021120-v1001 (cmru `r2`, shard 1) ended with `admission: weight=2048MiB slots=1/8 slice_oom_kill_delta=-1`. A counter delta cannot be negative. Read from `scripts/controller/remote-gate.sh`: `oomd` starts at `-1` and is replaced only when both readings of the `dev-gates.slice` `oom_kill` counter are non-negative integers; `oom_kill()` prints `-1` when the identity check or the probe fails. So `-1` is most likely the "unreadable" sentinel (not established for this run: the two readings are not logged). It is also indistinguishable from a real difference of -1, which a recreated slice could produce. Wanted: print an explicit `unknown` with the reason (which reading failed), and report a decreased counter by name instead of subtracting.
+
+## CTL-67 — P-plat-26d review follow-ups: guard test gaps and the missing mutant file
+
+**Status:** OPEN (filed 2026-11-27 by vbpub-platform on main's request).
+
+From the static delta review of P-plat-26d:
+
+- No mutant covers the Bash startup-hook stripping in `pi-pidns-bash` or `sanitize_bash_child_environment`, and the continuation leg of that check in `tests/test-pi-impl.sh` ignores the launch status and counts no invocations, so it can pass without a launch.
+- The live PID namespace check is skipped in the gate image (no `/usr/bin/bwrap`): add bwrap to the image, or record one `PI_PIDNS_TEST_FOCUS=live` run in a capped container that has it. `CHANGES.md` names only the "gate forbids user namespaces" skip.
+- `tests/test-wrappers.sh` still sends `kill -TERM` to a process group, against the exact-recorded-PID rule.
+- `tests/test-mutations.sh` must report ERROR, not KILLED, when any mutant's target file is missing. Today only the three pi override variables are covered.
+
+## CTL-68 — P-plat-35 review follow-ups: queue progress and the missing runner mutant file
+
+**Status:** OPEN (filed 2026-11-27 by vbpub-platform on main's request).
+
+From the static re-review of P-plat-35 (head `eaabf89ea`), two Low findings:
+
+- `PROGRESS:` lines print only from `expect_killed`, which no longer blocks. All of them appear at submission with `reaped=0`, and `mutation_runner_finish`, where nearly the whole run happens, prints none. Call `mutation_runner_progress` after each reap in `finish`.
+- A missing or misspelled `CONTROLLER_MUTATION_RUNNER_SCRIPT` in `tests/test-mutation-runner.sh` fails at `source`, exits 1 and is counted as KILLED. Not live at that head (all names match). Print the `ERROR: unreadable override` line, exit 2, and add the variable to the override `case` in `tests/mutation-runner.sh`.
+
+## CTL-69 — Pi automatic compaction summary grows without bound and omits older in-flight status
+
+**Status:** OPEN (filed 2026-11-27 from the P-plat-PICTL closure review; Medium, M1). FILED, NOT FIXED.
+
+`core.mjs` copies `preparation.previousSummary` into each automatic compaction summary in full. Repeated compactions therefore grow the retained summary without a bound. The transcript excerpt is bounded to the latest 32 messages, so in-flight status mentioned only in older messages can disappear.
+
+**Proposed minimal fix:** enforce a fixed summary budget while explicitly carrying the current in-flight list and identifiers forward. Add a test that performs consecutive automatic compactions with a long previous summary and verifies the bound and retained in-flight state.
+
+**Where:** `scripts/controller/pi-ctl/core.mjs:1295-1331` at review head `46ecf967cf0e4b87c1283063d8cfc6321f2eb984`.
+
+**Acceptance test idea:** pass a long previous summary through multiple automatic compactions; each returned summary stays under the budget and retains the current in-flight identifiers even when their source messages predate the latest 32-message excerpt.
+
+## CTL-70 — remote-gate's ssh argv must always carry `IdentityAgent=none`
+
+**Status:** OPEN (filed 2026-11-28 on the main controller's order).
+
+Since about 2026-11-28T00:01Z the forwarded VS Code ssh agent made every ssh from the controller hang. The workaround is `-o IdentityAgent=none` in the local controller hosts file, which another hosts file or a new host entry would not carry. Hand-written ssh needs `env -u SSH_AUTH_SOCK`.
+
+**Proposed minimal fix:** add `-o IdentityAgent=none` where the ssh argv is built (`controller_host_argv`, `scripts/controller/lib.sh:417`, used by `remote-gate.sh:127`), whatever the hosts file says, and check the other ssh callers of that helper.
+
+**Acceptance test idea:** with a fake hosts file that has no `IdentityAgent` option, the recorded ssh argv still contains `-o IdentityAgent=none` exactly once.
+
+**Also in scope (added 2026-11-28 on the main controller's order): ssh inside `pi-pidns-bash`.** In the wrapper's user namespace root-owned files show as uid 65534, so ssh stops with `Bad owner or permissions on /etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf`. This broke `scripts/controller/dev ... test` in a pi implementer job. The local workaround is `-F <empty user-owned file>` in the controller hosts file's ssh argv.
+
+**Proposed fix:** `controller_host_argv` always adds `-F <empty user-owned file>` as well as `-o IdentityAgent=none`.
+
+**Acceptance test idea:** `test-pi-ctl` runs one ssh dry check through `pi-pidns-bash`.
+
+## CTL-71 — a claimed inbox message can be lost when pi aborts before persistence
+
+**Status:** OPEN (filed 2026-11-28 from P-plat-PICTL-FIX F1b). The controller
+cannot distinguish a still-queued custom message from one dropped by Escape or
+another abort while the same pi session runtime remains live. At each
+`agent_end`, it logs and queues a one-line notice when a processing claim has no
+persisted pi entry: `N inbox message(s) claimed but not confirmed; restart or
+ask the sender to resend`. The notice does not start a turn, and the durable
+claim is not re-injected into the live queue. Restarting the session runtime
+replays the claim; otherwise the sender may resend after checking its id.
+The same notice can also be sent by the idle-observation path. A later
+`agent_end` sends it again while the claim remains unconfirmed; this is BY
+DESIGN per the rule, “At each agent_end, the harness logs it to the event log
+and injects a one-line notice.”
+
+optional: repeat the notice only when the claimed set changes.
+
+**Where:** `scripts/controller/pi-ctl/core.mjs` claim reconciliation and the
+fake-pi queue model in `scripts/controller/pi-ctl/test-core.mjs`.
+
+**Close when:** pi exposes a reliable way to prove the accepted copy was
+dropped without risking a duplicate in its live queue, with a gate test for
+abort loss and no notice-triggered turn loop.
+
+## CTL-79 — pi-ctl-send has a symlink scan check-then-use window
+
+**Status:** KNOWN LIMIT (accepted 2026-11-28 by main). `pi-ctl-send.sh` checks
+the state path for symlinks, then uses it later for `mkdir`, `mktemp` and
+`mv`. A same-uid writer could swap a path component between those operations.
+This is accepted because a same-uid writer can write directly into the inbox
+anyway.
+
+**Where:** `scripts/controller/pi-ctl-send.sh` symlink scan and inbox writes.
+
+## CTL-72 — self-compaction waits for `agent_end`
+
+**Status:** OPEN (observed 2026-11-28; filed from P-plat-PICTL-FIX). The
+controller checks its token threshold only at `agent_end`. A model run that
+continues without ending its turn therefore delays self-compaction.
+
+**Where:** `scripts/controller/pi-ctl/core.mjs` self-compaction lifecycle hooks.
+
+**Close when:** the extension can request compaction at a supported safe point
+while a long-running turn remains active, with a fake-pi test proving it does
+not interfere with the active run.
+
+## CTL-73 — post-compaction resume readback supports only topic roles
+
+**Status:** OPEN (filed 2026-11-28 from P-plat-PICTL-FIX). The completion
+message directs every role to `scripts/controller/resume-read.sh <role>`, but
+that helper works only for the topic roles.
+
+**Where:** `scripts/controller/pi-ctl/core.mjs` compaction completion message
+and `scripts/controller/resume-read.sh` role handling.
+
+**Close when:** every supported controller role has a correct bounded readback
+path after compaction, with a test for each role class.
+
+## CTL-74 — shutdown leaves stopped monitors in their state files until restart
+
+**Status:** OPEN (observed 2026-11-28; filed from P-plat-PICTL-FIX). A monitor
+stopped during session shutdown remains listed in `monitors/<name>.json` until
+the next session start reconciles the monitor state.
+
+**Where:** `scripts/controller/pi-ctl/core.mjs` monitor shutdown and recovery.
+
+**Close when:** shutdown removes or marks every stopped monitor in durable state
+before the extension returns, with a fake-pi test that reads the state before
+any subsequent start.
+
+## CTL-75 — pi-ctl-send derives the repository from the caller's working directory
+
+**Status:** OPEN (filed 2026-11-28 from the P-plat-PICTL-FIX review; Medium).
+The outside-repository guard searches upward from `$PWD`. A caller launched from
+outside a checkout can point `PI_CTL_ROOT` into that checkout without the guard
+discovering the repository.
+
+**Where:** `scripts/controller/pi-ctl-send.sh` repository-root check.
+
+**Close when:** the repository boundary comes from a trusted source independent
+of the caller's working directory, and a test invokes the sender outside the
+checkout with its state root inside that checkout and verifies no write.
+
+## CTL-76 — pi-ctl-send stages stdin without a bound
+
+**Status:** OPEN (filed 2026-11-28 from the P-plat-PICTL-FIX review; Medium).
+The sender copies all stdin to a temporary file before measuring it against
+`PI_CTL_MAX_SEND_BYTES`; an oversized or endless stream can consume unbounded
+disk space or wait indefinitely before refusal.
+
+**Where:** `scripts/controller/pi-ctl-send.sh` stdin body staging.
+
+**Close when:** staging reads no more than the configured maximum plus one byte,
+refuses overflow promptly, and an oversized-input test proves the temporary
+file's size is bounded.
+
+## CTL-77 — pi-ctl-send ignores inbox chmod failure
+
+**Status:** OPEN (filed 2026-11-28 from the P-plat-PICTL-FIX review; Medium).
+The sender suppresses errors from setting the inbox directory to mode 0700 and
+can publish while an existing directory retains wider permissions.
+
+**Where:** `scripts/controller/pi-ctl-send.sh` inbox permission setup.
+
+**Close when:** a chmod failure refuses publication and the directory mode is
+verified as 0700 before the message is published.
+
+## CTL-78 — fake pi queues triggerTurn:false notices differently from pi 1.6.0
+
+**Status:** OPEN (filed 2026-11-28 from the P-plat-PICTL-FIX review; Medium).
+The fake puts F1b `triggerTurn:false` notices into its follow-up queue. Pi 1.6.0
+appends such a notice to the session immediately when idle and defers it to the
+end of the active run when streaming, without creating a follow-up turn.
+
+**Where:** `scripts/controller/pi-ctl/test-core.mjs` fake `sendMessage()` model.
+
+**Close when:** the fake models immediate idle persistence and the streaming
+pending-custom-message path, with an assertion that the notice is persisted and
+does not start a turn.
+
+## CTL-80 — compact-resume can paste `/compact` and resume without a compaction
+
+**Status:** FIXED 2026-11-28 (P-plat-CTL80 r3). The command prefix and guidance are sent separately; all long literal text is chunked at Unicode-safe boundaries, and the resume prompt is withheld unless a changed receipt from the session's `SessionStart(compact)` hook is observed. When known, the receipt's session id must match the explicit expected id or the caller's id when `TMUX_PANE` matches the target; without a known id, any changed pane receipt is accepted, so a different session sharing that pane can confirm. Spawned sessions do not write receipts. A missing or mismatched receipt with an idle pane exits 8; a pane that remains busy is bounded by `DONE_TRIES` and exits 4. Live pane behavior remains for the controller's smoke check.
+
+Filed 2026-11-28, reported by main; High. At about 11:28Z on
+pane `%13` both the `/compact <guidance>` line and the resume prompt arrived in
+Claude Code as pasted content. `/compact` did not run as a command, and the
+script sent the resume prompt as if the compaction had finished. The same script
+worked at 03:59Z on that pane.
+
+**Observed:** the failed run (`main-compact35`) had a guidance file of 988
+characters and a prompt of 983; the working run (`main-compact34`) had 698 and
+709. Run files are in `~/controller/successor-runs/`; no `main-compact35`
+compact log was found there. Likely cause, not verified: the single long
+`tmux send-keys -l` in `resume-lib.sh` `send_text` is treated as a paste above
+some length.
+
+**Where:** `scripts/controller/resume-lib.sh` `send_text`;
+`scripts/controller/compact-resume.sh`, which now requires a changed per-pane
+receipt written by `ctx-hooks.py` on `SessionStart(compact)` before it can send
+the resume prompt.
+
+The tests pin the separate command prefix, bounded chunks (including multibyte
+text and a semicolon at a potential boundary), no-prompt exit 8 without a changed
+receipt, and empty-guidance submission. The live pane check is still required
+before relying on the new typing behavior. The pane's session must run the
+checkout's compact SessionStart hook; otherwise the compact may finish without a
+receipt and the helper will safely exit 8.
+
+## CTL-81 — a fresh pi session takes a stale monitor notice as its goal
+
+**Status:** FIXED 2026-11-28 (P-plat-CTL80). The monitor notice is skipped by the PRIME/goal hook; the next real prompt becomes the saved goal and consumes PRIME once. Monitor state is stored per role. A `--fresh` start after an earlier
+session of the same role injects that session's `monitor-restart` notice as the
+first message. It starts a model turn without any prompt, and the PRIME/goal
+step saves the notice as `pi-ctl-original-goal`. A role with no earlier pi state
+is not affected. Related: CTL-74.
+
+**Where:** `scripts/controller/pi-ctl/core.mjs` monitor restart notice and
+original-goal capture.
+
+The fake-pi test pins the monitor notice, next real prompt and one-shot PRIME
+behavior. The live-pi side remains for the controller's smoke check.
+
+## CTL-82 — an IDE selection chip is mistaken for typed input
+
+**Status:** OPEN 2026-11-28; pre-existing on main. Severity: Medium.
+
+An IDE-connected Claude Code pane with an editor selection displays a coloured
+(not dim) `[⧉ N lines selected]` chip in an otherwise empty input row.
+`pane_state_of` reads the chip as typed text, so the resume helpers wait until
+they exit 5 instead of typing over the selection.
+
+**Evidence:** `/workspaces/vbpub/.controller-state/platform/smoke/evidence-20261128-ctl80/frame-ide-chip.ansi`
+(Claude Code 2.1.332).
+
+## CTL-83 — no test for an invalid expected compact session id
+
+**Status:** OPEN 2026-11-28. Severity: Low.
+
+`compact-resume.sh` exits 2, sending nothing, when the expected session id
+(`COMPACT_RESUME_SESSION_ID`, or the self-launch `CLAUDE_CODE_SESSION_ID`)
+contains characters outside `[A-Za-z0-9-]`. `tests/test-compact-resume.sh`
+has no case for that refusal.
+
+## CTL-84 — a job launched from a pi bash call dies when the call ends
+
+**Status:** FIXED 2026-11-28 (detached `start_job`, owner identity and liveness,
+tests, docs). Found by the hostobs pi pilot. Severity: Medium.
+
+A child started from a pi bash tool call (observed with `codex-impl.sh`, also
+under `setsid`) dies when the call returns. `pi-pidns-bash-worker.sh` runs each
+call under `bwrap --unshare-pid --die-with-parent`, so a new session does not
+leave the call's PID namespace.
+
+**Resolution.** The pi-ctl `start_job` tool launches only `codex-impl.sh`,
+`pi-impl.sh`, or `pi-review.sh` from the controller's own directory, with the
+validated arguments and route/effort environment. It detaches the process,
+closes the controller session-lock descriptor, logs to `<run>.launch.log`, and
+has no `start_job` runtime cap or stop tool for Codex and pi implementer jobs.
+`pi-review` keeps `PI_REVIEW_MAX_SECONDS` (default 7200) and
+`PI_REVIEW_MAX_STREAM_BYTES` (default 268435456 bytes), and stops its review
+when either limit is exceeded. The tool returns after the owner record changes,
+or reports an early exit / 30-second preflight. A live session receives one
+`pi-ctl-job` completion notice; after restart, use
+`job-check.sh '<run>' '<worktree>' '<route>' [ '<report>' ]`.
+
+Codex launches run through `pi-pidns-bash`. Pi launchers run directly because
+the wrapper cannot be nested: the attempted nested `bwrap` fails opening
+`/proc/10/ns/ns` with exit 125. `pi-impl.sh` performs its own wrapper preflight
+and starts the agent's bash calls inside that wrapper.
+
+**Closed when.** `start_job` is registered, the owner record holds the
+procfs-visible pid and start ticks, `job-check.sh` recognizes an outer procfs
+owner that `kill -0` cannot reach, and fake-pi tests pin the launcher and
+completion contract.
+
+## CTL-85 — controller.local.env and launcher-specific start_job precedence
+
+**Status:** BY DESIGN 2026-11-28 (main decision); severity: known limit.
+
+`controller_init` sources `controller.local.env`, but field precedence depends
+on the launcher. `codex-impl.sh` sources it after launch setup, so a local
+`CODEX_ROUTE` wins over an inherited or `start_job` route. `pi-impl.sh` restores
+nonempty caller `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and `PI_SESSION_DIR`; a
+caller-set `PI_EXTRA_ARGS` or `PI_RUN_MODE` wins even when empty. When those
+values are absent (or empty for the first four fields), the local file can
+supply them. `pi-review.sh` passes its account-derived `PI_ROUTE` explicitly
+and sets `PI_RUN_MODE=review` and `PI_EXTRA_ARGS=''`, which win for that child.
+The launcher documentation records these distinctions.
+
+**Where:** `scripts/controller/lib.sh` (`controller_init`) and launcher docs.
+
+## CTL-86 — `start_job` prints a `job-check.sh` command with the requested Codex route
+
+**Status:** OPEN; severity: medium.
+
+`start_job` builds its printed `job-check.sh` command from the requested route
+(`params.route`, defaulting to `luna`). `codex-impl.sh` then sources
+`controller.local.env` through `controller_init`, where a configured
+`CODEX_ROUTE` can replace that route. The printed command can therefore select
+the wrong route-specific completion expectation for the launched run.
+
+**Where:** `scripts/controller/pi-ctl/core.mjs` (`start_job` response) and
+`scripts/controller/codex-impl.sh` (`controller_init` route precedence).
+
+## CTL-87 — pi implementers got no yield block unless the controller pasted one
+
+**Status:** FIXED 2026-11-29 (P-plat-CTX item 1). Found by the platform
+controller. Severity: Medium.
+
+The voluntary-yield rule for a `deepseek-pi` implementer (experiment E-021)
+lived in an UNTRACKED controller file (`$CONTROLLER_HOME/.controller-state/...`
+blocks), and the controller pasted it into the brief by hand. A launch whose
+controller forgot it therefore had no yield contract at all. Observed
+2026-11-29: an implementer ran 538 turns with no yield block, auto-compacted at
+302k of a 328k window and spent a third of its reads re-reading the compacted
+context. `pi-impl.sh` already appended the mode's rule paragraph to every
+prompt, so the same mechanism was available and was not used.
+
+**Resolution.** `implementer-yield-block.md` is tracked beside the wrapper and
+`pi-impl.sh` appends it, rendered for this run name, to the first prompt AND to
+the EMPTY-COMPLETION continuation prompt of every implementer launch. Review
+mode never carries it. Rendered placeholders: the run name, its priming-brief
+path `<runs-dir>/<name>.prime.md`, its gauge `<runs-dir>/<name>.live`, and the
+two thresholds `E021_SOFT` (default 120000) and `E021_HARD` (default 250000).
+Both must be positive integers, soft must not exceed hard, and the block file
+must be readable: each is refused with exit 2 before the run name is claimed,
+so a refusal leaves no evidence behind. Every pattern replacement is quoted
+(`${var//pattern/"$value"}`): bash 5.2 expands an unquoted `&` in a replacement
+to the matched text, and a run name or runs directory may contain one.
+A prompt that already renders THIS run's block is not appended twice (the
+wrapper says so); a block naming another run is left visible and this run's is
+appended, so the mismatch cannot hide. `<run>.prime.md` joins
+`controller_run_record_extensions`: a new-mode launch of a name with an old
+priming brief refuses it and `CONTROLLER_RUN_FORCE=1` retires it into
+`retired/`. `implementer-successor-block.md` is the tracked successor template
+(section 2 of block v4, adjusted for the block now arriving at the END of the
+prompt), and `BRIEF-TEMPLATE.md` section 9 states the controller procedure:
+brief shape, no turn cap, the thresholds, the yield line, the successor command
+and the STALL-only stop backstop.
+
+**Where:** `scripts/controller/pi-impl.sh` (block preflight and prompt
+assembly), `scripts/controller/lib.sh` (`controller_run_record_extensions`),
+`scripts/controller/implementer-yield-block.md`,
+`scripts/controller/implementer-successor-block.md`,
+`scripts/controller/BRIEF-TEMPLATE.md` section 9,
+`scripts/controller/tests/test-pi-impl.sh` and
+`scripts/controller/tests/mutate-sources.py`.
+
+**Closed when.** The rendered block is present on both prompts of an
+implementer launch and absent from a review, the own-run dedupe holds, each
+refusal exits 2 before the name is claimed, an old priming brief is a run
+record, and every added mutant (append dropped, appended in review mode,
+continuation dropped, file refusal dropped, threshold guard dropped, soft/hard
+order dropped, own-run dedupe dropped or keyed on the wrong run) is killed by
+the focused case that covers it.
+
+## CTL-89 — the yield block handed the agent a gauge file, and pi defaulted to `max` thinking
+
+**Status:** FIXED 2026-11-29 (P-plat-CTX item 2). Found by the operator
+(measured runs spent most of their output on reasoning and ran for hours).
+Severity: Medium.
+
+Two costs in the same instrument. (a) `implementer-yield-block.md` named the
+run's own `<runs-dir>/<name>.live` JSON file as "your gauge" and told the agent
+to read `latest_total_tokens` from it once at each boundary, once after each
+test or gate run and otherwise about every 25 tool calls. Context size already
+arrives as the harness's `[context]` notes added to tool results, so each of
+those reads was one command bought for a figure the agent already had. (b)
+`pi-impl.sh` launched every implementer at `thinking=${PI_THINKING:-max}`, the
+largest reasoning budget the routes offer; a measured implementer run spent
+most of its 120000-token output on reasoning and ran for hours.
+
+**Resolution.** The block's intro no longer names a gauge, and the `Gauge:`
+paragraph and its two bullets are replaced by one `Context size:` paragraph:
+the harness tells the agent in `[context]` notes, it must not read any gauge or
+run file for the figure, and `gauge=` in the YIELD line is the last figure such
+a note gave it. `@E021_SOFT@` and `@E021_HARD@` are unchanged. `pi-impl.sh` no
+longer renders an `@E021_LIVE@` placeholder (the placeholder is gone from the
+block, so a leftover replacement would be dead code), while the own-run dedupe
+literal it compares (`Your run name is <name>, your priming-brief path is
+<runs-dir>/<name>.prime.md`) still occurs verbatim in the rendered block. The
+wrapper's thinking default is `high`; what was meant to win over it is a
+`PI_THINKING` from a caller, one from `controller.local.env`, or `start_job`'s
+`effort` argument. That precedence sentence is NOT true as written: the caller's
+value loses to `controller.local.env` (see CTL-92). `pi-review.sh` sets only
+`PI_ROUTE` and `PI_REPORT`, so a review takes the same
+`high` default: reviews run at `high` too (P-plat-CTX item 2, rule of 2026-11-29).
+
+**Where:** `scripts/controller/implementer-yield-block.md`,
+`scripts/controller/pi-impl.sh` (the `@E021_LIVE@` replacement and
+`thinking=${PI_THINKING:-high}`), `scripts/controller/controller.local.env.example`,
+`scripts/controller/README.md`, `scripts/controller/BRIEF-TEMPLATE.md` section
+9d, `scripts/controller/docs/CONFIGURATION.md`,
+`scripts/controller/docs/DESIGN-GUIDE.md`, `scripts/controller/tests/test-pi-impl.sh`
+(the renamed `check_pi_default_thinking_high`, the rendered-block assertions)
+and `scripts/controller/tests/mutate-sources.py` (the `pi-default-thinking`
+mutant now mutates `high` -> `max`). `scripts/controller/tests/test-pi-review.sh`
+has the review-default case.
+
+**Closed when.** The rendered block names no `<run>.live` path and states the
+`[context]` note as its source, the wrapper's default argv carries
+`--thinking high`, an explicit `PI_THINKING` still reaches pi unchanged, a review
+whose `controller.local.env` names no `PI_THINKING` launches with
+`--thinking high`, and the `pi-default-thinking` mutant is killed by the focused
+`default-thinking` case in `tests/test-mutations.sh`.
+
+**Not true as written (2026-11-30):** the precedence sentence above. See CTL-92
+for the observed behaviour and the recorded decision.
+
+## CTL-90 — remainders of the pi context extension (CTL-88)
+
+**Status:** OPEN 2026-11-29 (closure review of CTL-88); severity: low unless noted.
+
+- Medium: an invalid `context-policy.json` or `E021_SOFT`/`E021_HARD` is found only
+  inside pi, after the run name is claimed. `pi-impl.sh` now validates the two
+  THRESHOLDS (`soft_tokens`/`hard_tokens` when the variables are unset) before
+  the claim; the rest of the policy is still checked only inside pi.
+- No successor start; review runs get no context notes.
+- No mutation targets for `pi-ctx-extension.js`, its `-e` argument or its preflight.
+- No test ties `docs/CONFIGURATION.md`, `docs/CONSUMERS.md` and the design heading
+  to the extension's fields and example values.
+- No load-time bound relating the grace and blocked counts to the window reserve.
+- The compaction cancel is tested against a fake pi only; no live run has been
+  driven to the hard limit.
+- The variables keep the experiment's `E021_` names beside `PI_CTX_*`.
+- `tests/fixtures/README.md` has no rows for the two `pi-ctx-blocked*` fixtures.
+- The backlog row about run records repeats the extension list that
+  `controller_run_record_extensions` defines.
+- L1 (CTL-88 review): `job-check.sh:4-5` opens "Completed pi runs carry their
+  terminal class in `.done` and in the stream", which its own `CONTEXT-BLOCKED`
+  entry (`:13-15`, "Only `.done` shows it") contradicts. Smallest fix: "...in
+  `.done`; most also show it in the stream".
+- L2 (CTL-88 review): the record-list loop at `pi-impl.sh:1167-1169` swallows a
+  failing `controller_run_record_extensions` through its process substitution
+  (fail-open: an empty `existing` launches as if the name had no evidence).
+  Smallest fix: capture the function into a variable with `|| exit 2` and loop
+  over that, or share the checked helper `lib.sh:246-251` already uses.
+- L4 (CTL-88 review): no docs check asserts `CONTEXT-BLOCKED`, although
+  `README.md`, `CHANGES.md`, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md` and
+  `pi-impl.sh` all name it; the docs focus in `tests/test-pi-impl.sh` asserts
+  only the pre-existing classes.
+- Medium (pre-existing, not introduced by CTL-88): `job-check.sh` prints
+  `JOB-CHECK: green` for `EXIT=0 OUTCOME=NO-REPORT` when the caller passes no
+  report path (`pi-impl.sh` writes that marker with the settled exit 0). Make
+  the marker's class authoritative: red unless `OUTCOME` is
+  `SUCCESS`/`UNCOMMITTED`/`CODE-EXIT`/`REVIEW-BUDGET`, keeping the stream check
+  as the corroborating reader.
+- `job-status.sh:336-350` and `ctl-status.sh:93-95` show a `CONTEXT-BLOCKED` run
+  as `FINISHED EXIT=0 OUTCOME=CONTEXT-BLOCKED` without leading the row with the
+  class, because only the four `REVIEW-*` words are promoted; one line each
+  would make the three readers agree on the rule they already share.
+
+**Where:** `scripts/controller/pi-ctx-extension.js`, `pi-impl.sh`, `tests/`.
+
+## CTL-91 — remainders of the review of P-plat-CTX items 1+2
+
+**Status:** OPEN 2026-11-29 (review of `59006efce`); severity: Low. Every item is
+in tracked docs or in the yield-block machinery; none blocks the yield rule.
+
+- **L2** — the documented successor command renders `@E021_PRED_PRIME@` with an
+  UNQUOTED `sed` replacement (`BRIEF-TEMPLATE.md:203`), while `pi-impl.sh` quotes
+  precisely because a runs directory may contain `&` (same shape in the ledger's
+  `e021_render`).
+- **L3** — the "replacements are quoted because bash 5.2 expands an unquoted
+  `&`" claim is untested: `assert_yield_block` (`tests/test-pi-impl.sh:499-536`)
+  repeats the wrapper's own substitution and no case uses a runs directory with
+  `&` or a space, so reverting to unquoted would survive.
+- **L5** — `<run>.prime.md` in the shared record list makes a leftover brief
+  refuse a REVIEW launch of that name too (`pi-impl.sh:1158-1170`), while a Codex
+  launch of the same name does not refuse it (`codex-impl.sh:131` still tests
+  only `done jsonl err`): one rule, two behaviours.
+- **L7** — the block is read at the point of use with a tolerated failure
+  (`pi-impl.sh:1326`, `|| :`), so a block file that becomes unreadable after the
+  pre-claim check yields an implementer prompt with no yield section and a
+  normal `.done`; the rule file has the same pre-existing shape.
+- **L9** — the cited experiment record still defines the E-021 arms as
+  "thinking (`max`, the pi-impl default, `pi-impl.sh:192`)", wrong in both the
+  value and the line.
+- **L10** — `BRIEF-TEMPLATE.md:182` makes a HARDCODED absolute path into an
+  operator's private state dir a mandatory step, so the step cannot run for any
+  other controller or checkout.
+- **L11** — `BRIEF-TEMPLATE.md:242` reads the digest with `jq` and `|| echo 0`,
+  so a host without `jq` degrades to a wait that only ends on `.done`, while
+  `job-status.sh` reads the same `.live` without it.
+
+**Where:** `scripts/controller/BRIEF-TEMPLATE.md`, `tests/test-pi-impl.sh`,
+`pi-impl.sh`, `codex-impl.sh`, `nyxloom/docs/design-context-lifecycle-experiments.md`.
+
+## CTL-92 — a caller's launch variable loses to `controller.local.env`
+
+**Status:** OPEN 2026-11-30 (findings M1 of the 2026-11-30 delta review); Medium.
+Decision recorded, code fix not done: the caller's NON-EMPTY value wins.
+
+`lib.sh:18-30` sources `controller.local.env` with `set -a` in `controller_init`
+and restores only `CONTROLLER_RUNS_DIR`/`CONTROLLER_RUN_TOKEN` (`:24-30`), so a
+variable that file ASSIGNS replaces the caller's exported value (observed: a
+caller's `CONTROLLER_LOGS_DIR`). `pi-review.sh:116` calls it and restores no
+caller `PI_THINKING`/`PI_MODEL`/`E021_*`, so `PI_THINKING=max pi-review.sh ...`
+and `start_job` `effort: max` launch `--thinking high` while
+`controller.local.env.example:53` names that value. `pi-impl.sh` restores a
+caller's `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, `PI_SESSION_DIR` (`:212-215`
+captured, `:242-245` restored) and — only when the caller SET it, empty included
+— `PI_EXTRA_ARGS` (`:216-221`/`:250`) and `PI_RUN_MODE` (`:222-224`/`:256`), but
+not `E021_SOFT`/`E021_HARD`. `pi-ctl/core.mjs:1129-1135` passes `effort` as the
+child's `PI_THINKING`, so it ranks as the caller, not third. The same shape
+reaches the gate allow-list: `remote-gate.sh:28` calls `controller_init` before
+`:98-100` reads `CONTROLLER_REMOTE_GATE_HOSTS`, and
+`controller.local.env.example:59-60` tells the operator to set that variable in
+the local file, whose value then replaces a `CONTROLLER_REMOTE_GATE_HOSTS="v1001
+r1002"` prefix — a local list without `r1002` refuses the documented fallback
+host. **False because of this:** `CHANGES.md:17`, `pi-review.sh:82-87`,
+`README.md:613-615`, the CTL-89 resolution and row (now marked there).
+Fix: restore from a copy taken before the `set -a` source, or fail loudly. Also
+cite `README.md:169` (an exported `E021_SOFT`/`E021_HARD` "wins") as the same
+unqualified claim.
+
+## CTL-93 — remainders of the 2026-11-30 review of `59006efce..c9f459ae6`
+
+**Status:** OPEN 2026-11-30; Low. Lines are checked against this package's head;
+the 9b sentence this package fixed is not repeated.
+
+- **L1** — "an unusable policy file refuses the launch before the claim" is false:
+  `CHANGES.md:21`, `BRIEF-TEMPLATE.md:162-164`, `docs/CONSUMERS.md:178-179`,
+  `README.md:171-174`, `pi-impl.sh:868-870` (both variables exported → invalid JSON
+  passes the preflight and fails inside pi after the name is claimed). The code
+  gap is filed as CTL-90; the sentences contradict `docs/CONFIGURATION.md:98-101`.
+  Its second failure case is unchanged by that gap: with both variables exported
+  a bad `step_tokens` or a missing `texts.how` text always passes the preflight.
+- **L2** — `docs/CONFIGURATION.md:100-101` ("an invalid other field or a bad variable
+  fails the run there"): a bad `E021_*` is now refused before the claim, so no
+  `ERROR` marker and no used-up name follow.
+- **L3** — `CHANGES.md:21` says prompt and enforcement "cannot disagree", but only
+  `PI_CTX_RUN`/`PI_CTX_PRIME` are exported (`pi-impl.sh:1347`) and the extension
+  re-reads the policy: a mid-run edit leaves a continuation with the old numbers.
+- **L4** — `pi-impl.sh:823-825` ("`-` and not `:-` on both") describes a removed
+  expansion; the code uses `${E021_SOFT+x}` (`:877`).
+- **L5** — `docs/CONSUMERS.md:180-181` and `BRIEF-TEMPLATE.md:178-179` say a yield
+  ends `NO-REPORT`/`UNCOMMITTED`, `docs/CONSUMERS.md:401` says
+  `SUCCESS`/`UNCOMMITTED`: `classify_run` gives `NO-REPORT` only with a named missing
+  report (`pi-impl.sh:1567`) and `SUCCESS` otherwise (`:1569`).
+- **L6** — `BRIEF-TEMPLATE.md:189-190` claims a REJECT for headings "not in
+  order"; `check-prime` (`e021-pi-measure.py:167-170`) checks size and one
+  occurrence only, not order.
+- **L7** — `tests/test-pi-impl.sh:9-17` does not unset `E021_SOFT`/`E021_HARD`, so an
+  exported value breaks the 120000/250000 and policy assertions and launches the
+  `policy-zero`/`policy-text` cases.
+- **Beyond the questions** — `BRIEF-TEMPLATE.md:229-230` needs the last
+  `[context]` note for the stall backstop, which 9g's counts-only reading
+  (`:237-250`) cannot see, and the notes also stop after the grace
+  (`pi-ctx-extension.js:97-101,134`), so the backstop loses its input in exactly
+  the state it watches; the fix is to read `latest_total_tokens` from `<run>.live`
+  for the CONTROLLER (the no-gauge rule is for the agent, `:170-171` of the
+  README). `docs/CONSUMERS.md:397-412` is a second successor procedure with no
+  secret check and no successor block; `AGENTS.md:766-768` repeats
+  120000/250000 and goes stale; `pi-impl.sh:790-791`/`:1642` and
+  `:916-917`/`:1589` accept `^[0-9]+$` into shell arithmetic (`08`/`09`, huge
+  values) instead of the bounded `10#` check — the `PI_LIVE_INTERVAL_SECONDS`
+  arithmetic is at `:917` and the accepted value is passed on to `pi-live.py` at
+  `:1589`; no case covers a bool, an over-999999999 or an unparsable policy and
+  no mutant removes the 9-digit bound alone (`CHANGES.md:25` omits the two new
+  mutants). The stale line refs found there were corrected in CTL-90 and CTL-91.
+- **Beyond the questions (2026-11-30 series review)** — (a) the tracked block
+  names host aliases, `/workspaces/vbpub` and a dated artifacts path
+  (`implementer-run-and-selfcheck-block.md:6-8`) while
+  `BRIEF-TEMPLATE.md:57-58` says docs stay agnostic of host, server and container
+  names: verbatim tracking was ordered, so a later change should render host and
+  repository root like `@LANES@`. (b) `BRIEF-TEMPLATE.md:39-42` (hand-mutate each
+  new guard once) states no way for a pi implementer to do it, since that
+  implementer may not run tests in the devcontainer: say whether "red first"
+  replaces the hand mutation, or give the mutant-as-commit form. (c) A simpler
+  design for the house-rule override: let `pi-impl.sh` or one tracked "pi house
+  rules" file carry the pi variant of rules 1-2, so a controller never pastes
+  text that is then overridden elsewhere in the same brief.
+
+**Where:** `scripts/controller/{BRIEF-TEMPLATE.md,CHANGES.md,README.md,pi-impl.sh,pi-review.sh}`,
+`scripts/controller/docs/{CONSUMERS.md,CONFIGURATION.md}`, `scripts/controller/tests/test-pi-impl.sh`.
+
+## CTL-94 — open Lows of the 2026-11-30 guidance review
+
+**Status:** OPEN 2026-11-30 (re-check of `3ce2e7fd7`); severity: Low. Line numbers are as of `835fc895d`.
+
+- **L2** — `BRIEF-TEMPLATE.md:95` "anything short of that is PARTIAL" turns a BLOCKED run (house rule 6) into
+  PARTIAL, contradicts a yield (no outcome line) and sits in the generic section 7. Fix: end the sentence after "(9h)".
+- **N2** — `BRIEF-TEMPLATE.md:287` "which are otherwise pasted with house rules 1-2" is false (nothing pastes the
+  standing rules); 9h puts both the rendered block and the exception paragraph "directly after the house rules"
+  without saying in which order.
+- **N3** — the render command (`BRIEF-TEMPLATE.md:265-270`) leaves `LANES=<lanes>` unquoted and unchecked: with two
+  lanes typed bare the variable stays unset and every guard passes. Use `LANES='<lanes>'` and
+  `: "${PROJECT_DIR:?}" "${LANES:?}"`. Its `exit 1` also closes an interactive shell.
+- **N4** — CTL-92 ends with a leftover instruction ("Also cite ...") that should be a statement of one more false
+  text; CTL-93 L1 limits the second failure case to both variables exported, while a bad `step_tokens` or text
+  passes the preflight in every case.
+- **9e** — `BRIEF-TEMPLATE.md:210` keeps the `|| { ...; return 1; }` guard that 9h argues against; align the two.
+
+**Where:** `scripts/controller/{BRIEF-TEMPLATE.md,KNOWN_ISSUES_TODO_BACKLOG.md}`.
+
+## CTL-95 — no input channel to a running pi agent
+
+**Status:** OPEN 2026-11-30 (P-plat-3B(a)); severity: Medium; the RPC transport shipped, and the live proof was taken
+on 2026-12-01 (steer, abort, abort during a real compaction and a successful compaction shown live; a dialog and both
+commands in one inbox pass still unproven, and `print` stays the default).
+Operator decision 2026-11-29: use pi RPC mode.
+Wanted: the controller and the harness can send a running pi implementer or reviewer a note, abort it or compact it.
+
+**Done by P-plat-3B(a) and fix 1 (2026-12-01):** `PI_TRANSPORT=rpc` starts `pi-rpc-driver.py` instead of
+`pi -p --mode json -- <prompt>` (`print` stays the default with a byte-identical argv); the driver owns the pi child,
+writes the same `<run>.jsonl` stream and the same `.done` classes, and takes every command file from
+`<runs-dir>/<run>.ctl/` through `pi-run-ctl.sh <run> state|steer|abort|compact` (exit 0/2/3/4). Answers are
+whitelisted before they reach the stream; a `steer` result carries pi's own answer (`disposition`) and the journal
+records `delivered` when the text is seen as a user message; `abort` is `clear_queue` then `abort` and ends
+`INCOMPLETE`; `compact` interrupts the current tool call (pi aborts first) and the driver resumes the run with the
+compaction's own prompt (the note label, `compaction succeeded|failed: error`, then "Continue the task"), so the
+false empty-completion text is never used there. An abort during a cycle ends it without a resume prompt once both
+answers are in (either order, also when both files are taken in one inbox pass); a later `steer`/`compact` is
+rejected `abort requested` until pi answers the abort, and a `success:false` abort clears that flag again. Every pass
+takes every command file (only `steer`/`compact` are held during a cycle, and `abort` while its resume prompt is
+unanswered); on every end path a queued file is answered `rejected`/`stale` and removed and a taken-but-unanswered
+command gets `failed`, a dot-prefixed file is left to its sender, and `send` removes its own file when the driver is
+gone (exit 3, "was not executed"). The run gains `<run>.control.journal` (append-only JSON lines carrying `ts`) and
+the `<run>.ctl/` directory, both retired with the rest of the run records; the journal is deliberately not a
+`*.jsonl`, so the `runs/*.jsonl` readers are unaffected. The trust boundary is the runs directory: a same-user writer
+can queue a command, the running agent included, by design — an audit trail, not a tamper boundary.
+`tests/test-pi-rpc.sh` proves argv, stream, journal, answer, refusal, end-path and abort/compaction behaviour against
+a fake pi; lane `suite` passes on the final head.
+
+**Live proof (2026-12-01, `reports/plat-rpc-smoke.md`):** real pi, wrapper at
+`6843db395a3ae4c4caeed4cb9cc8265d04666f2c` (route `deepseek-pi-github2`; the head main merged as `8d448768d`).
+Shown live: the implementer runs in its own PID namespace with the docker and tmux sockets hidden; `state` answers are
+filtered and no journal or result file carries an authorization, bearer, api-key or header word; a steer on a running
+agent was answered, journalled `delivered` and obeyed; a FAILED compaction ("Nothing to compact") gave `failed`, send
+exit 3, a resume prompt and a run that went on; an abort on a running agent ended the run `INCOMPLETE` with an empty
+inbox; an abort DURING a real compaction ended it `INCOMPLETE` within 20 s with no hang; a steer held during that cycle
+stayed queued (send exit 4) and ended `rejected: run settled`; a successful compaction (51565 tokens before, "compaction
+succeeded" after 21 s) sent its resume prompt, and the held steer went only after it; the compaction pushed the agent
+into the forced yield and it ended `SUCCESS` with a YIELD line; review mode called only `read`, `grep`, `find` and `ls`
+and left the worktree unchanged; one `*.jsonl` per run. NOT shown live: a dialog request (`ui-cancelled`), and an abort
+and a compaction taken in one inbox pass.
+
+**Still open:** the default transport stays `print` until real packages have run on `rpc`. For the two unproven cases
+(a dialog is answered `cancelled` at once; both commands in one pass end the cycle) the evidence is at most the fake
+pi in `tests/test-pi-rpc.sh` (in one pass only the abort-first order is tested, CTL-98 R2), and the tests prove
+behaviour against a fake pi, not against real pi.
+No automatic notes exist yet: no start check, no ~50-call digest, no review "write the report now", and no successor
+started on a yield. The remaining smaller gaps are CTL-98, and CTL-96 records the parked command guard.
+
+**Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,tests/test-pi-rpc.sh,README.md,CHANGES.md}`.
+
+## CTL-96 — pi runs: written command bans do not hold; a mechanical command guard is wanted
+
+**Status:** OPEN 2026-12-01; severity: High. A guard was written but is PARKED, NOT MERGED: no guard on main judges
+the command text.
+
+Pi implementer runs have partial mechanical limits on main: the `pi-shims` PATH guard refuses `pkill`, `killall` and a
+signalling `pgrep`; the PID namespace keeps signals inside it and hides the tmux and Docker sockets; a review run has
+no shell. None of these is a security boundary (`README.md`). Nothing refuses, for example, `git remote`/`git config`,
+a test run or `remote-gate.sh cancel`: there the written bans and the controller's audit of each run's bash calls are
+what applies, and the audit happens after the call has run. The written bans (for example
+`implementer-prompt-rules.md`: "Never kill by pattern") are prose a model can ignore or misread. Wanted: a mechanical
+guard in the pi bash path that refuses such a command before it reaches the shell.
+
+**Parked, not merged.** Branch and worktree `plat-guard-20261130_071834`, head
+`78973ab952ce3849a8fd44e9c41a42330139a223`, base `49b9eec3086d6e6b8706c815629407382e04bf43`; clean, not pushed, and
+not integrated with the later main (q451/q452). Lane `suite` PASS `rgw-suite-20261201T091230-v1001`, bound to that
+head. The final delta re-check was DO-NOT-MERGE by reading only (nothing executed): 0 High, 1 Medium, 5 Low; main had
+ruled that this was the final round, so there was no further run (14 of 15 runs had been used). H-A, H-B and M-A were
+fixed for every reported string before that check.
+
+**Open items.** D-1 to D-5 are blocking under main's three classes. `reviews/followups-guard.md` lists them; the traces
+are in `reviews/plat-guard-sonnet.md`, "## Re-check at 78973ab95".
+
+- **D-1** (Medium, false refusal) — `python3 < <(cat x.py)` is still refused (`script "python3 _"`): the redirect
+  becomes a `duplication` item, so `redirect.process` is dead code. The two test rows cannot detect it, and CTL-97,
+  the DESIGN-GUIDE and three rows of the run report's verdict table are wrong on the branch. Fix direction: consume
+  the substitution as the redirect target.
+- **D-2** (Low, false refusal, the same L-1 as at `0470990c7`) — L-1 remains whenever another backquote sits in the
+  same command, e.g. ``out=`pwd`/run-`date +%s` `` or ``d=`pwd`/out # see `pwd` ``.
+- **D-3** (Low, newly ALLOWED — a real hole) — ``docker`true` ps``, ``git push`true` ``, ``git fetch `pwd`/../other``
+  and ``x=`true`/${v}`true` docker ps``: the join appends `_` and `lastWordEnd = -1` starts a new argv0.
+- **D-4** (Low, newly allowed) — ``x=`docker ps`"${m:-can't}"`` ends in `guard-error`: the substitution must be
+  recorded before the suffix is read.
+- **D-5** (Low, both directions) — `[[` followed by a line continuation or `(` no longer opens a test.
+- **D-6** (not blocking) — untrue documentation ON THE BRANCH: the docs state the suffix rule without the D-2
+  exception, `CHANGES.md` says only `$( )` is judged inside `[[ ]]` (false), README's "refused conservatively" is not
+  always true, and the run report's "only these differ" is untrue.
+
+**CTL-97** is used on the parked branch (a table row there) for the guard's further gaps, among them L-2, L-3 and L-5
+of the re-check at `0470990c7`; its sentence on `python3 < <(cat x.py)` is false (D-1). One further case, older than
+the delta, is recorded only here and in `reviews/followups-guard.md`: `echo [[ ; docker ps` ends in `guard-error`,
+allowed. CTL-99, CTL-100 and CTL-101 are also filed only on the parked branch and are not about the guard (an
+implementer status marker that nothing requires or measures; ignored yield notes that are not escalated; no gate
+helper for verdict, failing lines and rc, and no single-test run on a test host). CTL-96, CTL-97, CTL-99, CTL-100 and
+CTL-101 must not be reused for anything else.
+
+**What a resumption owes** (same file, last paragraph): integration on main — conflicts at `8d448768d` in
+`CHANGES.md`, `docs/CONFIGURATION.md`, the backlog, `lib.sh` and `pi-impl.sh` — a gate on the integrated head, the
+tracked lines that still tell a run to use a command the parked guard refuses (`gate-run.sh`, `run-gate`) corrected:
+`rules.md:29-32,56,96-105` as numbered on the parked head (`28-31,55,95-104` on main) and
+`backlog-burn-generic.md:18` (the same on both), and one live guarded pi run, which the parked branch has never had.
+At integration the parked branch's own, longer CTL-96 table row collides with this entry: this section is the base, and
+the branch's history is merged into it.
+
+**Where:** parked branch only:
+`scripts/controller/{pi-command-guard.js,pi-impl.sh,lib.sh,job-check.sh,implementer-run-and-selfcheck-block.md,rules.md,BRIEF-TEMPLATE.md,README.md,CHANGES.md,KNOWN_ISSUES_TODO_BACKLOG.md,docs/{CONFIGURATION,CONSUMERS,DESIGN-GUIDE}.md,tests/{run-suite.sh,test-job-check.sh,test-pi-guard.mjs,test-pi-impl.sh,test-pi-review.sh}}`;
+controller state: `reviews/followups-guard.md`, `reviews/plat-guard-sonnet.md`.
+
+## CTL-98 — pi RPC run control: remaining gaps
+
+**Status:** OPEN 2026-12-01; severity: Low. The Lows that the series review and fix 1 left out of scope, the five
+follow-ups (R1-R5) and the undocumented `finish` exit-1 rule from the re-check of `6843db395`, and one observation
+from the live proof (`ps`); the `handle_abort` note below comes from that same re-check, its "Beyond the questions"
+paragraph. None blocks a release, and none is fixed here; every file:line below was re-checked by reading this head
+(`d6e1354fa`), except where a bullet says otherwise.
+
+- **L1** — a run name over 64 characters passes `pi-impl.sh` and fails in the driver's `NAME_PATTERN` *after* the run
+  name was claimed, so the launch refuses late.
+- **L2** — non-UTF-8 stdin to a command gives a Python traceback and exit 1 instead of a refusal.
+- **L3** — JSON escaping can push an allowed text over the 32 KiB file limit (the limit is measured before escaping),
+  so a legal note is written and then rejected as a command file.
+- **L7** — the `get_session_stats` whitelist is wider than the documented contract, so extra keys reach a result.
+- **L9** — `pi-run-ctl.sh … --help` queues nothing and exits 0, so a caller cannot tell it did nothing.
+- A possible `LC_CTYPE` question for pi under `python3 -I` in a C locale (unverified).
+- `job-check.sh` shows the aborted settle of a compaction as the latest turn state, so a compacted run reads as
+  aborted.
+
+Filed from the re-check at `6843db395` (`reviews/plat-rpc-sonnet.md`, "## Re-check at 6843db395", section 2), confirmed
+by reading the code and tests on this head:
+
+- **R1** — two false sentences. `CHANGES.md:11` says exit `2` also means "a command the driver never executed", while
+  `send_lost` returns 3 (`pi-rpc-driver.py:1251`, `EXIT_SEND_BAD_RESULT` at `:108`). `pi-run-ctl.sh:17-18`, its usage
+  text (`:40-41`) and `README.md:864` still say a timed-out command STAYS QUEUED, although it may already be at pi and
+  every end path removes a queued file (`pi-rpc-driver.py:985,995,1042` — `fail_start`, `fail_run`, `finish`; `:1053`
+  is the sweep in `start()` and is not an end path); the driver's own message already says which of the two is true
+  (`:1224-1228`). Filed, not fixed: correcting them is not this package's work.
+- **R2** — weak tests (`tests/test-pi-rpc.sh`). The M3 case (`:862-881`) releases the abort answer one line after the
+  `open` marker vanishes (`:873`), so nothing forces a `send` poll inside that window and the pre-fix driver would
+  usually pass; the comment "a fact, not a race" (`:860`) is false, and holding the answer for a few seconds then
+  asserting `send` has not exited makes it fail reliably. `ctl-reject-resume` (`:1360-1373`) asserts nothing the pre-fix
+  driver would fail and checks no held command, while its comment "without losing the run's own records" is not asserted.
+  One inbox pass is tested abort-first only (`ctl-one-pass`, `:975`) while the comment above the cycle loop (`:943`)
+  claims either order for the answers AND the pass, and an abort during the compaction's internal abort has no fake
+  behaviour. `wait_bg` (`:482-487`) is unbounded, so an H1 regression appears as a lane timeout rather than a named
+  failure.
+- **R3** — `send` reads the result at `pi-rpc-driver.py:1191` and only then asks for the lock (`:1202`); a driver that
+  writes the result and exits between them is reported "was not executed" with exit 3 (`:1203`, `:1216`, `:1233-1251`)
+  for a command that was answered. The same sentence is also printed for a command already sent to pi when the driver
+  crashed. Re-read `result_path` before calling `send_lost`, and say "no result" rather than "not executed" when the
+  inbox file was already taken.
+- **R4** — audit gaps. A command file renamed in after `finish`'s last sweep (`pi-rpc-driver.py:1042`) and before the
+  process exits gets no result and no journal line, and its sender is told only by the removal. The two `handle()`
+  rejections (`:601`, `:640`) pass sender and action but no text, because `reject` defaults `text` to `""`
+  (`:574-578`), and a parsed but invalid file is journalled with `from -`, `action -` (`:482` and `:945`; `:475-476` and
+  `:939-940` are the "not a regular file" rejection).
+- **R5** — after `finish` has answered a taken command `failed` (`pi-rpc-driver.py:1021`), `stop_child` (`:1039`) keeps
+  reading, and the `consume` inside it (`:974`) can rewrite the same result file as ok, although the sender may already
+  have exited 3.
+- **`handle_abort`** (`pi-rpc-driver.py:735-741`, check the range): an abort that pi refuses after the compaction
+  answer arrived ends the run without a resume, although pi says the agent was not stopped. Noted in the same
+  re-check under "Beyond the questions"; no real path on which pi refuses an abort is known.
+- **The `finish` exit-1 rule is in no doc** (same re-check, the paragraph after R5, "The kept rule"): `finish` exits 1
+  when pi closed stdout with a taken command still unanswered (`pi-rpc-driver.py:1021-1026`), and that also replaces a
+  non-zero child status with 1. With these extensions no ordinary path reaches it (there is no `ctx.shutdown`), so it
+  turns a crash after the final answer into ERROR, which the reviewer judged correct enough. One README sentence is
+  wanted; it is not written here.
+- **`ps` fails inside the implementer's PID namespace** (`reports/plat-rpc-smoke.md`, "Observations"): `ps` dies with
+  "fatal library error, lookup self" because `/proc` is not remounted in that namespace. Seen in the live proof of
+  2026-12-01, and older than the RPC branch (the worker script has an empty diff against `835fc895d`, so print runs
+  behave the same). The failure was observed once, in that live proof, and has not been reproduced since.
+
+**Where:** `scripts/controller/{pi-rpc-driver.py,pi-run-ctl.sh,README.md,CHANGES.md,pi-impl.sh,job-check.sh,tests/test-pi-rpc.sh,pi-pidns-bash-worker.sh}`.
+
+## CTL-102 — `codex-impl.sh` has none of the implementer scaffolding the pi wrappers have
+
+**Status:** OPEN (filed 2026-12-05); severity: high (the operator moved implementers to Codex luna on
+2026-12-05, so every implementer now runs without the discipline these features enforce).
+
+**Problem.** Measured by grep against both wrappers, not assumed. `pi-impl.sh` appends the E-021 yield block
+(with this run's priming-brief path, so a successor is primed from `<run>.prime.md`), enforces `--report`
+/`PI_REPORT` and reports `NO-REPORT` in the `.done` class, runs a `<run>.live` sidecar (`pi-live.py`) giving
+progress, call and token counters, exposes `.ctl/` steering through `pi-run-ctl.sh` (state, steer, abort,
+compact), appends `implementer-prompt-rules.md` (the self-review and batching rules), and exports the context
+metrics. `codex-impl.sh` has: run-name ownership, `.done`, `.thread`, resume by session id, and one thin
+auto-resume that sends "you stopped after thinking without acting: continue". It has **none** of the above.
+
+**Observed consequence.** L4's fix run 2 (`l4-fix2-20261205T0400`, Codex luna xhigh) completed subtask F1
+with a correct red-then-green lane pair and then stopped: no report file, no `.prime.md`, so the continuation
+had to be written by hand from the run's `.last.txt`. A pi run in the same position would have yielded with
+a report and a priming brief.
+
+**Wanted.** Parity in this order of value: (1) the yield block with `@E021_RUN@`/`@E021_PRIME@` substitution
+and the "already carries the block" guard pi has; (2) `--report <abs>` with `NO-REPORT`; (3) a `.live` sidecar
+(pi-live.py's Codex event shape already exists — `thread.started`, `turn.failed` are already parsed in
+`codex-impl.sh`); (4) the prompt-rules append; (5) steering — last, because Codex exec has no input channel
+comparable to pi's RPC and this may stay a documented limit rather than a feature.
+
+**Where:** `scripts/controller/codex-impl.sh`, `scripts/controller/implementer-yield-block.md`,
+`scripts/controller/implementer-prompt-rules.md`, `scripts/controller/pi-live.py`,
+`scripts/controller/tests/test-wrappers.sh` (the pi yield-block assertions are the template),
+`scripts/controller/CHANGES.md`.
+
+**Appended 2026-12-05 (measured again, two consecutive runs).** CTL-102's item (1) has since LANDED
+(`b8f437390`-era: the launch log now prints "implementer prompt carries the E-021 yield block … soft
+120000, hard 250000"), so the block is in the prompt — but it does NOT stop the model from running to
+context exhaustion before writing the report. Two consecutive L4 runs: `l4-fix5-20261205T0805` and
+`l4-fix6-20261205T0835`, both `OUTCOME=NO-REPORT`, both with the CORRECT code committed and the tree
+clean, both dying before the report. fix6 was *instructed in the brief itself* "write the report EARLY,
+then run the lane" and still hit NO-REPORT. So the residual after (1) is: **the yield block warns but is
+not enforced, and `--report` is the caller's path with no fallback emission** — a Codex run that ignores
+the soft threshold and runs out writes no report, and the controller reconstructs it from the diff.
+**Wanted (add to the list, high value given the operator runs every implementer on Codex now):** the
+wrapper should (a) detect when a run is about to exhaust context (its own token/`.jsonl` signal, as
+`pi-live.py` already can) and (b) emit a STUB report at `<report>` naming "run exhausted before writing
+the report; code head <sha>; subtasks <n> committed; see the diff" so `NO-REPORT` never leaves the
+controller with nothing to read, and (c) treat an implementer brief that says "write the report first"
+as insufficient — the guarantee must be the wrapper's, not the prompt's. This is now the dominant
+residual: with the code always correct and the tree always clean, the ONLY loss is the missing report,
+and it recurs.
+
+## CTL-103 — a review is fed the branch's fork point, not its series base
+
+**State:** OPEN 2026-12-05 · **Severity:** high · **Found by:** the L4 series-end review
+`l4-series-review-20261205T0550` (route `openai-volker`)
+
+**Problem.** `pi-review.sh:411-412` chooses the base as `git merge-base HEAD origin/main`. On a long-lived
+worktree branch whose `origin/main` is stale, that returns the point where the branch FORKED, not the head the
+series started from. The L4 Secure Boot series branched at `cc4358f19`, but the merge base was `686f28d31`,
+so the reviewer received **46 commits / 23 files** (including the whole merged L2 cloud-init package) instead
+of **18 commits / 13 files**, and correctly-by-its-inputs reported out-of-scope changes as a finding.
+The same mechanism can silently NARROW a review when origin/main is ahead.
+
+**Wanted.** An explicit base: `pi-review.sh ... --base <sha>`, used verbatim and recorded in the review
+material (`meta`/`commits.txt` already show the base). When the caller passes none, the default must be the
+branch's own base — the head the worktree branch was created from, or the largest commit the caller declared —
+never a merge base with a branch that may have moved. A refusal is better than a guess: if no base can be
+established, ask for one rather than reviewing an unknown range.
+
+## CTL-104 — `start_job` cannot dispatch from a controller launched inside a worktree
+
+**State:** OPEN 2026-12-05 · **Severity:** high · **Found by:** `vbpub-agctl` (managed pi-ctl role), three
+identical refusals on the P01 dispatch, in the period when `vbpub-rollback` was unreachable
+
+**Problem.** `core.mjs:126-134` `findRepositoryRoot` walks up from the **controller's launch cwd** and returns
+the first directory containing `.git`. A git worktree's `.git` is a **gitfile**
+(`gitdir: …/.git/worktrees/<name>`), not a directory, so a controller launched with `PI_CTL_CWD` inside
+`.worktrees/<branch>` resolves `repository` to that **worktree**. `startJob` (`core.mjs:1280`) then does
+`realpathSync(path.join(repository, ".worktrees"))`, which does not exist, and every job is refused:
+
+```
+Job refused: ENOENT: no such file or directory, lstat '/workspaces/vbpub/.worktrees/agctl-agc6-rev5/.worktrees'
+```
+
+Measured, not inferred: (a) the refusal's path proves the failing call used the *worktree* as repository;
+(b) a bash tool shell in the same session reported `cwd=/workspaces/vbpub`, and a direct `node` simulation of
+`findRepositoryRoot` on that cwd returned `repository=/workspaces/vbpub` with `.worktrees` present — yet the
+refusal was unchanged, so the value is the **launch** cwd, fixed before any tool call and reachable by no
+`cd`; (c) no `PI_CTL_REPO`/`CONTROLLER_REPO` override exists.
+
+**Why it matters.** A sub-controller that sits in its own worktree is the *normal* arrangement, not an edge
+case: it must not edit the main checkout, so it is launched in a worktree — and that is precisely the launch
+input that disables `start_job`, the only permitted dispatch path. The two failures compose: following the
+isolation rule breaks the dispatch rule. The obvious "fix" (create `<worktree>/.worktrees`) is untraceable
+because `.worktrees/` is gitignored (`.gitignore:342`), and a bash launch of the implementer is forbidden by
+the brief and violates `start_job`-only dispatch.
+
+**Wanted.** Resolve the repository from the git **common dir** / main root — `pi-ctl-launch.sh:66-67` already
+computes `COMMON_GIT_DIR` and `MAIN_ROOT` — or accept an explicit repo override, and revert `PI_CTL_CWD`
+to `$REPO_ROOT` for controllers that dispatch. Prefer a refusal naming the launch value over a silent
+fallback: the honest alternative is "this controller cannot dispatch; relaunch it from the main checkout",
+which is what the operator did in the end. Documentation landed 2026-12-05 (`README.md`, "Defaults" section,
+where `PI_CTL_CWD` is described).
+
+## CTL-105 — a project sub-controller has no restart read
+
+**State:** FIXED 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl` after an estate self-compaction (hit twice)
+
+**Problem.** The SessionStart hook tells a restarting session to run
+`scripts/controller/resume-read.sh <role>`, but `resume-read.sh:35` fixes `TOPICS` to
+`platform core assay hostobs edge rollback` (plus `main`). A per-project sub-controller role such as
+`vbpub-agctl` is not in that set, so the hook's first command exits 2 with
+`usage: resume-read.sh <main|platform|core|assay|hostobs|edge|rollback>` and prints **nothing**. The failure
+is loud, so nothing is silently lost today, but it teaches the next agent that the hook's first
+instruction is unreliable — which is the worst thing a recovery instruction can teach.
+
+**Wanted.** Either accept a role whose project trove carries `PRIME-<role>.md`/`STATE.md` (slices: its
+STATE, its PRIME, its successor handover, the section 1-3 headings and section 8), or have the hook emit the
+role-appropriate command instead of a fixed one. The budget machinery (`fit_caps`, `RESUME_READ_TOTAL`)
+already supports an arbitrary slice set; only the role table is fixed. **Resolution (2026-12-05).** The first option, done by DERIVING the role instead of extending the
+fixed table: `project_role` accepts a role that names a state directory holding a `STATE.md`, and takes the
+suffix from `PI_CTL_NAME` for a managed pane (`vbpub-<project>` -> `<project>`), so both
+`resume-read.sh vbpub-agctl` and `resume-read.sh agctl` work and a new project needs no edit to the script.
+A project's PRIME is read from `<project>/PRIME.md` when the programme directory has no
+`PRIME-<project>.md`. The `STATE.md` requirement is deliberate: without it a mistyped role would return a
+silent EMPTY read (exit 0) instead of a refusal -- the fail-open this estate treats as a hazard. Scored by
+two mutants (`resume-read-project-role-unguarded`, `resume-read-project-role-nopidns`), both verified to die
+for their OWN reason. A false certification found on the way: `test-resume-read.sh:230` asserted the usage
+line against the literal `resume-read.sh`, but the script prints `${0##*/}`, so every mutant copy failed that
+assertion whatever it mutated -- it certified a kill for a reason unrelated to the guarantee, and it masked
+a genuine survivor. Now asserts the role list instead. Docs updated in the same change: `README.md`
+"Restart read" (the limitation paragraph stated the gap as current fact), this entry, and the script header.
+
+## CTL-106 — an explicit-empty `PI_EXTRA_ARGS` is honoured but nothing scored it
+
+**State:** FIXED 2026-12-05 (`e21edd081`; `suite` lane printed `KILLED: pi-extra-args-not-restored`) ·
+**Severity:** minor · **Found by:** `vbpub-agctl`, sweeping the class after the
+`pi-mode-local-env-flip` mutant survived in the `suite` lane
+
+**Problem.** `pi-impl.sh:275` re-applies a caller's `PI_EXTRA_ARGS` after `controller_load_config`, exactly
+as `:281` does for `PI_RUN_MODE`. The loader preserves a **non-empty** caller value itself, so only the
+**explicitly empty** case depends on that line: with it, `PI_EXTRA_ARGS=` stays empty; without it, a host
+file's `PI_EXTRA_ARGS="--verbose"` leaks in (measured both ways, 2026-12-05). For a **review** launch that
+is a widening — the thing the review seam exists to forbid — and it arrives from a file the caller never
+consulted.
+
+The behaviour is correct today, so this is not a shipped defect. The defect is that nothing can notice a
+regression: no mutant targets `caller_pi_extra_args` (`grep` finds none), and no test pairs an explicit-empty
+`PI_EXTRA_ARGS` with a `controller.local.env` that names one. The `PI_RUN_MODE` twin was in exactly this
+state and a mutant survived it until a witness was added (`68713d1ce`).
+
+**Wanted.** A focused case that sets `PI_EXTRA_ARGS=''` with a `CONTROLLER_HOME` whose `controller.local.env`
+names `--verbose`, requiring the launch to refuse or to carry no extra args; plus a mutant on `:275` so the
+check is scored. Same shape for any future `if (( caller_*_set == 1 ))` restore line: each needs a witness
+that pairs the empty caller value with a host file, because the non-empty case passes without it.
+
+## CTL-107 — RETRACTED: `check_retry_streams_into_run` is NOT red; I measured it in a pid namespace
+
+**State:** RETRACTED 2026-12-05. Was filed OPEN as Major after what looked like two reproductions. Both were mine, not the code's.
+
+**What I claimed.** That `check_retry_streams_into_run` (`test-pi-impl.sh:885-892`) fails on the committed
+tree, that the probe's `readlink /proc/$$/fd/1` could never match the run path, and that the suite lane
+could not see it because it only runs this file under `PI_TEST_FOCUS`.
+
+**What is actually true.** The gate host runs `test-pi-impl.sh` UNMUTATED (no focus) as part of
+`test-mutations.sh`'s baseline loop, and it PASSES -- confirmed in the lane logs of two separate green runs
+(`rgw-suite-20261205T221046-v1001`, `rgw-suite-20261205T213504-v1001`, both printing `PASS unmutated
+job-check, hardening, gate-slot, pi-impl, ...`). So the baseline guard I claimed was missing has existed all
+along (`test-mutations.sh:37-44`), and the file is green on the code.
+
+**Why my reproduction lied.** I ran `test-pi-impl.sh` from a controller tool shell, which runs inside
+`bwrap --unshare-pid`. There `$$` is 2, while `/proc` is the HOST's proc (my shells list host pids up to
+4181846, and `/proc/2/fd` does not exist). So `readlink /proc/$$/fd/1` cannot resolve FOR ANY CODE in that
+environment; the probe prints `STDOUT=` empty and the assertion fails no matter what the wrapper does. I then
+"verified" it a second time at a detached `b014a7de0` worktree -- inside the same namespace, so the second
+measurement reproduced my own environment, not the defect. Two identical wrong numbers read as
+confirmation.
+
+**The real defect was in my method, and it is the estate's own recorded hazard.** A pid-namespace boundary
+makes `/proc/<ns-local-pid>` meaningless, exactly like CIU-14/15 (validating a namespace-translated path with
+a local filesystem call). I filed against `pi-impl.sh` a failure caused by asking the wrong proc. The gate
+exists precisely so that "green here" and "green on the host" are different questions -- and I answered the
+second by assuming it matched the first.
+
+**What survives.** Nothing about `check_retry_streams_into_run`. Two follow-ons came out of this and DO stand,
+each verified against its own evidence rather than mine:
+- CTL-108 (`PI_CTL_PANE_SCRIPT` seam) -- proven by a mutant dying for its own message, and by clean code
+  passing under the same harness in the same shell.
+- CTL-106 (explicit-empty `PI_EXTRA_ARGS`) -- proven by the `suite` lane printing `KILLED:
+  pi-extra-args-not-restored` at `e21edd081`.
+
+**What I owe the next reader.** A controller shell is NOT a test host. A test that reads `/proc`, `/sys`,
+`/dev`, or any namespace-translated path must be run through the registered lane before a result about it is
+believed -- and a second run in the SAME shell is not a second opinion.
+
+
+## CTL-108 — `PI_CTL_PIDNS` typo refusal was unscored because the harness derived the script path
+
+**State:** FIXED 2026-12-05 · **Severity:** minor · **Found by:** `vbpub-agctl` sweeping the "correct but unscoreable" class
+
+**Problem.** `pi-ctl-pane.sh:142` refuses a `PI_CTL_PIDNS` value that is neither `on` nor `off`
+(`*) printf 'ERROR: ...'; exit 2`), and that is deliberately fail-closed: accepting a typo would move the
+sandbox boundary silently, in whichever direction the typo happened to resemble. The guard was correct,
+documented and tested (`test-pi-ctl.sh:283-293` requires a mistyped `=of` to be refused AND named), but no
+mutant could score it, so a regression would have been invisible.
+
+**Why it was unscoreable.** `mutate-sources.py` had zero targets on `pi-ctl-pane.sh`, and the reason was
+mechanical rather than neglect: `test-pi-ctl.sh:10` derives `CONTROLLER_DIR` from `SCRIPT_DIR/..` and the four
+call sites invoked `"$CONTROLLER_DIR/pi-ctl-pane.sh"` directly. Without a seam, a mutant copy cannot be
+injected, so a "killed" result could only ever prove that the real script passes.
+
+**Resolution.** Added `PANE_SCRIPT=${PI_CTL_PANE_SCRIPT:-$CONTROLLER_DIR/pi-ctl-pane.sh}` and routed all four
+call sites through it -- the same override seam `test-pi-pidns.sh` already uses as `PI_PIDNS_WORKER_SCRIPT`.
+The mutant `pi-ctl-pidns-typo-accepted` replaces the refusal with `:`; the harness now dies with "a mistyped
+PI_CTL_PIDNS was accepted instead of refused". Verified both directions: clean `test-pi-ctl.sh` exit 0,
+mutant exit 1.
+
+**The general lesson, now seen three times in one day.** A guard can be correct, documented and tested and
+still be unscoreable, and the usual cause is that the harness has no seam to inject a mutation through --
+either it derives a path (here), or the guarded line is unreachable from the code under test (CTL-106), or a
+table stands in for a fact (the `TOPICS_WITH_HANDOFF` defect). When adding a guard, add the seam that lets a
+mutant reach it.
+
+## CTL-109 -- the bwrap sandbox is unconditional on the implementer path
+
+**State:** OPEN 2026-12-09 · **Severity:** high · **Found by:** operator directive, verified in the shipped code
+
+**Problem.** `PI_CTL_PIDNS` is a real switch on two paths only. `pi-ctl-pane.sh:139` and
+`pi-ctl-launch.sh:153` refuse anything but `on`/`off`, and `.env.controller:55` ships `PI_CTL_PIDNS=off`
+(operator 2026-12-05: "bwrap should be off by default"). The **implementer path ignores the value
+entirely**: `pi-impl.sh:1471` appends `--no-extensions -e "$pidns_extension"` for `run_mode == implementer`
+unconditionally, and `pi-impl.sh:1176-1198` refuses the launch when the wrapper probe fails. So every
+implementer's bash tool and every `!`/`!!` command runs in `pi-pidns-bash`'s bwrap no matter what is
+configured, and a host without working user/PID namespaces cannot run an implementer at all. The pi-ctl
+monitor path (`pi-ctl/core.mjs:378`, `PI_CTL_PIDNS_WRAPPER`) is the second site.
+
+**Measured cost of the unconditional sandbox** (README "A controller's tool shells are a sandbox"): an
+ephemeral tmpfs over the tmux socket directory (no tmux client reaches the server), a masked Docker socket,
+and a private `/tmp` per tool call, so `setsid nohup` dies with the call. Those are the boundaries that
+produced `relaunch-agctl.sh` (a workaround script whose entire rationale was needing the operator to stop a
+predecessor by hand), and the CTL-107 false defect (a namespace-translated `/proc` read taken as evidence).
+
+**Wanted.** One resolution of `PI_CTL_PIDNS` decides all model-facing shells, exactly as it already decides
+the controller pane: `off` (the shipped default) runs implementer bash and user commands unsandboxed, `on`
+opts in to the namespace wrapper, and an unrecognised value refuses the launch on every path, so a typo can
+move the boundary in neither direction silently. Tests and mutants move with it in both directions (off: no
+wrap, no probe, launch succeeds; on: wrap, probe, refusal on a probe failure), and the three user-facing
+documents plus `docs/CONFIGURATION.md` state the one default. Scope question for the operator: whether the
+monitor path joins this switch or keeps the wrapper as its own containment.
+
+**Why this is high.** The operator's 2026-12-09 directive is explicit ("make the default dont use, just opt
+in as needed"), and the gap is invisible from the configuration: `.env.controller` says `off` while every
+implementer runs wrapped. A switch that two of four paths ignore is the masked-default shape AGENTS.md
+forbids.
+---
+
+## CTL-110 — the harness umask is scoped to nothing: every tool-shell command writes 0600/0700, so every checkout it creates is unreadable to another uid
+
+**State:** OPEN 2026-12-09 · **Severity:** Major (recurring, silent, and already paid for twice; it does not crash anything, it makes a checkout silently unusable after a copy) · **Found by:** `hostobs-umask-inv`, investigating a gate-image build that died on a `COPY`ed script
+
+**Problem.** `scripts/controller/pi-pidns-bash-worker.sh:87` is a bare `umask 077`, on the line above
+`scratch_dir=$(mktemp -d /tmp/pi-pidns-bash.XXXXXXXX)` (`:88`) and the `status_file=$scratch_dir/status.jsonl`
+it creates (`:95-97`), and nothing restores it. The only reason the source states is private status
+storage (`:89`, `cannot create private namespace status storage`); but `mktemp -d` already returns **0700 under
+any umask** (measured: 700 at umask 022 and at 077), the status file is inside that 0700 directory, and it has
+no explicit mode because this line supplies one. In return the umask applies to every single command the
+worker starts -- the model-facing bash tool, `!`/`!!`, every monitor (`:33-39`), inherited through `bwrap`
+into the two nested shells at `:105-106`. `umask 077` was introduced with the worker file itself in
+`628472a61` (2026-11-27, "fix(controller): sanitize bash startup environment"); the commit message carries no
+rationale and the region was touched only once after (`3a9e874be`, a shellcheck comment), so the intent above
+is the whole of what the tree records.
+
+The measured effect on a checkout a tool shell creates (`git worktree add`, `git clone`, and CIU's
+`git reset --hard` at `ciu/src/ciu/worktree.py:6103`, which is what materialises a `ciu worktree create`
+checkout after `libraries/worktree/src/worktree/core.py:935 --no-checkout`):
+
+| | files | dirs | worktree root |
+|---|---|---|---|
+| `umask 077` + `git worktree add` (same commit) | 600 (5 of 5 sampled) | 700 (3 of 3 sampled) | 700 |
+| `umask 022` + `git worktree add` (same commit) | 644 (5 of 5 sampled) | 755 (3 of 3 sampled) | 755 |
+| a real worktree here (`hostobs-20261209_051406-p5b3-port`) | 9981 of 10391 are 0600 | all 0700 | 700 |
+| this investigation's worktree | 9955 of 10366 are 0600, **0 are 0644** | 1489 of 1489 are 0700 | 700 |
+
+Git records only the executable bit (`git ls-tree`: `100644` for the same blob in both worktrees), so the
+mode is `0777 & ~umask` at checkout time, and it is re-applied by every later checkout/reset. The damage is
+invisible at the same uid and appears only where the tree is copied and re-created under the reader's uid:
+
+- **A `docker build` context (the 2026-12-09 gate image).** `COPY tools/verify-crate-cache.py` landed
+  `root:root 0600` and the lane died with `Permission denied … /usr/local/lib/hostobs/verify-crate-cache.py`.
+  The same file in the shared main checkout is `0644`.
+- **The `mdt-cockpit` build, already paying for it.** `mdt-cockpit/Dockerfile:37-39` says "Release worktrees
+  may be checked out under umask 077 … hence the chmod here" and `:48` pays with
+  `RUN chmod -R a+rX /inputs`; `mdt-cockpit/scripts/local_dev.py:205-207` (docstring) and `:216` (`destination.chmod(0o644)`) with
+  "an umask-077 checkout would leave the copy unreadable to the unprivileged build user" (witness:
+  `mdt-cockpit/scripts/test_local_dev.py:227`).
+- **Not broken:** a registered gate lane arrives through a bundle and is checked out on the host under `umask 022`
+  (`scripts/netcup/runner/remote-gate.py:563`, bundle fetch at `:661-672`); `cmru` bundles normalise to 0644/0755
+  (`cmru/src/cmru/bundle.py:274`); `pwmcp` writes exact modes (`pwmcp/get.py:1094`).
+
+**What depends on 077: nothing.** Every security-relevant file in this kit sets its own mode, so the ambient
+umask is never the protection: controller root/locks/sessions `umask 077` + `chmod 0700`
+(`pi-ctl-launch.sh:196-197`), the lock file (`pi-ctl-pane.sh:75`), the session temp (`pi-ctl-launch.sh:237`
+`chmod 0600`), the inbox and its temporaries (`pi-ctl-send.sh:154-166`), the state archive and its sidecar
+(`ctl-state-backup.sh:117,136,138`); SSH keys are *checked* rather than assumed (`ctl-doctor.sh:214` FAILs a
+key readable by group/others); `~/.env.ai` is only ever read; the host-access secret recipe carries its own
+inline `umask 077` (`docs/runbooks/host-access-template.md:67`). `.controller-state/` is `0644` in a `0755`
+directory today (measured), i.e. it does not depend on 077 either. The estate's two "must be readable"
+precedents scope the umask the opposite way, around exactly the write that needs it
+(`mdt-cockpit/host-setup/scripts/mdt-io-reassert-pause.sh:31`,
+`mdt-cockpit/host-setup/tools/accept/accept-restore.sh:61`). What a widened default *would* expose is a
+directory a tool shell creates (`git worktree add` makes its root 0755 under 022, measured) plus the same-uid
+scratch under it (`logs/`, `evidence/`, `artifacts/`, `.assay/`) -- that is the trade to weigh in the fix, not
+any current reader.
+
+**Wanted.** Do not simply delete the line: scope it and keep the scratch private.
+
+1. `( umask 077; scratch_dir=$(/usr/bin/mktemp -d /tmp/pi-pidns-bash.XXXXXXXX) )` for the scratch, then
+   `umask 022` before the `bwrap` exec, and `chmod 0600 -- "$status_file"` next to `: > "$status_file"`
+   instead of relying on an inherited umask -- the shape already used twice in the estate
+   (`mdt-io-reassert-pause.sh:31`, `accept-restore.sh:61`). The scratch stays 0700 (`mktemp -d` guarantees it)
+   and the status file stays 0600 by explicit mode, so nothing about the private storage changes.
+2. A test that can go red: `scripts/controller/tests/test-pi-pidns.sh` already has both seams --
+   `check_wrapper_argv_and_environment()` (line 111, which asserts the host tmux dir is `0700` at line 123) and
+   the real-`bwrap` `check_live_isolation()` (line 298); add a `check_tool_shell_umask` there (dispatch case
+   next to the `live`/`key-strip` arms at lines 391-393 and in the `all)` list at lines 402-404) that runs a
+   real command printing `umask` and stat-ing a file it created: it must report `0644` **while** the private
+   scratch dir is `0700`. Revert the fix and it reads `0600`, so the assertion witnesses the scope and not
+   merely the existence of a umask. Add the matching mutant in `scripts/controller/tests/mutate-sources.py`
+   next to the existing `pi-pidns-*` block (lines 1205-1257), e.g. `pi-pidns-wide-umask-leaks` restoring no
+   `umask 022` after the scoped scratch.
+3. Land the doc line in `scripts/controller/README.md` "The namespace does not confine file writes" paragraph
+   (`:570-573`), which today names what the wrapper hides but not the mode it imposes.
+
+**The lane a fix must pass:** the project's own `[lanes.suite]` in `scripts/controller/run-gate.toml`
+(`environment = "tester-unified"`, `argv = ["bash", "-c", "cd {worktree}/scripts/controller && bash tests/run-suite.sh"]`,
+budget 90m -- it is the mutation suite and `test-pi-pidns.sh` runs inside it at `tests/run-suite.sh:65,111`),
+via `scripts/controller/remote-gate.sh v1001 scripts/controller suite <full-sha>`. Not run by this filing.
+
+**See also.** `scripts/controller/reports/umask-scope-investigation-2026-12-09.md` (the full evidence: every
+command, its output, the `stat` samples, the CIU verdict and the consumer table). Related: `MDT-118`
+(`mdt-cockpit`, the daemonless build route the incident had to invent).
+
+## CTL-111 — the codex review path is blind, dead or mis-scaffolded: four defects that each break a review on its own
+
+**State:** OPEN 2026-12-09 · **Severity:** High (a review is the estate's only independent check before a merge; three of
+these make it not happen, and the fourth makes a review that does happen silently uninformed) · **Found by:** the
+P5b-3 port review, which took three dead launches and a by-hand invocation before it produced a verdict
+
+**Problem.** A codex review runs through `codex-review.sh` → `codex-impl.sh` → `codex exec`, and every one of the four
+defects below was measured on that path on 2026-12-09. They are independent: fixing one does not reveal the next.
+
+**(1) The review prompt asserts a tool surface codex does not have.** `review-prompt-rules.md:1-2` opens with
+"This run is a REVIEW: execute nothing. Run no command, no script … the launch carries no tool that could (`read`,
+`grep`, `find` and `ls` …)". The launch is `codex exec -s danger-full-access`, which exposes **one** tool, `shell`:
+codex has no separate read/grep/find/ls tools, and the sandbox is full access, not a read-only file surface. So the
+sentence is false in both halves, and its consequence is the opposite of what it intends: a codex reviewer that obeys
+"execute nothing" cannot open a file, and a review whose contract is "substantiate every finding at a file:line" is
+therefore impossible. That is what the first P5b-3 review reported — it could not check the anchors — and it only
+resumed reading after the brief was given an explicit "you may read, you may not modify" paragraph. Every codex review
+in the estate is blind this way. `CTL-102` records the *restriction* gap for implementers; this records the false
+claim, which is worse, because a reader trusts it.
+
+**(2) The default review home is dead, and it overrides the caller's choice.** `codex-review.sh:12` sets
+`CODEX_HOME_OVERRIDE=${CODEX_HOME_REVIEW:-"$HOME/.codex"}`, and `codex-impl.sh:255` prefers `CODEX_HOME_OVERRIDE` for
+the `sol` route. `$HOME/.codex` holds a chatgpt session whose refresh token was already used (2026-11-26, dead);
+`$HOME/.codex2` refreshes normally. A caller who exports the codex-native `CODEX_HOME=$HOME/.codex2` — which is what
+the working invocation does — is silently overridden by the dead default, so the launch dies
+`401 Unauthorized — refresh token was already used`. Measured: two review launches, 25 retries each, no verdict, no
+codex record; the run only started after `CODEX_HOME_REVIEW=$HOME/.codex2` was passed explicitly. This is the
+estate's shadowing-default shape exactly: a literal stands in for a fact (which home is live) that has an
+authoritative source, and nothing fails loudly enough to say so — the 401 is retried, and a retry of a dying 401 looks
+like throttling.
+
+**(3) A review is scaffolded with implementer rules.** `codex-review.sh` exports the route, model and effort and then
+`exec`s `codex-impl.sh`, but never `CODEX_RUN_MODE=review`. `codex-impl.sh:87` defaults to `implementer`, which loads
+the implementer scaffolding: the E-021 yield block with a successor instruction, commit orientation, per-commit checks.
+A read-only review brief and implementer rules contradict each other on the two things a review must never do —
+commit, and yield — and the reviewer has to resolve that conflict itself.
+
+**(4) `AGENTS.md` is 2.6x the codex prompt budget.** `AGENTS.md` is 84,823 B; codex loads 32,768 B and says so in one
+`item.completed` line that scrolls past. Every codex agent in this repository therefore works from the first 38 % of the
+project instructions, and the sections it never sees are the later ones (the gate, worktree, commit and review rules) —
+the ones this file's own incidents are about. Claude and pi readers get the whole file, so a rule can be obeyed by one
+harness and invisible to another.
+
+**Proposed minimal solution.** (1) replace the false sentence with the true surface and the rule that actually applies:
+"the only tool is `shell`; read freely, write and execute nothing that changes the tree", and, if a read-only sandbox
+is wanted, pass one (`codex exec --sandbox read-only` — which is why `AGENTS.md` records that it cannot start in this
+devcontainer; so the rule must name the working form, not an unreachable one). (2) Derive the home instead of
+defaulting it: refuse to launch when no live home is identifiable, and never let a default outrank an exported
+`CODEX_HOME` (`CODEX_HOME_OVERRIDE` should be the *override*, not the only path). A bad home must be a named refusal,
+not a 401 retry. (3) `codex-review.sh` sets `CODEX_RUN_MODE=review` explicitly. (4) Split `AGENTS.md` so the part a
+codex agent must have (contract, gates, commit rules) is inside 32 KiB, or state in one line at the top which sections
+codex truncates — a size check that fails the build is the durable form, and it is the estate's own docs-test rule.
+
+**Tests.** (1) a test that greps the rules file for claims about the tool surface and fails when the claim names tools
+the invocation does not provide (a fixture invocation argv is the comparison, not the prose). (2) a launcher test with
+a fake `CODEX_HOME` that holds no live token: the launch must refuse with a message naming the home, and an exported
+`CODEX_HOME` must win over the default. (3) an assertion that a review launch passes `CODEX_RUN_MODE=review` into the
+child argv (the existing wrapper tests already pin the argv, so this is one more element, not a new harness).
+(4) a size test: `AGENTS.md` under codex's budget, or a declared truncation map checked against the budget.
+
+**Where.** `scripts/controller/review-prompt-rules.md`; `scripts/controller/codex-review.sh`;
+`scripts/controller/codex-impl.sh:249-255,349-353`; `AGENTS.md`; tests under `scripts/controller/tests/`.
+
+**Not filed here:** the review that produced the P5b-3 verdict was run with the working invocation recorded in
+`.controller-state/hostobs/STATE.md` (`CODEX_HOME=~/.codex2 codex exec … --json -` in a monitor, final
+`agent_message` extracted). That invocation is a caller-side workaround, not a fix; this entry is the fix.

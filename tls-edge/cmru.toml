@@ -4,12 +4,12 @@ schema_version = 1
 kind = "none"
 
 [env]
-TLS_EDGE_RELEASE_NOTES = "## tls-edge offline installer\n\nEdge proxy and TLS termination (Traefik v3) as a self-contained instance, one bundle per interpreter: `tls-edge-v<ver>-py313.tar.xz` and `-py314`. Install with `get.py install --variant py313` (see docs/INSTALL.md).\n\n**Breaking**: the alternate HTTPS port (9443) is removed; ciu container names are `tls-edge-<id>-traefik` / `-dockerproxy`. Read docs/INSTALL.md section 8 before updating a live edge.\n\n**Verify** (releases are unsigned: SHA-256 and the in-bundle manifest only)\n```bash\nsha256sum -c tls-edge-v*-py313.tar.xz.sha256\n```"
+TLS_EDGE_RELEASE_NOTES = "## tls-edge offline installer\n\nEdge proxy and TLS termination (Traefik v3) as a self-contained instance, one bundle per interpreter: `tls-edge-v<ver>-py313.tar.xz` and `-py314`. Install with `get.py install --variant py313`, then configure the instance with the bundled `tls-edge` command and start it as `docs/INSTALL.md` describes.\n\n**Verify** (releases are unsigned: SHA-256 and the in-bundle manifest only)\n```bash\nsha256sum -c tls-edge-v*-py313.tar.xz.sha256\n```"
 
 [project]
 id = "tls-edge"
 description = "Edge proxy and TLS termination stack."
-template_revision = 4
+template_revision = 5
 prefix = "tls-edge-v"
 artifacts = ["tarball"]
 
@@ -30,8 +30,9 @@ entrypoint = "installer/adapter.py"
 required_commands = ["python3", "docker", "git"]
 manifest_name = "manifest.json"
 signature_name = "manifest.json.minisig"
+extensions = ["tools/bundle_contract.py"]
 # The bundled ciu (wheel + dependency wheels) runs the stack from <root>/stack/.
-launchers = ["ciu"]
+launchers = ["ciu", "tls-edge"]
 stable_dir = "stack"
 stub_launchers = ["ciu"]
 
@@ -39,12 +40,12 @@ stub_launchers = ["ciu"]
 # selected at install time with `get.py install --variant py313`.
 [[project.variants]]
 name = "py313"
-build_arg = "PYTHON_TAG=cp313"
+build_arg = "PYTHON_VERSION=3.13"
 label = "CPython 3.13, x86_64 glibc"
 
 [[project.variants]]
 name = "py314"
-build_arg = "PYTHON_TAG=cp314"
+build_arg = "PYTHON_VERSION=3.14"
 label = "CPython 3.14, x86_64 glibc"
 
 [[project.installer.wheels]]
@@ -67,48 +68,44 @@ distribution = "PyYAML"
 path = "wheels/tomli_w-*.whl"
 distribution = "tomli_w"
 
-[[project.installer.questions]]
-id = "domain"
-prompt = "Public domain served through the edge (TLS_EDGE_DOMAIN, e.g. example.test)"
-type = "string"
+[[project.installer.wheels]]
+path = "wheels/tls_edge_cli-*.whl"
+distribution = "tls-edge-cli"
 
-[[project.installer.questions]]
-id = "acme_email"
-prompt = "ACME account email (Let's Encrypt notices; empty = none)"
-type = "string"
-required = false
+[[project.installer.wheels]]
+path = "wheels/cli_extended-*.whl"
+distribution = "cli-extended"
 
-[[project.installer.questions]]
-id = "tls_mode"
-prompt = "Certificate mode"
-type = "choice"
-choices = ["acme-tls", "acme-http", "acme-dns", "static", "dev"]
-default = "acme-tls"
+[[project.installer.wheels]]
+path = "wheels/tomlkit-*.whl"
+distribution = "tomlkit"
 
-[[project.installer.questions]]
-id = "dns_provider"
-prompt = "DNS provider (lego name, only for acme-dns; empty = cloudflare)"
-type = "string"
-required = false
+[[project.installer.wheels]]
+path = "wheels/questionary-*.whl"
+distribution = "questionary"
 
-[[project.installer.questions]]
-id = "calls"
-prompt = "Publish the Mattermost Calls pair on 8443 (tcp and udp)?"
-type = "bool"
-default = true
+[[project.installer.wheels]]
+path = "wheels/prompt_toolkit-*.whl"
+distribution = "prompt-toolkit"
+
+[[project.installer.wheels]]
+path = "wheels/wcwidth-*.whl"
+distribution = "wcwidth"
 
 [steps.run-tests]
 quiet = true
 commands = [
-  { label = "tls-edge: standalone render validation", argv = ["cmru", "tester-gate", "--cwd", ".", "--", "/opt/tester-venv/bin/python", "scripts/render_standalone.py", "--check", "--defaults-only"], cwd = "." },
-  { label = "tls-edge: Calls defaults agreement", argv = ["cmru", "tester-gate", "--cwd", ".", "--", "/opt/tester-venv/bin/python", "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider"], cwd = "." },
+  { label = "tls-edge: R0/R1/R3 release gate", argv = ["run-gate", "release-gate"], cwd = "." },
 ]
 
 [steps.build]
 quiet = true
+clean_dirs = ["dist"]
+required_env = ["TLS_EDGE_VERSION"]
+env_command = ["python3", "tools/bundle_wheels.py", "version-env"]
 commands = [
-  { label = "tls-edge: stage ciu and dependency wheels per interpreter", argv = ["python3", "scripts/stage-wheels.py"], cwd = "." },
-  { label = "tls-edge: build one installer bundle per interpreter variant", argv = ["bash", "scripts/build-artifact.sh"], cwd = "." },
+  { label = "tls-edge: build one reproducible bundle per interpreter variant", argv = ["cmru", "handler", "bundle-build", "--bundle-config", "bundle.toml", "--cmru-config", "../cmru.orchestration.toml", "--name", "tls-edge", "--variant", "all"], cwd = "." },
+  { label = "tls-edge: retain publisher version and installer inputs", argv = ["python3", "tools/bundle_wheels.py", "retain", "dist"], cwd = "." },
 ]
 
 [steps.push]
@@ -117,7 +114,7 @@ commands = [
   # One tarball per interpreter variant, all under the same release tag or none (cmru KI-115).
   # The --variant names and labels repeat [[project.variants]] above; tests/test_release_config.py
   # keeps the two in step. dist/get.py is the installer, published beside the bundles.
-  { label = "tls-edge: publish variant bundles", argv = ["cmru", "handler", "tarball-publish", "--prefix", "tls-edge", "--cwd", ".", "--glob", "tls-edge-v*.tar.xz", "--version-file", "dist/VERSION", "--notes-env", "TLS_EDGE_RELEASE_NOTES", "--variant", "py313=CPython 3.13, x86_64 glibc", "--variant", "py314=CPython 3.14, x86_64 glibc", "--extra-asset", "dist/get.py"], cwd = "." },
+  { label = "tls-edge: publish variant bundles", argv = ["cmru", "handler", "tarball-publish", "--prefix", "tls-edge", "--cwd", ".", "--glob", "tls-edge-v*-py*.tar.xz", "--version-file", "dist/VERSION", "--notes-env", "TLS_EDGE_RELEASE_NOTES", "--variant", "py313=CPython 3.13, x86_64 glibc", "--variant", "py314=CPython 3.14, x86_64 glibc", "--extra-asset", "dist/get.py"], cwd = "." },
 ]
 
 [versions.targets."oci.socket-proxy"]
@@ -130,7 +127,12 @@ tag = "v{version}"
 
 [versions.targets."oci.traefik"]
 mode = "single"
-constraint = ">=3.7.0,<3.8.0"
+# `<3.8.0-0`, not `<3.8.0`: cmru's SemVer subset sorts a prerelease BELOW its
+# release, so `<3.8.0` admitted `3.8.0-windowsservercore-ltsc2025` (a WINDOWS
+# variant tag, captured whole by this `v{version}` template) and outranked the real
+# 3.7.x releases. Measured: this selects `v3.7.20` from 2806 raw tags (97 matches,
+# against 120 for the bare spelling, whose top match was the WINDOWS tag).
+constraint = ">=3.7.0,<3.8.0-0"
 
 [versions.targets."oci.traefik".oci]
 image = "docker.io/library/traefik"

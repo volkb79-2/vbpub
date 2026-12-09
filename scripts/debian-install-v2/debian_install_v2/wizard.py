@@ -14,6 +14,8 @@ from cli_extended import CliFailure, LogLevel
 
 from .config import (
     CLOUD_INIT_CLEANUP_MODES,
+    IO_BENCHMARK_PROFILE_DEFAULT,
+    IO_BENCHMARK_PROFILES,
     Config,
     ConfigError,
     load_config,
@@ -83,9 +85,9 @@ WIZARD_SECTIONS = (
         (
             WizardField(
                 "partitioning",
-                "Disk plan JSON {root: \"*\"|\"keep\"|GiB|\"N%\", reserve_gb, iobench_raw_gb: GiB|false, "
-                "data: {kind: partitions|lvm, volumes: [{size, fs, mount, label}]}}. Raw benchmark partition "
-                "defaults to 8 GiB; set false to disable it. Fixed and percentage sizes cannot be mixed.",
+                "Disk plan JSON {root: \"*\"|\"keep\"|GiB|\"N%\", reserve_gb, "
+                "data: {kind: partitions|lvm, volumes: [{size, fs, mount, label}]}}. "
+                "Auto swap defaults to 8 GiB. Fixed and percentage sizes cannot be mixed.",
                 "json",
             ),
             WizardField("swap_policy", "Swap policy", "choice", ("on", "off")),
@@ -197,7 +199,13 @@ WIZARD_SECTIONS = (
         "benchmark",
         "Optional I/O-cost benchmark",
         (
-            WizardField("run_io_benchmark", "Wipe and benchmark the planned raw iobench-raw partition?", "boolean"),
+            WizardField("run_io_benchmark", "Benchmark the temporary end-of-disk swap span before making swaps?", "boolean"),
+            WizardField(
+                "io_benchmark_profile",
+                f"iobench rung for that run (default {IO_BENCHMARK_PROFILE_DEFAULT}: about 11 min; veryquick about 3 min, standard about 59 min)",
+                "choice",
+                IO_BENCHMARK_PROFILES,
+            ),
             WizardField("iocost_enabled", "Configure io.cost for the root disk when a benchmark result exists?", "boolean"),
             WizardField("run_cpu_benchmark", "Measure the host CPU once with Geekbench at the end of the install (needs internet; failure only warns)?", "boolean"),
         ),
@@ -322,7 +330,7 @@ def _summary(config: Config) -> str:
     values = asdict(config)
     lines = [
         "Configuration to write (secret values are not shown):",
-        "  schema_version: 1",
+        f"  schema_version: {config.schema_version}",
         "  fresh_install: true (required by this v2 release)",
     ]
     for section in WIZARD_SECTIONS:
@@ -338,10 +346,13 @@ def _summary(config: Config) -> str:
             else:
                 shown = str(value)
             lines.append(f"    {field.name}: {shown}")
-    spec = layout_policy.disk_spec(config.partitioning)
+    spec = layout_policy.disk_spec(
+        config.partitioning,
+        schema_version=config.schema_version,
+    )
     lines.append(
         "  Resolved disk table: disk size is not supplied to the wizard; "
-        f"iobench-raw={'disabled' if spec.iobench_raw_gb is None else f'{spec.iobench_raw_gb} GiB'}; "
+        "iobench uses the planned tail swap span when enabled; "
         "run `debian-install-v2.py plan --config FILE --disk-size SIZE` for the resolved GiB table."
     )
     return "\n".join(lines)

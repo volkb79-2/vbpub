@@ -4,46 +4,27 @@
 
 ## Known limitations
 
-### Mattermost Calls: tls-edge and mattermost-server defaults disagree (INT-01 A-06, filed 2026-10-19)
+### acme-data volume loss triggers certificate re-issuance (`store = "volume"`)
 
-**RESOLVED 2026-11-04 (operator decision: Calls on by default, both sides):** tls-edge now defaults
-`[tls_edge.calls] enabled = true, public_port = 8443` and no alternate HTTPS port; a test pins agreement
-(`tests/test_calls_defaults_agree.py`). `edge-proxy/` already matched. Still open: the `mmctl plugin list`
-acceptance probe and the plugin-env-name verification. Original analysis:
+This limitation applies only with `[tls_edge.acme] store = "volume"`. Running
+`docker compose down -v`, `ciu --reset`, or `ciu clean` may destroy the
+instance-owned `acme-data` named volume, which contains `acme.json` — Traefik's
+ACME account key and all issued certificates. On the next start, Traefik
+re-issues certificates from scratch. Let's Encrypt enforces a rate limit of
+approximately five duplicate certificates per registered domain per week;
+hitting this limit blocks new issuance for up to a week.
 
-Introduced by `93c6a39aa` (no review recorded, no test or lane). tls-edge defaults
-`[tls_edge.calls] enabled = false, public_port = 8444`; mattermost-server defaults
-`[mattermost.calls] enabled = true, port = 8443, public_port = 8443` and advertises
-`MM_CALLS_ICE_HOST_PORT_OVERRIDE=8443`. A tls-edge install that enables Calls without a host override
-publishes 8444 while Mattermost advertises 8443; with Calls off in tls-edge the Mattermost labels name
-entrypoints (`mattermost-calls-tcp/udp`) that do not exist. `edge-proxy/docker-compose.yml` and
-`traefik.yml` publish `8443:8444/tcp` and `8443:8443/udp` unconditionally, while the DESIGN-GUIDE says no
-media port opens unless the override enables it (true only for the CIU template; whether `edge-proxy/`
-is the host-only live copy is unverified). Unverified: that the Calls plugin honours the `MM_CALLS_*`
-environment names and that `MM_PLUGINSETTINGS_PLUGINSTATES` is parsed as an environment JSON map; the
-plugin-id deny-list is not an allow-list. Options (operator's choice, report D-008): default Mattermost
-`calls.enabled` to false and let the host override turn it on; or default tls-edge Calls on at 8443; or
-add a test that renders both stacks' defaults and asserts port and entrypoint names agree. Add an
-acceptance probe (`mmctl plugin list`) to the live-deploy checklist either way.
-
-### acme-data volume loss triggers certificate re-issuance
-
-Running `docker compose down -v` or `ciu --reset` destroys the `acme-data`
-named volume, which contains `acme.json` — Traefik's ACME account key and all
-issued certificates.  On the next start, Traefik re-issues certificates from
-scratch.  Let's Encrypt enforces a rate limit of approximately five duplicate
-certificates per registered domain per week; hitting this limit blocks new
-issuance for up to a week.
-
-Workaround: avoid `-v` on the edge-proxy stack.  Before any destructive
-operation, back up the volume:
+Workaround: use the hostdir storage created for new root-run instances, or
+avoid `-v` on the tls-edge instance. Before any destructive operation on a
+volume-backed edge, back up the volume:
 ```bash
 docker run --rm -v acme-data:/data -v "$(pwd)":/backup alpine \
   tar czf /backup/acme-data.tar.gz -C /data .
 ```
-ciu users who run into this regularly can migrate `acme-data` to a ciu hostdir
-(spec S6.7a), which survives `ciu --reset` and can be backed up with the
-host filesystem.
+To move an existing instance to `<instance root>/shared/acme`, follow INSTALL
+section 6. The hostdir survives `ciu --reset`, `down -v`, and `ciu clean`, and
+can be backed up with the host filesystem.
+An adopted external volume is still removable by `ciu clean` (see INSTALL §6).
 
 ---
 
@@ -60,17 +41,11 @@ hot-reloads the file via inotify; no container restart is required.
 
 ---
 
-### One media pair per edge (Calls)
-
-The Calls TCP and UDP entrypoints (8443) can be attached by one consumer only: a second consumer would
-share the public port.  There is no alternate HTTPS port; every HTTPS service needs its own host name.
-
----
-
 ### Port 80 is on by default
 
-Port 80 carries the permanent HTTP→HTTPS redirect and ACME HTTP-01.  A host that must not serve it sets
-`tls_edge.ports.expose_http = false` (installer `--disable-port-80`); `acme-http` mode then cannot work.
+Port 80 carries the permanent HTTP→HTTPS redirect and ACME HTTP-01. A host
+that must not serve it sets `tls_edge.ports.expose_http = false` with
+`tls-edge configure`; `acme-http` mode then cannot work.
 
 ---
 
@@ -101,7 +76,42 @@ For providers that do not support `*_FILE`, ciu users have two options: use the
 discouraged as it surfaces the secret in rendered files and container
 environment inspection), or run in standalone `.env` mode by placing the
 credential in the gitignored `edge-proxy/.env` file and relying on Compose
-`env_file` injection.
+`env_file` injection in a generated standalone trial.
+
+---
+
+### TE-17 — `verify.sh` can miss `static.domains` when auto-detecting `--domain`
+
+Auto-detection reads `domains` only within 5 lines below the `static` table header. In an override
+that keeps the defaults file's comments, the key sits further down, so checks 6, 7 and 9 (and check 8
+in static mode) SKIP. Workaround: pass `--domain`. Found by review on 2026-11-26, not seen on a host.
+
+### TE-18 — `verify.sh` check 1 fails when run from outside the instance's `stack/` directory
+
+Check 1 calls the bundled `ciu check` without changing to the instance root, so from another
+directory it FAILs with `[no-ciu-root]` and the script exits 1; the other checks are unaffected.
+Workaround: run it from `stack/`, as INSTALL.md section 3 does. Seen on a host on 2026-11-26 with
+4.0.1. Fix, for the next release made for another reason: run check 1 from the instance root
+(`(cd "$ROOT" && ./ciu check)`).
+
+### TE-13 — rootless Docker ownership of `vol-traefik-acme`
+
+Under rootless Docker the S6.5 helper's `chown 0:0` of `ciu-stack/vol-traefik-acme`
+maps to the user's uid, so the directory a rootless run creates is not the
+`0:0 0700` directory a rootful run expects. CIU's S6.3 check
+(`ciu/src/ciu/engine.py`) compares the existing dir against the declared owner
+and may then refuse it on the next run with `[S6.3] Existing hostdir has
+incompatible ownership/permissions`.
+
+Known issue, not a verified defect: no rootless host was available, and 4.0.0
+was not checked for this before release. The main controller waived the check
+on 2026-11-26 (the P-edge-11b 4.0.0 acceptance did not test rootless Docker),
+and no host is known to have failed this way. Workaround if it happens: remove
+the directory and let the next run create it, or run the instance as the user
+that owns it.
+
+Source: P-edge-04b fix review (2026-11-24); moved here from the Roadmap after
+4.0.0 (P-edge-12).
 
 ---
 
@@ -118,15 +128,11 @@ public-facing service container of each stack, never databases, caches, or
 workers.  Backend containers must join only the stack's private internal
 network.
 
-Roadmap: add a `DOCKER-USER` iptables enforcement helper (see Roadmap below)
-for kernel-level east-west isolation between containers on the shared ingress
-network.
-
 ---
 
 ### Single Traefik instance is a single point of failure
 
-The edge-proxy stack runs one Traefik container.  If it crashes or is
+The tls-edge instance runs one Traefik container.  If it crashes or is
 restarting, all public services on the host are unreachable for the duration.
 
 Mitigation: `restart: unless-stopped` ensures Traefik is automatically
@@ -137,7 +143,38 @@ deployment.
 
 ---
 
+### py314 bundle: gates only
+
+The release publishes one bundle per interpreter. The `py314` bundle of 4.0.0
+passed the release gates but was never installed on a host: no host in the
+estate runs python 3.14, so `get.py install --variant py314` on a real
+installation is unverified. Use `--variant py313` (see INSTALL section 3) until
+a py314 host exercises it.
+
+---
+
 ## Roadmap
+
+### TE-16 — a volume-store instance still creates an unused `vol-traefik-acme` (planned)
+
+A volume-store instance (an adopted external ACME volume, or the default
+volume) still makes ciu create `ciu-stack/vol-traefik-acme` through the S6.5
+root helper, although nothing mounts it: the compose template mounts the
+external volume instead. On a non-root host this means the root helper and
+`CGROUP_PARENT_DEV_INTERACTIVE` are required for a directory that is never used
+(P-edge-11b report section 5, P1). Fix: have the stack declare no hostdir volume
+when `store = "volume"`, so a non-root run needs no root helper; then drop the
+known-limitation caveat about it and the INSTALL section 9 note.
+
+Source: P-edge-11b 4.0.0 acceptance report section 5 (2026-11-26).
+
+### TE-08 — tests exercise the wrong renderer; coverage rule
+
+Remaining: rebase the CLI tests on the CLI boundary and remove the
+private-helper, source-grep and config-literal oracles in P-edge-04. P-edge-03
+covers the standalone/ciu renderer oracles and D10's coverage-exclusion policy.
+
+Source: `.controller-state/design-review-2026-11-24/tls-edge.md` M5, M6
 
 ### FEAT-01 — bearer-token authentication middleware for routed services
 
@@ -155,14 +192,12 @@ than estate-wide bearer authentication. This feature is the planned shared
 edge solution; it is deliberately not enabled by PWMCP until tls-edge ships
 the verifier integration.
 
-### Middleware template library
-
-Add a set of ready-to-enable middleware definitions in `conf.d/` that consumers
-can reference by name in their router labels without writing their own YAML:
-rate limiting (`rateLimit`), IP allowlisting (`ipAllowList`), and a
-BasicAuth-protected dashboard endpoint.  Each middleware would ship disabled
-and be enabled by a single line change in `conf.d/middlewares.yml`, which
-Traefik hot-reloads.
+Remaining middleware work, from the same review that created this entry:
+ready-to-enable definitions in `conf.d/` that consumers reference by name in
+their router labels without writing their own YAML — rate limiting
+(`rateLimit`), IP allowlisting (`ipAllowList`), and a BasicAuth-protected
+dashboard endpoint. They ship disabled and are enabled through the schema
+rather than by editing a synced file (an edited synced file stops `update`).
 
 ### Traefik Prometheus metrics on an internal entrypoint
 
@@ -171,37 +206,11 @@ Expose Traefik's built-in Prometheus metrics endpoint on a loopback-bound or
 collect request rates, error rates, and TLS handshake counts without publishing
 a metrics port to `ingress_public`.
 
-### `DOCKER-USER` iptables enforcement helper
-
-Provide a script or compose pre-hook that installs `DOCKER-USER` iptables rules
-to restrict east-west traffic on `ingress_public` at the kernel level.  This
-would enforce isolation independently of application bind-address configuration,
-closing the gap described in the east-west limitation above.  Rules would target
-network CIDRs rather than container IPs to survive container restarts.
-
-### Multiple Traefik instances per trust class
-
-Define a second edge-proxy variant (`edge-proxy-internal` or similar) attached
-to a separate ingress network with different routing policies — for example,
-mTLS enforcement for internal API services while the primary edge handles
-public-facing services.  Requires either additional host ports or an upstream
-L4 load balancer to distribute by SNI.
-
-### Centralised log aggregation
-
-Document and provide configuration for shipping Traefik's JSON access log to a
-log aggregation stack (Loki + Grafana as the lightweight default, with Elastic
-Stack and Splunk as alternatives).  The access log already includes timestamp,
-router name, service name, upstream address, HTTP status, and latency —
-sufficient for a searchable, persistent audit trail.
-
 ### Instance packaging follow-ups (filed 2026-11-04)
 
 - Drop the installer adapter's `git init` once ciu runs in a non-git standalone root (ciu CIU-163).
-- Multi-variant publication goes through `cmru handler tarball-publish --variant` (cmru KI-115); `scripts/publish-variants.py` is gone and
-  a retained build-output record publishes like any other release.
-- Wheel freshness: `scripts/stage-wheels.py` refuses PyPI wheels younger than 14 days; a pinned older version needs a constraint file (not yet added).
-- Live migration of the hand-made deployment: planned in `docs/INSTALL.md`, not executed.
+- Live migration of the hand-made deployment: after the Calls cut-over described in
+  `docs/INSTALL.md` §8.
 
 ### ciu dev-mode integration: generate dev certs via a pre-compose hook
 
@@ -209,11 +218,3 @@ Wire `scripts/dev-certs.sh` into a ciu `pre_compose` hook so that running
 `ciu` in dev mode automatically generates the self-signed CA and certificate
 into the certs volume before Traefik starts.  Currently, dev cert generation
 is a manual step separate from the ciu deploy flow.
-
-### mkcert in the base dev image (tooling; separate repo)
-
-Consider adding `mkcert` to the `modern-debian-tools-python-debug` base image
-so that devcontainer-based dev mode gets a trusted local CA certificate
-installed into the system and browser trust stores automatically, eliminating
-the manual CA import step.  This is a change to the tooling image repository,
-not to tls-edge itself.

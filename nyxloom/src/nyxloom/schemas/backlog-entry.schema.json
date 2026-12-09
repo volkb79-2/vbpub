@@ -41,7 +41,11 @@
     "type": {
       "enum": [
         "feature",
-        "bugfix"
+        "bugfix",
+        "docs",
+        "cleanup",
+        "decision",
+        "enhancement"
       ]
     },
     "severity": {

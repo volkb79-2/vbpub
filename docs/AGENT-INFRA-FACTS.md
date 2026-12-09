@@ -1,0 +1,231 @@
+# Agent infrastructure facts — gate, lanes, steering, yields
+
+Measured facts an agent needs *before* it starts, so it does not spend its first 20 tool
+calls deducing them. Gathered 2026-12-04 from live runs in the vbpub cockpit. When this
+file disagrees with a project's own `run-gate.toml` or with `AGENTS.md`, both win — file
+the correction here in the same change.
+
+## 0. Your context window, before you start
+
+Three separate numbers, and confusing them wastes a session:
+
+| what | where it is set | what it does |
+|---|---|---|
+| `autoCompactWindow` | `~/.claude/settings.json` (per-model and top-level) and `~/.config/claude-od/settings.json` (top-level) | the size at which the harness **auto-compacts**; a top-level value in the file passed with `--settings` (`claude-od`) outranks the per-model value |
+| the pressure ladder | `scripts/controller/hooks/ctx-hooks.py` named values: `CTX_INFORM_AT` 200k, `CTX_URGE_AT` 250k, `CTX_FORCE_AT` 300k, `CTX_FORCE_GRACE` 5 | the **notes and the forced-yield deny** you receive |
+| the pi yield block | `scripts/controller/context-policy.json`: soft 120 000, hard 250 000 | when a pi implementer yields |
+
+**The ladder does not read `autoCompactWindow`** (operator 2026-11-24: no ceiling, no
+window value enters the thresholds). Raising the window therefore does **not** move the
+200k/250k/300k notes — it only moves what the harness does on its own.
+
+**Settings are read at process START.** `/compact` summarises the same process in place
+and does not re-exec, so a settings edit reaches only sessions started afterwards. Verify,
+never infer:
+
+```bash
+stat -c '%y' ~/.config/claude-od/settings.json     # when the value changed
+ps -o lstart= -p <your-claude-pid>                 # when your window was fixed
+```
+
+If the settings file is newer than your process, you are on the old value until you
+restart. A pane's "N% until auto-compact" and a post-compact "ctx 49k" both describe the
+value the process started with.
+
+**Never compact yourself from inside a turn.** An interactive session cannot `/compact` or
+`/clear` itself; the supported route is `scripts/controller/compact-resume.sh <your-pane>
+<guidance-file> <prompt-file> <log>`, launched DETACHED (`setsid nohup … &`, never a
+`run_in_background` Bash call, which dies with the session), after writing the handover and
+ending the turn. `/compact` keeps background work (pi runs, Monitors, subagents) alive;
+`/clear` kills it. Procedure and exit codes: `AGENTS.md` "Successor restart of an
+interactive session". A pi implementer never compacts: it yields (section 3).
+
+## 1. Running a gate from the cockpit
+
+The doctrine is `AGENTS.md` "The gate is never the devcontainer". The mechanism is:
+
+```bash
+cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
+  scripts/controller/remote-gate.sh <host> <project-dir> <lane> <full-40-char-sha>
+```
+
+- Run it from the **controller repo root**, not from the worktree. It bundles that commit
+  from the controller repo to a remote worker, so your worktree needs no lease.
+- It judges a **commit**, so commit first. Run it in the **foreground**; it waits for the
+  verdict.
+- It prints the lane log path and a binding line `run-gate.commit=<sha>` (the host
+  checkout verified at that commit). Read the verdict and the binding **from the
+  command's own output**, never from a `| tail`.
+- Dry run first when unsure: `CONTROLLER_REMOTE_DRYRUN=1` prints the slot weight and the
+  resolved commit and sends nothing.
+- Admission is flock slots weighted by each lane's declared `resources.memory`. Heavy
+  lanes queue behind a ticket lock; a full queue is exit 75, not a failure.
+- Exit 76 `INCONCLUSIVE-OOM` is an OOM kill in the host's gate slice — not a lane FAIL.
+  A `BUDGET_EXCEEDED` verdict stays the lane's own code.
+
+### Lane choice
+
+The lane must be a `[lanes.<name>]` in **that project's own** `run-gate.toml`. Projects
+declare lanes of kind `command`, `sequence` and `assay`. Conjunctions are real lanes but
+their budgets are large; do not reach for one to check a small change:
+
+| project | lane | what it runs | budget / weight |
+|---|---|---|---|
+| cmru | `r0-r1` | release-preconditions + assay-r0-r1 (R0/R1 coverage) | ~10 min, 4096 MiB |
+| cmru | `assay-r0-r1` | the assay judgement alone | ~10 min |
+| cmru | `release-gate` | every non-mutation lane, R2 postponed as owed (KI-79) | 3 h |
+| cmru | `gate` | everything including the R2 mutation campaign | 14 h |
+
+Rule of thumb: run the **smallest declared lane that covers the change**, and name in
+your report exactly which lanes you ran, their verdicts, counts and the bound sha.
+
+### Expected reds that are NOT defects
+
+- `UNCOVERED_LINES` naming only the file whose new branch lands in a **later commit**:
+  assay judges coverage per commit, so a code-before-tests commit shows the untested
+  branch. The tests-only commit right after it is what makes the lane green.
+- `COMMAND_FAILED` on a **deliberately red-first** tests-only commit: that is the
+  witness working. It must fail on the product code it is about to get.
+
+**What has to be green is the last commit that touches code — not "the final sha".**
+
+A lane PASS must be bound to the **code head**: the newest commit that changes anything the
+lane judges (product source, tests, build inputs). Commits after it that touch only reports,
+docs or the backlog cannot move R0/R1, and chasing them is a regress with no fixed point —
+the report that records the lane run moves the head, so "final" is never reached. This estate
+has burned whole lane runs on that regress twice (2026-12-04, both chains; see the
+`orient-pi` and `cmru` age-window reports).
+
+So `DONE` requires:
+
+1. A registered-lane PASS bound to the **code head**, verified from a FINISHED log's
+   `run-gate.commit=` line (never a directory listing — lanes from other sessions share it).
+2. The proof that nothing after it matters:
+   `git diff --name-only <code-head>..HEAD -- <the lane's judged paths>` prints **nothing**.
+   Quote that command and its empty output in the report.
+3. The newest head actually judged, named in the HAND-BACK (the DONE message), not in the
+   report file — a report cannot name the commit that contains it.
+
+Anything short of those three is `PARTIAL`, naming the run id and the sha still owed.
+
+A report MUST NOT tabulate a per-head lane history. State the code head and its binding once,
+attach the docs-only proof, and stop: every added row about a later head is a row that
+invalidates itself.
+
+**Reviews bind to a named sha, not to a live worktree.** A reviewer is given an exact commit
+and the material rendered from it (`render-*-review.sh <sha>`); a head that moves afterwards
+cannot invalidate the review, because the reviewed code is frozen at the code head. This is
+why the headline is "the code head" and not "HEAD".
+
+### Project-specific traps
+
+- **cmru:** `cmru tester-gate` refuses in the cockpit — it needs a Docker host it can
+  resolve `dev-gates.slice` on, and in the pi bash namespace
+  `$MDT_DOCKER_API_SOCKET`'s directory is empty while `/var/run/docker.sock` is absent.
+  Bare `pytest` in the worktree also fails, for an unrelated reason:
+  `cmru.process_guard.ProcessTreeUnavailable: cannot enumerate Linux /proc task directory
+  for children: /proc/5/task`. Both are cockpit limits, not product failures. Use
+  `remote-gate.sh … cmru r0-r1 <sha>`.
+
+## 2. Live steering of a pi agent
+
+`scripts/controller/pi-run-ctl.sh <run> state|steer|abort|compact [text|-]` writes into
+`<runs-dir>/<run>.ctl/inbox/` and reads the answer from `.../results/`.
+
+**It only works if the run was launched with `PI_TRANSPORT=rpc`.** With the default
+`print` transport `pi-impl.sh` runs `pi -p --mode json`, nothing owns a control directory,
+and every action is refused with:
+
+> `run <name> has no live control directory (<runs-dir>/<name>.ctl); nothing was queued`
+
+So: if a run may need a mid-flight correction, launch it with `PI_TRANSPORT=rpc`. In
+`print` mode the only levers are the prompt you wrote and the worktree you can inspect —
+write the brief so it does not need steering, and if it does, let it settle and prime a
+successor.
+
+Exit status: 0 ran and ok; 2 refused before queueing (nothing queued); 3 driver answered
+rejected/failed or disappeared; 4 no answer within `--wait` — the command **stays queued**
+and may still run, so a later `state` observes its effect.
+
+## 3. Detecting a yield, and what it means
+
+A run has yielded when `<run>.done` exists **and** the last line of `<run>.last.txt`
+starts `YIELD run=`:
+
+```bash
+[[ -e $RUNS/<run>.done ]] && tail -n 1 "$RUNS/<run>.last.txt" | grep -q '^YIELD run='
+```
+
+A yield writes no report and no reply line, so `.done` reads `OUTCOME=NO-REPORT` or
+`OUTCOME=UNCOMMITTED`. **That is expected** — the untracked work is the point. Do not
+read a yield as a failure, and do not "resume" the session: start a successor in the same
+worktree under a new run name (`<chain>-y<k>`), from the successor block + the original
+brief + the checked priming brief. See `scripts/controller/BRIEF-TEMPLATE.md` §9e for the
+exact composition and the `check-prime` gate.
+
+Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, hard
+250 000) and reach the agent as `[context] … of 328k used` notes appended to tool results.
+
+## 4. Brief hygiene (why runs stall or thrash)
+
+- A pi brief needs **numbered subtasks that are declared the yield boundaries**. Without
+  them the yield block has nothing to fire at and the run stops mid-task.
+- A pi brief needs a **start-priming list** of `file:line` pointers. Measured: a primed
+  successor made its first edit at ~7 tool calls; an unprimed one spent 60 one-call turns
+  reading single `sed` ranges.
+- `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
+  the yield block. It does **not** append `implementer-run-and-selfcheck-block.md` — the
+  caller must. Rendered, with the package's own project and lanes.
+- **A successor's prompt, beyond the primed brief:** the wrapper appends its blocks on
+  every launch, so re-appending them duplicates. Give it, in order: the successor head
+  (rendered from `scripts/controller/implementer-successor-block.md`), the original brief,
+  the run-and-selfcheck block (rendered `@PROJECT@`/`@LANES@`), the predecessor's
+  check-primed brief, and an **amendment** that supersedes rather than repeats. Check the
+  rendered prompt for residual `@PLACEHOLDER@` tokens and for the right lanes before you
+  launch — a `@LANES@` that renders as the 3-hour lane by accident costs the run half a
+  session. The priming brief is gated once, before launch:
+  `python3 -I .controller-state/platform/briefs/e021-pi-measure.py check-prime <priming-brief>`
+  must print `PRIME OK`.
+- Mid-flight steering is impossible on a `print`-transport run (section 2), so a
+  mid-chain fact goes into the **decisions file** the successor is told to read, not into
+  a message the running agent will never see.
+- **The implementer self-reviews before DONE**, and you do not have to ask for it:
+  `pi-impl.sh` appends `implementer-prompt-rules.md` to every implementer prompt and that
+  text carries the step (whole-diff read, reachability, "does each new test fail when its
+  behaviour is reverted", message/doc accuracy, unintended changes → fix → lane again →
+  report what it fixed and what it left). It is not in the brief on purpose, so a brief
+  cannot omit it. The independent review you order afterwards still runs: tell it the
+  implementer's self-review outcome, and do not let it or the report treat the self-review
+  as a substitute.
+- Red-first applies to your own tests: one lane run proves the test fails for the reason
+  it names before the fix exists.
+
+## 5. Guest VMs and the CoW estate — intent, not inventory
+
+Hints, deliberately general. Numbers and host names change; the intent does not.
+
+- **Raw base + reflink is the intended mechanism.** Guest disks are reflink copies of a base in
+  `downloads/vm-images/`, which only works when the resolved `vm-images` and `vm-lab` paths sit on
+  **btrfs**. The checkout is on ext4; the CoW area is not. If you measure the checkout's filesystem
+  and conclude "no reflink", you measured the wrong volume — resolve paths through `cowtree`
+  (`libraries/cowtree/repo-path NAME`) rather than reading a path literal. `qcow2` is the portability
+  and fetched-image case, not the default.
+- **Guests are a background-tier workload.** They belong in `dev-background` / `dev-gates`, never in
+  `dev-interactive` (that tier is the devcontainer/IDE). `--cgroup-parent` is the control.
+- **Overcommit is intended; paging is the answer.** Tiers are sized so their sum exceeds RAM on
+  purpose. Do not read a slice `MemoryMax` as a budget you must fit inside. The only stop signal is
+  memory PSI `full`; a host with low free RAM and healthy PSI is working as designed.
+- **`MemoryLow`/`MemoryMin` are floors, and floors hoard.** On a host whose tier is idle (a
+  dedicated test host with no IDE attached) a generous floor quietly reserves RAM that productive
+  work could have. Keep floors token-sized unless something is actually contended.
+- **`vm-lab` needs exactly one host-side cgroup collector before any cockpit-mode guest can start.**
+  The collector is classified by Docker label `io.vbpub.hostctx=1`, and its host `/sys/fs/cgroup`
+  and system D-Bus mounts must be read-only. Missing, duplicate, or writable labelled collectors
+  are refused. Treat absence as an unmet precondition and configure the existing collector with
+  the label; do not create a second collector.
+- **Host setup is declarative and rendered; do not hand-edit rendered units.** Config lives in
+  `/etc/mdt/host-setup.env`; the units say so in their own header. Re-run the installer to re-render,
+  and verify the result by reading the value **back from the kernel** (`systemctl show <slice>`) — the
+  config file agreeing with itself proves nothing.
+- **`install.sh` refuses an incomplete checkout** (it needs `mdt-cockpit/` plus the tools beside it).
+  Ship tracked files (`git archive`), not a working tree: those directories carry large ignored bulk.

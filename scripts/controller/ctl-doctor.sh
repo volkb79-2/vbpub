@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Read-only preflight of one controller machine: is everything the controller kit needs in place?
 #
 # usage: ctl-doctor.sh [--json] [--scan <dir>]...
@@ -7,10 +8,12 @@
 #                 that still holds old chain-*.sh wrappers). $CONTROLLER_HOME is always scanned.
 # Text report: one `OK|WARN|FAIL|INFO <check>: <message>` line per finding, an indented `fix:` line under every WARN and FAIL.
 # Exit: 0 = no FAIL (warnings allowed), 1 = at least one FAIL, 2 = usage.
-# Read-only: it creates and changes nothing and runs only `docker image inspect` and read-only git queries. It prints names and
-# paths, never a value from controller.local.env, the host table or a key file. One caveat: controller.local.env is
+# Read-only: it creates and changes nothing and runs only `docker image inspect`, read-only git queries and ctl-hygiene.sh
+# (whose `HYGIENE <rule> <path>: ...` findings follow the checks, in a "hygiene" array in --json, and never change the exit
+# status). It prints names and paths, never a value from controller.local.env, the host table or a key file. One caveat: controller.local.env is
 # shell-SOURCED by lib.sh (as by every controller tool) and must hold NAME=value assignments only; the doctor FLAGS other lines
 # but cannot make a value inert (an assignment like A=$(cmd) still runs when sourced).
+# Test seam: KEEPALIVE_PROC (same name as the watcher) points the keep-alive pid check at a fake proc tree.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -22,13 +25,14 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --json) json=1; shift ;;
     --scan) [[ $# -ge 2 && -n $2 ]] || { echo 'usage: ctl-doctor.sh [--json] [--scan <dir>]...' >&2; exit 2; }; scan_dirs+=("$2"); shift 2 ;;
-    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "ctl-doctor.sh: unknown argument '$1'" >&2; echo 'usage: ctl-doctor.sh [--json] [--scan <dir>]...' >&2; exit 2 ;;
   esac
 done
 
 records=$(mktemp "${TMPDIR:-/tmp}/ctl-doctor.XXXXXX") || exit 2
-trap 'rm -f -- "$records"' EXIT
+hygiene=$(mktemp "${TMPDIR:-/tmp}/ctl-doctor.XXXXXX") || exit 2
+trap 'rm -f -- "$records" "$hygiene"' EXIT
 fails=0 warns=0 oks=0
 
 record() {
@@ -43,19 +47,21 @@ record() {
 report() {
   local status check message fix
   if (( json )); then
-    python3 - "$records" "$fails" "$warns" "$oks" <<'PY'
+    python3 - "$records" "$fails" "$warns" "$oks" "$hygiene" <<'PY'
 import json, sys
 rows = []
 for line in open(sys.argv[1], encoding="utf-8"):
     status, check, message, fix = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
     rows.append({"status": status, "check": check, "message": message, "fix": fix})
-print(json.dumps({"ok": sys.argv[2] == "0", "fail": int(sys.argv[2]), "warn": int(sys.argv[3]), "ok_count": int(sys.argv[4]), "checks": rows}, indent=2))
+hygiene = [line.rstrip("\n") for line in open(sys.argv[5], encoding="utf-8")]
+print(json.dumps({"ok": sys.argv[2] == "0", "fail": int(sys.argv[2]), "warn": int(sys.argv[3]), "ok_count": int(sys.argv[4]), "checks": rows, "hygiene": hygiene}, indent=2))
 PY
   else
     while IFS=$'\t' read -r status check message fix; do
       printf '%s %s: %s\n' "$status" "$check" "$message"
       [[ -z $fix ]] || printf '  fix: %s\n' "$fix"
     done < "$records"
+    while IFS= read -r status; do printf '%s\n' "$status"; done < "$hygiene"
     printf 'ctl-doctor: %s ok, %s warning(s), %s failure(s)\n' "$oks" "$warns" "$fails"
   fi
   (( fails == 0 )) || exit 1
@@ -103,7 +109,10 @@ if [[ -n $stray ]]; then
 fi
 record OK env-file 'controller.local.env parses (assignments only)'
 
-CONTROLLER_INIT_READONLY=1
+# Read by lib.sh's controller_init_resolve (a read-only caller keeps the
+# configured spelling of a missing directory instead of resolving it).
+# shellcheck disable=SC2034
+export CONTROLLER_INIT_READONLY=1
 controller_init
 if [[ ! -d $CONTROLLER_HOME ]]; then
   record FAIL home "CONTROLLER_HOME from controller.local.env does not exist: $CONTROLLER_HOME" "create that directory or correct CONTROLLER_HOME in '$env_file'"
@@ -299,6 +308,26 @@ dir_check() {
 dir_check runs-dir "$CONTROLLER_RUNS_DIR"
 dir_check logs-dir "$CONTROLLER_LOGS_DIR"
 
+# ---- keep-alive watcher: read /proc only; a lock probe could make a starting watcher refuse -------------------------------
+keepalive_proc=${KEEPALIVE_PROC:-/proc}
+keepalive_pid_file=$CONTROLLER_HOME/keepalive.pid
+keepalive_pid=''
+# head, not `read`: a pid file without a trailing newline makes `read` return 1, and the pid would read as stale.
+[[ ! -f $keepalive_pid_file ]] || keepalive_pid=$(head -n 1 -- "$keepalive_pid_file" 2>/dev/null) || keepalive_pid=''
+# The watcher takes ${KEEPALIVE_HOME:-${CONTROLLER_HOME:-$HOME/controller}}: a printed command without CONTROLLER_HOME
+# would write its pid file under $HOME/controller, and this check would keep saying absent.
+keepalive_env=''
+[[ $CONTROLLER_HOME == "${HOME:-}/controller" ]] || keepalive_env="CONTROLLER_HOME=$(printf '%q' "$CONTROLLER_HOME") "
+keepalive_fix="${keepalive_env}setsid nohup bash $(printf '%q' "$SCRIPT_DIR/ctl-keepalive.sh") >/dev/null 2>&1 & disown"
+if [[ $keepalive_pid =~ ^[0-9]+$ && -r $keepalive_proc/$keepalive_pid/cmdline ]] &&
+   grep -aqF -- 'ctl-keepalive.sh' "$keepalive_proc/$keepalive_pid/cmdline"; then
+  record OK keepalive "running pid $keepalive_pid"
+elif [[ -e $keepalive_pid_file ]]; then
+  record WARN keepalive 'absent (stale pid file)' "$keepalive_fix"
+else
+  record WARN keepalive absent "$keepalive_fix"
+fi
+
 # ---- local gate slots: gate-run.sh REQUIRES both lock paths --------------------------------------------------------------
 gate_lock_check() {
   # $1 variable name (slots 1 and 2) or the label gate<N>.lock of a derived slot, $2 the path of a derived slot.
@@ -387,5 +416,8 @@ residency_check home "$CONTROLLER_HOME_CONFIGURED" "$CONTROLLER_HOME"
 if [[ $CONTROLLER_RUNS_DIR != "$CONTROLLER_HOME"/* ]]; then
   residency_check runs "$CONTROLLER_RUNS_DIR_CONFIGURED" "$CONTROLLER_RUNS_DIR"
 fi
+
+# ---- memory / handoff / backlog hygiene (report-only; never changes the status) -----------------------------------------------
+"$BASH" "${CTL_HYGIENE_SCRIPT:-$SCRIPT_DIR/ctl-hygiene.sh}" > "$hygiene" 2>/dev/null || : > "$hygiene"   # CTL_HYGIENE_SCRIPT: test seam
 
 report

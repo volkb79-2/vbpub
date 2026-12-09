@@ -13,6 +13,8 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler image build"
 priority: 1
 filed_date: "2026-10-12"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (fix-cgp-2-20261104, hygiene; stale entry). `Dockerfile:34` refuses an empty `CGPROFILE_VERSION` or `GIT_REVISION` build arg; `tests/test_build_push.py:309-310` pins both guards. The 1.1.0 release evidence is recorded in …"
 ---
 
 ## Problem

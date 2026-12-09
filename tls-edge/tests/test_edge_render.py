@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
+import tomllib
+from pathlib import PurePosixPath
 
 import pytest
 import yaml
@@ -35,27 +38,63 @@ def test_no_alternate_entrypoint_in_any_mode(tmp_path, mode):
     cfg = merge(defaults_config(), {"tls": {"mode": mode}, **MODES[mode]})
     out = render_to(tmp_path, cfg)
     static = yaml.safe_load((out / "traefik.yml").read_text())
-    assert set(static["entryPoints"]) == {
-        "ping", "web", "websecure", "mattermost-calls-tcp", "mattermost-calls-udp"
-    }
+    assert set(static["entryPoints"]) == {"ping", "web", "websecure"}
 
 
-def test_published_ports_are_80_443_8443_pair(tmp_path):
+def test_default_public_ports_are_web_only(tmp_path):
+    """The generic edge opens HTTP and HTTPS; optional listeners stay closed."""
+    assert defaults_config()["http3"]["enabled"] is False
     out = render_to(tmp_path, defaults_config())
     compose = yaml.safe_load((out / "docker-compose.yml").read_text())
     assert sorted(compose["services"]["traefik"]["ports"]) == [
-        "443:443", "80:80", "8443:8443/tcp", "8443:8443/udp",
+        "443:443/tcp", "80:80/tcp",
     ]
     assert "ports" not in compose["services"]["dockerproxy"]
 
 
-def test_calls_off_publishes_only_80_and_443(tmp_path):
-    cfg = merge(defaults_config(), {"calls": {"enabled": False}})
+def test_socket_proxy_environment_enables_the_event_stream(tmp_path):
+    """`EVENTS` is what the Docker provider's `watch: true` needs, and it is explicit.
+
+    The image default is already 1 (TE-14, acceptance on 2026-11-26), but a
+    change of that default must not silently stop new containers from being
+    routed; ARCHITECTURE reproduces the shipped block and must agree.
+    """
+    out = render_to(tmp_path, defaults_config())
+    compose = yaml.safe_load((out / "docker-compose.yml").read_text())
+    env = compose["services"]["dockerproxy"]["environment"]
+    assert env["EVENTS"] in (1, "1"), env
+    assert env["POST"] in (0, "0"), env
+    architecture = " ".join((ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8").split())
+    assert "EVENTS: 1 # read the event stream the Docker provider watches" in architecture
+
+
+def test_http3_publishes_udp_on_https_port_and_keeps_tcp(tmp_path):
+    cfg = merge(defaults_config(), {"http3": {"enabled": True}})
     out = render_to(tmp_path, cfg)
     compose = yaml.safe_load((out / "docker-compose.yml").read_text())
-    assert sorted(compose["services"]["traefik"]["ports"]) == ["443:443", "80:80"]
+    assert sorted(compose["services"]["traefik"]["ports"]) == [
+        "443:443/tcp", "443:443/udp", "80:80/tcp",
+    ]
     static = yaml.safe_load((out / "traefik.yml").read_text())
-    assert "mattermost-calls-tcp" not in static["entryPoints"]
+    assert static["entryPoints"]["websecure"]["http3"] == {"advertisedPort": 443}
+
+
+def test_consumer_contract_names_the_rendered_https_entrypoint_and_middleware(
+    tmp_path,
+) -> None:
+    from tls_edge_cli.contract import HEADERS_MIDDLEWARE, HTTPS_ENTRYPOINT
+
+    out = render_to(tmp_path, defaults_config())
+    static = yaml.safe_load((out / "traefik.yml").read_text())
+    resolver_entrypoints = [
+        name
+        for name, entrypoint in static["entryPoints"].items()
+        if entrypoint.get("http", {}).get("tls", {}).get("certResolver")
+    ]
+    assert resolver_entrypoints == [HTTPS_ENTRYPOINT]
+    assert static["entryPoints"][HTTPS_ENTRYPOINT]["http"]["middlewares"] == [
+        HEADERS_MIDDLEWARE
+    ]
 
 
 def test_http_off_drops_port_80(tmp_path):
@@ -73,6 +112,38 @@ def test_acme_tls_issues_one_certificate_per_host(tmp_path):
     tls = static["entryPoints"]["websecure"]["http"]["tls"]
     assert tls == {"certResolver": "letsencrypt"}          # no `domains`: per router Host()
     assert "tlsChallenge" in static["certificatesResolvers"]["letsencrypt"]["acme"]
+
+
+def test_acme_storage_mount_avoids_ciu_configfile_mount_parents(tmp_path):
+    out = render_to(tmp_path, defaults_config())
+    compose = yaml.safe_load((out / "docker-compose.yml").read_text())
+    traefik_service = compose["services"]["traefik"]
+    acme_volume = next(v for v in traefik_service["volumes"] if v.startswith("acme-data:"))
+    _, mount_target = acme_volume.split(":", 1)
+    mount_target = PurePosixPath(mount_target)
+    assert traefik_service["read_only"] is True
+    assert "/tmp" in traefik_service["tmpfs"]
+
+    static = yaml.safe_load((out / "traefik.yml").read_text())
+    acme = static["certificatesResolvers"]["letsencrypt"]["acme"]
+    assert PurePosixPath(acme["storage"]).parent == mount_target
+
+    defaults = tomllib.loads((ROOT / "ciu-stack" / "ciu.defaults.toml.j2").read_text())
+    configfiles = list(defaults["tls_edge"]["traefik"]["configfile"].values())
+    configfile_parents = [PurePosixPath(item["target"]).parent for item in configfiles]
+    for item in configfiles:
+        assert item["mode"] == "0444"
+        template_text = (ROOT / "ciu-stack" / item["template"]).read_text()
+        assert re.search(r"\bsecret\s*\(", template_text) is None
+    assert all(
+        not (mount_target == parent or mount_target.is_relative_to(parent)
+             or parent.is_relative_to(mount_target))
+        for parent in configfile_parents
+    )
+    # The former /etc/traefik/acme layout overlapped the static configfile's
+    # parent directory and failed when CIU mounted that directory read-only.
+    assert any(PurePosixPath("/etc/traefik/acme").is_relative_to(parent)
+               for parent in configfile_parents)
 
 
 def test_acme_dns_per_host_unless_wildcard_requested(tmp_path):

@@ -80,9 +80,9 @@ MANIFEST_PUBKEY  = ""
 REQUIRED_COMMANDS: List[str] = ["python3", "docker", "git"]
 PRESERVE_PATHS: List[str]    = []
 # [(glob, distribution), ...] in install order (cli-extended is hoisted first at install).
-WHEEL_SPECS: List[Tuple[str, str]] = [["wheels/ciu-*.whl", "ciu"], ["wheels/jinja2-*.whl", "Jinja2"], ["wheels/markupsafe-*.whl", "MarkupSafe"], ["wheels/pyyaml-*.whl", "PyYAML"], ["wheels/tomli_w-*.whl", "tomli_w"]]
+WHEEL_SPECS: List[Tuple[str, str]] = [["wheels/ciu-*.whl", "ciu"], ["wheels/jinja2-*.whl", "Jinja2"], ["wheels/markupsafe-*.whl", "MarkupSafe"], ["wheels/pyyaml-*.whl", "PyYAML"], ["wheels/tomli_w-*.whl", "tomli_w"], ["wheels/tls_edge_cli-*.whl", "tls-edge-cli"], ["wheels/cli_extended-*.whl", "cli-extended"], ["wheels/tomlkit-*.whl", "tomlkit"], ["wheels/questionary-*.whl", "questionary"], ["wheels/prompt_toolkit-*.whl", "prompt-toolkit"], ["wheels/wcwidth-*.whl", "wcwidth"]]
 # Commands exposed as <root>/bin/<cmd> -> ../current/venv/bin/<cmd>.
-LAUNCHERS: List[str] = ["ciu"]
+LAUNCHERS: List[str] = ["ciu", "tls-edge"]
 # Stable stack folder: "" = none; else <root>/<STABLE_DIR>/ mirrors the ACTIVE release's
 # manifest `files` (wheels excluded) after every install/update/rollback, so a tool that
 # derives identity from its physical path sees one path across releases.
@@ -91,7 +91,7 @@ STABLE_DIR = "stack"
 STUB_LAUNCHERS: List[str] = ["ciu"]
 # Wizard questions: [{id, prompt, type, default, choices, required}, ...]; answers live in
 # <root>/shared/answers.toml (0600) and are exported as CMRU_INSTALLER_ANSWERS.
-QUESTIONS: List[dict] = [{"id": "domain", "prompt": "Public domain served through the edge (TLS_EDGE_DOMAIN, e.g. example.test)", "type": "string", "default": None, "choices": [], "required": True}, {"id": "acme_email", "prompt": "ACME account email (Let's Encrypt notices; empty = none)", "type": "string", "default": None, "choices": [], "required": False}, {"id": "tls_mode", "prompt": "Certificate mode", "type": "choice", "default": "acme-tls", "choices": ["acme-tls", "acme-http", "acme-dns", "static", "dev"], "required": True}, {"id": "dns_provider", "prompt": "DNS provider (lego name, only for acme-dns; empty = cloudflare)", "type": "string", "default": None, "choices": [], "required": False}, {"id": "calls", "prompt": "Publish the Mattermost Calls pair on 8443 (tcp and udp)?", "type": "bool", "default": True, "choices": [], "required": True}]
+QUESTIONS: List[dict] = []
 # Per-interpreter variants (S-REL.6). [] ⇒ one unambiguous single-asset release.
 # When non-empty the release carries one asset per variant, named <tag>-<name><suffix>,
 # and the operator MUST select one at install time with --variant NAME (no silent default).
@@ -2417,6 +2417,94 @@ def do_status(args: argparse.Namespace) -> None:
             ok("health check passed.")
         else:
             warn(f"health check exited {result.returncode}.")
+
+
+# --- extension: tools/bundle_contract.py sha256=334092bd4d8ce3cde91894cf7107c6fa30aeca86872f2ad89a0f24c63bc03e2c ---
+# cmru backlog: KI-208
+#
+# This is a local workaround for a cmru gap: bundle-build's generic manifest
+# does not carry the Seam-3 per-distribution entries that cmru's own installer
+# core verifies for declared [[project.installer.wheels]]. Without this shim a
+# fresh 4.0 install and every 4.x update would fail wheel verification, because
+# `_install_wheels` reaches this project's rendered wheel allowlist through the
+# core per-distribution verifier.
+#
+# The extension validates the rendered wheel allowlist against cmru's generic
+# files map and retains the installer's extra-wheel refusal. When cmru owns the
+# per-distribution manifest contract, remove this compatibility shim.
+"""Installer extension: validate the rendered wheel allowlist against cmru's manifest.
+
+cmru's generic bundle manifest lists every file in ``manifest["files"]``. The
+installer still carries the closed WHEEL_SPECS allowlist rendered from
+``[[project.installer.wheels]]``; this fragment makes wheel verification use that
+allowlist plus the generic per-file hashes, and refuses any extra wheel.
+"""
+
+import hashlib
+
+
+def _bundle_contract_entry(wheel_path, manifest, distribution):
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        fatal(f"manifest.json has no files map for wheel {distribution!r}.", EXIT_FAIL)
+    rel = f"wheels/{wheel_path.name}"
+    entry = files.get(rel)
+    if not isinstance(entry, dict):
+        fatal(f"wheel {rel!r} ({distribution}) is not covered by manifest.json.", EXIT_FAIL)
+    expected = entry.get("sha256")
+    if (
+        not isinstance(expected, str)
+        or len(expected) != 64
+        or any(char not in "0123456789abcdef" for char in expected.lower())
+    ):
+        fatal(f"manifest.json has an invalid sha256 for wheel {rel!r}.", EXIT_FAIL)
+    if entry.get("size") != wheel_path.stat().st_size:
+        fatal(f"manifest.json size differs for wheel {rel!r}.", EXIT_FAIL)
+    actual = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+    if actual != expected.lower():
+        fatal(
+            f"Wheel SHA256 mismatch for {wheel_path.name} (distribution: {distribution}):\n"
+            f"  expected: {expected}\n"
+            f"  got:      {actual}",
+            EXIT_FAIL,
+        )
+    ok(f"Wheel {wheel_path.name} ({distribution}) sha256 verified.")
+    return expected.lower()
+
+
+def _bundle_contract_verify_wheel(wheel_path, manifest, distribution):
+    return _bundle_contract_entry(wheel_path, manifest, distribution)
+
+
+_CORE_INSTALL_WHEELS = globals()["_install_wheels"]
+globals()["_verify_wheel_sha256"] = _bundle_contract_verify_wheel
+
+
+def _bundle_contract_install_wheels(tree, release, manifest):
+    extras = []
+    wheel_listed = globals()["_wheel_listed"]
+    for wheel in sorted(tree.glob("wheels/*.whl")):
+        rel = wheel.relative_to(tree).as_posix()
+        if not wheel_listed(rel):
+            extras.append(rel)
+    if extras:
+        fatal(
+            "bundle contains wheel(s) absent from [[project.installer.wheels]]: "
+            + ", ".join(extras),
+            EXIT_FAIL,
+        )
+    return _CORE_INSTALL_WHEELS(tree, release, manifest)
+
+
+globals()["_install_wheels"] = _bundle_contract_install_wheels
+
+
+def _bundle_contract_register(subparsers):
+    return {}
+
+
+_EXTENSIONS.append(_bundle_contract_register)
+# --- end extension: tools/bundle_contract.py ---
 
 
 # ─── Pre-flight checks (S3.1) ────────────────────────────────────────────────

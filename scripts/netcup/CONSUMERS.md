@@ -293,19 +293,23 @@ starting at sector `2500608` (root number 3):
 ```
 
 Percentage sizes may share the pool with a numeric fixed reserve; the percent
-pool is calculated after that reserve, raw iobench, and swap are removed.
+pool is calculated after that reserve and tail swap are removed.
 
-The raw benchmark partition defaults to 8 GiB, has PARTLABEL `iobench-raw`,
-and remains unformatted and unmounted. Set
-`partitioning.iobench_raw_gb` to 2–10240 GiB, or `false` only when
-`run_io_benchmark` is off. The runner finds the CoW volume by GPT PARTLABEL
+There is no permanent benchmark partition. `partitioning.iobench_raw_gb` is
+removed; absence or `false` is accepted for old profiles, and an integer is
+refused as `iobench_raw_removed` with instructions to delete the key. When
+`run_io_benchmark` is enabled on ext4, the installer temporarily represents
+the contiguous tail swaps as one `vbpub-swap-span` Linux filesystem type
+partition, then wipes its markers and restores regular swaps. Retained
+pre-root swaps stay outside the span. Re-benchmarking an installed host is
+not implemented, and btrfs swap/benchmark remain refused. The runner finds the CoW volume by GPT PARTLABEL
 `MDT_COW`; it does not use a fixed partition number or create a partition.
 A missing/duplicate label, incompatible filesystem, or mount that disagrees
 with `COW_MOUNT` is refused. The install plan must mount the CoW filesystem at
 the configured `COW_MOUNT` (default `/srv/cow`).
 
 Example portion of a 512 GiB host config with 160 GiB root, a CoW partition,
-four 4 GiB swaps, and the default raw benchmark partition:
+and four 4 GiB swaps:
 
 ```json
 {
@@ -316,10 +320,11 @@ four 4 GiB swaps, and the default raw benchmark partition:
 }
 ```
 
-For the saved 512 GiB layout, the physical order is vda3 root at sector
-`2500608`, vda4 `MDT_COW`, vda5 `iobench-raw`, then swaps vda6-vda9.
-Partition numbers follow their disk position; the runner uses PARTLABEL so a
-changed plan does not require an environment-file device-number edit.
+For the saved 512 GiB layout, the permanent physical order is vda3 root at
+sector `2500608`, vda4 `MDT_COW`, then swaps vda5-vda8. During an install
+benchmark, `vbpub-swap-span` temporarily reuses vda5 and covers the full tail
+swap span. Partition numbers follow their disk position; the CoW runner uses
+PARTLABEL so a changed plan does not require an environment-file device-number edit.
 
 ## Guarded data-area-v2 reinstall
 
@@ -509,7 +514,8 @@ cockpit. The argv regression is in `tests/test_runner_scripts.py`.
   tester-unified plus a tag `:local`, then `pip install` the wheel in the cockpit (`setup-cockpit-tools.sh`); do not change tools on a host
   while an R2 campaign there may resume (<host>'s default cockpit run-gate is 24.3.0, see the host board).
 - **Results**, copied to `<out-dir>/<id>/` (default `<remote-gate-output>`): `job.log`, `lane.log`,
-  `lane-detail.log` (the lane's own log), `artifacts/` (`.assay/verdict*.json`, `progress*.jsonl`, `coverage*.json`, `.run-gate/**/*.log`),
+  `lane-detail.log` (the lane's own log), `artifacts/` (`.assay/verdict*.json`, `*progress*.jsonl`
+  (a lane's own `r2-progress.jsonl` included: `find -name` matches the BASENAME), `coverage*.json`, `.run-gate/**/*.log`),
   `meta.json`, `result.json`, `job.sh`. The last line printed is exactly `lane <lane> verdict <VERDICT>; exit_code <N>` for PASS and FAIL; any
   other verdict appends `; reason <text>` (and possibly ` [hint: ...]`). Parse it with `verdict (\w+); exit_code (\d+)`, never anchored at the end of the
   line (read it as a separate step); the command exits with the lane's exit code.
@@ -523,10 +529,15 @@ cockpit. The argv regression is in `tests/test_runner_scripts.py`.
   environment without `container_name` is refused. `--min-run-gate VER` raises or lowers the
   profile's run-gate floor for one run. The vbpub profile floors the host run-gate at 25.0.1 and falls back to the `gate-tools2502` venv, so <host>'s
   default 24.3.0 is not used for estate lanes (add a newer venv with `runner/setup-cockpit-run-gate.sh`; a miss prints that command).
-- **Local `main`.** The throwaway checkout is detached and has no branches, but lanes declare `base = "main"` (assay.toml of nyxloom,
-  cowtree, worktree, ...). The controller's local `main` rides the same thin bundle (head `refs/heads/main`, its commits count towards the
-  "closest host checkout" choice) and the job creates `refs/heads/main` in the checkout without checking it out, so `--base main` and
-  `base = "main"` resolve like on the controller. Only a local branch `main` is shipped (no `origin/main`; no local `main` means none on the host).
+- **`main` is origin/main.** The throwaway checkout is detached and has no branches, but lanes declare `base = "main"` or `"origin/main"`
+  (assay.toml of nyxloom, cowtree, worktree, ...). The helper runs `git fetch -q origin main` in the controller checkout and ships
+  `refs/remotes/origin/main` on the same thin bundle (its commits count towards the "closest host checkout" choice); the job creates BOTH
+  `refs/remotes/origin/main` and `refs/heads/main` at that commit without checking it out. The controller's local `main` branch is never
+  shipped (it can lag origin by dozens of commits), and `--base main` / `--base origin/main` resolve to that same fetched commit (refused, exit 2,
+  when there is none). The fetch uses the explicit refspec `+refs/heads/main:refs/remotes/origin/main`, `--no-tags`, no auto-maintenance, no
+  credential prompt and a 60 s limit. A failed fetch prints one `WARNING` naming the existing origin/main commit and uses it; with no origin/main
+  at all the job deletes any `origin/main` and `main` a seed checkout carried over, so nothing stale resolves. An assay lane whose declared
+  `judge.base` does not resolve locally is refused (exit 2); `main` / `origin/main` count as resolving whenever an origin/main is shipped.
 - **Why a run failed.** When the verdict is neither PASS nor FAIL the last line carries the cause: `lane <lane> verdict ERROR; exit_code 2; reason
   <text>` (the verdict line's `reason`, the lane script's last own diagnostic line, else the job log's refusal line; `result.json` has the same `reason`).
   Known causes append a `[hint: ...]`. Known silent-looking causes: an exec-mode lane without a stack (above), a declared base given `--base`,
@@ -853,7 +864,7 @@ and [`runner/README.md`](runner/README.md).
 
 ### Install fleetd for host facts
 
-`fleet facts collect` and `fleet guard validate` run on the host, so the wheel
+`fleet facts collect` runs on the host, so the wheel
 (not a checkout) is what a host needs. `install-fleetd.sh` verifies both wheel
 hashes, installs into `/opt/fleetd/<version>/venv`, and links
 `/usr/local/bin/fleet`; it never installs into the system Python, which Debian
@@ -861,17 +872,17 @@ hashes, installs into `/opt/fleetd/<version>/venv`, and links
 
 ```bash
 wheel_dir=/var/cache/host-wheels
-fleetd_sha256=$(awk 'NR == 1 { print $1 }' "$wheel_dir/fleetd-0.3.0-py3-none-any.whl.sha256")
-cli_extended_sha256=$(awk 'NR == 1 { print $1 }' "$wheel_dir/cli_extended-0.5.0-py3-none-any.whl.sha256")
+fleetd_sha256=$(awk 'NR == 1 { print $1 }' "$wheel_dir/fleetd-0.1.0-py3-none-any.whl.sha256")
+cli_extended_sha256=$(awk 'NR == 1 { print $1 }' "$wheel_dir/cli_extended-0.8.0-py3-none-any.whl.sha256")
 sudo bash "$HOME/runner-scripts/install-fleetd.sh" \
   --wheel-dir "$wheel_dir" \
-  --fleetd-version 0.3.0 --fleetd-sha256 "$fleetd_sha256" \
-  --cli-extended-version 0.5.0 --cli-extended-sha256 "$cli_extended_sha256" \
+  --fleetd-version 0.1.0 --fleetd-sha256 "$fleetd_sha256" \
+  --cli-extended-version 0.8.0 --cli-extended-sha256 "$cli_extended_sha256" \
   --check
 sudo bash "$HOME/runner-scripts/install-fleetd.sh" \
   --wheel-dir "$wheel_dir" \
-  --fleetd-version 0.3.0 --fleetd-sha256 "$fleetd_sha256" \
-  --cli-extended-version 0.5.0 --cli-extended-sha256 "$cli_extended_sha256"
+  --fleetd-version 0.1.0 --fleetd-sha256 "$fleetd_sha256" \
+  --cli-extended-version 0.8.0 --cli-extended-sha256 "$cli_extended_sha256"
 command -v fleet
 ```
 
@@ -890,16 +901,16 @@ root's `PATH`.
 ```bash
 wheel_dir=/var/cache/host-wheels
 augeaswrap_sha256=$(awk 'NR == 1 { print $1 }' "$wheel_dir/augeaswrap-0.2.0-py3-none-any.whl.sha256")
-cli_extended_sha256=$(awk 'NR == 1 { print $1 }' "$wheel_dir/cli_extended-0.6.0-py3-none-any.whl.sha256")
+cli_extended_sha256=$(awk 'NR == 1 { print $1 }' "$wheel_dir/cli_extended-0.8.0-py3-none-any.whl.sha256")
 sudo bash "$HOME/runner-scripts/install-augeaswrap.sh" \
   --wheel-dir "$wheel_dir" \
   --augeaswrap-version 0.2.0 --augeaswrap-sha256 "$augeaswrap_sha256" \
-  --cli-extended-version 0.6.0 --cli-extended-sha256 "$cli_extended_sha256" \
+  --cli-extended-version 0.8.0 --cli-extended-sha256 "$cli_extended_sha256" \
   --dry-run
 sudo bash "$HOME/runner-scripts/install-augeaswrap.sh" \
   --wheel-dir "$wheel_dir" \
   --augeaswrap-version 0.2.0 --augeaswrap-sha256 "$augeaswrap_sha256" \
-  --cli-extended-version 0.6.0 --cli-extended-sha256 "$cli_extended_sha256"
+  --cli-extended-version 0.8.0 --cli-extended-sha256 "$cli_extended_sha256"
 command -v augeaswrap
 ```
 

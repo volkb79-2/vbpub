@@ -12,6 +12,8 @@ from conftest import ROOT, defaults_config, needs_docker, needs_jinja, render_to
 
 EXAMPLES = sorted(p.parent for p in (ROOT / "consumer-examples").glob("*/docker-compose.yml"))
 ENV = {"TLS_EDGE_DOMAIN": "example.test",
+       "MEDIA_PUBLIC_PORT": "8443",
+       "MEDIA_CONTAINER_PORT": "8443",
        "GUARD_HASH": "user:$2y$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ0123456"}
 EXPECTED = {"pattern-a-public-only", "pattern-d-guarded", "pattern-e-media-udp"}
 
@@ -35,8 +37,18 @@ def test_example_set_is_the_documented_one():
 @pytest.mark.parametrize("example", EXAMPLES, ids=lambda p: p.name)
 def test_example_compose_config_is_valid_offline(example):
     model = _config(example)
-    for service in model["services"].values():
-        assert "ports" not in service, "a consumer must not publish host ports"
+    services = model["services"].values()
+    if example.name == "pattern-e-media-udp":
+        media = next(iter(services))
+        assert {entry["protocol"] for entry in media["ports"]} == {"tcp", "udp"}
+        labels = media.get("labels", {})
+        assert not {
+            key for key in labels
+            if key.startswith(("traefik.tcp.", "traefik.udp."))
+        }
+    else:
+        for service in services:
+            assert "ports" not in service, "a consumer must not publish host ports"
     # The routed service (the one with traefik.enable) joins the shared network.
     routed = [s for s in model["services"].values() if s.get("labels", {}).get("traefik.enable") == "true"]
     assert routed and all("ingress_public" in s["networks"] for s in routed)
@@ -46,7 +58,8 @@ def test_example_compose_config_is_valid_offline(example):
 @needs_jinja
 @pytest.mark.parametrize("example", EXAMPLES, ids=lambda p: p.name)
 def test_labels_target_entrypoints_the_edge_defines(example, tmp_path):
-    out = render_to(tmp_path, defaults_config())
+    cfg = defaults_config()
+    out = render_to(tmp_path, cfg)
     entrypoints = set(yaml.safe_load((out / "traefik.yml").read_text())["entryPoints"])
     labels = {}
     for service in _config(example)["services"].values():

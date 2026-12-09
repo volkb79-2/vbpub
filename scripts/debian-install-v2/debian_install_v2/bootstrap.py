@@ -21,7 +21,7 @@ from .config import (
     Config, ConfigError, load_config, persisted_config_data, require_notify_credentials, save_config,
 )
 from .customscript import build_customscript_bundle, describe_fetch_source, validate_repo_commit
-from .installer import Installer, InstallerError
+from .installer import Installer, InstallerError, _swap_total_clause
 from .plan_preview import PlanPreviewError, format_table, resolve_plan
 from .notify import NotifyConfigError, validate_host_label, validate_webhook_url
 from .state import StateError, StateStore
@@ -187,7 +187,13 @@ def _make_resume_installer(runtime: Any) -> Installer:
         config = _stage2_config(state_dir)
     except StateError as exc:
         raise CliFailure(str(exc), exit_code=2) from exc
-    return Installer(config, HostActions(dry_run=runtime.dry_run))
+    installer = Installer(
+        config,
+        HostActions(dry_run=runtime.dry_run),
+        inspect_host=False,
+    )
+    installer._inspect_on_resume = True
+    return installer
 
 
 def _render_status(status: dict[str, Any]) -> str:
@@ -234,18 +240,35 @@ def _render_plan(plan: dict[str, Any]) -> str:
         ))
     lines = [
         f"Release: {plan['release']}",
-        f"Root device: {plan['root_device']}",
+        f"Root device: {plan['root_device']}"
+        + (" (btrfs)" if plan.get("root_fs") == "btrfs" else ""),
         f"New root size: {plan['new_root_size_sectors']} sectors",
         f"Root-shrink safety: {plan['root_shrink_check']}",
         "Swap partitions:",
     ]
+    base_lines = list(lines)
+    if plan.get("root_fs") == "btrfs":
+        subvolumes = plan.get("data_subvolumes") or []
+        lines = [
+            f"Root filesystem: btrfs ({len(subvolumes)} configured data subvolume(s))",
+            *(
+                f"  {volume['name']} -> {volume['mount']}"
+                f" (nocow={'yes' if volume['nocow'] else 'no'})"
+                for volume in subvolumes
+            ),
+            *base_lines,
+        ]
+    else:
+        lines = base_lines
     if plan["swap_policy"] == "on":
+        achieved = _swap_total_clause(plan["swap_total_gb"], plan.get("swap_achieved_mib"))
         lines.insert(
             3,
             "Swap capacity: "
             f"{plan['swap_total_gb']} GiB target; "
             f"{plan['swap_retained_before_root_gb']:.2f} GiB retained before root; "
-            f"{plan['swap_after_root_gb']:.2f} GiB planned after root",
+            f"{plan['swap_after_root_gb']:.2f} GiB planned after root"
+            + (f"; {achieved}" if achieved else ""),
         )
     for swap in plan["swap_partitions"]:
         lines.append(
@@ -259,6 +282,21 @@ def _render_plan(plan: dict[str, Any]) -> str:
 
 def _planned_actions(actions: HostActions) -> list[dict[str, Any]]:
     return [asdict(action) for action in actions.planned]
+
+
+def _install_intro(plan: dict[str, Any]) -> str:
+    if plan.get("root_fs") == "btrfs":
+        return (
+            "This fresh install owns the disk plan on the btrfs root: it grows the "
+            "root partition and filesystem, lays out the configured swap partitions "
+            "and data area, and creates the configured data subvolumes.\n"
+            + _render_plan(plan)
+        )
+    return (
+        "This fresh install will modify the root disk and create the configured "
+        "swap layout.\n"
+        + _render_plan(plan)
+    )
 
 
 def _wizard(args: Any, runtime: Any) -> int:
@@ -292,8 +330,7 @@ def _install(args: Any, runtime: Any) -> int:
     if not actions.dry_run:
         runtime.output.emit(
             "info",
-            "This fresh install will modify the root disk and create the configured swap layout.\n"
-            + _render_plan(plan),
+            _install_intro(plan),
             force=True,
         )
         if not runtime.confirm("Start this Debian host installation?"):
@@ -309,6 +346,11 @@ def _install(args: Any, runtime: Any) -> int:
 
 def _resume(args: Any, runtime: Any) -> int:
     installer = _make_resume_installer(runtime)
+    if getattr(installer, "stage2_complete", False):
+        runtime.output.info(
+            "Stage two already complete (stage2_done); nothing to do."
+        )
+        return 0
     if not installer.actions.dry_run and not runtime.confirm(
         "Resume stage two and apply the remaining host changes?"
     ):
@@ -377,6 +419,16 @@ def _plan(args: Any, runtime: Any) -> int:
     try:
         plan = installer.show_plan()
     except InstallerError as exc:
+        if "btrfs_plan_requires_real_geometry" in str(exc):
+            # The refusal IS the answer: a btrfs root plan is built from the
+            # live partition table, and no fallback table may be invented for
+            # it (that was the B1 defect this refusal replaced). Reporting it
+            # as "the config is invalid" would be a wrong repair instruction.
+            raise CliFailure(
+                f"{exc}\nRun `plan` against the host itself (without --dry-run or "
+                "--disk-size) to read the resolved btrfs table.",
+                exit_code=2,
+            ) from exc
         try:
             disk_sectors, root_start, root_current = installer._disk_facts()
             preview = resolve_plan(

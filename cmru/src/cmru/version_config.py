@@ -19,7 +19,10 @@ SOURCE_FIELDS = {
     "npm": {"name", "registry", "token_env", "username_env", "password_env"},
     "pypi": {"name", "registry", "token_env", "username_env", "password_env"},
     "go": {"module", "proxy", "token_env", "username_env", "password_env"},
-    "oci": {"image", "tag", "selection", "token_env", "username_env", "password_env"},
+    "oci": {
+        "image", "tag", "selection", "digest", "reason", "internal",
+        "token_env", "username_env", "password_env",
+    },
 }
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -27,6 +30,7 @@ _PACKAGE_NAME = re.compile(r"^(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*$", re.IGNO
 _GO_MODULE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~/-]*$")
 _IMAGE = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+$", re.IGNORECASE)
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RESOLVED_REGIMES = {"dev-build", "released"}
 
 
 def _fail(message: str) -> None:
@@ -152,6 +156,29 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
         selection = raw.get("selection", "semver")
         if not isinstance(selection, str) or selection not in {"semver", "rolling"}:
             _fail(f"{where}.selection must be one of: semver, rolling")
+        internal = raw.get("internal", False)
+        if not isinstance(internal, bool):
+            _fail(f"{where}.internal must be a boolean")
+        digest = raw.get("digest", True)
+        if not isinstance(digest, bool):
+            _fail(f"{where}.digest must be a boolean")
+        digest_reason = raw.get("reason")
+        if digest is False:
+            if not allow_partial:
+                if selection != "semver":
+                    _fail(f"{where}.digest = false is supported only for semver selection")
+                result["reason"] = _nonempty(digest_reason, f"{where}.reason")
+            elif digest_reason is not None:
+                result["reason"] = _nonempty(digest_reason, f"{where}.reason")
+        elif digest_reason is not None and not allow_partial:
+            _fail(f"{where}.reason requires digest = false")
+        elif digest_reason is not None:
+            result["reason"] = _nonempty(digest_reason, f"{where}.reason")
+        # Only the OPT-OUT is kept: `digest = true` is the default and must read exactly
+        # like an undeclared `.oci` table, so recording a decision nobody made would make
+        # two equivalent declarations behave differently.
+        if digest is False:
+            result["digest"] = False
         image = _nonempty(raw.get("image"), f"{where}.image") if "image" in raw or not allow_partial else None
         if image is not None:
             if not _IMAGE.fullmatch(image) or ".." in image.split("/"):
@@ -187,10 +214,24 @@ def _validate_auth_fields(raw: dict, where: str, *, allow_partial: bool) -> None
         _fail(f"{where}: use token_env or username_env/password_env, not both")
 
 
-def _resolved(raw: object, where: str) -> dict:
+def _resolved(
+    raw: object, where: str, *, target_oci: dict | None = None, validate_target_internal: bool = True,
+) -> dict:
     if not isinstance(raw, dict):
         _fail(f"{where} must be a table")
-    _keys(raw, {"version", "resolved_at", "age_cutoff", "sources", "provenance"}, where)
+    _keys(
+        raw,
+        {
+            "version", "resolved_at", "age_cutoff", "age_window_days", "record_digest",
+            "digest_reason", "internal", "resolved_regime", "sources", "provenance",
+        },
+        where,
+    )
+    if "resolved_regime" in raw and (
+        not isinstance(raw["resolved_regime"], str)
+        or raw["resolved_regime"] not in _RESOLVED_REGIMES
+    ):
+        _fail(f"{where}.resolved_regime must be one of: dev-build, released")
     version = _nonempty(raw.get("version"), f"{where}.version")
     resolved_at = _nonempty(raw.get("resolved_at"), f"{where}.resolved_at")
     age_cutoff = _nonempty(raw.get("age_cutoff"), f"{where}.age_cutoff")
@@ -230,6 +271,38 @@ def _resolved(raw: object, where: str) -> dict:
         _fail(f"{where}.age_cutoff must be an ISO timestamp")
     if cutoff.tzinfo is None:
         _fail(f"{where}.age_cutoff must include a timezone")
+    # Optional on read: a record written by a release before KI-229's follow-up
+    # carries no window, and its reader must keep accepting it.
+    window = raw.get("age_window_days")
+    if window is not None and (
+        not isinstance(window, int) or isinstance(window, bool) or window < 0
+    ):
+        _fail(f"{where}.age_window_days must be an integer >= 0 (0 = no minimum age)")
+    internal = raw.get("internal")
+    if internal is not None and not isinstance(internal, bool):
+        _fail(f"{where}.internal must be a boolean")
+    target_internal = target_oci.get("internal", False) if target_oci is not None else False
+    if validate_target_internal and internal is not None and internal is not target_internal:
+        target_where = where.removesuffix(".resolved")
+        if target_oci is None:
+            _fail(
+                f"{where}.internal = {str(internal).lower()} has no "
+                f"{target_where}.oci table to declare it internal"
+            )
+        _fail(
+            f"{where}.internal = {str(internal).lower()} disagrees with "
+            f"{target_where}.oci.internal = {str(target_internal).lower()}"
+        )
+    record_digest = raw.get("record_digest")
+    digest_reason = raw.get("digest_reason")
+    if record_digest is not None and not isinstance(record_digest, bool):
+        _fail(f"{where}.record_digest must be a boolean")
+    if record_digest is not None and "oci" not in raw["sources"]:
+        _fail(f"{where}.record_digest is supported only for OCI sources")
+    if record_digest is False:
+        _nonempty(digest_reason, f"{where}.digest_reason")
+    elif digest_reason is not None:
+        _fail(f"{where}.digest_reason requires record_digest = false")
     return copy.deepcopy(raw)
 
 
@@ -266,9 +339,17 @@ def parse_versions_section(raw: object, where: str, *, allow_partial: bool = Fal
             _fail(f"{target_where} must be a table")
         _keys(
             target_raw,
-            {"mode", "constraint", "version", "reason", "expires", "resolved", *SOURCE_FIELDS},
+            {"mode", "constraint", "version", "reason", "expires", "resolved", "age_window_days", *SOURCE_FIELDS},
             target_where,
         )
+        # KI-229: a target's own window overrides the project's, and 0 means "no
+        # minimum age: record the digest only". It is deliberately per-target and
+        # never inherited downwards, so one own-artifact target cannot weaken any
+        # other target's policy.
+        target_days = target_raw.get("age_window_days")
+        if target_days is not None:
+            if not isinstance(target_days, int) or isinstance(target_days, bool) or target_days < 0:
+                _fail(f"{target_where}.age_window_days must be an integer >= 0 (0 = no minimum age)")
         mode = target_raw.get("mode")
         if mode is not None and mode not in {"aligned", "single"}:
             _fail(f"{target_where}.mode must be one of: aligned, single")
@@ -317,6 +398,7 @@ def parse_versions_section(raw: object, where: str, *, allow_partial: bool = Fal
             **({"version": version} if version is not None else {}),
             **({"reason": reason} if reason is not None else {}),
             **({"expires": expires} if expires is not None else {}),
+            **({"age_window_days": target_days} if target_days is not None else {}),
         }
         for source_type in source_types:
             clean[source_type] = _source(
@@ -334,7 +416,10 @@ def parse_versions_section(raw: object, where: str, *, allow_partial: bool = Fal
             if version is not None:
                 _fail(f"{target_where}.oci.selection = 'rolling' does not support exact version overrides")
         if "resolved" in target_raw:
-            clean["resolved"] = _resolved(target_raw["resolved"], f"{target_where}.resolved")
+            clean["resolved"] = _resolved(
+                target_raw["resolved"], f"{target_where}.resolved", target_oci=oci,
+                validate_target_internal=not allow_partial,
+            )
         clean_targets[target_id] = clean
     result["targets"] = clean_targets
 

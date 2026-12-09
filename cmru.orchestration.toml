@@ -35,19 +35,23 @@ registry = ["ghcr.io"]
 #   vm-lab <- vmscreen  (declared release order)
 #   rigor-record <- cli-extended  (declared release order)
 #   test-policy <- none  (declared release order)
-#   tls-edge <- none  (declared release order)
+#   agctl <- cli-extended  (declared release order)
+#   tls-edge <- cli-extended  (declared release order)
 #   iogovmon <- none  (declared release order)
 #   mdt-cockpit <- cli-extended, ciu, cmru, pwmcp, topos, nyxloom, run-gate-project, cgprofile, augeaswrap  (declared release order)
 #     consumes first-party wheels: cli-extended, ciu, cmru, topos, run-gate-project, cgprofile, augeaswrap, nyxloom
+#   mdt-vsc-companion <- mdt-cockpit  (declared release order)
 #   tester-base <- none  (declared release order)
+#   hostobs <- none  (declared release order)
 #
 # LEVELS (a project releases after every project on a lower level; longest declared chain)
-#   L0: cli-extended, assay, test-policy, tls-edge, iogovmon, tester-base
-#   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record
+#   L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
+#   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge
 #   L2: cgprofile, topos, vm-lab
 #   L3: run-gate-project
 #   L4: cmru
 #   L5: mdt-cockpit
+#   L6: mdt-vsc-companion
 #
 # PREFLIGHT: PASS
 # END CMRU GENERATED DEPENDENCY GRAPH
@@ -57,7 +61,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "tls-edge", "iogovmon", "mdt-cockpit", "tester-base"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "hostobs"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -230,11 +234,23 @@ config = "mdt-cockpit/cmru.toml"
 # The fork uses the same first-party CIU and CLI tooling in its image.
 depends_on = ["cli-extended", "ciu", "cmru", "pwmcp", "topos", "nyxloom", "run-gate-project", "cgprofile", "augeaswrap"]
 
+# The VS Code Companion is a separately versioned VSIX release. It consumes
+# mdt-tmux from the cockpit and is released after that project.
+[orchestration.project.mdt-vsc-companion]
+config = "mdt-vsc-companion/cmru.toml"
+depends_on = ["mdt-cockpit"]
+
 # Leaf image project (python:3.14-trixie digest + docker client + minisign + shellcheck): no
 # first-party dependency. cmru is its release tooling, an installed tool and not a build edge
 # (the same rule the generated graph applies to every other project).
 [orchestration.project.tester-base]
 config = "tester-base/cmru.toml"
+depends_on = []
+
+# hostobs publishes the probe and its standard-library Python client. The client declares no
+# first-party wheel dependency, so its release-order dependency list is empty.
+[orchestration.project.hostobs]
+config = "hostobs/cmru.toml"
 depends_on = []
 
 [orchestration.project.pwmcp]
@@ -246,7 +262,7 @@ depends_on = ["cli-extended"]
 
 [orchestration.project.tls-edge]
 config = "tls-edge/cmru.toml"
-depends_on = []
+depends_on = ["cli-extended"]
 
 # iobench (libraries/iobench, IOB-REL-01): a stdlib measurement core whose `iobench` CLI shell
 # adopts cli-extended (the wheel requires cli-extended>=0.4.0, CX-D1), so the release preflight
@@ -301,6 +317,15 @@ config = "run-gate-project/cmru.toml"
 # the deployed CGProfile host daemon. A local source-built Run-Gate candidate
 # is used to qualify CGProfile first; publishing Run-Gate follows CGProfile.
 depends_on = ["cgprofile"]
+
+# agctl (AGENTS.md / docs/design/agctl/DESIGN.md section 2): the agent-control package -
+# controller state, the run registry and the estate view. Its wheel requires cli-extended (the
+# shared CLI contract, CX-D1), so it is L1 and releases after that wheel; the run-gate and cmru
+# tooling it is gated with are installed tools, not artifact edges. NOT HOLDING A RELEASE YET:
+# the FIRST `agctl-v*` release waits for slice 1 (DESIGN section 8).
+[orchestration.project.agctl]
+config = "agctl/cmru.toml"
+depends_on = ["cli-extended"]
 
 # RG-55 daemon image release. Its lifecycle is CIU-owned; CMRU builds and
 # publishes the tagged image, while the controller deploys it via `ciu up`.

@@ -33,8 +33,8 @@ builder. No published vbpub image is needed.
 The checked-in level view must match the graph:
 
 ```project-order
-L0: cli-extended, assay, test-policy, tls-edge, iogovmon, tester-base
-L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record
+L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
+L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge
 L2: cgprofile, topos, vm-lab
 L3: run-gate-project
 L4: cmru
@@ -57,9 +57,11 @@ When you add a project to `cmru.orchestration.toml`, regenerate this block from
 Within a level, `project_order` is the explicit order used by the release
 transaction. The graph captures the release chain: Run-Gate follows CGProfile
 because its full R2 qualification needs the contract-2 observer, and CMRU
-follows Run-Gate because its own gate requires the published wheel. The test
-`cmru/tests/test_dependency_levels_pyproject.py` checks both this level table
-and the CGProfile → Run-Gate → CMRU gate prerequisites.
+follows Run-Gate because its own gate requires the published wheel. The tests
+`estate-lint/tests/test_estate_dependency_levels.py::TestRealEstate` check this
+level table and the CGProfile → Run-Gate → CMRU gate prerequisites, and
+`test_the_bootstrap_doc_order_agrees_with_the_graph` checks the fenced
+`project-order` block above against it.
 
 ## Steps from an empty release set
 
@@ -233,11 +235,11 @@ supplies the whole-source line-and-branch qualification.
 
 3. **Release `cli-extended` first, then rebuild the tester image from the
    released bytes.** Its initial stable version must satisfy CMRU's declared
-   `cli-extended>=0.3.0` floor:
+   `cli-extended>=0.8.0` floor, where the shared `procio` supervisor first ships:
 
    ```bash
    RUN_GATE_TESTER_UNIFIED_IMAGE="$(docker image inspect --format '{{.Id}}' tester-unified:bootstrap)" \
-     cmru release cli-extended --set-version 0.3.0
+     cmru release cli-extended --set-version 0.8.0
    ```
 
    This release is gated with the source-built `cli-extended` wheel above. The

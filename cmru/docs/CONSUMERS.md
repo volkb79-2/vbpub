@@ -106,6 +106,9 @@ schema_version = 1
 [runtime]
 kind = "none" # use "ciu" only when the project owns declared CIU roots
 
+[runner]
+no_progress_timeout_seconds = 1800 # optional; finite, greater than 0, and no off value
+
 [project]
 id = "example-wheel"
 description = "Example wheel project"
@@ -137,7 +140,7 @@ constraint = ">=2.31.0,<3.0.0"
 name = "requests"
 registry = "https://pypi.org"
 
-# Optional: age-check a non-SemVer image tag and record its registry digest.
+# Optional: age-check a non-SemVer image tag; rolling selections record its registry digest.
 [versions.targets."oci.node"]
 mode = "single"
 constraint = "*"
@@ -146,6 +149,12 @@ constraint = "*"
 image = "docker.io/library/node"
 tag = "26-slim"
 selection = "rolling"
+
+# For a SemVer target's `.oci` table (with `tag = "v{version}"`), digest
+# recording defaults to true. To opt that target out, add these fields there;
+# do not use this exception for rolling selection:
+# digest = false
+# reason = "Upstream does not publish digest records."
 
 # Go module target example for a project with a Go helper or submodule.
 [versions.targets."go.golang.org.x.text"]
@@ -357,9 +366,10 @@ The rendered `get.py` is a fail-closed, transactional installer you ship as a re
    not listed there (wheels are hashed through their distribution entry instead), and a
    symlink or hardlink only when its target is a listed file. A project whose release is a
    plain tarball writes that manifest with `cmru handler bundle-manifest --name NAME
-   --tag TAG --root <staged top-level dir>` as the last step before `tar` (tls-edge's
-   `scripts/build-artifact.sh` does); `cmru.manifest.build_manifest(..., bundle_root=DIR)`
-   embeds the same `files` map for wheel-based bundles. A bad tree (symlink, special file,
+   --tag TAG --root <staged top-level dir>` as the last step before `tar`, or lets
+   `cmru handler bundle-build` write it as part of the bundle;
+   `cmru.manifest.build_manifest(..., bundle_root=DIR)` embeds the same `files` map for
+   wheel-based bundles. A bad tree (symlink, special file,
    missing root) or an invalid `--tag` is a one-line `[ERROR]` and a non-zero exit (1 for the
    tree, 2 for the tag), never a traceback. Manifest `files` keys must be normalised relative
    paths: `../x`, `..`, `/abs`, `a//b`, `./a`, NUL and backslash are refused.
@@ -689,6 +699,27 @@ working directories, declared cleanup, and unresolved dynamic-environment
 helpers without starting project commands. To apply the configured defaults,
 run `cmru run example-wheel` after reviewing the preview.
 
+Step execution has a finite inactivity bound. The optional `[runner]` example above sets a
+project-wide value; an optional `steps.<name>.no_progress_timeout_seconds` on the command's
+step wins. If neither is declared, every step resolves to 1800 seconds. Values at either level
+must be numeric, not boolean, finite, and greater than zero. Unknown `[runner]` keys and invalid
+values are refused with exit 2, and watchdog failure diagnostics name the exact source key that
+won. Both keys are optional: an existing revision-5 `cmru.toml` still loads and passes
+`cmru standards` without adding them.
+
+A command ends when its own child exits. If a descendant keeps the inherited output pipe open,
+CMRU drains for two seconds, prints one `[WARN] ...` on stdout, writes one `[cmru] ...` to the
+step log, keeps the child's exit code, and never mirrors the warning into the aggregate log. A
+live but silent command is terminated with its process group when the resolved no-progress bound
+expires; the diagnostic shows the winning source key and the pre-signal tree. SIGINT, SIGTERM
+and SIGHUP take the same whole-group reaping path.
+
+Streamed step output decodes malformed bytes as U+FFFD and never changes a completed child's
+status (D-179). Captured probes stay strict: calling
+`cmru.process_run.run_process(..., capture=True, stdin=...)` delegates to
+`cli_extended.procio.run_capture`, gets a group-reaping timeout and bounded drain, and accepts
+only `stdin=None` or `subprocess.DEVNULL`.
+
 Every `cmru cleanup` mode also displays its pending actions and asks before it
 changes local or remote state. `--yes` accepts the plan shown by that same
 invocation. Use `--dry-run` to inspect actions without applying them:
@@ -724,6 +755,10 @@ If configured cleanup runs `steps.clean`, CMRU commits only paths that become di
 step. Files already dirty when the confirmed plan starts are left out of that commit so cleanup
 does not sweep caller edits into its generated commit. It commits generated files even when the
 cleanup policy selected no release tags for deletion.
+The parsed `steps.clean` contributes only its resolved no-progress timeout and source to cleanup
+(D-178). Cleanup keeps its historical quiet output, command/cwd, `repo_root/logs`, project and
+protected environment, and does not activate ordinary step login, `env_command`, required
+environment, clean directories or other controls.
 
 The project example also declares a Go module target. Its project needs a module file such as:
 
@@ -759,7 +794,80 @@ A release timestamp exactly at the age cutoff is eligible; a timestamp later
 than the cutoff is too new. This boundary rule also applies to literal rolling
 OCI tags.
 
-For `cmru versions init`, package names and ranges come from the project's declared discovery
+The window is per target, and `0` means "no minimum age". A target's own value wins over the
+project's, which wins over the root default. Use `0` for an artifact this estate publishes
+itself, and leave external tools on the inherited window. This project mixes both, and stays a
+plain fragment here (not a `toml` example) because it is an excerpt of a larger file:
+
+```
+[versions]
+age_window_days = 21              # external tools in this project settle for 21 days
+
+[versions.targets."npm.left-pad"]   # external dependency: keeps the inherited 21-day window
+mode = "single"
+constraint = "^1.3.0"
+
+[versions.targets."npm.left-pad".npm]
+name = "left-pad"
+registry = "https://registry.npmjs.org"
+
+[versions.targets."oci.own-base"]  # this estate's own published image: adopt it at release
+mode = "single"
+constraint = "*"
+age_window_days = 0               # no minimum age; the digest is still recorded
+
+[versions.targets."oci.own-base".oci]
+image = "ghcr.io/example/example-base"
+selection = "rolling"
+tag = "trixie-latest"
+```
+
+A freshly published `oci.own-base` resolves immediately and records its digest, so `preview` still
+reports a moved tag. The external `npm.left-pad` target keeps the project's 21 days, and raising
+`age_window_days` for one target never lowers the window for another. `age_window_days = 0` on
+`[versions]` itself is refused (exit 2): a project-wide `0` would exempt every external target in
+that project. The resolve report's `AGE WINDOW` column and `preview --json`'s `age_window_days` show
+the window each target actually used, so the `0` above is visible in review. See
+[the design guide](DESIGN-GUIDE.md#the-window-covers-external-tools-not-our-own-releases) for why
+the window covers external tools and not this estate's own releases.
+
+A refused target is one message, not a bare fact: it states the cutoff, when the rejected
+candidate becomes eligible (`eligible from <timestamp> (<n> days remaining)`), and the remedies
+CMRU will honour — a literal versioned tag that is age-eligible now, SemVer selection with the
+exact `tag` template and its measured match count (offered only when that count is at or below
+the OCI match ceiling; above it the message says a SemVer target would be refused and prints the
+measured count), the target's own `age_window_days` including `0`, and the fact that an exact
+`version` + `reason` override is not supported for rolling selection while it is for SemVer
+selection; where it is supported the remedy names the future `expires` date it needs. This holds
+for an exact override that is too new and has no `expires` date too: it is refused as an
+age-window refusal, so it names the declared version's publication time, the cutoff, its
+eligibility and the same remedy list instead of a bare "bypasses the window". The published remedies are the ones the shipped tool accepts, so following the message
+does not run into a second refusal. When the match count cannot be measured the message prints no
+count and says the listing could not be read, rather than recommending SemVer selection on a
+number it never obtained; a registry rate limit is a different answer — the listing exists and
+the run was refused by the registry, so it reports exit 5 and tells you to rerun after the window
+instead of claiming the listing was unreadable.
+
+An age-window refusal exits **4** (`REFUSED`), not 2: nothing in your declaration is invalid and
+nothing was written, so a rerun after the window succeeds — which is what tells a CI consumer to
+wait rather than to fix a config. Two refusals keep exit 2 because waiting does not fix them: a
+source that publishes no candidate satisfying the `constraint` at all, and an aligned target whose
+sources share no version at all. Treat 4 as "retry later", 5 as "retry after the registry's
+rate-limit window", and 2 as "a declaration has to change".
+
+One `versions resolve` does not stop at the first blocker (`versions preview` shares that sweep).
+It resolves every selected target, then prints one report listing each blocker it found, in
+declaration order, as `<owner>/<target>: ` followed by that target's own refusal — its cutoff,
+its `eligible from` stamp and its remedies — so a second too-young target no longer costs you a
+second run. A single blocker prints exactly as it did before. A registry that could not be read,
+or a rate limit, still stops the run immediately with exit 3 or 5 instead of being collected, so
+a partial report never displaces the retry answer. When every blocker in the report is an
+age-window refusal the exit is 4; as soon as one of them is something waiting will not fix, the
+exit is 2 — the same rule as a single target, taken over the whole report. A rejected sweep still
+writes no `cmru.toml`, no lock or constraint output; the targets it did resolve are kept only in
+the resume cache under `$XDG_CACHE_HOME` and reused by the next run.
+
+For `cmru versions adopt`, package names and ranges come from the project's declared discovery
 scope. `scope = "shipped"` is the default: it includes `requirements.in`, Python
 `project.dependencies`, the Python extras listed in the project's `pypi_extras`, npm
 `dependencies`/`optionalDependencies`/`peerDependencies`, and Go `go.mod` requirements. Add
@@ -774,7 +882,7 @@ files below `requirements/`, and npm `devDependencies`. Go module requirements a
 both scopes because `go.mod` does not distinguish runtime and test-only modules reliably. `all`
 means all supported declarations in these manifests; it does not cover apt packages, GitHub
 release assets, dynamic installer scripts, or image tags that cannot be represented by CMRU's
-version grammar. Unsupported syntax is still reported by `init`.
+version grammar. Unsupported syntax is still reported by `adopt`.
 
 For example, `example-wheel/requirements.in` can contain:
 
@@ -785,14 +893,14 @@ requests>=2.31.0,<3.0.0
 Then preview and apply the explicit refresh:
 
 ```bash
-cmru versions init all --dry-run
-cmru versions init all
+cmru versions adopt all --dry-run
+cmru versions adopt all
 cmru versions resolve all --dry-run
 cmru versions resolve all
-cmru versions check all --json
+cmru versions preview all --json
 ```
 
-`init` derives targets from the selected requirements files, `pyproject.toml` dependencies,
+`adopt` derives targets from the selected requirements files, `pyproject.toml` dependencies,
 `package.json` dependency tables, and `go.mod` require entries. Go entries marked `// indirect`
 are included because they are explicit module graph requirements too. CMRU reports manifest
 entries whose syntax, shape, or source cannot be resolved (including Python environment markers)
@@ -808,12 +916,71 @@ use `name` and `registry`; Go tables use `module` and `proxy`; OCI tables use a 
 `image` and `tag` template. Use `mode = "single"` for one source or `mode = "aligned"` for a
 version shared by multiple sources. The constraint is a comma-separated SemVer-compatible range
 (`>=`, `>`, `<=`, `<`, `==`, `!=`, `^`, `~`, `~=`, or `*`). Exact `version` overrides require a
-`reason`; an override newer than the age cutoff also requires a future `expires` date.
+`reason`; an override newer than the age cutoff also requires a future `expires` date. An override
+that is too new and carries no `expires` date is refused with the same cutoff-eligibility-remedy
+message as any other age-window refusal.
+
+### An upper bound admits prereleases unless you write `<X.0.0-0`
+
+CMRU's SemVer subset has **no prerelease exclusion**: a prerelease sorts *below* its own
+release, and the direction matters: an UPPER bound `<X` therefore
+matches `X.0.0-alpha…`, while a LOWER bound `>=X` does not (measured: `3.8.0-alpha` satisfies
+`<3.8.0` but not `>=3.8.0`; `>=3.7.0` rejects `3.7.0-alpha`). Writing `<3.8.0` therefore does
+**not** mean "the 3.7 line" — `3.8.0-windowsservercore-ltsc2025` satisfies
+`>=3.7.0,<3.8.0` and, being a 3.8.0 tuple, outranks every real `3.7.x`. Where the OCI `tag`
+template fixes a suffix outside `{version}` (`v{version}-noble`), Docker Hub's multi-arch
+variant tags (`-nanoserver-ltsc2022`, `-windowsservercore-*`, `-alpine`) cannot match at all;
+with a `{version}`-only template such as `v{version}`, `{version}` captures the whole
+hyphenated tag and the variant becomes a candidate.
+
+This was measured, not hypothesised: `tls-edge`'s `oci.traefik` was declared
+`>=3.7.0,<3.8.0` on `v{version}` and resolved to `v3.8.0-windowsservercore-ltsc2025` — a
+WINDOWS image, deployed as if it were a Linux proxy. `>=3.7.0,<3.8.0-0` selects `v3.7.20`.
+
+```
+# upper bound that EXCLUDES prereleases: `<X.0.0-0` (a 4th field of 0 sorts below
+# every prerelease of X.0.0, and above every release below it)
+[versions.targets."oci.traefik"]
+mode = "single"
+constraint = ">=3.7.0,<3.8.0-0"
+
+[versions.targets."oci.traefik".oci]
+image = "docker.io/library/traefik"
+tag = "v{version}"
+```
+
+Use `<X.0.0-0` for every OCI upper bound to exclude prereleases and variants of the ceiling
+version `X`. It does not exclude prereleases or variants of intermediate versions inside the
+range. Only the upper bound needs it: a `>=` lower bound written without a suffix already
+starts at the release itself and excludes prereleases below it (measured: `>=3.7.0` rejects
+`3.7.0-alpha`), so adding `-0` to a lower bound would widen the range rather than narrow it.
+
+**What `-0` does and does not cover.** It removes the prereleases and variant tags *of the
+version named in the bound* — the `X.0.0` the ceiling is written on. It does **not** filter a
+prerelease or variant of an INTERMEDIATE version inside the range: `26.15.0-rc.1` satisfies
+`>=26.0.0,<27.0.0-0` (measured), and its sort key outranks the stable `26.14.0`. A constraint
+can therefore never mean "stable releases only" across the whole range. P4's planned
+`allow = stable|rc|any` release-kind filter is the fix; until then, the residual is bounded
+in practice because Docker Hub publishes variants only for versions that already have a
+plain tag. Measured on `library/node` (120 `-slim` matches, 84 with suffixes) and
+`library/traefik`, **no** admitted prerelease or variant carried a higher
+`(major, minor, patch)` than the newest plain stable. Treat `<X.0.0-0` as a ceiling guard, and
+review the chosen tag whenever the stack's release cadence changes.
+
+PyPI is unaffected. PEP 440 prereleases (`17.0.0b1`, `2.0.0rc2`) carry no hyphen, so they are
+not SemVer prereleases at all — CMRU cannot parse them as versions, they never match a
+constraint, and legacy PyPI upper bounds such as `<27` and `<4` were verified to select no
+prerelease. Leave them alone.
+
+One deliberate non-application: a constraint whose lower bound is this estate's own `-r<N>`
+release spelling (`>=1.61.0-r6,<2.0.0` for `oci.pwmcp` in `topos` and `nyxloom`) reads
+correctly as documented and is left as written — a project that owns the image and publishes
+its own tags has no Docker Hub variant list to protect against.
 
 For a private source, add either `token_env` or the pair `username_env` and `password_env` to that
 source table. These values name environment variables; the credentials themselves stay outside
 the config. Registry and Go proxy URLs must use HTTPS and must not include credentials, a query, or a
-fragment. CMRU exits 3 when a named variable is unset or empty. `cmru versions init` uses the
+fragment. CMRU exits 3 when a named variable is unset or empty. `cmru versions adopt` uses the
 public default registries and does not infer private credentials.
 
 Release timestamp evidence depends on the source. PyPI uses release-file upload time; npm uses
@@ -845,19 +1012,36 @@ and `@latest`, CMRU refuses the result. OCI targets
 write a dated and stable JSON record at `versions/oci-images-YYYYMMDD.json` and
 `versions/oci-images.json`; each record has
 `schema_version`, `generated_by`, `resolved_at`, and a `targets` mapping containing image, chosen
-version/tag, timestamp, evidence source, and override reason. Existing built-in constraints and
-OCI outputs are overwritten only when they carry CMRU's generated marker.
+version/tag, timestamp, evidence source, and override reason. SemVer OCI entries include their
+digest by default; opted-out entries show `record_digest = false` and the opt-out reason.
+Existing built-in constraints and OCI outputs are overwritten only when they carry CMRU's generated marker.
+
+Target selection and request budget. Repeat `--target ID` to resolve the union of those target IDs within the selected
+projects; for example, `cmru versions resolve nyxloom --target oci.node-agent --request-budget 50`. `--request-budget N`
+must be a positive integer and caps every registry HTTP hop, including retries, redirects, and mirror requests. It cannot
+be combined with `--dry-run`; if exhausted, resolve exits 5 and saves its resume progress when writable so the same
+command can continue from the saved targets.
+A narrowed resolve preserves unselected entries in existing OCI output records and updates the record-wide
+`resolved_at` timestamp.
+If a narrowed selection would regenerate a project's shared constraints files from only some of the PyPI targets that
+feed them, resolve refuses before updating project files and names the omitted target IDs; those files cannot be safely
+regenerated from a subset.
 
 Registry request economy (OCI). A single-source OCI target lists the tags (Docker Hub does not meter `tags/list`),
 filters them by template and constraint, sorts newest-first and fetches manifests only until the first tag at or
 older than the age cutoff, so a target costs the index plus per-platform manifests of the few newest candidates instead
 of every matching tag. Aligned (multi-source) targets still scan every matching tag. Docker Hub meters manifest GETs:
 100 per 3600 s anonymous per IP, 200 authenticated (`username_env`/`password_env`); a 21-target project can still need
-more than one window. A registry HTTP 429 with a `Retry-After` of at most 60 s is retried (3 times); any other 429 (Docker
-Hub sends `ratelimit-limit`/`ratelimit-remaining` and no `Retry-After`) stops the run with **exit 5** and a message naming
-the limit headers. The retry bound is per request (3 retries of at most 60 s each, so at most 180 s for one request), not
-per run: there is no cumulative sleep budget, and Docker Hub sends no `Retry-After`, so against Hub a 429 fails at once.
-`cmru versions resolve` and `init` edit `cmru.toml` as text: only the `resolved` values and the target tables they
+more than one window. A registry HTTP 429 with a `Retry-After` of at most 60 s is retried (3 times); a terminal 429
+normally stops the run with **exit 5** and a message naming the limit headers. The exception is an uncredentialed Docker
+Hub manifest read: after a terminal 429 or an unreachable primary, CMRU may read the manifest from `mirror.gcr.io`,
+warns once per failure reason, and accepts it only when the mirror's `sha256` `docker-content-digest` header matches the
+SHA-256 of the raw response bytes. The Hub bearer token from an anonymous challenge is not sent to the mirror.
+Configured `token_env` or `username_env`/`password_env` sources, tag listings, and non-Hub registries do not use this
+fallback; a mirror request failure or missing, invalid, or mismatched digest still stops the resolve. The retry bound is
+per request (3 retries of at most 60 s each, so at most 180 s for one request), not per run: there is no cumulative
+sleep budget.
+`cmru versions resolve` and `adopt` edit `cmru.toml` as text: only the `resolved` values and the target tables they
 create change, and every comment, blank line, multi-line value and key order stays byte-identical. When a target is
 written in a shape they cannot edit as text they refuse before writing and name the edit to make by hand. cmru does not
 rewrite `package.json` to get past the manifest refusal: if several `constraint = "*"` npm targets resolve past what the
@@ -865,16 +1049,20 @@ committed manifest pins, one run lists all of them with the exact `package.json`
 `cmru versions resolve` saves every target it finished to
 `$XDG_CACHE_HOME/cmru/versions-resume-<hash>.json` (default `~/.cache`; outside the repository), and the same command
 rerun after the window reuses those targets (unchanged declaration, same age window, saved within 24 h) and resolves only
-the rest; a completed non-dry-run resolve deletes the file. Rolling-tag targets and overrides whose `expires` falls within
-the 24 h window are never saved or reused (re-resolved every run), and `--dry-run` never writes the file. `versions check`
+the rest; a completed full resolve deletes the file, while a narrowed resolve removes only entries for targets it
+resolved and keeps progress for unselected targets. Rolling-tag targets and overrides whose `expires` falls within
+the 24 h window are never saved or reused (re-resolved every run), and `--dry-run` never writes the file. `versions preview`
 never reads it.
 
 Optional Jinja2 outputs let a project render another format from the same resolution. Each
 `versions.outputs.<id>` table has `template`, `path`, and `dated_path`; both output paths are
 relative to the project, and `dated_path` contains `{date}`. The template receives `resolved_at`
-and a `targets` mapping with each selected version, override/reason/expiry, owner, cutoff, and
-per-source version, timestamp, evidence source, and OCI tag. These explicitly configured files
-are replaced on resolve. Install CMRU with the `versions-templates` extra to use this feature.
+and a `targets` mapping with each selected result plus unselected targets available from stored
+`resolved` state or the prior OCI record. Each target has version, override/reason/expiry, owner,
+cutoff, and per-source version, timestamp, evidence source, and OCI tag. A narrowed resolve refuses
+with the missing target ID and selection when a template indexes a target absent from both sources.
+These explicitly configured files are replaced on resolve. Install CMRU with the
+`versions-templates` extra to use this feature.
 
 For Python targets, CMRU runs `uv pip compile` with the selected direct packages pinned and the
 target cutoff supplied as `--exclude-newer`; project-specific cutoffs use uv's per-package age
@@ -989,7 +1177,7 @@ rather than a cockpit pytest command:
 ```sh
 run-gate --list
 run-gate release-preconditions  # changelog preflight and release-start preconditions
-run-gate survivor-regressions   # s1 regression oracles and first-release Assay target inventory
+run-gate survivor-regressions   # s1 regression oracles and the whole-target Assay target inventory
 run-gate gate
 ```
 
@@ -1034,9 +1222,9 @@ therefore has no mutation event evidence. Read its result from
 `cmru/.assay/release-gate-snapshot.json`: `"state": "provisional"` with a `deferred_lanes`
 entry for `mutation` (never `"passed"`), for example
 `jq '{state, deferred_lanes: [.deferred_lanes[] | {lane, tracking_id, follow_up_lane}]}'`.
-The later mutation campaign needs a branch created at the published release tag (so the exact tagged source is judged), the CGProfile host observer deployed and reachable, and the D-4 capacity evidence the Run-Gate follow-up lane requires (defined by the Run-Gate RG-55 program, not by CMRU). Run `run-gate
-gate` when full R2 evidence is required (the recorded `follow_up_lane` is `gate`); that lane
-includes the mutation campaign. If cleanup fails after the lanes pass, the gate exits non-zero and
+The later mutation campaign needs a branch created at the published release tag (so the exact tagged source is judged), the CGProfile host observer deployed and reachable, and the D-4 capacity evidence the Run-Gate follow-up lane requires (defined by the Run-Gate RG-55 program, not by CMRU). The recorded `follow_up_lane` is
+`assay-first-release-r2` for every release, first or not; the full `gate` lane
+remains runnable for a tag-based R2 but is no longer the recorded follow-up. If cleanup fails after the lanes pass, the gate exits non-zero and
 leaves `"state": "failed"` with an empty `deferred_lanes` and no marker; an invocation refused
 before a new gate starts leaves the previous run's marker and manifest untouched.
 
@@ -1088,10 +1276,10 @@ explains how these checks share the gate's own rules.
 
 For a CMRU repository with no published stable `cmru-vX.Y.Z` tag, the
 protected `release-gate` release workflow first verifies that origin was
-successfully queried and found empty. It then substitutes the whole-source
-`cmru-first-release` lane for the ordinary whole-target `assay` lane. The
-first-release marker identifies `run-gate assay-first-release-r2` as the
-pending mutation campaign. Run it against the released source commit after the
+successfully queried and found empty. It then runs the ordinary whole-target
+`assay` lane, exactly as for a tagged release. The marker identifies
+`run-gate assay-first-release-r2` as the pending mutation campaign. Run it
+against the released source commit after the
 first tag exists:
 
 ```sh
@@ -1100,15 +1288,15 @@ run-gate assay-first-release-r2
 ```
 
 This follow-up uses a literal whole-source target list, so it requires no
-previous CMRU tag. An inaccessible origin is an error and never selects this
-path. The automated choice and its exact-commit restriction are described in
+previous CMRU tag. An inaccessible origin is an error, never an empty release history.
+The whole-source R2 follow-up is described in
 the [first-release design](DESIGN-GUIDE.md#first-release-has-no-historical-diff-baseline).
 
 The `assay` lane installs Assay from the selected worktree, snapshots the
 repository with the three declared Topos fixture omissions, and judges R0
 (full tests), R1 (100% line and branch coverage over every executable CMRU
 production module), and R3 (import-break canary). R1 uses `whole_target`, the
-same explicit source inventory as `cmru-r0-r1` and both first-release lanes,
+same explicit source inventory as `cmru-r0-r1` and the whole-source R2 lane,
 so it has no release-tag base. The `gate` lane supplies R2 through its separate
 changed-source mutation campaign, based on a published `cmru-v*` tag in the
 candidate's full ancestry;
@@ -1128,17 +1316,34 @@ mutation. When that source diff is empty,
 it records a skipped result bound to the candidate HEAD instead of claiming
 mutants ran. If rerun at a release-tagged HEAD, the checker excludes every
 local CMRU release tag at HEAD and selects the highest-version published tag
-from its full ancestry for the existing aggregate release flow. The known-good
-full-suite control has an 1800-second ceiling (30 minutes), and each serial R2
-candidate has at least that timeout, scaled to twice the measured control when
-higher. The 2026-11-12 rehearsal measured controls at 368, 752, and 825 seconds
-under concurrent lanes; 1800 seconds is 2.18 times the longest measurement.
-This is a hang bound, not a speed target. A failed candidate stops after its
-first failing test (`--maxfail=1`). Mutation outcomes are in
+from its full ancestry for the existing aggregate release flow. There is no
+elapsed-time limit on the known-good control or any candidate. The control
+has a fixed 600-second no-output window; after a successful control, each
+candidate uses
+`min(600, max(420, 2 * control_longest_output_gap_upper_bound))` seconds. The
+measured gap upper bound includes the 30-second sampling resolution. The floor
+is the suite's longest declared silent subprocess timeout, 300 seconds
+(`cmru/tests/test_release_end_to_end_real_git.py:212`), plus a 120-second
+margin. A control gap bound above 480 seconds leaves no such margin under the
+cap: the run is INCONCLUSIVE (exit 2), judges nothing and leaves an existing
+evidence file untouched. Full memory PSI
+pressure (`full avg10 > 5`) pauses the silence clock under the Run-Gate RG-320
+pattern; credit is capped by the lesser of 1800 seconds or the remaining
+allowance under the 780-second effective silence bound. Polling and process
+cleanup add at most 40 seconds, below the R2 lane's 900-second
+`stall_timeout`. A child that keeps printing is unbounded by elapsed time. A
+failed candidate stops after its first failing test (`--maxfail=1`). Mutation outcomes are in
 `.assay/mutation-cmru.json`; the append-only
 `.assay/progress-mutation-cmru.jsonl` stream reports progress. Resume reuses killed outcomes only
-when the tests, copied fixture closure, and timeout exactly match the recorded run. Changing
-the timeout requires a new campaign because it changes whether a candidate could have completed.
+when the tests, copied fixture closure, Assay source and silence policy exactly
+match the campaign. A reused kill keeps the silence window of the run that judged
+it (it must be one the policy derives); every other recorded outcome must carry
+the file's own candidate bounds. A control ended for silence writes
+`status: inconclusive`, `baseline_exit_code: 124`, and
+`baseline_termination: no-output`, with no candidate judgment; the tool exits
+2 and Run-Gate reports `ERROR`. A candidate ended for silence has its own
+`outcome: timeout` bucket and makes its shard and any merge fail; it is never
+counted as killed or survived.
 Any test or fixture change also requires a new campaign. Resume also requires a
 clean Assay source tree and unchanged code under every package root declared by
 Assay's `pyproject.toml` (including `analysis/src/` when present). Passing
@@ -1180,8 +1385,16 @@ the same base; its progress and evidence are in
 When T3 invokes the lane through `remote-gate`, Run-Gate receives the base's
 full commit ID; the lane accepts it only if a bundled published tag points to
 that exact commit.
-Run it at a non-merge commit such as the release-tag commit. On a merge HEAD
-whose first parent has CMRU source changes after the base, the lane refuses.
+Run it at any commit, including a merge HEAD: both R2 tools pass
+`delegated=True` to Assay's `git.resolve_base`. The baseline checker includes
+the result of `git.base_resolution_mode` in its refusal detail when the
+effective base differs; it does not report the mode on a passing path. The
+mutation campaign does not call that helper or report the mode. This is a
+call-site keyword, not a lane setting. The delegated resolution gives
+`merge-base(selected tag, HEAD)` — the tag itself, since the tag is proven to
+be in HEAD's ancestry — so a merge is judged against the selected release tag
+like any other HEAD. The lane refuses if the effective base is not the selected
+base tag.
 Local tags alone do not prove publication, so do not run this outside the T3
 controller-managed checkout while [KI-151](../KNOWN_ISSUES_TODO_BACKLOG.md#ki-151---the-t3-r2-lane-treats-bundled-local-cmru-tags-as-published)
 remains open. The existing aggregate `gate` retains its own R2 lane until the
@@ -1211,12 +1424,16 @@ child subreaper. On timeout or normal exit, CMRU removes and reaps descendants
 before resource counters are sampled or another mutant starts, including
 helpers that call `setsid()` or double-fork. A normal leader exit with leftover
 descendants is recorded as `crashed`; the campaign continues after cleanup,
-but this attempt cannot count as killed or survived. A timeout and any
-observed cgroup resource event are also inconclusive. The evidence file uses
-schema 6 and records `candidate_isolation = "process-tree/1"` plus process-tree
-proof for each run; it also preserves configured resource-limit changes as
-advisories alongside cgroup event evidence. Resume reuses a kill only when
-that proof, the unchanged timeout, and clean resource counters are present.
+but this attempt cannot count as killed or survived. A candidate ended by
+output silence has `outcome: timeout` in its own bucket and fails its shard and
+any merge. A control ended by silence writes inconclusive evidence, exits 2,
+and maps to Run-Gate `ERROR`, with no candidate judgment. Cgroup resource
+events remain separate from kills. The evidence file uses schema 8 and records
+`candidate_isolation = "process-tree/1"`, per-run process-tree proof, the
+silence policy, control output-gap measurement, and candidate idle bounds; it
+also preserves configured resource-limit changes as advisories alongside
+cgroup event evidence. Resume reuses a kill only when that proof, campaign
+identity, silence policy and bounds, and clean resource counters are present.
 Older evidence schemas are refused.
 The record names `assay_distribution_version` as package metadata and
 `assay_source_commit` as the exact source identity. CMRU checks Assay source
@@ -1284,8 +1501,8 @@ extra-mount variables removed. See the
 [gate credential design](DESIGN-GUIDE.md#keeping-release-credentials-out-of-gate-containers).
 Run-Gate's Assay closeout files are retained beside the verdict when produced:
 `.assay/campaign-cmru.exit`, `.assay/campaign-cmru.json`,
-`.assay/campaign-cmru.txt` and `.assay/campaign-cmru.err`. A first-release run
-uses the same four suffixes with the `campaign-cmru-first-release` basename.
+`.assay/campaign-cmru.txt` and `.assay/campaign-cmru.err`. No other Assay lane's
+closeout basename is retained.
 The JSON and text files are the analysis reports; the exit file records both
 analysis statuses, and the error file records diagnostics or a skipped
 closeout.
@@ -1318,7 +1535,7 @@ common Git directory writable.
 3. If the host's `python3` is not that environment, the controller says so and continues. It
    switches when it cannot import a declared dependency **or** imports one whose installed
    version does not satisfy the declared requirement (for example `has cli-extended 0.2.0
-   installed, which does not satisfy cli-extended>=0.3.0`):
+   installed, which does not satisfy cli-extended>=0.8.0`):
    `cmru-release-gate: /usr/local/bin/python3 cannot import cli_extended; running the
    controller under the installed CMRU environment's interpreter <venv>/bin/python
    (named by the installed cmru launcher <venv>/bin/cmru)`. Nothing else changes; the lanes

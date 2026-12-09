@@ -12,6 +12,7 @@ import threading
 import tomllib
 from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from . import safeio
@@ -1164,8 +1165,10 @@ def inject_witness_plugin(
         )
     existing = env.get("PYTHONPATH", "")
     paths = existing.split(os.pathsep) if existing else []
+    pythonpath_insertions = plan.assay_pythonpath_insertions
     if str(plugin_dir) not in paths:
         env["PYTHONPATH"] = os.pathsep.join([str(plugin_dir), *paths])
+        pythonpath_insertions = (str(plugin_dir), *pythonpath_insertions)
     cli_only = plan.argv_appended if plan.cli_argv_appended is None else plan.cli_argv_appended
     already_enabled = any(
         token == f"-p{WITNESS_PLUGIN_MODULE}"
@@ -1187,6 +1190,12 @@ def inject_witness_plugin(
             argv_appended=appended,
             argv_effective=plan.argv_declared + appended,
             env_effective=env,
+            pre_injection_env_effective=(
+                plan.pre_injection_env_effective
+                if plan.pre_injection_env_effective is not None
+                else MappingProxyType(dict(plan.env_effective))
+            ),
+            assay_pythonpath_insertions=pythonpath_insertions,
             cli_argv_appended=cli_only,
         ),
         active=True,
@@ -1536,7 +1545,19 @@ _ASSAY_PLUGIN_HOOKS = (
 _LIVENESS_PLUGIN_NAME = "assay_liveness_plugin"
 _LIVENESS_PLUGIN_HOOKS = (
     "pytest_configure",
+    # (P4/S2) `pytest_runtest_logstart` writes the `test_start` record the
+    # per-test CPU bound dates its window from. It is pinned like the other
+    # five: an unpinned registration on a hook in `_HOOKS` would be an
+    # untrusted implementation, which makes EVERY cold witness on a liveness
+    # lane unsupported ("coverage baseline unsupported pytest hooks:
+    # pytest_runtest_logstart") -- a capability lost, not a hook ignored.
+    "pytest_runtest_logstart",
     "pytest_runtest_logreport",
+    # (P4 fix 1) `pytest_runtest_logfinish` writes the `test_finish` record the
+    # reader closes that window on. Same rule as above: it is named in
+    # `HOOK_FINGERPRINT_HOOKS`, so leaving it unpinned would mark every
+    # liveness lane's baseline unsupported.
+    "pytest_runtest_logfinish",
     "pytest_sessionfinish",
     "pytest_unconfigure",
 )

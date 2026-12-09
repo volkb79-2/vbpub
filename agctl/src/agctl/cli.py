@@ -1,0 +1,384 @@
+"""The ``agctl`` command line: a thin cli-extended shell over the read-only readers.
+
+Every verb here is a READER. Nothing in this module opens a source for writing, takes a lock,
+or reaches a host or the network (DESIGN sections 4a and 8 1d).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Mapping
+
+from cli_extended import (
+    CliFailure,
+    CliIdentity,
+    CliRegistry,
+    CliRuntime,
+    OptionSpec,
+    VerbSpec,
+    VersionLookupError,
+)
+
+from . import config as ag_config
+from .config import ConfigError
+
+if TYPE_CHECKING:
+    # Only for the annotation: the readers themselves are imported lazily inside the handlers,
+    # so a broken reader cannot break `--help` or `--version`.
+    from .providers import Account
+
+PROG = "agctl"
+DISTRIBUTION = "agctl"
+LONG_NAME = "agent control: controller state and the estate view"
+
+
+def identity() -> CliIdentity:
+    """The one identity: the installed ``agctl`` distribution, never a literal fallback.
+
+    A source checkout that was never built or installed therefore refuses to run (one
+    actionable line, exit 2) instead of reporting an invented version. The version itself
+    comes from the ``agctl-v*`` tag at build time (``tool.setuptools_scm``).
+    """
+
+    return CliIdentity.resolve(
+        name="AGCTL", long_name=LONG_NAME, command=PROG, distribution=DISTRIBUTION
+    )
+
+
+def _estate(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    # Imported here so a broken reader cannot break `--help` or `--version`, and so the
+    # reader module's own imports stay out of the process until a verb needs them.
+    from . import estate as estate_reader
+
+    return estate_reader.run(args, runtime)
+
+
+def _named_registry(args: argparse.Namespace, default: Path) -> Path:
+    """The registry file the caller named, or the controller-home default.
+
+    A named but empty value is refused: `Path('')` would become the current directory and
+    silently load whatever registry happens to be its neighbour. The documented spelling is
+    `--registry ~/controller/routes.toml`, and a quoted argument reaches this handler with the
+    tilde intact, so `~` is expanded here — the one place a caller-supplied path enters.
+    """
+
+    declared = args.registry
+    if declared is None:
+        return default
+    text = str(declared).strip()
+    if not text:
+        raise ConfigError("--registry: names no file (the value is empty)")
+    return Path(text).expanduser()
+
+
+def _credential(account: Account, environment: Mapping[str, str]) -> dict[str, Any]:
+    """One account's credential readiness, labelled as such and never as availability.
+
+    A subscription account is ready when its agent directory holds the `auth.json` pi reads;
+    a key account is ready when its variable resolves (inherited environment first, the
+    configured file second). The reason is the refusal's own text, which names the variable
+    or the file and never a value.
+    """
+
+    from . import creds as credentials
+
+    auth_home = account.auth_home
+    if auth_home is not None:
+        auth_file = Path(auth_home) / "auth.json"
+        if auth_file.is_file():
+            return {"state": "ready", "reason": None}
+        return {
+            "state": "not_ready",
+            "reason": f"auth.json is absent from the agent directory {auth_file}",
+        }
+    try:
+        credentials.resolve(account.key_var, account.env_file, env=environment)
+    except ConfigError as error:
+        return {"state": "not_ready", "reason": str(error)}
+    return {"state": "ready", "reason": None}
+
+
+def providers_payload(path: Path, environment: Mapping[str, str]) -> dict[str, Any]:
+    """The provider view: registry facts plus each account's credential readiness.
+
+    `default_effort` is reported as the documentation it is (DESIGN §5.4), and a credential's
+    readiness is its own field — a model-availability claim is never derived from it.
+    """
+
+    from . import providers as provider_registry
+
+    registry = provider_registry.load(path)
+    return {
+        "schema": "agctl-providers/1",
+        "registry": str(registry.path),
+        "providers": [
+            {
+                "id": provider.id,
+                "kind": provider.kind,
+                "api_dialect": provider.api_dialect,
+                "base_url": provider.base_url,
+                "documented_default_effort": {
+                    "value": provider.default_effort,
+                    "inherited": False,
+                },
+                "accounts": [
+                    {
+                        "id": account.id,
+                        "auth_home": account.auth_home,
+                        "key_var": account.key_var,
+                        "env_file": None if account.env_file is None else str(account.env_file),
+                        "credential": _credential(account, environment),
+                    }
+                    for account in provider.accounts.values()
+                ],
+            }
+            for provider in registry.providers.values()
+        ],
+    }
+
+
+def routes_payload(routes_path: Path) -> dict[str, Any]:
+    """The route view: every route's resolved effort, marked as the route's own choice.
+
+    The route registry is resolved against the provider registry beside it — the two live
+    files are named together under `$CONTROLLER_HOME`, so no pairing is guessed.
+    """
+
+    from . import providers as provider_registry
+    from . import routes as route_registry
+
+    providers_path = routes_path.parent / "providers.toml"
+    providers = provider_registry.load(providers_path)
+    registry = route_registry.load(routes_path, providers)
+    return {
+        "schema": "agctl-routes/1",
+        "registry": str(registry.path),
+        "providers_registry": str(providers.path),
+        "routes": [
+            {
+                "id": route.id,
+                "provider": route.provider,
+                "account": route.account,
+                "model": route.model,
+                "effort": {"value": route.effort, "stated_by": "route"},
+                "harnesses": list(route.harnesses),
+            }
+            for route in registry.routes.values()
+        ],
+    }
+
+
+def _select(
+    payload: dict[str, Any], table: str, kind: str, selector: str | None
+) -> dict[str, Any]:
+    """Keep only the selected entry, or refuse naming the undeclared id and the declared ones.
+
+    An unknown selector is a refusal (exit 2), never an empty table rendered as success: an
+    empty view would look exactly like a registry that declares nothing.
+    """
+
+    if selector is None:
+        return payload
+    rows = [row for row in payload[table] if row["id"] == selector]
+    if not rows:
+        declared = ", ".join(sorted(row["id"] for row in payload[table])) or "(none)"
+        raise CliFailure(
+            f"{kind} {selector!r} is not declared in {payload['registry']}; "
+            f"the declared {kind}s are: {declared}",
+            exit_code=2,
+        )
+    payload[table] = rows
+    return payload
+
+
+def render_providers(payload: Mapping[str, Any]) -> str:
+    """Human rows: provider facts, then each account with its own credential readiness."""
+
+    if not payload["providers"]:
+        return "no provider is declared"
+    lines: list[str] = []
+    for provider in payload["providers"]:
+        lines.append(f"provider {provider['id']}")
+        facts = [f"kind={provider['kind']}", f"api_dialect={provider['api_dialect']}"]
+        if provider["base_url"] is not None:
+            facts.append(f"base_url={provider['base_url']}")
+        lines.append("  " + " ".join(facts))
+        documented = provider["documented_default_effort"]["value"]
+        if documented is not None:
+            lines.append(f"  documented default (not inherited)={documented}")
+        if not provider["accounts"]:
+            lines.append("  no account is declared")
+        for account in provider["accounts"]:
+            lines.append(f"  account {account['id']}")
+            credential = account["credential"]
+            if credential["state"] == "ready":
+                lines.append("    credential=ready")
+            else:
+                lines.append(f"    credential=not_ready:{credential['reason']}")
+    return "\n".join(lines)
+
+
+def render_routes(payload: Mapping[str, Any]) -> str:
+    """Human rows: each route's own assignment, with its effort as its stated choice."""
+
+    if not payload["routes"]:
+        return "no route is declared"
+    lines: list[str] = []
+    for route in payload["routes"]:
+        lines.append(f"route {route['id']}")
+        lines.append(
+            f"  provider={route['provider']} account={route['account']} "
+            f"model={route['model']}"
+        )
+        lines.append(f"  effort={route['effort']['value']} (route's own stated choice)")
+        lines.append(f"  harnesses={', '.join(route['harnesses'])}")
+    return "\n".join(lines)
+
+
+def providers_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """The `providers` handler: load the registry, print it. Read-only."""
+
+    resolved = ag_config.load(env) if config is None else config
+    environment = os.environ if env is None else env
+    path = _named_registry(args, resolved.home / "providers.toml")
+    payload = _select(
+        providers_payload(path, environment), "providers", "provider", args.provider
+    )
+    runtime.output.primary(payload if runtime.json_mode else render_providers(payload))
+    return 0
+
+
+def routes_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+) -> int:
+    """The `routes` handler: load both registries, print the routes. Read-only."""
+
+    resolved = ag_config.load() if config is None else config
+    path = _named_registry(args, resolved.home / "routes.toml")
+    payload = _select(routes_payload(path), "routes", "route", args.route)
+    runtime.output.primary(payload if runtime.json_mode else render_routes(payload))
+    return 0
+
+
+def build_cli(cli_identity: CliIdentity | None = None):
+    """Build the registry (resolving its identity when omitted)."""
+
+    registry = CliRegistry(
+        cli_identity or identity(),
+        prog=PROG,
+        description="Read controller and estate state. Read-only: this CLI writes no file, "
+        "takes no lock and reaches no host.",
+        getting_started=("agctl estate", "agctl estate --json"),
+        logging_logger=PROG,
+        unexpected_exceptions="report",
+        expected_exceptions=(ConfigError, OSError, ValueError),
+    )
+    registry.register(
+        VerbSpec(
+            "estate",
+            description="print one row per package: plan state, worktree branch and head, its runs and its gates, "
+            "each field naming its source (read-only)",
+            group="EXPLORATION",
+            examples=("agctl estate", "agctl estate --json", "agctl estate --header"),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--header",),
+                    "print the compact injected estate header instead of the rows: merge candidates, held "
+                    "leases, live runs and handover ages, with bucketed ages so an unchanged estate prints "
+                    "identical text (hard cap 4096 bytes)",
+                    group="OUTPUT CONTROL",
+                    parser_kwargs={"action": "store_true"},
+                ),
+            ),
+            handler=_estate,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "providers",
+            description="print the loaded provider registry: each provider's service facts, its "
+            "documented default effort (never inherited) and each account's credential readiness, "
+            "reported separately from any model availability (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl providers",
+                "agctl providers --json",
+                "agctl providers --provider opendesign",
+                "agctl providers --registry ~/controller/providers.toml",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--registry",),
+                    "the provider registry file to load (default: $CONTROLLER_HOME/providers.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--provider",),
+                    "print only this provider; an undeclared id is refused (exit 2) naming it",
+                    group="OUTPUT CONTROL",
+                    metavar="ID",
+                ),
+            ),
+            handler=providers_view,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "routes",
+            description="print the loaded route registry, each route's effort marked as its own "
+            "stated choice and never as an inherited default (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl routes",
+                "agctl routes --json",
+                "agctl routes --route impl-github2-luna",
+                "agctl routes --registry ~/controller/routes.toml",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--registry",),
+                    "the route registry file to load (default: $CONTROLLER_HOME/routes.toml); its "
+                    "providers.toml neighbour supplies the provider registry",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--route",),
+                    "print only this route; an undeclared id is refused (exit 2) naming it",
+                    group="OUTPUT CONTROL",
+                    metavar="ID",
+                ),
+            ),
+            handler=routes_view,
+        ),
+    )
+    return registry.build()
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        app = build_cli()
+    except VersionLookupError as error:
+        print(f"[ERROR] {PROG}: {error}", file=sys.stderr)
+        return 2
+    return app.run(argv=argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -290,9 +290,17 @@ class ImageContractTests(unittest.TestCase):
             self.assertEqual(lane["environment"], "tester-unified-rust", name)
             self.assertEqual(lane["network"], "none", name)
             if name == "conformance":
-                # The Python tests call no cargo: standard library only, run from the mounted tree.
-                self.assertIn("python3 -B -I", lane["argv"][-1], name)
-                self.assertNotIn("cargo", lane["argv"][-1], name)
+                # The lane builds the probe offline and locked, then runs its own stdlib-only
+                # Python suite from the mounted tree.
+                command = lane["argv"][-1]
+                self.assertIn("python3 -B -I", command, name)
+                for line in command.splitlines():
+                    if "cargo" not in line:
+                        continue
+                    self.assertIn("tools/cargo-offline.sh", line, name)
+                    if " build " in line or " metadata " in line:
+                        self.assertIn("--locked", line, name)
+                        self.assertIn("--offline", line, name)
                 continue
             if name == "assay-r1":
                 # The judge lane's command lives in assay.toml; its cargo calls must be locked and offline.
@@ -322,7 +330,7 @@ class ImageContractTests(unittest.TestCase):
 
         central = tomllib.loads((REPO_ROOT / "run-gate.root.toml").read_text(encoding="utf-8"))
         environment = central["environments"]["tester-unified-rust"]
-        self.assertEqual(environment["image"], "tester-unified-rust:rs-20261118")
+        self.assertEqual(environment["image"], "tester-unified-rust:rs-20261124b")
         self.assertEqual(environment["cgroup_slice_env"], "CGROUP_PARENT_DEV_GATES")
         self.assertEqual(environment["network"], "none")
 
@@ -361,6 +369,7 @@ class ImageContractTests(unittest.TestCase):
             "crates/kernel": (92.0, 93.0),
             "crates/model": (97.0, 96.0),
             "crates/proto": (98.0, 96.0),
+            "crates/serve": (98.0, 96.0),
             "crates/store": (94.0, 93.0),
         }
         self.assertEqual(set(ratchet), set(floors))
@@ -376,15 +385,8 @@ class ImageContractTests(unittest.TestCase):
         self.assertEqual(bans["multiple-versions"], "deny")
         self.assertEqual(bans["wildcards"], "deny")
         self.assertTrue(bans["allow-wildcard-paths"])
-        self.assertEqual(
-            [(item["crate"], item["reason"]) for item in bans["skip"]],
-            [
-                (
-                    "winnow@0.7.15",
-                    "toml 0.9.8 and toml_parser 1.1.5 resolve separate winnow lines in the imported sampler lock",
-                )
-            ],
-        )
+        # The lock has one version per crate since P-hostobs-08 dropped toml, so no skip is needed.
+        self.assertEqual(bans.get("skip", []), [])
 
     def test_bootstrap_does_not_vendor_crates(self) -> None:
         self.assertFalse((HOSTOBS_ROOT / "vendor").exists())

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Resume recently finished Codex runs stopped by a usage limit.
 # Usage: resume-usage-limited.sh [--dry-run] [--runs-dir DIR] [--skip RUN]...
 set -uo pipefail
@@ -189,7 +190,7 @@ while IFS= read -r -d '' run_file; do
   fi
   if [[ ! -f $runs_dir/$run.route ]]; then echo "SKIP $run (no route sidecar)"; continue; fi
   IFS= read -r route < "$runs_dir/$run.route" || true
-  case $route in luna|deepseek|deepseek-volker|deepseek-github2) ;; *) echo "SKIP $run (invalid route sidecar)"; continue ;; esac
+  case $route in sol|luna|deepseek|deepseek-volker|deepseek-github2) ;; *) echo "SKIP $run (invalid route sidecar)"; continue ;; esac
   thread_id=$(thread_id_from_stream "$run_file")
   if [[ -z $thread_id ]]; then echo "SKIP $run (no thread id)"; continue; fi
   if (( dry_run )); then
