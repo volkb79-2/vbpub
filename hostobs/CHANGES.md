@@ -6,6 +6,9 @@
   through a signalfd in the existing poll loop, and runs the same graceful close path as an
   internal stop. Connected clients receive `closing shutting-down`; the probe exits 0 within
   2 × `tick_ms`, closing open spans with inferred abandoned ends.
+- **Removed (HOB-109):** the unused issuer-keyed `SpanTable`, its empty `EventsStore` compatibility
+  storage and counters, and its API tests. Connection-owned annotation spans and their tests are
+  unchanged.
 
 ### Added (P5b-3 bounded history and process query serving; `HOB-54` stays open)
 

@@ -42,8 +42,8 @@ holds the full bodies.
 | HOB-33 | The single writer is a design property (one `Store` owns the queue), not something a test can observe: no lane starts two writers on one directory | Minor | OPEN (daemon package) |
 | HOB-34 | Retirement only knows the incarnations this store's own segments name, so a consumer holding an incarnation outside the store (a spool, a reply in flight) cannot prevent `retire` from freeing it | Minor | OPEN (documented limit) |
 | HOB-35 | The events ring is RAM-only: its displacement is counted but not persisted, so a consumer that restarts knows how many events it lost, not which | Minor | OPEN |
-| HOB-36 | Events are keyed by `(issuer, key)` strings rather than dictionary incarnations, so an event's cgroup identity is a label a caller supplies, not an identity the store can validate | Minor | OPEN (probe package) |
-| HOB-37 | Span abandonment is a caller call (`abandon_issuer`); nothing in the store ties it to an incarnation disappearing, so `inferred: true` closes only happen when the caller loops over them | Minor | OPEN (probe package) |
+| HOB-36 | Event issuer labels are caller-supplied, not validated incarnations | Minor | OPEN (probe package) |
+| HOB-37 | Connection-owned spans remain open after their issuer's cgroup incarnation disappears | Minor | OPEN (probe package) |
 | HOB-38 | A full writer queue always drops the oldest job; there is no blocking or sample-shedding policy, which is a product choice to revisit with the probe's own loop | Minor | OPEN (probe package) |
 | HOB-39 | A range answer is the stored payload bytes (a whole `proto` BLOCK) plus the record's time and incarnations, not decoded `model` values with quality codes: the join needs `proto`/`model`, which `HOB-27` forbids | Major | OPEN (folded into the HOB-62 history read-view design) |
 | HOB-40 | No focus tier is configured by `plan_v4`; the tier machinery accepts one, but the plan does not yet say what a focus tier keeps | Minor | OPEN (plan decision) |
@@ -100,7 +100,7 @@ holds the full bodies.
 | HOB-106 | Event issuer cgroup attribution is not verified against a sampled cgroup | Major | OPEN (consumer policy and verified peer binding) |
 | HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
-| HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | OPEN (M3 B5) |
+| HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
 
 ---
 
@@ -550,34 +550,32 @@ in-process.
 consumer contract that states the count is per-process, plus a test that pins whichever is
 decided for a restart.
 
-## HOB-36 — Events are keyed by strings, not by validated incarnations
+## HOB-36 — Event issuer labels are not validated incarnations
 
-**Where:** `crates/store/src/events.rs` (`Event::new`, `SpanTable`).
+**Where:** `crates/store/src/events.rs` (`Event::new`).
 
-An event's `issuer` is a caller-supplied string bounded to 128 bytes, and spans are keyed by
-`(issuer, key)`. §C.4's issuer is a cgroup incarnation, and the store cannot validate one
-(it must not depend on `model`'s registry, `HOB-27`), so an issuer string that names a
-different incarnation than the caller meant — or that two issuers happen to share — merges
-their spans. A consumer that derives the issuer string from the identity (`<boot>-<pid>-
-<starttime>`, say) gets the right behaviour; the store cannot check that it did.
+An event's `issuer` is a caller-supplied string bounded to 128 bytes. §C.4's issuer is a cgroup
+incarnation, and the store cannot validate one (it must not depend on `model`'s registry,
+`HOB-27`), so an event can carry a label for a different incarnation than its caller intended.
+Open spans are owned by connection and effective event key; issuer strings do not merge their
+ownership.
 
-**Exit criteria.** An issuer identity the store can validate (a dictionary id, once the probe
-owns the join between `model`'s incarnations and the store's dictionary), with a test that two
-incarnations reusing one path never merge their spans.
+**Exit criteria.** Carry a validated incarnation identity into stored event records, or define
+the consumer contract for the issuer label, with a test that distinguishes two incarnations
+reusing one path.
 
-## HOB-37 — Span abandonment is a caller's loop
+## HOB-37 — Span abandonment is tied to connection close, not issuer disappearance
 
-**Where:** `crates/store/src/events.rs` (`SpanTable::abandon_issuer`), `crates/store/src/store.rs`.
+**Where:** `crates/store/src/events.rs` (`ConnectionSpanTable`), `crates/store/src/annotate.rs`.
 
-`abandon_issuer` produces the inferred `abandoned` end events for one issuer's open spans, and
-`Store` exposes the table, but nothing ties abandonment to an incarnation disappearing: the
-probe's scan round has to notice the disappearance and call it. If it does not, spans stay open
-until the per-issuer bound refuses new ones, which is a visible refusal rather than silent loss
-— but the `inferred: true` record the plan requires then never exists.
+The annotation engine writes inferred `abandoned` end events when a connection closes. It does
+not close that connection's spans when the issuer's cgroup incarnation disappears while the
+connection remains open, so those spans can remain open until connection close or the per-uid
+bound refuses another begin.
 
-**Exit criteria.** A round-taking entry point (`Store::end_round(disappeared: &[issuer])`) that
-abandons automatically, with a test that a vanished issuer's spans are closed as inferred and
-that a *live* issuer's are not (`HOB-7`'s one-absent-scan rule).
+**Exit criteria.** Connect sampled incarnation disappearance to connection-owned spans through
+an explicit lifecycle boundary, with a test that a vanished issuer's spans are closed as
+inferred while a live issuer's spans remain open (`HOB-7`'s one-absent-scan rule).
 
 ## HOB-38 — A full writer queue drops the oldest job, always
 
@@ -1675,19 +1673,6 @@ first so the internal shutdown path has the required signal behavior before writ
 introduced.
 
 Source: M3 B5 operator decision, 2026-11-26.
-
-## HOB-109 — `SpanTable` has no production caller after M3 B5
-
-**Where:** `crates/store/src/events.rs` (`SpanTable`) and `crates/store/src/annotate.rs`.
-
-The legacy issuer-keyed `SpanTable` remains for its existing API and tests, but M3 B5 production
-annotation uses the new connection-keyed span table. No production caller uses `SpanTable` after
-this package.
-
-**Exit criteria.** Remove `SpanTable` in a separately scoped cleanup once no compatibility caller
-depends on it; keep its tests until the API is removed.
-
-Source: M3 B5.
 
 ## HOB-110 — Accepted point has no idle-arm test
 
