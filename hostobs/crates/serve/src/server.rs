@@ -6035,7 +6035,7 @@ mod tests {
 
         let mut backend = FixedBackend::new();
         backend.procs_open.insert(source_request.clone(), Ok(view.clone()));
-        backend.procs_read.insert((view.id, 0), Ok(Some(proc_row(10, 10, 1)));
+        backend.procs_read.insert((view.id, 0), Ok(Some(proc_row(10, 10, 1))));
         backend.procs_read.insert((view.id, 1), Ok(None));
         expect(backend, Code::Internal);
 

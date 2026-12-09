@@ -1494,6 +1494,7 @@ mod tests {
     use crate::codes::{Code, Detail};
     use crate::encode::{
         closing_evt, control_frame, error_line, rep_error, server_prefix, unknown_mode_line,
+        EndReason,
     };
     use crate::limits::{ConnLimits, Level, LevelLimits, ProbeLimits};
     use crate::registry::{Delivery, SelectionStreams, StreamLimits};
@@ -4540,5 +4541,97 @@ mod tests {
         assert_eq!(rig.conn.bytes_written(), written, "run {run}");
         assert_eq!(rig.conn.close_code(), code, "run {run}");
         assert!(!rig.conn.has_final(), "run {run}");
+    }
+
+    fn query_block(rig: &Rig) -> Arc<[u8]> {
+        crate::tick::query_block(
+            current_data(5),
+            BlockBounds {
+                max_rows: rig.limits.probe.max_rows,
+                max_block_bytes: rig.limits.probe.max_block_bytes,
+            },
+        )
+        .expect("query block")
+    }
+
+    /// A query's REP, BLOCK and END reach the client in that order: the END counts the block it
+    /// follows and echoes the cursor the server reserved for the page after it.
+    #[test]
+    fn conn_query_block_then_end_echoes_the_cursor_and_counts_the_block() {
+        let mut rig = Rig::new(Level::Observe);
+        let block = query_block(&rig);
+        rig.conn.push_query_rep(2, "{\"result\":{}}", 0, &mut rig.hub);
+        assert_eq!(
+            rig.conn.push_query_block(2, block, 0, &mut rig.hub),
+            QueryOutcome::Queued
+        );
+        rig.conn.push_query_end(
+            2,
+            EndReason::Complete,
+            Some("c0000000000000001"),
+            0,
+            &mut rig.hub,
+        );
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 2));
+        assert_eq!((raw[1].0, raw[1].1), (FrameType::Block.code(), 2));
+        assert_eq!((raw[2].0, raw[2].1), (FrameType::End.code(), 2));
+        assert!(text(payload(&raw[0].2)).contains("\"result\""));
+        let (ok, blocks, dropped, _) = end_info(&raw[2].2);
+        assert!(ok);
+        assert_eq!((blocks, dropped), (1, 0));
+        assert!(text(payload(&raw[2].2)).contains("\"next\":\"c0000000000000001\""));
+    }
+
+    /// A failure after the page body is an error END that still counts the queued BLOCK: the
+    /// client keeps the block it received and learns the page will not finish cleanly.
+    #[test]
+    fn conn_query_end_error_after_block_keeps_the_block_count() {
+        let mut rig = Rig::new(Level::Observe);
+        let block = query_block(&rig);
+        rig.conn.push_query_rep(3, "{\"result\":{}}", 0, &mut rig.hub);
+        assert_eq!(
+            rig.conn.push_query_block(3, block, 0, &mut rig.hub),
+            QueryOutcome::Queued
+        );
+        rig.conn
+            .push_query_end_error(3, Code::Internal, &Detail::Empty, 0, &mut rig.hub);
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_end_error(&raw[2].2, 1, 0, Code::Internal);
+    }
+
+    /// A BLOCK the Query pool refuses is not counted by the END that follows it: backpressure
+    /// refuses the body and the terminal END reports the blocks that were actually queued.
+    #[test]
+    fn conn_query_refused_block_is_not_counted_by_the_end() {
+        let mut limits = limits(Level::Observe);
+        limits.probe.query_queue_bytes = 512;
+        limits.probe.client_queue_bytes = 512;
+        let mut rig = Rig::with(Level::Observe, limits);
+        let block = query_block(&rig);
+        rig.conn.push_query_rep(4, "{\"result\":{}}", 0, &mut rig.hub);
+        let mut queued: u32 = 0;
+        let mut refused = false;
+        for _ in 0..64 {
+            match rig.conn.push_query_block(4, block.clone(), 0, &mut rig.hub) {
+                QueryOutcome::Queued => queued += 1,
+                QueryOutcome::Backpressure(bytes) => {
+                    assert!(!bytes.is_empty(), "a refused block is returned intact");
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(refused, "the connection's query pool eventually refuses");
+        rig.conn.push_query_end(4, EndReason::Complete, None, 0, &mut rig.hub);
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        let last = raw.last().expect("END");
+        assert_eq!(last.0, FrameType::End.code());
+        assert_end_ok(&last.2, queued, 0, "complete");
     }
 }
