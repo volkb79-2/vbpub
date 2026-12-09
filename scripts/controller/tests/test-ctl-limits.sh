@@ -462,7 +462,11 @@ for reader_case in missing crash malformed hang; do
     fail "$reader_case limits reader prevented or delayed the launch"
   fi
   [[ ! -s $ROOT/reader-$reader_case.out ]] || fail "$reader_case reader leaked to stdout"
-  [[ ! -s $ROOT/reader-$reader_case.err ]] || fail "$reader_case reader error was not discarded"
+  if [[ -s $ROOT/reader-$reader_case.err ]]; then
+    printf '%s\n' "--- $reader_case launcher stderr ---" >&2
+    sed -n '1,20p' -- "$ROOT/reader-$reader_case.err" >&2
+    fail "$reader_case reader error was not discarded"
+  fi
   contains "$READER_RUNS/reader-$reader_case.done" 'EXIT=0' \
     "$reader_case reader did not leave the normal launch outcome"
 done
