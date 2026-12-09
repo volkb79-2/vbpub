@@ -6117,17 +6117,17 @@ mod tests {
     }
 
     /// One refused `series_batch` request: exactly one error REP and no BLOCK.
-    fn refuse_series(
-        mut d: Driver,
-        corr: u32,
-        args: &str,
-    ) -> (Driver, Vec<(u8, u32, Vec<u8>)>) {
+    fn refuse_series(mut d: Driver, corr: u32, args: &str) -> (Driver, Vec<(u8, u32, Vec<u8>)>) {
         let id = d.open(Level::Observe, 1);
         d.ready(id);
         d.send(id, &request(corr, "series_batch", args));
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
-        assert_eq!(raw.len(), 1, "a refused series request answers one REP, no BLOCK");
+        assert_eq!(
+            raw.len(),
+            1,
+            "a refused series request answers one REP, no BLOCK"
+        );
         assert_eq!(raw[0].0, FrameType::Rep.code());
         assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
         d.server.finish(id);
@@ -6165,11 +6165,7 @@ mod tests {
         let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
         assert!(is_error(&raw[0].2, Code::Internal));
         assert_eq!(
-            d.server
-                .backend()
-                .released
-                .borrow()
-                .as_slice(),
+            d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Series(SeriesViewId(11))]
         );
         assert_clean(&d, "series unordered view");
@@ -6279,11 +6275,7 @@ mod tests {
         let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
         assert!(is_error(&raw[0].2, Code::Internal));
         assert_eq!(
-            d.server
-                .backend()
-                .released
-                .borrow()
-                .as_slice(),
+            d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Series(SeriesViewId(11))]
         );
         assert_eq!(d.server.cursor_count(), 0);
@@ -6317,11 +6309,7 @@ mod tests {
             0
         );
         assert_eq!(
-            d.server
-                .backend()
-                .released
-                .borrow()
-                .as_slice(),
+            d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Series(SeriesViewId(11))]
         );
         assert_clean(&d, "series block contradiction");
@@ -6343,11 +6331,7 @@ mod tests {
             0
         );
         assert_eq!(
-            d.server
-                .backend()
-                .released
-                .borrow()
-                .as_slice(),
+            d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Series(SeriesViewId(11))]
         );
         assert_eq!(d.server.cursor_count(), MAX_CURSOR_ENTRIES);
@@ -6377,7 +6361,11 @@ mod tests {
         );
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
-        assert_eq!(raw.len(), 1, "an oversized first row answers one REP, no BLOCK");
+        assert_eq!(
+            raw.len(),
+            1,
+            "an oversized first row answers one REP, no BLOCK"
+        );
         assert!(is_error(&raw[0].2, Code::Internal));
         assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
         assert_eq!(
@@ -6436,7 +6424,11 @@ mod tests {
         );
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
-        assert_eq!(raw.len(), 1, "a full cursor table answers one REP, no BLOCK");
+        assert_eq!(
+            raw.len(),
+            1,
+            "a full cursor table answers one REP, no BLOCK"
+        );
         assert!(is_error(&raw[0].2, Code::Budget));
         assert!(text(&raw[0].2).contains("\"pool\":\"cursors\""));
         assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
