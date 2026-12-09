@@ -23,11 +23,11 @@ renders.
   provisioning, run by ciu on every `ciu up` (S9.1 `post_compose`).
 - `docker-compose.yml` — legacy plain-compose fallback, carrying ABSOLUTE
   PHYSICAL host paths (DooD) and hand-inlined governance caps. It does not
-  include the live shared ingress or Calls media routing; CIU is the supported
+  include the live shared ingress or direct Calls host publication; CIU is the supported
   deployment path for this instance.
 - `docs/DESIGN-GUIDE.md` — why this endpoint is public with managed users,
-  which data leaves the instance, and how Calls media is routed.
-- `docs/CONSUMERS.md` — how members use Calls and what the edge firewall needs.
+  which data leaves the instance, and how Calls media is published.
+- `docs/CONSUMERS.md` — how members use Calls and what the host/provider firewalls need.
 
 ## Deploy (ciu-managed — the ONLY supported path)
 
@@ -37,8 +37,18 @@ ciu env generate --root-folder /workspaces/vbpub/voice-screen-share/mattermost-s
 ciu up --dir voice-screen-share/mattermost-server --yes
 ```
 
-(The flag is `--root-folder`; ciu 7.15 has no `--define-root`. This root declares
-no deployment profile, so a bare `ciu up` selects nothing: always pass `--dir`.)
+Calls publishes host TCP+UDP 8443 directly. On a host whose tls-edge still has
+the 3.x Calls preset enabled, follow [Calls cut-over](MIGRATION.md#calls-cut-over)
+before `ciu up`.
+
+(The flag is `--root-folder`; ciu 7.15 has no `--define-root`. This root is
+`standalone_root = true` (`ciu.global.defaults.toml.j2:47`), so root resolution stops
+here (`ciu/src/ciu/workspace.py:84-117`), and this root's shipped config registers no
+`[deploy.phases]` entry: a bare `ciu up` in this directory selects nothing, prints
+`No phases/stacks selected to deploy` and exits 0 (`ciu/src/ciu/deploy.py:2841-2848`,
+the `cwd == root` case CIU-231 leaves at rc 0, `deploy.py:2792-2795`). CIU-231's exit-2
+refusal with the `ciu up --dir .` remedy covers a stack directory of a larger
+multi-stack root, not a root invocation. Always pass `--dir` explicitly.)
 
 **Location (MM-MOVE, 2026-10-07).** This directory used to be `nyxloom/mattermost`,
 a sub-stack of nyxloom's ciu root. It is now its OWN standalone ciu root at the
@@ -51,7 +61,8 @@ area (`<vbpub>/voice-screen-share/mattermost-server`). ciu derives the instance 
 from the physical checkout path, so the id, compose project, container names and
 network change with the move; the gitignored state (`vol-*`, `.ciu/`) is carried
 by `MIGRATION.md` / `migrate-to-voice-screen-share.sh`. Calls is ON by default and
-agrees with tls-edge (public TCP+UDP 8443; see `tests/test_calls_defaults_agree.py`).
+the rendered stack publishes TCP+UDP 8443 directly on the host when public exposure is
+enabled (see `tests/test_calls_media_contract.py`).
 
 **Folder name (MM-RENAME, 2026-10-07).** The folder was renamed `mattermost/` to
 `mattermost-server/` for clarity. Only the project FOLDER changed: the ciu
@@ -335,7 +346,7 @@ self-signup, and OAuth "surely defaulting off" — were the two that were wrong.
 |---|---|---|---|
 | `MM_TEAMSETTINGS_ENABLEUSERCREATION` | `true` | `false` | `POST /api/v4/users` unauthenticated → **403** `no_open_server`, but `POST /api/v4/users?iid=<team invite_id>` → **201 CREATED**. `ENABLEOPENSERVER=false` closes the bare signup route and nothing else. |
 | `MM_SERVICESETTINGS_ENABLEOAUTHSERVICEPROVIDER` | unset | `false` | The default is **`true`**. Team Edition ships an OAuth2 authorization server switched on — a second credential factory behind the one human admin login. |
-| `MM_RATELIMITSETTINGS_ENABLE` (+ `PERSEC`/`MAXBURST`/`MEMORYSTORESIZE`/keying) | unset | `true` (10/100/10000) | `RateLimitSettings.Enable` defaults **false**, and tls-edge does not compensate: its only entrypoint middleware is `secure-headers`, and `rateLimit` sits under ARCHITECTURE.md **F5 "Partially implemented"** with no definition in `edge-proxy/conf.d/middlewares.yml`. App-level is the only limiter in the path — which is also the shape `../ntfy/server.yml` already uses. |
+| `MM_RATELIMITSETTINGS_ENABLE` (+ `PERSEC`/`MAXBURST`/`MEMORYSTORESIZE`/keying) | unset | `true` (10/100/10000) | `RateLimitSettings.Enable` defaults **false**, and tls-edge does not compensate: its only entrypoint middleware is `secure-headers`, and `rateLimit` sits under ARCHITECTURE.md **F5 "Partially implemented"** with no definition in `ciu-stack/conf.d/middlewares.yml`. App-level is the only limiter in the path — which is also the shape `../ntfy/server.yml` already uses. |
 | `MM_SERVICESETTINGS_SESSIONLENGTHWEBINHOURS` | unset | `168` | Default **4320 hours = 180 days**. A browser session stolen once stayed valid for half a year. |
 | `MM_PRIVACYSETTINGS_SHOWEMAILADDRESS` / `SHOWFULLNAME` | unset | `false` | Both default **true**: any authenticated account — including `nyxloom-installer`, whose credential is meant to live on a third-party install host — read every other account's address from `GET /api/v4/users/username/<name>`. After the change the same call returns `email: ""`. **Partial, stated as such:** `roles` is *not* covered by `PrivacySettings` and still comes back, so an authenticated caller can still tell which account is the system admin. Closing that would mean a permissions-scheme change, not a config flag. |
 | `MM_SERVICESETTINGS_ENABLEEMAILINVITATIONS` | unset | `false` | Defaults **true**. Inert without SMTP, but it is the other invite surface and nothing but the absence of SMTP was stopping it. |
@@ -415,9 +426,9 @@ greyed out, and *verifying* hardening means reading the running config
   are disabled. Outgoing webhooks, slash commands, diagnostics reporting,
   security-fix alerts, email (no SMTP is configured), and the OAuth2
   authorization server are disabled.
-- Calls uses Mattermost's integrated media service. The public edge forwards
-  TCP and UDP on port 8443 to the Calls listener in this Mattermost container;
-  it does not use an external media provider. See the
+- Calls uses Mattermost's integrated media service. The host publishes TCP and
+  UDP on port 8443 directly to the Calls listener in the Mattermost container;
+  it does not use an external media provider or an edge L4 hop. See the
   [Calls design](docs/DESIGN-GUIDE.md#calls-media-path).
 - **File attachments: ON as of nyxloom-P111** (`enable_file_attachments`,
   its own declared flag, same shape as `enable_user_access_tokens` below).
@@ -448,8 +459,8 @@ service private again, change that value to `false` and run the supported
 `ciu up --dir voice-screen-share/mattermost-server --yes` workflow. That removes the edge route and
 restores the internal `SiteURL`; it also makes the service unavailable to
 clients outside the host. Account provisioning is independent of this network
-switch. Calls additionally needs the edge's TCP and UDP media route; see the
-[consumer guide](docs/CONSUMERS.md) before changing that topology.
+switch. Calls host ports and `MM_CALLS_*` environment settings are gated by the
+same flag and disappear with it; see the [consumer guide](docs/CONSUMERS.md).
 
 ## Outbound requests and diagnostics
 

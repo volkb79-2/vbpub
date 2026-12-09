@@ -796,6 +796,7 @@ def load_config(
         with project_config_path.open("rb") as handle:
             document = tomllib.load(handle)
         project_raw = document["project"]
+        runner_raw = document.get("runner", {})
         steps_raw = document["steps"]
         project_root = project_config_path.parent.resolve()
         try:
@@ -813,7 +814,10 @@ def load_config(
         }
         runner_steps = {
             step_name: replace(
-                _runner_parse_step({"steps": steps_raw}, step_name),
+                _runner_parse_step(
+                    {"runner": runner_raw, "steps": steps_raw},
+                    step_name,
+                ),
                 registries=list(forge.targets.registry),
             )
             for step_name in steps_raw
@@ -2209,6 +2213,13 @@ def cleanup_project_step(
         # resolved credential is the authority for this clean step.
         step_env["GITHUB_PUSH_PAT"] = publisher_token
     step = _build_step_config("clean", project.steps["clean"])
+    parsed_clean = (project.runner_steps or {}).get("clean")
+    if parsed_clean is not None:
+        step = replace(
+            step,
+            no_progress_timeout_seconds=parsed_clean.no_progress_timeout_seconds,
+            no_progress_timeout_source=parsed_clean.no_progress_timeout_source,
+        )
     from cmru.runner import execute_step
     protected_env: dict[str, Optional[str]] = {
         "CMRU_RELEASE_COMMIT": None,
@@ -8028,6 +8039,212 @@ def _announce_gates_skipped(release_names: Sequence[str], reason: Optional[str])
         log_info(f"{name}: phase run-tests: skipped (operator: {reason})")
 
 
+def _resolve_versions_for_release(
+    repo_root: Path, candidate_root: Path, vargs, release_names: Sequence[str], *, expected_base: str,
+) -> bool:
+    """Resolve and commit version inputs only when the release option requests it."""
+    if getattr(vargs, "_release_versions_resolved", False):
+        return True
+    if not getattr(vargs, "resolve_versions", False) or not release_names:
+        return False
+
+    # release never resolves implicitly; this asks for it once.
+    dry_run = bool(getattr(vargs, "dry_run", False))
+    head = _git(repo_root, "rev-parse", "HEAD")
+    if head != expected_base:
+        raise UnsafeRecord(
+            "--resolve-versions requires the untouched committed release base; "
+            f"candidate HEAD is {head[:12]}, expected {expected_base[:12]}"
+        )
+    changed = _worktree_changed_paths(repo_root)
+    if changed:
+        raise RefusedBeforeChange(
+            "--resolve-versions requires a clean release candidate before resolution; "
+            "changed paths: " + ", ".join(changed[:8])
+        )
+
+    config_reference = getattr(vargs, "config", None)
+    if not config_reference:
+        raise UnsafeRecord(
+            "release transaction did not receive its pinned CMRU config path"
+        )
+    config_path = Path(config_reference).expanduser()
+    if not config_path.is_absolute():
+        config_path = candidate_root / config_path
+    resolved_config = config_path.resolve()
+    try:
+        resolved_config.relative_to(candidate_root.resolve())
+    except ValueError as exc:
+        raise RefusedBeforeChange(
+            "--resolve-versions requires the selected CMRU config to be committed "
+            "inside the release transaction; resolve external config before release"
+        ) from exc
+    config_path = resolved_config
+    config_relative = config_path.relative_to(candidate_root.resolve())
+    if not _git(
+        candidate_root, "ls-tree", "--name-only", expected_base,
+        "--", config_relative.as_posix(),
+    ):
+        raise RefusedBeforeChange(
+            "--resolve-versions requires the selected CMRU config to be tracked at the "
+            "release transaction's committed base"
+        )
+    argv = ["resolve"]
+    argv.extend(("--config", str(config_path)))
+    if dry_run:
+        argv.append("--dry-run")
+
+    from cmru.versions import main as versions_main
+
+    log_info(
+        "Resolving versions in the committed release candidate"
+        + (" (dry run)" if dry_run else "")
+    )
+    result = versions_main(argv)
+    if result not in (None, 0):
+        raise SystemExit(result)
+    vargs._release_versions_resolved = True
+    if dry_run:
+        return True
+
+    changed = _worktree_changed_paths(repo_root)
+    if not changed:
+        return True
+    subprocess.run(["git", "add", "-A", "--", *changed], cwd=repo_root, check=True)
+    run_local_git(
+        repo_root, "commit", "-m", "chore: resolve versions for release",
+        "-m", f"{RELEASE_CANDIDATE_TRAILER}: version resolution", check=True,
+    )
+    log_info("Committed resolved version inputs to the release candidate")
+    return True
+
+
+def _release_dev_build_internal_targets(
+    config_path: Path | None, candidate_root: Path, configs, project_names: Sequence[str],
+) -> list[tuple[str, str]]:
+    """Find selected internal targets whose committed records carry dev-build."""
+    from cmru.version_config import deep_merge_versions, parse_versions_section
+    from cmru.version import ReleasePlanRefused
+
+    def versions_at(path: Path) -> dict:
+        try:
+            contents = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        except UnicodeDecodeError as exc:
+            raise ReleasePlanRefused(
+                f"cannot decode release version records in {path}: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise ReleasePlanRefused(
+                f"cannot read release version records from {path}: {exc}"
+            ) from exc
+        try:
+            document = tomllib.loads(contents)
+            return parse_versions_section(
+                document.get("versions"), f"{path} [versions]",
+            )
+        except (tomllib.TOMLDecodeError, ValueError) as exc:
+            raise ReleasePlanRefused(
+                f"cannot parse release version records in {path}: {exc}"
+            ) from exc
+
+    root_versions = (
+        versions_at(config_path)
+        if config_path is not None and config_path.name == ORCHESTRATION_CONFIG_FILENAME else {}
+    )
+    root_targets = root_versions.get("targets", {})
+    if not isinstance(root_targets, dict):
+        root_targets = {}
+    records: list[tuple[str, str]] = []
+    root_dev_targets: set[str] = set()
+    reason = (
+        "the internal pin was selected in the dev-build regime and does not prove "
+        "a released artifact"
+    )
+
+    def is_internal_dev(target: object) -> bool:
+        if not isinstance(target, dict):
+            return False
+        oci = target.get("oci")
+        resolved = target.get("resolved")
+        return (
+            isinstance(oci, dict) and oci.get("internal", False) is True
+            and isinstance(resolved, dict)
+            and resolved.get("resolved_regime") == "dev-build"
+        )
+
+    for target_id, target in root_targets.items():
+        if is_internal_dev(target):
+            root_dev_targets.add(target_id)
+            records.append((f"root:{target_id}", reason))
+
+    for name in project_names:
+        project = configs.get(name) if isinstance(configs, Mapping) else None
+        project_root = getattr(project, "project_root", None)
+        if project_root is None:
+            project_config = candidate_root / name / PROJECT_CONFIG_FILENAME
+        else:
+            project_root = Path(project_root)
+            if not project_root.is_absolute():
+                project_root = candidate_root / project_root
+            project_config = project_root / PROJECT_CONFIG_FILENAME
+        local_versions = versions_at(project_config)
+        local_targets = local_versions.get("targets", {})
+        if not isinstance(local_targets, dict):
+            continue
+        for target_id, overlay in local_targets.items():
+            base = root_targets.get(target_id, {})
+            merged = deep_merge_versions(
+                base if isinstance(base, dict) else {},
+                overlay if isinstance(overlay, dict) else {},
+            )
+            if not is_internal_dev(merged):
+                continue
+            # A local declaration that inherits the same root record does not
+            # create another affected target; report the shared record once.
+            if target_id in root_dev_targets and not (
+                isinstance(overlay, dict) and "resolved" in overlay
+            ):
+                continue
+            records.append((f"{name}:{target_id}", reason))
+    return records
+
+
+def _check_release_dev_versions(
+    config_path: Path | None, candidate_root: Path, configs, project_names: Sequence[str], vargs,
+) -> None:
+    """Refuse internal dev-build pins unless this release explicitly accepts them."""
+    from cmru.version import ReleasePlanRefused
+
+    if not project_names or (
+        getattr(vargs, "dry_run", False)
+        and getattr(vargs, "resolve_versions", False)
+    ):
+        return
+    affected = _release_dev_build_internal_targets(
+        config_path, candidate_root, configs, project_names,
+    )
+    if not affected:
+        return
+    if getattr(vargs, "allow_dev_versions", False):
+        for target, reason in affected:
+            log_warn(
+                "release override --allow-dev-versions: "
+                f"{target} has resolved_regime=dev-build; reason: {reason}"
+            )
+        return
+    details = "; ".join(
+        f"{target} (resolved_regime=dev-build): {reason}"
+        for target, reason in affected
+    )
+    raise ReleasePlanRefused(
+        "release refuses dev-build records for internal target(s): " + details
+        + ". Run `cmru versions resolve` under the released regime, or pass "
+        "`cmru release --resolve-versions` to refresh inside this transaction."
+    )
+
+
 def _release_child(
     vargs, repo_root: Path, configs, ordered, project_order,
     selected_names: List[str], github_config, env_config, git_auth,
@@ -8085,6 +8302,11 @@ def _release_child(
         log_error(str(exc))
         transaction.mark_plan_refused(repo_root, _transaction_workspace_from_env(repo_root))
         sys.exit(exit_codes.REFUSED)
+    if vargs.dry_run and getattr(vargs, "resolve_versions", False):
+        _resolve_versions_for_release(
+            repo_root, Path(workspace.path), vargs, selected_names,
+            expected_base=workspace.base,
+        )
     if vargs.dry_run:
         # External version strategies read a fact emitted by prepare. Run
         # only that declared input-discovery step in this disposable
@@ -8167,6 +8389,29 @@ def _release_child(
             repo_root, workspace, configs, release_names,
             minor=vargs.minor, major=vargs.major, set_version=vargs.set_version,
             dry_run=vargs.dry_run,
+        )
+    except ReleasePlanRefused as exc:
+        log_error(str(exc))
+        transaction.mark_plan_refused(repo_root, _transaction_workspace_from_env(repo_root))
+        sys.exit(exit_codes.REFUSED)
+
+    # A dry run that requested resolution has already performed its read-only
+    # refresh before external prepare and plan computation. Do not resolve it a
+    # second time here; real releases reach this call after recording the plan.
+    if not getattr(vargs, "_release_versions_resolved", False):
+        _resolve_versions_for_release(
+            repo_root, Path(workspace.path), vargs, release_names,
+            expected_base=workspace.base,
+        )
+    config_reference = getattr(vargs, "config", None)
+    release_config = Path(config_reference).expanduser() if config_reference else None
+    if release_config is not None and not release_config.is_absolute():
+        release_config = Path(workspace.path) / release_config
+    try:
+        _check_release_dev_versions(
+            release_config.resolve() if release_config is not None else None,
+            Path(workspace.path), configs,
+            release_names, vargs,
         )
     except ReleasePlanRefused as exc:
         log_error(str(exc))
@@ -9201,7 +9446,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
 
 
 def _build_cli():
-    from cli_extended import ArgumentSpec, OptionSpec, Requires, VerbGroup, VerbSpec
+    from cli_extended import ArgumentSpec, Conflicts, OptionSpec, Requires, VerbGroup, VerbSpec
     from cmru.cli_support import cmru_registry, target_argument
 
     registry = cmru_registry(
@@ -9227,7 +9472,7 @@ def _build_cli():
     from cmru.tool_deps import tool_deps_cli
     delegated.extend((
         VerbSpec("init", description="Adopt a project with the guided scaffolding wizard.", group=VerbGroup.MODIFICATION.value, mutating=True, delegate=init_cli(), include_json=False, include_progress=False),
-        VerbSpec("versions", description="Derive, resolve, and check declared dependency versions.", group=VerbGroup.MODIFICATION.value, mutating=True, delegate=versions_cli(), include_json=False, include_progress=False),
+        VerbSpec("versions", description="Adopt, resolve, and preview declared dependency versions.", group=VerbGroup.MODIFICATION.value, mutating=True, delegate=versions_cli(), include_json=False, include_progress=False),
         VerbSpec("handler", description="Run a concrete project-step handler.", group=VerbGroup.MODIFICATION.value, mutating=True, delegate=handlers_cli(), include_json=False, include_progress=False),
         VerbSpec("tester-gate", description="Run one command inside tester-unified.", group=VerbGroup.MODIFICATION.value, mutating=True, delegate=tester_gate_cli(), include_json=False, include_progress=False),
         VerbSpec("resolve", description="Resolve a project's latest published artifact.", group=VerbGroup.EXPLORATION.value, delegate=resolve_cli(), include_json=False, include_progress=False),
@@ -9304,6 +9549,8 @@ def _build_cli():
         OptionSpec(("--minor",), "bump minor versions", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="version-override"),
         OptionSpec(("--major",), "bump major versions", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="version-override"),
         OptionSpec(("--set-version",), "set an explicit version (exactly one project must be selected)", metavar="VER", parser_kwargs={"default": None}, mutually_exclusive_group="version-override"),
+        OptionSpec(("--resolve-versions",), "explicitly resolve versions once inside the committed release candidate before building", parser_kwargs={"action": "store_true", "default": False}),
+        OptionSpec(("--allow-dev-versions",), "allow internal targets recorded with resolved_regime=dev-build and print each exception", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--no-build",), "tag and push only; skip build and publish", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--from-worktree",), "release the clean checked-out feature branch when origin/<branch> has the exact same commit; retain the generated origin candidate branch for a PR", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--secret-file",), "explicit root cmru.secret.toml path for this release; another worktree's file is never read automatically", metavar="PATH", parser_kwargs={"default": None}),
@@ -9325,7 +9572,7 @@ def _build_cli():
         config_opt,
         OptionSpec(("--ref",), "git ref used for status comparison", metavar="REF", parser_kwargs={"default": None}),
     )
-    registry.register(VerbSpec("release", description="Release selected projects from an isolated origin/main snapshot, or with --from-worktree from a clean feature branch already pushed to its same-named origin branch.", group=VerbGroup.MIXED.value, arguments=common_target, options=release_options, mutating=True, dry_run=True, include_confirmation=False, include_json=False, include_progress=False, handler=direct()))
+    registry.register(VerbSpec("release", description="Release selected projects from an isolated origin/main snapshot, or with --from-worktree from a clean feature branch already pushed to its same-named origin branch.", group=VerbGroup.MIXED.value, arguments=common_target, options=release_options, mutating=True, dry_run=True, include_confirmation=False, include_json=False, include_progress=False, handler=direct(), constraints=(Conflicts(("--resolve-versions", "--resume"), "a resumed release cannot change its committed version inputs"),)))
     registry.register(VerbSpec("status", description="Preview changed projects and their next versions (read-only).", group=VerbGroup.EXPLORATION.value, arguments=common_target, options=status_options, include_json=True, include_progress=False, handler=direct()))
     cleanup_options = (
         OptionSpec(("--policy",), "apply the configured [cleanup] policy per selected project: delete EVERY <prefix>-v* Release and Git tag except <prefix>-latest, keep_release_tags and (only when max_age_days is set) Releases published within that window; delete the packages in ghcr_delete_packages; run steps.clean and commit", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="cleanup-mode", mutually_exclusive_required=True),

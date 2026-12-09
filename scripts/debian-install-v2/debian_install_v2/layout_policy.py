@@ -94,22 +94,32 @@ def pool_end(disk_sectors: int, swap_extents: list[tuple[int, int]] | tuple[tupl
 #   }
 # --------------------------------------------------------------------------
 
-DATA_KINDS = ("partitions", "lvm")
+DATA_KINDS = ("partitions", "lvm", "none", "subvolumes")
 DATA_FILESYSTEMS = ("btrfs", "ext4", "xfs")
 PART_FILESYSTEMS = DATA_FILESYSTEMS + ("none",)
 LV_FILESYSTEMS = DATA_FILESYSTEMS + ("none",)
+LEGACY_SCHEMA_VERSION = 1
+ROOT_AWARE_SCHEMA_VERSION = 2
+SUBVOLUME_NAME_RE = re.compile(r"@[A-Za-z0-9_.+-]{1,48}")
+# These top-level objects belong to the ISO layout or rollback machinery. A v2
+# data subvolume with one of these names would either collide with the ready
+# layout or look like a rollback state.
+RESERVED_BTRFS_SUBVOLUMES = frozenset({
+    "@swap", "@home", "@root", "@srv", "@www", "@log", "@docker",
+    "@containers", "@postgresql", "@mysql", "@usr-local",
+    "@dr-enroll-src", "@dr-enroll-old",
+})
 LVM_PV_PARTLABEL = "MDT_LVM_PV"
 LINUX_FS_TYPE_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 LINUX_LVM_TYPE_GUID = "E6D6D379-F507-44C2-A23C-238F2A3DF928"
 ZFS_TYPE_GUID = "6A898CC3-1DD2-11B2-99A6-080020736631"
 COW_LABEL = "MDT_COW"
-IOBENCH_PARTLABEL = "iobench-raw"
-DEFAULT_IOBENCH_RAW_GB = 8
+SWAP_SPAN_PARTLABEL = "vbpub-swap-span"
 LVM_EXTENT_MIB = 4
 LABEL_RE = re.compile(r"[A-Za-z0-9_.-]{1,12}")  # xfs limits labels to 12 characters
 LV_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,30}")
 PERCENT_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,2}))?%")
-RESERVED_LABELS = frozenset({"esp", "efi", "boot", "root", "swap", LVM_PV_PARTLABEL, IOBENCH_PARTLABEL})
+RESERVED_LABELS = frozenset({"esp", "efi", "boot", "root", "swap", LVM_PV_PARTLABEL, SWAP_SPAN_PARTLABEL})
 _RESERVED_MOUNT_TREES = (
     "/boot", "/etc", "/usr", "/root", "/tmp", "/proc", "/sys", "/dev", "/run", "/bin", "/sbin", "/lib",
     "/lib64", "/lib32", "/libx32",
@@ -130,6 +140,12 @@ _UNSEEDED_RUNTIME_MOUNT_TREES = (
 # These paths themselves contain or anchor OS state. Child data mounts are
 # allowed unless they intersect one of the protected trees above.
 _RESERVED_MOUNT_POINTS = ("/var", "/var/lib", "/srv", "/home")
+# The ISO layout's excluded mounts (DESIGN-GUIDE D18 plus /usr/local).
+BTRFS_ISO_EXCLUDED_MOUNTS = (
+    "/home", "/root", "/srv", "/var/www", "/var/log",
+    "/var/lib/docker", "/var/lib/containers",
+    "/var/lib/postgresql", "/var/lib/mysql", "/usr/local",
+)
 PREPOPULATED_SYSTEM_MOUNTS: frozenset[str] = frozenset()
 MAX_GIB = 10240
 GPT_MAX_PARTITIONS = 128
@@ -139,11 +155,14 @@ MIN_SECTORS = {"btrfs": 512 * MIB_SECTORS, "xfs": 512 * MIB_SECTORS, "ext4": 64 
 MIN_LV_EXTENTS = 16  # 64 MiB
 PARTITIONING_KEYS = frozenset({"root", "reserve_gb", "data", "iobench_raw_gb"})
 DATA_KEYS = {
+    "none": frozenset({"kind"}),
     "partitions": frozenset({"kind", "volumes"}),
     "lvm": frozenset({"kind", "vg", "pv_size", "vg_free_gib", "volumes"}),
+    "subvolumes": frozenset({"kind", "volumes"}),
 }
 PARTITION_VOLUME_KEYS = frozenset({"size", "fs", "mount", "label", "type", "subvol"})
 LV_VOLUME_KEYS = frozenset({"name", "size", "fs", "mount", "label", "subvol"})
+SUBVOLUME_KEYS = frozenset({"name", "mount", "nocow"})
 REMOVED_KEYS = (
     "disk_layout", "root_max_size_gb", "data_area", "data_partition", "data_lvm", "root_resize_policy",
 )
@@ -213,6 +232,7 @@ class DataVolume:
     mount: str | None
     label: str | None
     ptype: str = "linux"  # raw partitions only: linux | zfs (GPT type GUID)
+    nocow: bool = False  # btrfs subvolume only
 
     @property
     def type_guid(self) -> str:
@@ -232,7 +252,7 @@ class PoolEntry:
 
 @dataclass(frozen=True)
 class DataArea:
-    kind: str  # none | partitions | lvm
+    kind: str  # none | partitions | lvm | subvolumes
     vg: str = ""
     volumes: tuple[DataVolume, ...] = ()
     pv_size: Size = STAR  # lvm: size of the PV partition
@@ -264,6 +284,8 @@ class DataArea:
 
     @property
     def filesystems(self) -> set[str]:
+        if self.kind == "subvolumes":
+            return {"btrfs"}
         return {v.fs for v in self.volumes}
 
 
@@ -274,23 +296,13 @@ class DiskSpec:
     root: Size
     reserve: Size  # gib (0 = none) or star
     data: DataArea
-    iobench_raw_gb: int | None = DEFAULT_IOBENCH_RAW_GB
-
     @property
     def partition_count(self) -> int:
-        return self.data.partition_count + (1 if self.iobench_raw_gb is not None else 0)
+        return self.data.partition_count
 
     def entries(self) -> list[PoolEntry]:
-        """All planned GPT partitions between root and swap, in disk order."""
-        entries = self.data.entries()
-        if self.iobench_raw_gb is not None:
-            entries.append(
-                PoolEntry(
-                    "iobench raw", IOBENCH_PARTLABEL, LINUX_FS_TYPE_GUID,
-                    Size("gib", self.iobench_raw_gb), MIN_SECTORS["none"],
-                )
-            )
-        return entries
+        """All permanent data-area GPT partitions between root and swap."""
+        return self.data.entries()
 
     @property
     def root_policy(self) -> str:
@@ -302,13 +314,18 @@ class DiskSpec:
         return self.root.kind in {"gib", "percent"}
 
 
-def _check_mount(mount: object, what: str) -> str:
+def _check_mount_syntax(mount: object, what: str) -> str:
     if not isinstance(mount, str) or not mount.startswith("/") or (mount != "/" and mount.endswith("/")):
         raise LayoutPolicyError(f"{what} mount must be an absolute path without a trailing slash")
     if not re.fullmatch(r"/[A-Za-z0-9_.@+/-]*", mount) or "//" in mount or "/." in mount + "/":
         raise LayoutPolicyError(f"{what} mount {mount!r} contains unsupported characters or dot segments")
     if mount == "/":
         raise LayoutPolicyError(f"{what} mount {mount!r} would hide protected system path '/'")
+    return mount
+
+
+def _check_mount(mount: object, what: str) -> str:
+    mount = _check_mount_syntax(mount, what)
     if mount in PREPOPULATED_SYSTEM_MOUNTS:
         return mount
     for protected in _RESERVED_MOUNT_TREES:
@@ -336,11 +353,29 @@ def _check_mount(mount: object, what: str) -> str:
     return mount
 
 
+def _check_subvolume_mount(mount: object, what: str) -> str:
+    """Apply v2's mount policy plus C9's ISO-excluded-path rule.
+
+    The existing protected-tree and live-service checks stay in force. C9 adds
+    only the ISO exclusion direction: a mount at an excluded path or its
+    ancestor would cover ISO-owned state, while `/srv/cow` remains allowed.
+    """
+    mount = _check_mount(mount, what)
+    for excluded in BTRFS_ISO_EXCLUDED_MOUNTS:
+        if mount == excluded or excluded.startswith(mount + "/"):
+            raise LayoutPolicyError(
+                f"{what} mount {mount!r} is at or above excluded path {excluded!r}"
+            )
+    return mount
+
+
 def _check_label(label: object, what: str) -> str:
-    if not isinstance(label, str) or not LABEL_RE.fullmatch(label):
+    if not isinstance(label, str):
         raise LayoutPolicyError(f"{what} label must be 1-12 characters of [A-Za-z0-9_.-]")
-    if label.lower() in RESERVED_LABELS or label.startswith("vbpub-swap"):
+    if label.lower() in RESERVED_LABELS or label.lower().startswith("vbpub-swap"):
         raise LayoutPolicyError(f"{what} label {label!r} collides with a system partition/swap label")
+    if not LABEL_RE.fullmatch(label):
+        raise LayoutPolicyError(f"{what} label must be 1-12 characters of [A-Za-z0-9_.-]")
     return label
 
 
@@ -408,6 +443,33 @@ def _parse_volume(item: object, kind: str, index: int) -> DataVolume:
     return DataVolume(name, size, fs, mount, label, ptype)
 
 
+def _parse_subvolume(item: object, index: int) -> DataVolume:
+    what = f"partitioning.data.volumes[{index}]"
+    if not isinstance(item, dict):
+        raise LayoutPolicyError(f"{what} must be an object")
+    unknown = sorted(set(item) - SUBVOLUME_KEYS)
+    if unknown:
+        raise LayoutPolicyError(f"{what} has unknown key(s): {', '.join(unknown)}")
+    name = item.get("name")
+    if not isinstance(name, str) or not SUBVOLUME_NAME_RE.fullmatch(name):
+        raise LayoutPolicyError(
+            f"{what}.name must be a top-level btrfs subvolume name beginning with @ "
+            "(letters, digits, _, ., + or -, at most 49 characters)"
+        )
+    if name in RESERVED_BTRFS_SUBVOLUMES or name.startswith("@os-"):
+        raise LayoutPolicyError(
+            f"{what}.name {name!r} is reserved by the ISO layout or rollback layer"
+        )
+    mount = item.get("mount")
+    if not isinstance(mount, str):
+        raise LayoutPolicyError(f"{what}.mount must be an absolute path")
+    _check_subvolume_mount(mount, what)
+    nocow = item.get("nocow", False)
+    if not isinstance(nocow, bool):
+        raise LayoutPolicyError(f"{what}.nocow must be a JSON boolean")
+    return DataVolume(name, STAR, "btrfs", mount, None, nocow=nocow)
+
+
 def _count_stars(named: list[tuple[str, Size]]) -> None:
     if sum(size.value for _name, size in named if size.kind == "percent") > 10000:
         raise LayoutPolicyError(
@@ -456,16 +518,11 @@ def parse_partitioning(raw: object) -> DiskSpec:
     unknown = sorted(set(raw) - PARTITIONING_KEYS)
     if unknown:
         raise LayoutPolicyError(f"partitioning has unknown key(s): {', '.join(unknown)}")
-    root = parse_size(raw.get("root", "*"), "partitioning.root", allow_keep=True)
-    raw_iobench = raw.get("iobench_raw_gb", DEFAULT_IOBENCH_RAW_GB)
-    if raw_iobench is False:
-        iobench_raw_gb: int | None = None
-    elif isinstance(raw_iobench, bool) or not isinstance(raw_iobench, int) or not 2 <= raw_iobench <= MAX_GIB:
+    if "iobench_raw_gb" in raw and raw["iobench_raw_gb"] is not False:
         raise LayoutPolicyError(
-            f"partitioning.iobench_raw_gb must be an integer GiB value from 2 to {MAX_GIB} or false to disable"
+            "iobench_raw_removed: partitioning.iobench_raw_gb was removed; delete the key"
         )
-    else:
-        iobench_raw_gb = raw_iobench
+    root = parse_size(raw.get("root", "*"), "partitioning.root", allow_keep=True)
     reserve_raw = raw.get("reserve_gb", 0)
     if reserve_raw == "*":
         reserve = STAR
@@ -488,18 +545,29 @@ def parse_partitioning(raw: object) -> DiskSpec:
                 "(the reserve is the remainder)"
             )
         _validate_static_pool_shape(entries, allow_empty=reserve.is_star)
-        return DiskSpec(root, reserve, DataArea("none"), iobench_raw_gb)
+        return DiskSpec(root, reserve, DataArea("none"))
     if not isinstance(data_raw, dict):
         raise LayoutPolicyError("partitioning.data must be an object")
     kind = data_raw.get("kind")
     if kind not in DATA_KINDS:
-        raise LayoutPolicyError("partitioning.data.kind must be partitions or lvm")
+        raise LayoutPolicyError("partitioning.data.kind must be none, partitions, lvm or subvolumes")
     unknown = sorted(set(data_raw) - DATA_KEYS[kind])
     if unknown:
         raise LayoutPolicyError(f"partitioning.data has unknown key(s): {', '.join(unknown)}")
+    if kind == "none":
+        without_data = dict(raw)
+        without_data.pop("data")
+        return parse_partitioning(without_data)
     volumes_raw = data_raw.get("volumes")
     if not isinstance(volumes_raw, list) or not volumes_raw:
         raise LayoutPolicyError("partitioning.data.volumes must be a non-empty list")
+    if kind == "subvolumes":
+        volumes = [_parse_subvolume(item, i) for i, item in enumerate(volumes_raw)]
+        names = [v.name for v in volumes if v.name]
+        if len(names) != len(set(names)):
+            raise LayoutPolicyError("partitioning.data: btrfs subvolume names must be unique")
+        _check_mounts_distinct([v.mount for v in volumes if v.mount])  # type: ignore[misc]
+        return DiskSpec(root, reserve, DataArea("subvolumes", volumes=tuple(volumes)))
     volumes = [_parse_volume(item, kind, i) for i, item in enumerate(volumes_raw)]
     names = [v.name for v in volumes if v.name]
     if len(names) != len(set(names)):
@@ -544,12 +612,130 @@ def parse_partitioning(raw: object) -> DiskSpec:
         area = DataArea("lvm", vg=vg, volumes=tuple(volumes), pv_size=pv, vg_free_gib=free)
         if sum(v.size.value for v in volumes if v.size.kind == "percent") > 10000:
             raise LayoutPolicyError("partitioning.data.volumes: the percentages add up to more than 100%")
-    return DiskSpec(root, reserve, area, iobench_raw_gb)
+    return DiskSpec(root, reserve, area)
 
 
-def disk_spec(partitioning: object) -> DiskSpec:
-    """The single disk plan; omitted settings resolve to root `*` plus the raw benchmark partition."""
-    return parse_partitioning(partitioning or {})
+def validate_root_layout(
+    spec: DiskSpec,
+    *,
+    root_fs: str,
+    schema_version: int,
+    swap_policy: str,
+    swap_partition_count: int,
+    run_io_benchmark: bool,
+) -> None:
+    """Apply the discovered root filesystem to the already-parsed disk plan.
+
+    Root type is a host fact, never a configuration key. Schema 2 is the
+    root-aware contract; schema 1 remains the legacy ext4 meaning.
+    """
+    if root_fs == "btrfs":
+        # A btrfs root owns the same disk plan as an ext4 root: swap, a fixed or
+        # percent root size, a reserve, and every data kind. Every ext4-specific
+        # rule below -- schema-1 legacy meaning, the benchmark span rule, and
+        # `subvolumes_require_btrfs` -- is SKIPPED, not merely relaxed: this
+        # branch returns after its two own refusals, so none of the ext4 rules
+        # runs. The SHAPE rules (parse_size, the static pool checks,
+        # subvolume/lv name uniqueness) already ran in parse_partitioning()
+        # before this point, for every root filesystem; `validate_prereqs` runs
+        # in validate_config(), a separate caller-level check. A btrfs root
+        # records its own named benchmark skip
+        # (iobench_raw_unavailable_on_btrfs) instead of refusing the plan.
+        if schema_version == LEGACY_SCHEMA_VERSION:
+            # disk_spec() refuses this before parsing; kept here as well so a
+            # direct caller cannot bypass the root-aware contract.
+            raise LayoutPolicyError(
+                "btrfs_config_requires_schema_version_2: a btrfs root requires "
+                "schema_version 2; schema_version 1 keeps its legacy ext4 meaning"
+            )
+        if swap_policy == "on" and swap_partition_count < 1:
+            # Same wording the partition planner uses, so this refusal introduces
+            # no new vocabulary.
+            raise LayoutPolicyError(
+                "swap_partition_count must be at least one when swap_policy=on"
+            )
+        return
+    if root_fs == "ext4":
+        if run_io_benchmark and (swap_policy != "on" or swap_partition_count < 1):
+            raise LayoutPolicyError(
+                "io_benchmark_requires_tail_swap_span: an ext4 install-time benchmark requires "
+                "swap_policy=on and swap_partition_count >= 1"
+            )
+        if schema_version == LEGACY_SCHEMA_VERSION:
+            # Schema 1 is byte-for-byte the pre-btrfs ext4 contract. Its
+            # public loader already enforces the positive swap count.
+            return
+        if spec.data.kind == "subvolumes":
+            raise LayoutPolicyError(
+                "subvolumes_require_btrfs: data kind subvolumes requires a discovered btrfs root"
+            )
+        if swap_partition_count == 0:
+            raise LayoutPolicyError(
+                "ext4_swap_partition_count_required: an ext4 root keeps the existing positive "
+                "swap_partition_count contract"
+            )
+        return
+    raise LayoutPolicyError(
+        f"root_fs_unsupported: root filesystem {root_fs!r} is not supported"
+    )
+
+
+def disk_spec(
+    partitioning: object,
+    *,
+    root_fs: str | None = None,
+    schema_version: int = 1,
+    swap_policy: str = "on",
+    swap_partition_count: int = 4,
+    run_io_benchmark: bool = False,
+) -> DiskSpec:
+    """The single permanent disk plan; benchmark spans are temporary swap-table states.
+
+    Static parsing is identical with or without a host. Passing `root_fs` as a
+    discovered host fact applies the root-specific contract and its named
+    refusal codes.
+    """
+    if root_fs not in (None, "btrfs", "ext4"):
+        raise LayoutPolicyError(
+            f"root_fs_unsupported: root filesystem {root_fs!r} is not supported"
+        )
+    if isinstance(partitioning, dict) and "iobench_raw_gb" in partitioning and partitioning["iobench_raw_gb"] is not False:
+        raise LayoutPolicyError(
+            "iobench_raw_removed: partitioning.iobench_raw_gb was removed; delete the key"
+        )
+    if root_fs == "btrfs" and schema_version != ROOT_AWARE_SCHEMA_VERSION:
+        # Before parsing, so a schema-1 btrfs config reports the root-aware
+        # contract instead of a generic schema error from parse_partitioning.
+        raise LayoutPolicyError(
+            "btrfs_config_requires_schema_version_2: a btrfs root requires "
+            "schema_version 2; schema_version 1 keeps its legacy ext4 meaning"
+        )
+    if (
+        schema_version == LEGACY_SCHEMA_VERSION
+        and isinstance(partitioning, dict)
+        and isinstance(partitioning.get("data"), dict)
+        and partitioning["data"].get("kind") == "none"
+    ):
+        raise LayoutPolicyError(
+            "data_kind_none_requires_schema_version_2: an explicit data kind none "
+            "is part of the root-aware schema"
+        )
+    spec = parse_partitioning(partitioning or {})
+    if spec.data.kind == "subvolumes":
+        if schema_version != ROOT_AWARE_SCHEMA_VERSION:
+            raise LayoutPolicyError(
+                "subvolumes_require_schema_version_2: data kind subvolumes requires schema_version 2"
+            )
+    if root_fs is not None:
+        validate_root_layout(
+            spec,
+            root_fs=root_fs,
+            schema_version=schema_version,
+            swap_policy=swap_policy,
+            swap_partition_count=swap_partition_count,
+            run_io_benchmark=run_io_benchmark,
+        )
+    return spec
 
 
 def removed_keys_message(present: list[str]) -> str:
@@ -600,8 +786,8 @@ def plan_pool(
 ) -> PoolPlan:
     """Lay out root + data partitions contiguously from `root_start` to `pool_end` (first swap start, aligned).
 
-    Percent is a share of the pool after subtracting the raw iobench partition
-    and any fixed reserve (with root `keep`: the pool behind the kept root).
+    Percent is a share of the pool after subtracting any fixed reserve (with
+    root `keep`: the pool behind the kept root).
     Every boundary is 1 MiB aligned; the `*` entry (root, data partition, PV,
     or reserve) absorbs every remainder, so nothing is left over. Raises
     LayoutPolicyError with the numbers on any problem.
@@ -610,8 +796,7 @@ def plan_pool(
     reserve_fixed = spec.reserve.value * SECTORS_PER_GIB if spec.reserve.kind == "gib" else 0
     reserve_star = spec.reserve.is_star
     data = spec.data.entries()
-    raw_sectors = (spec.iobench_raw_gb or 0) * SECTORS_PER_GIB
-    allocation_end = pool_end - raw_sectors
+    allocation_end = pool_end
     # entries in disk order: root first (unless keep, which is a fixed, exact size)
     names = ["root"] + [e.name for e in data]
     sizes = [spec.root] + [e.size for e in data]
@@ -624,7 +809,7 @@ def plan_pool(
     total = end_total - (cursor0 if keep else root_start)
     if total <= 0:
         raise LayoutPolicyError(
-            f"no space is left for the plan: swap, raw iobench ({spec.iobench_raw_gb or 0} GiB), and reserve_gb "
+            f"no space is left for the plan: swap and reserve_gb "
             f"take the disk down to {_gib(max(end_total, 0))} "
             f"while root starts at {_gib(root_start)}"
         )
@@ -697,7 +882,7 @@ def plan_pool(
         if leftover < 0:
             raise LayoutPolicyError(
                 f"the plan over-allocates the pool by {_gib(-leftover)}: {describe} do not fit into "
-                f"{_gib(total)} (swap and the raw iobench partition already take their space)"
+                f"{_gib(total)} (swap and reserve already take their space)"
             )
         reserve_sectors = leftover + reserve_fixed
         leftover = 0
@@ -715,16 +900,9 @@ def plan_pool(
                 f"{minimum // MIB_SECTORS} MiB (preserve_root_size_gb)"
             )
     reserve_start = allocation_end - reserve_sectors
-    raw_extent = (pool_end - raw_sectors, raw_sectors) if raw_sectors else None
     if keep:
-        extents = [*layout]
-        if raw_extent:
-            extents.append(raw_extent)
-        return PoolPlan(root_current_size, tuple(extents), reserve_start, reserve_sectors)
-    extents = [*layout[1:]]
-    if raw_extent:
-        extents.append(raw_extent)
-    return PoolPlan(layout[0][1], tuple(extents), reserve_start, reserve_sectors)
+        return PoolPlan(root_current_size, tuple(layout), reserve_start, reserve_sectors)
+    return PoolPlan(layout[0][1], tuple(layout[1:]), reserve_start, reserve_sectors)
 
 
 # ---- the LV planner -------------------------------------------------------------------------

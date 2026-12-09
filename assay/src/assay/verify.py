@@ -3461,7 +3461,7 @@ _BASELINE_NEVER_READ = object()
 #: ``judge_mutation``'s ``mutation is None`` branch propagates the baseline's
 #: own ``(outcome, reason_code)`` verbatim, which is correct for exactly one
 #: cause: mutation testing never began because the lane's command did not
-#: PASS (A-116). But ``run_lane`` renders EIGHT other payload-free R2 claims
+#: PASS (A-116). But ``run_lane`` renders ELEVEN other payload-free R2 claims
 #: from a caught :class:`~assay.errors.AssayError` while R0 passed, and each
 #: must be distinguished from that passing baseline -- otherwise ``assay run``
 #: emits artifacts its own ``assay verify`` refuses. The independent
@@ -3479,6 +3479,14 @@ _BASELINE_NEVER_READ = object()
 #:   witness execution.
 #: * ``CGROUP_OBSERVATION_UNAVAILABLE`` -- B148/A-494's complete observer is
 #:   unavailable after R0/R1 and before native candidates start.
+#: * ``FORMAT_MISMATCH`` -- (B646) the ingested report the lane's own command
+#:   wrote does not match the declared format's signature (A-007), raised by
+#:   ``mutation_parsers.load_mutation_report`` and
+#:   ``load_mutation_directory`` and rendered as a payload-free R2 claim.
+#: * ``BAD_LANE_CONFIG`` -- (B525) the ``strict_test_selection`` refusal,
+#:   raised inside the ``result.outcome is Outcome.PASS`` arm.
+#: * ``LANE_TIMEOUT`` -- (B649) the lane-wide deadline ending in an R2 step
+#:   after a passing R0, before a mutation payload exists.
 #:
 #: This is NOT a licence to accept any pairing: the STATUS is re-derived from
 #: the closed vocabulary below rather than taken from the artifact, so a
@@ -3487,13 +3495,19 @@ _BASELINE_NEVER_READ = object()
 #: R2 ``PASS`` is unconstructible (``Claim.
 #: _check_a_judged_status_carries_its_own_payload``).
 #:
-#: ``refuse_lane``'s ``BAD_LANE_CONFIG`` is deliberately absent: it renders
-#: the IDENTICAL pair on every declared level including R0, so the ordinary
-#: baseline comparison below already re-derives it correctly.
+#: ``refuse_lane``'s ``BAD_LANE_CONFIG`` is NOT a whole-lane-only name. One
+#: producer renders it INSIDE the ``result.outcome is Outcome.PASS`` arm --
+#: B525's ``strict_test_selection`` refusal -- so an R2-only
+#: ``ERROR``/``BAD_LANE_CONFIG`` beside a PASSing R0 is a truthful artifact
+#: (the producer refuses after its baseline passed) and must be accepted here.
+#: The ordinary baseline comparison still re-derives the WHOLE-LANE spelling
+#: correctly: ``refuse_lane`` renders the identical pair on every declared
+#: level, R0 included, and ``_POST_BASELINE_R2_TERMINALS``'s equal-pair
+#: escape below accepts exactly that verbatim propagation.
 #:
-#: (P33/A-228) ``ALL_MUTANTS_EQUIVALENT`` is deliberately absent too, and for
-#: the opposite reason to ``BAD_LANE_CONFIG``'s: this set exists for
-#: PAYLOAD-FREE R2 terminals, and the new one is the reverse -- it is read
+#: (P33/A-228) ``ALL_MUTANTS_EQUIVALENT`` is deliberately absent, and for
+#: the opposite reason: this set exists for PAYLOAD-FREE R2 terminals, and the
+#: new one is the reverse -- it is read
 #: off the ``equivalent``/``killed``/``survived`` buckets and cannot exist
 #: without them (``_MUTATION_ONLY_REASON_CODES`` refuses the payload-free
 #: form at construction, and the schema pins it to a ``mutation`` payload and
@@ -3511,6 +3525,12 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
         ReasonCode.UNREADABLE_ARTIFACT,
         ReasonCode.EXEC_FAILED,
         ReasonCode.CGROUP_OBSERVATION_UNAVAILABLE,
+        ReasonCode.FORMAT_MISMATCH,
+        # (B525) `strict_test_selection`, refused inside the PASS arm.
+        ReasonCode.BAD_LANE_CONFIG,
+        # (B649) The lane deadline ending in an R2 step, before a mutation
+        # payload exists.
+        ReasonCode.LANE_TIMEOUT,
     }
 )
 
@@ -3518,14 +3538,16 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
 #: baseline's REASON but not of whether the baseline PASSED at all.
 #:
 #: ``_INDEPENDENT_R2_TERMINALS`` stopped after re-deriving the OUTCOME, so a
-#: payload-free R2 claim could name any of the eight beside any baseline -- and
-#: five of them are producible only on a branch ``run_lane`` reaches after
+#: payload-free R2 claim could name any of the eleven beside any baseline -- and
+#: eight of them are producible only on a branch ``run_lane`` reaches after
 #: the command PASSED, because target resolution and mutation discovery are
 #: both inside ``if r2_declared and result.outcome is Outcome.PASS``
 #: (``runner.py``); the not-PASS arm renders
 #: ``build_mutation_claim(result, None)``, which propagates the baseline's own
-#: pair verbatim (A-116). So one of these five beside a non-passing baseline
-#: is a misreported reason code, and that was accepted.
+#: pair verbatim (A-116). So one of these eight beside a non-passing baseline
+#: is a misreported reason code, and that was accepted. B652 records ONE
+#: ``LANE_TIMEOUT`` cleanup path where the producer does NOT propagate R0's
+#: pair, and the shape stays refused here.
 #:
 #: The other three are deliberately NOT here, each with a producer path that
 #: renders it beside a baseline that did NOT pass -- proven by driving
@@ -3547,11 +3569,23 @@ _INDEPENDENT_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
 #: witness execution. When R0 does not pass, the producer propagates its own
 #: pair and never starts native R2.
 #:
+#: ``FORMAT_MISMATCH`` joins this subset under B646, and by the same shape:
+#: the ingested report is read inside the ``result.outcome is Outcome.PASS``
+#: arm only, so a lane whose command did not PASS never ingests a report and
+#: never renders this terminal. Beside a non-passing R0 the propagated
+#: baseline pair is the only honest claim, exactly as for the natives above.
+#:
+#: ``LANE_TIMEOUT`` joins this subset under B649: an R2-only timeout claim is
+#: accepted after a passing R0. Beside a non-passing R0 only the identical
+#: pair (a whole-lane refusal) is accepted. The cleanup replacement
+#: (``_replace_highest_higher_rigor_claim_with_git_failed``) can also render
+#: it beside a failed R0; that shape stays refused (B652).
+#:
 #: A-241's own headline example was ``ERROR``/``GIT_FAILED`` against an
 #: ``ERROR``/``EXEC_FAILED`` baseline. That example is WRONG -- it is exactly
-#: the cleanup path above and is legitimate; the gap is real for the five
-#: post-baseline-only terminals. Recorded here because the wrong example is
-#: the more memorable half.
+#: the cleanup path above and is legitimate; the gap is real for the
+#: post-baseline-only terminals below. Recorded here because the wrong example
+#: is the more memorable half.
 _POST_BASELINE_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
     {
         ReasonCode.MUTATION_DISCOVERY_FAILED,
@@ -3559,6 +3593,14 @@ _POST_BASELINE_R2_TERMINALS: frozenset[ReasonCode] = frozenset(
         ReasonCode.UNREADABLE_ARTIFACT,
         ReasonCode.EXEC_FAILED,
         ReasonCode.CGROUP_OBSERVATION_UNAVAILABLE,
+        ReasonCode.FORMAT_MISMATCH,
+        # (B525) `strict_test_selection` refuses inside the same PASS arm where
+        # R2 resolves its targets, so an R2-ONLY refusal is reachable only
+        # after a passing baseline. The whole-lane spelling is the exception,
+        # and the equal-pair escape below keeps it accepted.
+        ReasonCode.BAD_LANE_CONFIG,
+        # (B649) See the paragraph above this set.
+        ReasonCode.LANE_TIMEOUT,
     }
 )
 
@@ -3714,10 +3756,12 @@ def _check_r2_rederivation(verdict: Verdict, failures: list[str]) -> None:
             )
         # (A-245, closing A-241; B145) "Independent of the baseline's REASON"
         # is not "independent of whether the baseline ran". A non-passing R0
-        # sibling cannot accompany these five post-baseline-only terminals,
+        # sibling cannot accompany these eight post-baseline-only terminals,
         # the producer would have propagated ITS pair verbatim instead
         # (A-116) -- so the recorded reason code is a misreport, and only the
-        # OUTCOME agreeing was hiding it.
+        # OUTCOME agreeing was hiding it. B652 records ONE ``LANE_TIMEOUT``
+        # cleanup path where that propagation does not happen; the shape stays
+        # refused below.
         #
         # The equal-pair escape is not redundant: a whole-lane refusal
         # (`_refuse_lane_with_plan`) renders the IDENTICAL pair on every

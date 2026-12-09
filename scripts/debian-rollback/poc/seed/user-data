@@ -21,7 +21,17 @@ write_files:
       DEV=$(lsblk -dnpo NAME,SIZE,TYPE | awk '$3=="disk" && $2=="8G" {print $1; exit}')
       echo "target device: $DEV"; lsblk
       [ -n "$DEV" ] || { echo "DR-BUILD-FAIL no-8G-disk"; exit 1; }
-      bash /mnt/seed/poc/install-btrfs.sh --device "$DEV" --yes
+      [ -f /mnt/seed/bootloader ] || { echo "DR-BUILD-FAIL missing-bootloader-marker"; exit 1; }
+      BL=$(cat /mnt/seed/bootloader)
+      case "$BL" in
+        grub|systemd-boot) ;;
+        *) echo "DR-BUILD-FAIL unknown-bootloader:$BL"; exit 1 ;;
+      esac
+      # One root SSH key, only when build-seed.sh staged one: without the option the medium has no such file and the
+      # installer is called exactly as before (it then prints that SSH login is impossible until a key is added).
+      KEYARG=()
+      [ ! -f /mnt/seed/root-ssh-authorized-key ] || KEYARG=(--root-ssh-authorized-key "$(cat /mnt/seed/root-ssh-authorized-key)")
+      bash /mnt/seed/poc/install-btrfs.sh --device "$DEV" --yes --bootloader "$BL" "${KEYARG[@]}"
       rc=$?
       echo "DR-BUILD-DONE rc=$rc"
       sync

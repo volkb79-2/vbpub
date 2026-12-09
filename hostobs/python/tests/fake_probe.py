@@ -31,6 +31,11 @@ ERROR_CODES = (
 )
 REQ, REP, EVT, DICT, BLOCK, END = 1, 2, 3, 4, 5, 6
 
+BLOCK_LIMIT_KEYS = (
+    "max_subscriptions", "client_queue_bytes", "query_queue_bytes", "max_block_bytes",
+    "max_rows", "max_block_buckets", "max_page_blocks", "min_interval_ms", "tick_ms",
+)
+
 
 class Clock:
     def __init__(self, now: int = 1_000 * NS) -> None:
@@ -95,9 +100,36 @@ def json_bytes(value: object) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
 
 
-def hello_result(level: str = "observe", minor: int = 1, **over: object) -> dict:
-    limits = dict.fromkeys(LIMIT_KEYS, 4)
-    limits.update(max_frame_bytes=16 * 1024 * 1024, max_request_bytes=32 * 1024, max_outstanding=4, tick_ms=1000)
+def hello_result(level: str = "observe", minor: int = 2, **over: object) -> dict:
+    limits = {
+        "max_frame_bytes": 16 * 1024 * 1024,
+        "max_request_bytes": 32 * 1024,
+        "request_deadline_ms": 5000,
+        "hello_deadline_ms": 5000,
+        "idle_ms": 300000,
+        "stall_ms": 5000,
+        "frame_completion_ms": 5000,
+        "max_outstanding": 4,
+        "max_subscriptions": 4,
+        "client_queue_bytes": 4 * 1024 * 1024,
+        "query_queue_bytes": 1024 * 1024,
+        "control_queue_bytes": 2 * 1024 * 1024,
+        "max_reply_bytes": 448 * 1024,
+        "max_block_bytes": 1024 * 1024,
+        "max_rows": 1024,
+        "max_block_buckets": 4096,
+        "max_page_blocks": 64,
+        "min_interval_ms": 1000,
+        "tick_ms": 1000,
+    }
+    if level in ("observer", "control"):
+        for key in BLOCK_LIMIT_KEYS:
+            limits[key] = 0
+    if level == "observer":
+        limits.update(max_request_bytes=16 * 1024, control_queue_bytes=320 * 1024, max_reply_bytes=16 * 1024)
+    elif level == "control":
+        limits.update(max_request_bytes=1024 * 1024, request_deadline_ms=25000)
+    assert tuple(limits) == LIMIT_KEYS
     result = {
         "proto": {"major": 1, "minor": minor}, "level": level, "server": "hostobsd-test", "boot_id": BOOT,
         "epoch": 1, "features": ["peak_reset"], "verbs": ["hello", "status"],
@@ -130,7 +162,7 @@ class Probe:
     def send(self, data: bytes) -> None:
         self.sock.sendall(data)
 
-    def prefix_reply(self, major: int = 1, minor: int = 1) -> None:
+    def prefix_reply(self, major: int = 1, minor: int = 2) -> None:
         self.send(b"HOB\x01" + struct.pack("<HH", major, minor))
 
     def rep_ok(self, corr: int, result: dict | None = None) -> None:
@@ -193,7 +225,7 @@ class Rig:
         self.client = ScriptedSocket(client, self.clock, max_chunk)
         self.probe = Probe(server)
 
-    def connect(self, level: str = "observe", timeout_s: float = 5.0, minor: int = 1, **hello_over: object) -> Connection:
+    def connect(self, level: str = "observe", timeout_s: float = 5.0, minor: int = 2, **hello_over: object) -> Connection:
         self.probe.prefix_reply(1, minor)
         self.probe.rep_ok(1, hello_result(level, minor, **hello_over))
         return Connection(self.client, level, client="test-client", timeout_s=timeout_s, clock=self.clock)

@@ -32,7 +32,9 @@
 # only the finished venv, never the compiler that made it.
 ARG CGPROFILE_VERSION
 ARG GIT_REVISION
-FROM python:3.14-slim AS builder
+ARG PYTHON_VERSION=3.14.9
+ARG PYTHON_IMAGE_DIGEST=sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8
+FROM python:${PYTHON_VERSION}-slim@${PYTHON_IMAGE_DIGEST} AS builder
 ARG CGPROFILE_VERSION
 ARG GIT_REVISION
 RUN if [ -z "${CGPROFILE_VERSION}" ]; then echo >&2 'CGPROFILE_VERSION build arg is required'; exit 1; fi \
@@ -48,7 +50,7 @@ RUN apt-get update \
     && /opt/cgprofile/venv/bin/pip install --no-cache-dir -r requirements-report.txt \
     && /opt/cgprofile/venv/bin/python -c "import matplotlib, numpy, pandas, plotly, ruptures, scipy; import plotly.offline"
 
-FROM python:3.14-slim
+FROM python:${PYTHON_VERSION}-slim@${PYTHON_IMAGE_DIGEST}
 
 ARG CGPROFILE_VERSION
 ARG GIT_REVISION

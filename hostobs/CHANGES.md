@@ -2,6 +2,196 @@
 
 ## [Unreleased]
 
+### Added (P5b-3 bounded history and process query serving; `HOB-54` stays open)
+
+- **`crates/serve/src/query.rs`**: the independent `QueryBackend` source seam and the normative
+  typed views (`TierCatalog`, snapshot subjects/columns/data, series groups/plans/blocks, process
+  projections/rows, the closed source-outcome set and `QueryViewId`). The module owns checked
+  Euclidean bucket floors, metadata-only frame sizing, canonical history dictionaries,
+  deterministic largest-prefix packing, provenance and process REP rendering, canonical cursor
+  bindings and the bounded 256-entry view/cursor reference table. Planning and final encoding use
+  the same checked history frame-length helper.
+- **`crates/serve/src/server.rs`**: `snapshot_at`, `series_batch` and `procs` serve through one
+  REP, zero or more BLOCKs and the exact END. The server validates configured tiers and source
+  metadata, derives `omitted` from aggregation masks, derives provenance cardinality from checked
+  subject×column counts, preflights exact Query room before any value read, reserves only a proven
+  continuation, and releases active views and unexposed reservations on success, failure, close and
+  finish. A history continuation repeats the dictionary form and replans its own cap.
+- **`crates/serve/src/{classify,conn}.rs` and the request path**: the three verbs are parsed,
+  announced at observe/operator and answered in the turn that accepted them (D-W49/D-W50: no
+  request waits and no retry pass). `snapshot_at` and a first series block are refused after
+  resolution and before any value read; a series page pre-plans what fits and ends early with
+  `next`. Minor-0 history, observer `cmdline`, malformed schemas, unknown tier steps and
+  wrong-level or JSON block requests keep their WIRE precedence ahead of backend work.
+- **Production sources (P5c, `HOB-62`).** The live and test backends declare
+  `unavailable_query_backend!`: no production store, `/proc`, cgroup-membership or provenance
+  reader exists yet, so these three verbs answer `budget` (rows/procs) until P5c lands.
+- **Ported package.** The sans-IO core lives in the `hostobs-serve` crate
+  (`crates/serve/src/{query,server,conn,classify,args}.rs`) and `bins/probe` is the driver over it
+  (`main.rs`/`driver.rs`/`live.rs`). `docs/WIRE.md` §4.3/§5.1 now state the served verb table (in
+  `crates/serve/src/verbs.rs` order) and the Query/`procs` refusal rules;
+  `docs/P5B-SERVER-DESIGN.md` names the crate paths and records that socket transport ships while
+  `HOB-54` stays open; `docs/CONSUMERS.md` and `docs/LIVE-DEMO.md` say `procs` is served at
+  operator while its production source is not.
+
+- **Changed (assay B560):** the hand-run `assay-r2` lane's cargo-mutants timeout floor is 25 s (multiplier 10 unchanged), so a hung mutant costs seconds; assay's consumer template landed the same floor (q399 `3eec6a78b`).
+- Added the CMRU release contract and a source tarball builder that computes its Cargo.lock pin; `steps.build` builds the release wheel with CMRU's `wheel-build` handler from `python/`.
+- **Added (M3 B7):** `spans` derives closed and open intervals from the event ring by stored span id, with begin-context filtering and displacement-aware paging.
+- **Added (M3 B6):** `events` is served at observe and operator as a paged RAM-ring window with a displacement-aware cursor, `oldest_real_ns` and `started_real_ns`.
+- **Fixed (M3 B2/B8/B9 review nits and follow-up round 2):** the Debian setup order and group grants are explicit; `cgevents.populated` is documented as subtree-wide; the Python selection reference now matches Rust refusal order, with mirrored refusal cases and a minor-1 client handshake case; CONSUMERS documents the `cgroup_id` minor gate and states that a launcher must pass the host key, though none does yet. README, CONSUMERS and LIVE-DEMO now match the current HOB-54/HOB-63/HOB-45 status, 61-file R1 declaration, three-socket plan, operator verbs, absent-cell scope and per-row checker rules; HOB-103 through HOB-106 are filed open.
+- **Added (M3 B5):** `annotate` is served on the observer socket and records typed event/1 frames through the probe's server-thread store append; point idempotency, per-uid token buckets, connection-owned spans, inferred close ends, idle suppression while a span is open, and seal-stall logging are covered by the Rust and probe conformance contracts. **Breaking for installed configs:** add required `[limits]` keys `annotate_rate_per_s` and `annotate_burst`.
+- **Fixed (docs):** README and CONSUMERS state that `deploy/` installs the observer socket (it ships since M3 B2). The earlier status that the probe did not serve `annotate` has been superseded; the packaging test continues to pin the socket and refuses earlier false packaging claims.
+- **Docs (P-hostobs-11(b) follow-ups, `HOB-54`/`HOB-63`/`HOB-98`/`HOB-99`/`HOB-100`/`HOB-101`):** `docs/CONSUMERS.md` gains a "Status: the live slice" section (available sockets and verbs, what is not available yet, the four limits, expected `absent` cells, and the live-demo `closed` count rule: an exact integer at least the requested ticks because blocks can arrive while `unsubscribe` waits for its reply). `docs/LIVE-DEMO.md` Part (b) lists the expected `absent` cells, the 17 expected `systemd-analyze security` ✗ entries and the `1.8 OK` score from the recorded VM run, and the tightened PASS rules. WIRE §4.7 gains one non-normative paragraph: the root's `cpu.usage_usec` is tick-accounted and is not comparable with its children, so a child's share of `/` can exceed 100 %. `tools/live-demo.py` `assess()` requires consecutive observe sequences, exactly one operator sequence with a full row, one occurrence of each `(entity, metric)` pair per tick block in both streams, equal observe row counts on a quiet target (a cgroup created or removed during the run changes the count and fails; repeat the run), exact `closed<TAB>blocks=<n><TAB>reason=<reason>` lines with integer `blocks` at least the requested count, live close reasons, quality rules and an increased CPU value. `HOB-54` and the live half of `HOB-63` state that the VM probe remained active after the stream and was never stopped by a signal there; the only recorded SIGTERM exit is the container run. Their scope remains explicit (only `cpu.usage_usec`, `mem.current` and `pids.current` were exercised; the rest is carried by `HOB-99`/`HOB-100`); `HOB-98(e)` closes; `HOB-99`, `HOB-100` and `HOB-101` are filed.
+- **Added (M3 B3):** the stored event/1 payload codec, canonical section body ordering and
+  padding, four typed decoder kinds, cross-language event fixtures, and an events segment
+  fixture carrying event-minimal. The Rust and Python readers now agree on stored-frame
+  refusals, and Rust exposes `decode_event_frame` for stored events. The final format review
+  pins the closed code names, control-character edges, refusal fields and frame refusal order.
+- **Added (M3 B4):** the store event model now converts to event/1 with bounded context,
+  attributes and peer labels; point-event dedupe is bounded by FIFO capacity and monotonic TTL.
+  The probe opens the configured durable and tmpfs store tiers at startup. Segment placement and
+  eviction use real time, and a new epoch or dictionary generation
+  starts a fresh segment header. **Breaking for existing installs:** add all four `[store]`
+  keys (`dir`, `tmpfs_dir`, `events_cap_bytes`, `events_ring_bytes`) and install
+  `deploy/systemd/hostobs-probe.service` and `deploy/tmpfiles.d/hostobs.conf`, or the probe exits 2.
+- **Fixed (M3 B1, `HOB-90`):** peer credentials use a raw 12-byte `SO_PEERCRED` read with length and pid guards; pid 0 remains accepted as invisible, while accept captures the uid plus unverified UTF-8 comm and cgroup `(st_dev, inode)` labels bounded to 4 KiB and 64 path components.
+- **Added (M3 A2):** package the standard-library `hostobs_client` distribution with the `hostobs-mark` entry point; conformance builds and checks its zipapp.
+- **Fixed (M3 A2 review):** packaging checks now reject namespace-only source directories, match package-data patterns by path segment, pin the complete setuptools table and legacy config absence, exercise `hostobs-mark` exit codes against an unavailable socket, and require fault probes to observe their expected rejection.
+- **Added (M3 B2):** the observer level is installable through its systemd socket, tmpfiles directory and shipped probe configuration; deploy regression checks pin all three levels, and the Debian setup notes cover its access group. Part (b) now enables `hostobs-probe.service` at boot; upgrades stop the sockets and probe before restarting them, then check `status`.
+- **Added (HOB-102):** the kernel collector reads `cgroup.freeze` and `cgroup.events`, and the sampler publishes `cgroup.freeze`, `cgevents.frozen` and `cgevents.populated` as last-only cgroup state metrics.
+- **Added (B9):** `current` and `subscribe` accept the minor-2 `cgroup_id` selector, resolved from the published tick's `(st_dev, inode)` index; the sampler publishes `limit.cpu.max.quota` and `limit.cpu.max.period` as cgroup gauges.
+- **Changed (P-hostobs-12, `HOB-67`):** the sans-IO serving core and send hub now live in `crates/serve`; `proto` keeps the codec and stream layers, while `probe` keeps process wiring, config, the driver, sampler and live backend.
+- **Added (P-hostobs-11a):** a live `watch` client example, the contained two-level `tools/live-demo.py` harness with a fail-closed verdict, and the Debian systemd/config contract for the hostobs probe, with unit and transcript-verdict tests plus `docs/LIVE-DEMO.md`.
+- **Fixed (P-hostobs-11a r1):** tmpfiles.d now owns the level socket directories, the verdict rejects any non-`ok` numeric value, and deployment tests pin the exact activation, namespace and user/group contract.
+- **Docs (backlog):** file HOB-84..HOB-93 from the P-hostobs-09 reviews and report (`tools/dev` admission starvation, unsafe-equivalent attributes in `check-lints`, kernel coverage margin, conformance metadata traceback, contract-test flag coverage, cold-build budget, rustix pid-0 `SO_PEERCRED` UB, `max_rows` vs `max_block_bytes`, `SIGTERM` stop path, residual nits).
+- **Changed (P-plat-02):** `tools/dev` is now a thin shim over the generic remote dev tool `scripts/controller/dev -p hostobs` (guide `scripts/controller/docs/DEV.md`): `HOSTOBS_DEV_{HOST,MEMORY,CPUS,PIDS,MAX_S}` map to `AGENT_DEV_*`, any other `HOSTOBS_DEV_*` exits 2, `clean [--checkout]` is `gc --this`; admission is the host-memory-PSI wait (`host-admission/1`), exit 75 when the host stays busy; the host state is `~/agent-dev/<hex>` and `agent-dev-cache-hostobs-<hex>` (the old `hostobs-dev-*` state is removed by `dev gc`).
+- **Fixed (P-hostobs-06b):** the serving core has no production panic in `accept`; frame-level tests cover the D-W53 shared-uid Query regression and D-W52's clamped `current` size refusal, an accept-level test covers observe's level cap, `classify` asserts in debug builds that JSON never reaches a block level, and retired JSON block-level cells are gone.
+- **Added (P-hostobs-09):** `kernel::activation` adopts systemd's named `LISTEN_FDS` sockets exactly once, validates each as an open listening `AF_UNIX` stream, makes each non-blocking, and replaces the kernel's lint forbid with one audited `adopt_raw` allowance.
+- **Added (probe process):** `hostobs-probe --config <path>` reads and strictly validates the required TOML configuration, maps the adopted socket names to levels, and serves the sans-IO `Server` from one bounded non-blocking poll loop; `--version` reports the package identity and start-up refusals exit 2.
+- **Changed (probe checks):** `tools/check-lints.py` and its mutation suite require exactly one audited unsafe override and one unsafe expression outside `crates/act`, reject list/expect/warn and whitespace variants, and refuse a bare unsafe expression in kernel integration tests.
+- **Build (P-hostobs-09):** `toml` 1.2.1 and `serde` 1.0.229 return as probe-only workspace dependencies for the strict configuration parser; the Rust lanes and `tools/dev` move to `tester-unified-rust(-dev):rs-20261124b` carrying the updated offline crate cache.
+- **Added (probe conformance):** the `conformance` lane builds the probe offline, resolves `target_directory` through locked offline `cargo metadata`, exports `HOSTOBS_PROBE_BIN`, and runs a real activated-socket Python test covering hello/current/subscribe, the default `SIGTERM` action, a refused `control` name and a missing `--config`; an unset binary path fails rather than skips.
+- **Changed (P-hostobs-07, `HOB-7`):** `IncarnationRegistry` now stores only live incarnations (O(live + retired · log live) `end_round`, plus one O(`max_active`) reverse-index rebuild after a round that retires, about 3 MiB at the 65,536 default; model-owned default `dict_active_max` 65,536, configurable hard bound with typed `RegistryFull`, and no live eviction); store's dictionary re-uses that default.
+- **Added (probe sampler):** `hostobs-sampler` walks the configured cgroup tree under the kernel/policy bounds, publishes immutable quality-bearing `Tick`s, coalesces wakeups through eventfd, and reports walk cuts through `probe.cgroups_skipped`.
+- **Added (probe live backend):** `ProbeBackend` answers `current`, `status` and `identity` from one published tick per turn, with selector de-duplication, row budgets, zero-row success and no I/O or publication lock in the backends.
+- **Changed (kernel clocks):** `SystemClock` reads absolute `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` through rustix, and `ManualClock::suspend` advances boot time without moving monotonic time.
+- **Changed (probe epoch):** the process epoch is the `CLOCK_BOOTTIME` nanosecond value at start rather than a value persisted beside the store, so nothing is persisted and a restart in one boot still gets a greater epoch.
+- **Added (probe metrics):** `probe.cgroups_skipped` (gauge) and `probe.ticks_skipped` (counter) are daemon-scope metrics on the root row.
+- **Build (P-hostobs-08):** rustix 1.1.6 (`std`, `event`, `net`, `time`, no default features) is a workspace dependency of `kernel` and `probe`. The probe's unused `ruzstd`, `serde`, `serde_json` and `toml` are gone. The Rust lanes and `tools/dev` run on `tester-unified-rust(-dev):rs-20261124`, which carries the new lock's registry set; `rs-20261118` stays tagged for rollback.
+- **Docs (P-hostobs-19, closes `HOB-74`):** `docs/CONSUMERS.md` gets a "Boundaries" section with the four consumer rules (cgprofile frozen, span emission is one JSON line on the observer socket, act never writes `io.cost`/`io.weight`/sysctl, iogovmon reads hostobs only after M3); cgprofile's freeze is filed as `CP-66`.
+- The hostobs backlog now lists only open items; fixed and closed entries are archived one per line in `archive/2026-Q4.md`, with HOB-62..74 filed and HOB-49's WIRE citation corrected.
+- **Changed (WIRE.md, P-hostobs-03, `HOB-65`/`HOB-71`/`HOB-72` spec):** no request waits (D-W49, D-W50; D-W30 retired), JSON mode only at observer/control (D-W51), probe-wide keys with `max_rows` 1,024, Query 1/4 MiB, `max_block_bytes` 1 MiB and history 2/8 (D-W52), no per-uid pools and per-uid caps equal to the level caps at observe (D-W20, D-W53).
+- **Changed (probe serving, P-hostobs-05, `HOB-65`):** `current` is answered in its read turn or refused before REP with `too-many-requests` while its connection's Query blocks are unwritten, or `budget {"pool":"query"}` when the Query pools lack room; pending requests, retry, re-resolution and `SendHub::query_ready` are removed.
+- **Changed (probe serving, P-hostobs-06, `HOB-71`):** `tick_ms`, `max_rows` 1,024, `max_block_bytes` 1 MiB, Live 4/32 MiB, Query 1/4 MiB and history concurrency 2/8 are probe-wide; `max_block_bytes` is clamped to both connection pools.
+- **Changed (send hub, P-hostobs-06, `HOB-71`):** per-uid Live and Query pools are removed; the same-uid multiple-connection and query-backpressure cases now exercise only connection and global pools, and observe's connection and selection uid caps equal its level caps.
+- **Changed (JSON mode, P-hostobs-06, `HOB-72`):** observe and operator refuse a first `{` with exactly one fatal `binary-required` line at `corr` 0 and close; observer and control keep JSON mode, and both clients now treat ten codes as fatal.
+- **Docs (P-hostobs-02, `HOB-66`)**: `docs/PROBE-PROCESS.md` decides the probe's process and thread model (sampler, server loop and placed writer threads; non-blocking backend rule; eventfd wakeup; rustix with one audited `unsafe` line in `kernel`; named `LISTEN_FDS`; shutdown; minimal config; in-process test harness); the hub doc no longer claims a mutex.
+
+### Changed (P-hostobs-04 workspace unification)
+
+- **Crates**: `model` now owns the one quality/value vocabulary and metric fact table;
+  `kernel` and `store` depend on `model`, `proto` depends on `model`, and `store` depends on
+  both, with deleted local copies replaced by re-exports or model types.
+- **SP-2**: the kernel evidence now derives rates through `model::derive_rate` instead of a
+  test-local arithmetic implementation.
+- **Store payloads**: fixed frame-header fields are parsed by `proto`; the store applies its
+  configured payload bound, declared length, corpus frame type, flags and reserved checks in
+  their original order, with the existing typed refusals unchanged.
+- **Probe**: the unused `hostobs-kernel` workspace dependency is removed; the four
+  unused registry dependencies (`ruzstd`, `serde`, `serde_json`, `toml`) remain
+  until P-hostobs-08 removes them with its image rebuild.
+- **Docs**: the sampler source is cited by archive tag, commit and path; the README records
+  the measured working dev image and remote `tools/dev` run.
+
+### Added (P5b-2d server: tick delivery, retries, served verbs and reachable §11.4 cases; `HOB-54` stays open)
+
+- **`bins/probe/src/server.rs`**: `Server::on_tick(now_ns)` pulls one shared delivery set from the
+  registry and sends every push or stream-ending delivery through `Server::drive`. `wrote` and
+  `poll` now finish with the pending-`current` retry pass over connections and correlations in
+  ascending id order.
+- **`bins/probe/src/verbs.rs`**: `current`, `subscribe` and `unsubscribe` are served at observe and
+  operator, so `hello.verbs` lists `hello,status,current,subscribe,unsubscribe` there. JSON mode
+  keeps `current` and `subscribe` at `binary-required`; `unsubscribe` is served and answers
+  `not-found` for an unknown subscription.
+- **Tests**: server-level shared-tick, joiner-generation, interval, failed-stream and retry-order
+  cases; REQ/BLOCK/END sequences for all three verbs; the reachable §11.4 connection cases for
+  subscription idle, dribbling readers, half-close, corr reuse and `too-many-requests`; and a
+  2,000-turn hostile run over four slots and two uids whose modelled client decodes every BLOCK,
+  applies `StreamDicts`, and checks every END count.
+- **Docs and backlog**: WIRE §4.3/§5.4/§11.4, the live-stream and server design notes, and
+  `HOB-54`; the backlog row remains OPEN because P5b-3 and P5b-4 remain.
+
+### Added (P5b-2c connection: subscribe lifecycle, current, outstanding requests and Draining; `HOB-54` stays open)
+
+- **`bins/probe/src/conn.rs`**: `current` now resolves, bounds, encodes and queues a dictionary-bearing
+  Query block in REP/BLOCK/END order; Query backpressure records only the selection and needed length,
+  and `retry_pending` re-resolves the latest tick when room appears. `subscribe` applies the
+  per-connection, uid and probe budgets, returns its REP without resolving a tick and waits for the
+  first due stream block. `unsubscribe` removes the registry entry and ends the stream with exact
+  pinned-block/unpinned-drop counts. Clean client EOF enters Draining, ends every subscription in
+  `corr` order with `client-eof`, then finishes outstanding requests before closing silently.
+- **State guards**: `subs` and `pending` participate in `corr`-in-use, `max_outstanding`,
+  `subscriptions()`, idle suppression and every push path. All new pushes stop immediately after the
+  connection closes; `end_subscription` on a closed connection only removes the connection-side key,
+  leaving registry release to `Server::finish`.
+- **`bins/probe/src/server.rs`**: the server owns `SelectionStreams` built from unified stream bounds;
+  observe/operator now share `tick_ms`, `max_rows` and one `max_block_bytes`, clamped to the smallest
+  Query and Live pool cap of both levels. `drive` passes the registry, `on_eof` uses `drive`, `finish`
+  releases the connection's registry entries before removing its hub state, and `Server::streams()`
+  exposes the counters. `status` takes `dropped_blocks` from the hub and ignores the backend's field.
+- **Tests**: the P5b-2c section 5.3 cases cover `current`, subscribe, unsubscribe, outstanding,
+  corr-in-use, Draining, idle, server-ended stream and status behavior. The close-path matrix includes
+  real connection-side subscriptions for slow-client, shutdown, fatal request, frame-too-large, request
+  deadline, Draining completion and driver finish, then checks registry, hub and connection counters.
+  `Conn` sequences are parsed by the Rust client's REP/END checks and block dictionary state. The
+  2,000-step stream-operation hostile run checks registry and hub exactness after termination.
+- **`WIRE.md`**: the `current` pre-REP resolution/size rule and pending retry, subscription ownership
+  and next-tick delivery, unsubscribe counts, Draining completion, outstanding accounting, unified
+  block bounds, idle/Draining rows and decisions D-W29/D-W30.
+
+### Added (P5b-2b data side: backend seam, tick encoding, registry and hub additions; `HOB-54` stays open)
+
+- **`Backend`**: `TickData` (server-owned header fields separated from backend facts), a deterministic
+  `TickData::example`, `BackendError::{Unavailable, TooManyRows}` and
+  `Backend::current(&Selection, max_rows)`; `FixedBackend` answers from a canonical-selection map and
+  models the stop-at-`max_rows + 1` contract. `StatusView` forwards `current`.
+- **`tick.rs`**: full S16 validation, position-preserving dictionary bodies with every `intern` error
+  mapped to `internal`, a checked arithmetic frame-length preflight, canonical bare encoding, the
+  infallible dictionary splice, the generation-1 `current` block and a `LiveTick` whose dictionary form
+  is built once. Oversize is judged before `encode_bare`.
+- **`registry.rs`**: shared canonical selection streams, per-connection/subscription and per-uid
+  accounting, requesting-level uid/probe caps, `SelId` monotonicity, interval scheduling,
+  generation/form lifecycle, backend-unavailable skip, row/internal termination and deterministic
+  delivery order.
+- **`hostobs-proto` hub**: `SendHub::dropped_blocks`, `SendHub::query_room` and the Query-pin fix that
+  stamps 0 without consuming a reused Live stream's pending drops.
+- **Tests and fixtures**: every P5b-2b section 5.2 case, including S16 intern refusals, 4,096-row
+  encode equality, all registry caps/schedules/failures, a 2,000-step registry hostile run, hub
+  drop/room tests and the twentieth fixture `hub-query-pin-after-corr-reuse`. `assay.toml` judges the
+  two new source files.
+- **`WIRE.md`**: M2 END failures, hub drop accounting and Query room, Query pin behavior, join-cap
+  precedence and the generation lifecycle.
+
+### Added (P5b-2a request side: canonical selections and the three request schemas; `HOB-54` stays open)
+
+- **`bins/probe/src/selection.rs`**: the checked canonical `Selection` stream key, with the 16-entity,
+  64-metric, 512-byte path/prefix and 64-byte metric-name bounds; the derived order sorts inc before
+  path before prefix before all, then by value. `Selection::new` re-checks every decoded content rule,
+  sorts both vectors and refuses duplicates.
+- **`args`**: `Obj::elements` returns each array element's JSON `Kind` before any decoder sees its bytes;
+  `selection`, `current`, `subscribe` and `unsubscribe` implement the strict section 4.2, 4.6 and 4.7
+  schemas, including decoded-duplicate detection and non-string element refusal.
+- **`limits` and `classify`**: `IntervalRule` accepts discrete unrounded intervals; `max_uid_selections`
+  and `max_selections` are 4 and 8 at block levels and 0 elsewhere without joining `hello.limits`;
+  `ConnFacts` and `classify_with` implement `corr` in use and the BLK-only outstanding cap; `Current`,
+  `Subscribe` and `Unsubscribe` join `Call`, with compile-only `internal` arms in `Conn`.
+- **`codes` and `encode`**: budget `Pool`/`Detail::Pool`, `EndReason`, `end_ok`, `end_error`,
+  `current_result`, `subscribe_result` and `UNSUBSCRIBE_RESULT`.
+- **Tests and hostile runs**: every P5b-2a selection, argument, interval, classify, code, limit and
+  encoder case in design section 5.1, plus 2,000 random and 2,000 mutated-valid request-argument runs.
+- **`WIRE.md`**: the selection decode and canonical rules, request precedence steps 2 and 10, BLK-only
+  outstanding refusal and the no-rounding interval rule. `assay.toml` judges the new file.
+
 ### Added (P5b-1b part 2: the `Server` layer; `HOB-54` stays open)
 
 - **`bins/probe/src/server.rs`**: `Server<B: Backend>` owns ONE `SendHub`, the conns (iterated in

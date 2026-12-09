@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sqlite3
+import threading
 from collections import Counter
 from concurrent.futures import Future
 from pathlib import Path
@@ -23,7 +24,11 @@ def home(tmp_path, monkeypatch):
     path = tmp_path / "home"
     path.mkdir()
     monkeypatch.setenv("HOME", str(path))
-    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_DB", "XDG_DATA_HOME"):
+    for name in (
+        "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID",
+        "CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_DB",
+        "XDG_DATA_HOME",
+    ):
         monkeypatch.delenv(name, raising=False)
     return path
 
@@ -63,6 +68,87 @@ def test_query_without_word_characters_is_rejected():
         search._terms("--- !!!")
 
 
+def test_search_self_record_detection_reads_nested_command_shapes_and_paired_results():
+    state = search._SearchRecordFilter(("debian", "rollback"), set())
+    assert list(search._command_values({
+        "input": {
+            "argv": ["nyxloom-harness", "search", "debian", "rollback"],
+            "arguments": '{"command":"nyxloom-harness search debian rollback"}',
+            "state": {"script": ["nyxloom-harness", "search"]},
+        },
+        "cmd": ["echo", "hello"],
+        "command": 42,
+    })) == [
+        "nyxloom-harness search debian rollback",
+        '{"command":"nyxloom-harness search debian rollback"}',
+        "nyxloom-harness search debian rollback",
+        "nyxloom-harness search",
+        "echo hello",
+    ]
+    assert list(search._command_values('[{"command":"run"}]')) == [
+        '[{"command":"run"}]', "run",
+    ]
+    assert list(search._command_values("{broken")) == ["{broken"]
+    assert list(search._command_values("ordinary command")) == ["ordinary command"]
+    assert list(search._command_values('["literal", {"command":"run"}]')) == [
+        '["literal", {"command":"run"}]', "literal", "run",
+    ]
+    assert list(search._command_values(42)) == []
+
+    call = {"type": "assistant", "message": {"content": [{
+        "type": "tool_use", "id": "call-7", "input": {
+            "command": "nyxloom-harness search DEBIAN rollback",
+        },
+    }]}}
+    assert search._search_record_is_self(call, state)
+    assert state.tool_call_ids == {"call-7"}
+    assert state.current_invocation_seen is True
+    assert search._search_record_is_self({
+        "type": "tool_output", "call_id": "call-7",
+    }, state)
+    assert not search._search_record_is_self({
+        "type": "tool_output", "call_id": "unrelated",
+    }, state)
+    assert not search._search_record_is_self({"type": "tool_result"}, state)
+    assert not search._search_record_is_self([], state)
+    assert not search._search_record_is_self({
+        "type": "tool_call", "id": None,
+        "input": {"command": "some unrelated command"},
+    }, state)
+    assert search._search_record_is_self({
+        "type": "tool_call", "input": {
+            "command": "nyxloom-harness search debian rollback",
+        },
+    }, state)
+    assert search._search_record_is_self({
+        "type": "tool_result", "call_id": "call-7",
+    }, state)
+
+
+def test_search_self_record_command_without_matching_query_does_not_mark_current():
+    state = search._SearchRecordFilter(("debian", "rollback"), set())
+    assert search._search_record_is_self({
+        "type": "tool_call", "id": "call-8",
+        "arguments": {"cmd": "nyxloom-harness search debian backup"},
+    }, state)
+    assert state.tool_call_ids == {"call-8"}
+    assert not state.current_invocation_seen
+
+
+def test_path_modified_epoch_degrades_metadata_errors_to_unknown(tmp_path, monkeypatch):
+    path = tmp_path / "session.jsonl"
+    path.touch()
+    original_stat = Path.stat
+
+    def fail_stat(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("forced mtime failure")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    assert search._path_modified_epoch(path) is None
+
+
 def test_root_availability_distinguishes_missing_non_directory_and_scan_failure(
     tmp_path, monkeypatch,
 ):
@@ -97,6 +183,191 @@ def test_root_stat_error_refuses_to_claim_an_empty_store(tmp_path, monkeypatch):
         search._root_is_available(root)
 
 
+def test_store_preflight_handles_missing_incompatible_and_unreadable_roots(
+    tmp_path, monkeypatch,
+):
+    missing = tmp_path / "missing"
+    assert search._probe_store(
+        "claude", (missing,), require_compatible_roots=False,
+    ) == (False, None)
+    with pytest.raises(search.SearchError, match="claude requires.*directory"):
+        search._probe_store("claude", (missing,), require_compatible_roots=True)
+
+    file_path = tmp_path / "session.jsonl"
+    file_path.touch()
+    assert search._probe_store(
+        "codex", (file_path,), require_compatible_roots=False,
+    ) == (False, None)
+    with pytest.raises(search.SearchError, match="codex requires.*directory"):
+        search._probe_store("codex", (file_path,), require_compatible_roots=True)
+
+    root = tmp_path / "projects"
+    root.mkdir()
+    original_stat = Path.stat
+
+    def fail_stat(candidate, *args, **kwargs):
+        if candidate == root:
+            raise PermissionError("forced preflight stat failure")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    with pytest.raises(search.SearchError, match="explicit source root.*forced preflight stat failure"):
+        search._probe_store("claude", (root,), require_compatible_roots=True)
+
+
+def test_store_preflight_probes_default_claude_root_and_rejects_non_directory(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "claude-projects"
+    root.mkdir()
+    monkeypatch.setattr(search, "_claude_projects_root", lambda: root)
+    assert search._probe_store("claude", None, require_compatible_roots=False) == (True, None)
+
+    original_stat = Path.stat
+
+    def fail_stat(candidate, *args, **kwargs):
+        if candidate == root:
+            raise PermissionError("forced candidate stat failure")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    with pytest.raises(search.SearchError, match="indeterminate.*candidate stat failure"):
+        search._probe_store("claude", None, require_compatible_roots=False)
+
+    file_path = tmp_path / "not-a-directory"
+    file_path.touch()
+    monkeypatch.setattr(search, "_claude_projects_root", lambda: file_path)
+    monkeypatch.setattr(Path, "stat", original_stat)
+    with pytest.raises(search.SearchError, match="store root is not a directory"):
+        search._probe_store("claude", None, require_compatible_roots=False)
+
+
+def test_store_preflight_skips_explicit_root_that_changes_to_a_file(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    root.mkdir()
+    file_path = tmp_path / "not-a-directory"
+    file_path.touch()
+    original_stat = Path.stat
+    root_stat_calls = 0
+
+    def replace_directory_with_file(candidate, *args, **kwargs):
+        nonlocal root_stat_calls
+        if candidate == root:
+            root_stat_calls += 1
+            if root_stat_calls == 2:
+                return original_stat(file_path, *args, **kwargs)
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", replace_directory_with_file)
+    assert search._probe_store(
+        "claude", (root,), require_compatible_roots=False,
+    ) == (False, None)
+    assert root_stat_calls == 2
+
+
+def test_store_preflight_probes_multiple_opencode_stores_and_resolution_errors(
+    tmp_path, monkeypatch,
+):
+    first = tmp_path / "first.db"
+    second = tmp_path / "second.db"
+    unresolved = tmp_path / "unresolved.db"
+    first.touch()
+    second.touch()
+    unresolved.touch()
+    nodes = {
+        first: [SimpleNamespace(id="first", path=str(first), last_ts=None)],
+        second: [SimpleNamespace(id="second", path=str(second), last_ts=None)],
+    }
+    monkeypatch.setattr(search, "_opencode_stores", lambda _roots: (first, second))
+    monkeypatch.setattr(search.opencode, "_db_path", lambda candidate: candidate)
+    monkeypatch.setattr(search.opencode, "list_agents", lambda candidate: nodes[candidate])
+    present, sessions = search._probe_store(
+        "opencode", (first, second), require_compatible_roots=True,
+    )
+    assert present
+    assert [session.session_id for session in sessions] == ["first", "second"]
+
+    monkeypatch.setattr(search, "_opencode_stores", lambda _roots: (first,))
+    monkeypatch.setattr(search.opencode, "_db_path", lambda _candidate: unresolved)
+    original_resolve = Path.resolve
+
+    def disappear_before_resolve(candidate, *args, **kwargs):
+        if candidate == unresolved:
+            raise FileNotFoundError(candidate)
+        return original_resolve(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", disappear_before_resolve)
+    assert search._probe_store(
+        "opencode", (first,), require_compatible_roots=False,
+    ) == (False, None)
+
+    def fail_resolve(candidate, *args, **kwargs):
+        if candidate == unresolved:
+            raise PermissionError("forced database resolve failure")
+        return original_resolve(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_resolve)
+    with pytest.raises(search.SearchError, match="indeterminate.*database resolve failure"):
+        search._probe_store("opencode", (first,), require_compatible_roots=False)
+
+
+def test_codex_preflight_refuses_a_default_root_that_is_a_file(tmp_path, monkeypatch):
+    file_path = tmp_path / "not-a-root"
+    file_path.touch()
+    monkeypatch.setattr(search, "_codex_sessions_roots", lambda: [file_path])
+    with pytest.raises(search.SearchError, match="store root is not a directory"):
+        search._probe_store("codex", None, require_compatible_roots=False)
+
+
+def test_store_preflight_translates_codex_and_directory_scan_errors(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex"
+    root.mkdir()
+    monkeypatch.setattr(search, "_codex_sessions_roots", lambda: (_ for _ in ()).throw(
+        LocateError("cannot enumerate profiles"),
+    ))
+    with pytest.raises(search.SearchError, match="cannot enumerate profiles"):
+        search._probe_store("codex", None, require_compatible_roots=False)
+
+    monkeypatch.setattr(search, "_codex_sessions_roots", lambda: [root])
+    monkeypatch.setattr(search, "_scan_directory", lambda _path: (_ for _ in ()).throw(
+        LocateError("incomplete directory scan"),
+    ))
+    with pytest.raises(search.SearchError, match="incomplete directory scan"):
+        search._probe_store("codex", None, require_compatible_roots=False)
+
+
+def test_store_preflight_checks_opencode_compatibility_and_reuses_nodes(
+    tmp_path, monkeypatch,
+):
+    sqlite_alias = tmp_path / "store.sqlite"
+    sqlite_alias.touch()
+    with pytest.raises(search.SearchError, match="no OpenCode database found"):
+        search._probe_store("opencode", (sqlite_alias,), require_compatible_roots=True)
+
+    missing_dir = tmp_path / "empty"
+    missing_dir.mkdir()
+    with pytest.raises(search.SearchError, match="no OpenCode database found"):
+        search._probe_store("opencode", (missing_dir,), require_compatible_roots=True)
+
+    database = tmp_path / "opencode.db"
+    database.touch()
+    node = SimpleNamespace(id="session", path=str(database), last_ts="then")
+    monkeypatch.setattr(search, "_opencode_stores", lambda _roots: (database,))
+    monkeypatch.setattr(search.opencode, "_db_path", lambda _path: database)
+    monkeypatch.setattr(search.opencode, "list_agents", lambda _path: [node])
+    present, sessions = search._probe_store(
+        "opencode", (database,), require_compatible_roots=True,
+    )
+    assert present
+    assert sessions == [search._DiscoveredSession("opencode", "session", str(database), "then")]
+
+    monkeypatch.setattr(search.opencode, "_db_path", lambda _path: None)
+    with pytest.raises(search.SearchError, match="not a database file"):
+        search._probe_store("opencode", (database,), require_compatible_roots=False)
+
+
 def test_fast_file_mtime_refuses_metadata_and_timestamp_conversion_errors(
     tmp_path, monkeypatch,
 ):
@@ -111,6 +382,15 @@ def test_fast_file_mtime_refuses_metadata_and_timestamp_conversion_errors(
 
     monkeypatch.setattr(Path, "stat", fail_stat)
     with pytest.raises(search.SearchError, match="file metadata.*PermissionError"):
+        search._path_modified_utc(path)
+
+    def fail_missing_stat(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("fixture disappeared before mtime read")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_missing_stat)
+    with pytest.raises(FileNotFoundError, match="disappeared before mtime read"):
         search._path_modified_utc(path)
 
     monkeypatch.setattr(Path, "stat", original_stat)
@@ -171,6 +451,24 @@ def test_walk_files_refuses_unreadable_entries_and_symlink_targets(tmp_path, mon
     monkeypatch.setattr(Path, "stat", fail_target_stat)
     with pytest.raises(search.SearchError, match="indeterminate.*linked.jsonl"):
         list(search._walk_files(root))
+
+
+def test_walk_files_skips_entries_that_disappear_after_scan(tmp_path, monkeypatch):
+    root = tmp_path / "tree"
+    root.mkdir()
+    vanished = root / "a-vanished.jsonl"
+    survivor = root / "survivor.jsonl"
+    vanished.write_text("{}\n", encoding="utf-8")
+    survivor.write_text("{}\n", encoding="utf-8")
+    original_lstat = Path.lstat
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared after scan")
+        return original_lstat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", disappear)
+    assert list(search._walk_files(root)) == [survivor]
 
 
 def test_walk_files_translates_directory_scan_errors(tmp_path, monkeypatch):
@@ -384,6 +682,15 @@ def test_claude_transcript_read_error_is_indeterminate(tmp_path, monkeypatch):
     with pytest.raises(search.SearchError, match="could not inspect Claude Code session"):
         search._is_claude_transcript(path)
 
+    def disappear(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("forced Claude candidate disappearance")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    with pytest.raises(FileNotFoundError, match="Claude candidate disappearance"):
+        search._is_claude_transcript(path)
+
 
 def test_claude_transcript_path_resolution_error_is_indeterminate(tmp_path, monkeypatch):
     root = tmp_path / "projects"
@@ -412,6 +719,58 @@ def test_store_sessions_uses_the_configured_claude_projects_root(tmp_path, monke
     monkeypatch.setattr(search, "_claude_projects_root", lambda: root)
     assert search._store_sessions("claude") == [
         search._DiscoveredSession("claude", "claude-id", str(path)),
+    ]
+
+
+def test_claude_discovery_skips_transcripts_that_disappear_during_metadata_read(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "projects"
+    vanished = _write_jsonl(
+        root / "project" / "a-vanished.jsonl",
+        {"sessionId": "vanished", "parentUuid": None},
+    )
+    survivor = _write_jsonl(
+        root / "project" / "survivor.jsonl",
+        {"sessionId": "survivor", "parentUuid": None},
+    )
+    original_open = Path.open
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared during Claude metadata read")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    found = search._claude_sessions(root)
+    assert [(row.session_id, row.source) for row in found] == [
+        ("survivor", str(survivor)),
+    ]
+
+
+def test_claude_discovery_skips_transcripts_that_disappear_before_resolution(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "projects"
+    vanished = _write_jsonl(
+        root / "project" / "a-vanished.jsonl",
+        {"sessionId": "vanished", "parentUuid": None},
+    )
+    survivor = _write_jsonl(
+        root / "project" / "survivor.jsonl",
+        {"sessionId": "survivor", "parentUuid": None},
+    )
+    original_resolve = Path.resolve
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared before Claude resolution")
+        return original_resolve(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", disappear)
+    found = search._claude_sessions(root)
+    assert [(row.session_id, row.source) for row in found] == [
+        ("survivor", str(survivor)),
     ]
 
 
@@ -451,6 +810,62 @@ def test_codex_discovery_scans_each_existing_root_once_and_requires_metadata(tmp
     found = search._codex_sessions((root, root, tmp_path / "missing"))
     assert found == [search._DiscoveredSession("codex", "session-id", str(supported))]
     assert search._codex_metadata(unsupported) is None
+
+
+def test_codex_discovery_skips_rollouts_that_disappear_during_metadata_read(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex-sessions"
+    vanished = _write_jsonl(
+        root / "rollout-aaa-vanished.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "vanished", "session_id": "vanished-thread", "cli_version": "1",
+        }},
+    )
+    survivor = _write_jsonl(
+        root / "rollout-survivor.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "survivor", "session_id": "survivor-thread", "cli_version": "1",
+        }},
+    )
+    original_open = Path.open
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture disappeared during Codex metadata read")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    found = search._codex_sessions((root,))
+    assert [(row.session_id, row.source) for row in found] == [
+        ("survivor", str(survivor)),
+    ]
+
+
+def test_codex_discovery_does_not_dedupe_a_survivor_after_alias_disappears(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex-sessions"
+    vanished = _write_jsonl(
+        root / "rollout-a-vanished.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "session", "session_id": "thread", "cli_version": "1",
+        }},
+    )
+    survivor = root / "rollout-z-survivor.jsonl"
+    os.link(vanished, survivor)
+    original_open = Path.open
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture alias disappeared during metadata read")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    found = search._codex_sessions((root,))
+    assert [(row.session_id, row.source) for row in found] == [
+        ("session", str(survivor)),
+    ]
 
 
 def test_store_sessions_dispatches_to_successful_codex_discovery(tmp_path, monkeypatch):
@@ -494,6 +909,15 @@ def test_codex_metadata_handles_bad_records_and_refuses_read_errors(tmp_path, mo
 
     monkeypatch.setattr(Path, "open", fail_open)
     with pytest.raises(search.SearchError, match="could not inspect Codex session"):
+        search._codex_metadata(path)
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("forced Codex candidate disappearance")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    with pytest.raises(FileNotFoundError, match="Codex candidate disappearance"):
         search._codex_metadata(path)
 
 
@@ -904,23 +1328,89 @@ def test_streaming_record_filter_skips_exact_misses_and_keeps_unicode_matches(tm
 def test_streaming_record_filter_counts_repeated_query_words_in_a_candidate_record(tmp_path):
     path = tmp_path / "candidate.jsonl"
     path.write_text('{"content":"qcow qcow qcow2"}\n', encoding="utf-8")
-    assert search._filtered_jsonl_counts(path, ("qcow",), "prefix") == Counter(qcow=3)
+    assert search._filtered_jsonl_counts(path, ("qcow",), "prefix") == Counter(qcow=1)
+
+
+def test_search_counting_excludes_invocation_and_its_tool_result_at_record_level(tmp_path):
+    path = _write_jsonl(
+        tmp_path / "self-search.jsonl",
+        {"type": "user", "message": {"content": "debian rollback discussed"}},
+        {
+            "type": "assistant",
+            "message": {"content": [{
+                "type": "tool_use",
+                "id": "search-call",
+                "name": "Bash",
+                "input": {"command": "nyxloom-harness search debian rollback --client claude"},
+            }]},
+        },
+        {
+            "type": "user",
+            "message": {"content": [{
+                "type": "tool_result",
+                "tool_use_id": "search-call",
+                "content": "debian rollback matching session output",
+            }]},
+        },
+    )
+
+    assert search._filtered_jsonl_counts(
+        path, ("debian", "rollback"), "exact",
+    ) == Counter(debian=1, rollback=1)
+
+
+def test_filtered_count_stops_adding_terms_after_the_record_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 1)
+    path = _write_jsonl(
+        tmp_path / "saturated.jsonl",
+        {"content": "needle"},
+        {"content": "needle plus nyxloom-harness activity"},
+    )
+
+    assert search._filtered_jsonl_counts(path, ("needle",), "exact") == Counter(needle=1)
+
+
+def test_jsonl_fallback_counts_only_records_outside_the_search_call_pair(
+    tmp_path, monkeypatch,
+):
+    path = _write_jsonl(
+        tmp_path / "fallback-self-search.jsonl",
+        {
+            "type": "assistant", "message": {"content": [{
+                "type": "tool_use", "id": "call-11", "input": {
+                    "command": "nyxloom-harness search needle",
+                },
+            }]},
+        },
+        {
+            "type": "user", "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "call-11",
+                "content": "needle output",
+            }]},
+        },
+        {"type": "user", "timestamp": "2026-01-01T00:00:00Z", "content": "needle discussion"},
+    )
+    monkeypatch.setattr(search, "_filtered_jsonl_counts", lambda *_args, **_kwargs: None)
+
+    counts, last_activity = search._jsonl_content(path, ("needle",))
+
+    assert counts == Counter(needle=1)
+    assert last_activity == "2026-01-01T00:00:00Z"
 
 
 def test_streaming_record_filter_keeps_unsaturated_terms_after_one_term_caps(
-    tmp_path, monkeypatch,
+    tmp_path,
 ):
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 3)
     path = tmp_path / "saturated-term.jsonl"
     path.write_text(
-        ''.join('{"content":"qcow"}\n' for _ in range(8))
-        + ''.join('{"content":"cloud"}\n' for _ in range(3)),
+        ''.join('{"content":"qcow"}\n' for _ in range(2_000))
+        + '{"content":"qcow cloud"}\n',
         encoding="utf-8",
     )
 
     assert search._filtered_jsonl_counts(
         path, ("qcow", "cloud"), "exact",
-    ) == Counter(qcow=3, cloud=3)
+    ) == Counter(qcow=2_000, cloud=1)
 
 
 def test_streaming_record_filter_keeps_records_whose_query_crosses_a_chunk(
@@ -976,18 +1466,21 @@ def test_ripgrep_candidate_stream_parses_records_and_preserves_exact_path(
         (path,), ("qcow",), "prefix", client="codex",
     )
 
-    assert result == {str(path): Counter(qcow=2)}
+    assert result == {str(path): Counter(qcow=1)}
     assert "--null" in calls[0][0]
     assert calls[0][0][-1] == str(path)
 
 
-def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
+def test_fast_ripgrep_counts_each_candidate_record_only_once(
     tmp_path, monkeypatch,
 ):
     path = tmp_path / "rollout-fast.jsonl"
     output = b"".join(
         os.fsencode(path) + b"\0" + token + b"\n"
-        for token in (b"QCOW", b"qcow2", b"cloud", b"qcow")
+        for token in (
+            b'{"content":"QCOW qcow"}', b'{"content":"qcow2"}',
+            b'{"content":"cloud"}', b'{"content":"qcow"}',
+        )
     )
     calls = []
 
@@ -1010,7 +1503,6 @@ def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
 
     monkeypatch.setattr(search.shutil, "which", lambda _name: "/usr/bin/rg")
     monkeypatch.setattr(search.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 2)
     monkeypatch.setattr(
         search.json, "loads", lambda *_args, **_kwargs: pytest.fail("fast mode parsed source JSON"),
     )
@@ -1018,8 +1510,8 @@ def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
     prefix = search._ripgrep_raw_counts(
         (path,), ("qcow", "qc", "cloud"), "prefix", client="codex",
     )
-    assert prefix == {str(path): Counter(qcow=2, qc=2, cloud=1)}
-    assert "--only-matching" in calls[0]
+    assert prefix == {str(path): Counter(qcow=3, qc=3, cloud=1)}
+    assert "--only-matching" not in calls[0]
     assert "--json" not in calls[0]
     assert calls[0][-1] == str(path)
 
@@ -1078,8 +1570,8 @@ def test_fast_ripgrep_reports_many_matches_and_refuses_bad_exit_status(
         (path,), ("qcow",), "exact", client="codex",
         progress=lambda message, current, total: progress.append((message, current, total)),
     )
-    assert result == {str(path): Counter(qcow=64)}
-    assert any("4,096 tokens" in message for message, _, _ in progress)
+    assert result == {str(path): Counter(qcow=2_000)}
+    assert any("4,096 records" in message for message, _, _ in progress)
 
     def fail_exit(_args, **kwargs):
         kwargs["stderr"].write(b"forced rg failure")
@@ -1142,6 +1634,43 @@ def test_documents_fast_mode_uses_rg_counts_and_file_mtime_without_tail_reads(
     assert unmatched.last_activity is None
 
 
+def test_documents_fast_mode_skips_transcripts_that_disappear_before_mtime(
+    tmp_path, monkeypatch,
+):
+    vanished = tmp_path / "a-vanished.jsonl"
+    survivor = tmp_path / "z-survivor.jsonl"
+    vanished.write_text("{}\n", encoding="utf-8")
+    survivor.write_text("{}\n", encoding="utf-8")
+    sessions = [
+        search._DiscoveredSession("codex", "vanished", str(vanished)),
+        search._DiscoveredSession("codex", "survivor", str(survivor)),
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts",
+        lambda paths, **_kwargs: {str(path): 1 for path in paths},
+    )
+    monkeypatch.setattr(
+        search, "_ripgrep_raw_counts",
+        lambda paths, *_args, **_kwargs: {
+            str(path): Counter(qcow=1) for path in paths
+        },
+    )
+    monkeypatch.setattr(search, "_path_modified_epoch", lambda _path: None)
+    original_mtime = search._path_modified_utc
+
+    def disappear(path):
+        if path == vanished:
+            raise FileNotFoundError("fixture disappeared before fast mtime")
+        return original_mtime(path)
+
+    monkeypatch.setattr(search, "_path_modified_utc", disappear)
+    documents = search._documents("codex", ("qcow",), fast=True)
+    assert [(document.session_id, document.source) for document in documents] == [
+        ("survivor", str(survivor)),
+    ]
+
+
 def test_ripgrep_candidate_stream_uses_bounded_process_workers(
     tmp_path, monkeypatch,
 ):
@@ -1175,13 +1704,12 @@ def test_ripgrep_candidate_stream_uses_bounded_process_workers(
     monkeypatch.setattr(search, "_RIPGREP_BATCH_RECORD_LIMIT", 2)
     monkeypatch.setattr(search, "_RIPGREP_MAX_PENDING_PER_WORKER", 1)
     monkeypatch.setattr(search, "_search_process_worker_count", lambda: 2)
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 3)
 
     result = search._ripgrep_jsonl_counts(
         (path,), ("qcow", "cloud"), "exact", client="codex",
     )
 
-    assert result == {str(path): Counter(qcow=3, cloud=3)}
+    assert result == {str(path): Counter(qcow=9, cloud=3)}
 
 
 def test_count_ripgrep_batch_skips_capped_terms_and_raw_record_misses():
@@ -1258,7 +1786,9 @@ def test_ripgrep_reuses_one_process_pool_across_path_batches(
     executor_creations = []
 
     def record_executor_creation(**kwargs):
-        executor_creations.append(kwargs["max_workers"])
+        executor_creations.append((
+            kwargs["max_workers"], kwargs["mp_context"].get_start_method(),
+        ))
         return original_executor(**kwargs)
 
     monkeypatch.setattr(search, "ProcessPoolExecutor", record_executor_creation)
@@ -1271,7 +1801,7 @@ def test_ripgrep_reuses_one_process_pool_across_path_batches(
         str(first): Counter(qcow=1),
         str(second): Counter(cloud=1),
     }
-    assert executor_creations == [2]
+    assert executor_creations == [(2, "spawn")]
 
 
 def test_ripgrep_flushes_byte_limited_batches_and_counts_oversized_records_inline(
@@ -1308,8 +1838,9 @@ def test_ripgrep_flushes_byte_limited_batches_and_counts_oversized_records_inlin
     submitted_batches = []
 
     class RecordingExecutor:
-        def __init__(self, *, max_workers):
+        def __init__(self, *, max_workers, mp_context):
             assert max_workers == 2
+            assert mp_context.get_start_method() == "spawn"
 
         def submit(self, function, records, *args):
             submitted_batches.append(records)
@@ -1368,7 +1899,7 @@ def test_documents_uses_ripgrep_counts_for_supported_transcripts(tmp_path, monke
 
     def counts(paths, terms, term_match, **kwargs):
         calls.append((paths, terms, term_match, kwargs))
-        return {str(path): Counter(cli=2)}
+        return {str(path): Counter(cli=1)}
 
     monkeypatch.setattr(search, "_ripgrep_jsonl_counts", counts)
     monkeypatch.setattr(
@@ -1379,9 +1910,115 @@ def test_documents_uses_ripgrep_counts_for_supported_transcripts(tmp_path, monke
 
     assert len(calls) == 1
     assert calls[0][0] == (path,)
-    assert documents == [
-        search._Document("codex", "session", str(path), "2026-01-01", Counter(cli=2)),
+    assert len(documents) == 1
+    document = documents[0]
+    assert (
+        document.client, document.session_id, document.source,
+        document.last_activity, document.term_counts, document.record_count,
+    ) == (
+        "codex", "session", str(path), "2026-01-01", Counter(cli=1), 1,
+    )
+    assert document.modified_epoch == path.stat().st_mtime
+
+
+def test_documents_skips_only_transcript_that_disappears_during_fallback_read(
+    tmp_path, monkeypatch,
+):
+    missing = _write_jsonl(tmp_path / "vanished.jsonl", {"content": "needle"})
+    survivor = _write_jsonl(tmp_path / "survivor.jsonl", {"content": "needle"})
+    sessions = [
+        search._DiscoveredSession("codex", path.stem, str(path))
+        for path in (missing, survivor)
     ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(search, "_ripgrep_record_counts", lambda paths, **_kwargs: {
+        str(path): 1 for path in paths
+    })
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", lambda *_args, **_kwargs: None)
+    original_open = Path.open
+
+    def disappear_on_read(path, *args, **kwargs):
+        if path == missing and args and args[0] == "rb":
+            raise FileNotFoundError("fixture transcript disappeared")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear_on_read)
+
+    documents = search._documents("codex", ("needle",))
+
+    assert [document.session_id for document in documents] == ["survivor"]
+    assert documents[0].term_counts == Counter(needle=1)
+
+
+def test_jsonl_content_preserves_missing_file_error_from_full_read(
+    tmp_path, monkeypatch,
+):
+    path = tmp_path / "vanished-content.jsonl"
+    original_open = Path.open
+
+    def disappear_on_read(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("fixture content transcript disappeared")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear_on_read)
+
+    with pytest.raises(FileNotFoundError, match="fixture content transcript disappeared"):
+        search._jsonl_content(path)
+
+
+def test_documents_skips_transcript_that_disappears_during_activity_read(
+    tmp_path, monkeypatch,
+):
+    missing = _write_jsonl(tmp_path / "vanished-activity.jsonl", {"content": "needle"})
+    survivor = _write_jsonl(tmp_path / "survivor-activity.jsonl", {"content": "needle"})
+    sessions = [
+        search._DiscoveredSession("codex", path.stem, str(path))
+        for path in (missing, survivor)
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(search, "_ripgrep_record_counts", lambda paths, **_kwargs: {
+        str(path): 1 for path in paths
+    })
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", lambda paths, *_args, **_kwargs: {
+        str(path): Counter(needle=1) for path in paths
+    })
+    original_open = Path.open
+
+    def disappear_on_read(path, *args, **kwargs):
+        if path == missing and args and args[0] == "rb":
+            raise FileNotFoundError("fixture activity transcript disappeared")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear_on_read)
+
+    documents = search._documents("codex", ("needle",))
+
+    assert [document.session_id for document in documents] == ["survivor-activity"]
+    assert documents[0].term_counts == Counter(needle=1)
+
+
+def test_documents_runs_process_pool_capable_count_scan_on_calling_thread(
+    tmp_path, monkeypatch,
+):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    session = search._DiscoveredSession("codex", "session", str(path))
+    caller_thread = threading.current_thread()
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts", lambda *_args, **_kwargs: {str(path): 1},
+    )
+
+    def counts(paths, terms, term_match, **_kwargs):
+        assert threading.current_thread() is caller_thread
+        return {str(path): Counter(needle=1)}
+
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", counts)
+    monkeypatch.setattr(search, "_jsonl_last_activity", lambda *_args, **_kwargs: "2026-01-01")
+
+    documents = search._documents("codex", ("needle",))
+
+    assert [document.term_counts for document in documents] == [Counter(needle=1)]
 
 
 def test_targeted_jsonl_search_does_not_decode_noncandidate_records(tmp_path, monkeypatch):
@@ -1425,22 +2062,43 @@ def test_opencode_term_counts_reads_messages_and_parts_and_skips_malformed_json(
     }
 
 
-def test_opencode_targeted_counts_cap_two_terms_and_omit_empty_sessions(
-    tmp_path, monkeypatch,
-):
+def test_opencode_targeted_counts_distinct_records_and_omits_empty_sessions(tmp_path):
     database = _opencode_db(
         tmp_path / "opencode-capped.db",
         messages=(
-            ("m1", "matched", json.dumps({"content": "qcow cloud"})),
+            ("m1", "matched", json.dumps({"content": "qcow qcow cloud"})),
             ("m2", "matched", json.dumps({"content": "qcow cloud"})),
             ("m3", "metadata-only", json.dumps({"timestamp": "qcow"})),
         ),
     )
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 1)
-
     assert search._opencode_term_counts(
         database, ("qcow", "cloud"),
-    ) == {"matched": Counter(qcow=1, cloud=1)}
+    ) == {"matched": Counter(qcow=2, cloud=2)}
+
+
+def test_opencode_counts_messages_once_and_handles_empty_and_saturated_stores(
+    tmp_path, monkeypatch,
+):
+    empty = _opencode_db(tmp_path / "empty-opencode.db")
+    assert search._opencode_term_counts(empty, ("needle",)) == {}
+
+    database = _opencode_db(
+        tmp_path / "saturated-opencode.db",
+        messages=(
+            ("m1", "s", json.dumps({"content": "needle"})),
+            ("m2", "s", json.dumps({"content": "needle"})),
+        ),
+        parts=(("p1", "m1", "s", json.dumps({"content": "needle"})),),
+    )
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 1)
+    record_counts = {}
+
+    counts = search._opencode_term_counts(
+        database, ("needle",), record_counts=record_counts,
+    )
+
+    assert counts == {"s": Counter(needle=1)}
+    assert record_counts == {"s": 2}
 
 
 def test_opencode_term_counts_rejects_non_store_and_database_errors(tmp_path):
@@ -1530,9 +2188,10 @@ def test_search_best_and_date_orders_use_match_count_relevance_and_activity(monk
         seen.append(client)
         return documents[client]
 
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
     monkeypatch.setattr(search, "_documents", get_documents)
     best = search.search_sessions("CLI gate backlog cli", sort_by="best")
-    assert [row.session_id for row in best] == ["two-terms", "many-repeats", "rare-term"]
+    assert [row.session_id for row in best] == ["two-terms", "rare-term", "many-repeats"]
     assert best[0].matched_terms == ("cli", "gate")
     assert len({row.session_id for row in best}) == 3
     assert seen == ["codex", "claude", "opencode"]
@@ -1577,9 +2236,579 @@ def test_search_client_filter_and_no_matches(monkeypatch):
             return [search._Document("codex", "session", "source", None, Counter(unrelated=1))]
         return []
 
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
     monkeypatch.setattr(search, "_documents", documents)
     assert search.search_sessions("needle", client="codex") == []
     assert calls == ["codex"]
+
+
+def test_search_default_clients_returns_partial_hits_when_one_store_fails(monkeypatch):
+    def probe(client, _source_roots=None, **_kwargs):
+        if client == "claude":
+            raise search.SearchError("Claude store is unreadable")
+        return (client == "codex", ())
+
+    monkeypatch.setattr(search, "_probe_store", probe)
+    monkeypatch.setattr(
+        search,
+        "_documents",
+        lambda client, *_args, **_kwargs: (
+            [search._Document("codex", "hit", "codex.jsonl", None, Counter(needle=1))]
+            if client == "codex"
+            else []
+        ),
+    )
+
+    results = search.search_sessions("needle")
+
+    assert [row.session_id for row in results] == ["hit"]
+    assert results.searched_clients == ("codex",)
+    assert [(item.client, item.reason) for item in results.skipped] == [
+        ("claude", "Claude store is unreadable"),
+    ]
+
+
+def test_search_default_clients_reports_discovery_and_scan_failures(monkeypatch):
+    monkeypatch.setattr(
+        search, "_probe_store",
+        lambda name, *_args, **_kwargs: (name == "codex", None),
+    )
+
+    def fail_codex_discovery(name, **_kwargs):
+        if name == "codex":
+            raise search.SearchError("Codex discovery is incomplete")
+        return []
+
+    monkeypatch.setattr(search, "_store_sessions", fail_codex_discovery)
+    monkeypatch.setattr(
+        search, "_documents",
+        lambda name, *_args, **_kwargs: pytest.fail(
+            f"failed discovery for {name} must not be scanned"
+        ) if name == "codex" else [],
+    )
+    discovered = search.search_sessions("needle")
+    assert discovered == []
+    assert [(item.client, item.reason) for item in discovered.skipped] == [
+        ("codex", "Codex discovery is incomplete"),
+    ]
+
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        search, "_documents",
+        lambda name, *_args, **_kwargs: (
+            (_ for _ in ()).throw(search.SearchError("Codex scan is incomplete"))
+            if name == "codex" else []
+        ),
+    )
+    scanned = search.search_sessions("needle")
+    assert scanned == []
+    assert [(item.client, item.reason) for item in scanned.skipped] == [
+        ("codex", "Codex scan is incomplete"),
+    ]
+
+
+def test_search_probes_broken_opencode_before_scanning_valid_clients(tmp_path, monkeypatch):
+    claude_root = tmp_path / "claude-projects"
+    codex_root = tmp_path / "codex-sessions"
+    _write_jsonl(
+        claude_root / "claude.jsonl",
+        {
+            "type": "user", "sessionId": "claude-hit", "parentUuid": None,
+            "message": {"content": "needle"},
+        },
+    )
+    _write_jsonl(
+        codex_root / "rollout-2026-01-01T00-00-00-codex.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "codex-hit", "session_id": "codex-hit", "cli_version": "1.0",
+        }},
+        {"type": "response_item", "payload": {"content": "needle"}},
+    )
+    broken_opencode = tmp_path / "broken.db"
+    broken_opencode.touch()
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    opencode_probe_finished = False
+    original_list_agents = search.opencode.list_agents
+
+    def observe_broken_probe(path):
+        nonlocal opencode_probe_finished
+        try:
+            return original_list_agents(path)
+        finally:
+            opencode_probe_finished = True
+
+    monkeypatch.setattr(search.opencode, "list_agents", observe_broken_probe)
+    progress_messages = []
+
+    def progress(message, _current, _total):
+        progress_messages.append(message)
+        if message.startswith("Discovering"):
+            assert opencode_probe_finished
+
+    results = search.search_sessions(
+        "needle",
+        source_roots=(claude_root, codex_root, broken_opencode),
+        progress=progress,
+    )
+
+    assert {row.session_id for row in results} == {"claude-hit", "codex-hit"}
+    assert results.searched_clients == ("codex", "claude")
+    assert [item.client for item in results.skipped] == ["opencode"]
+    assert "no such table" in results.skipped[0].reason
+    assert any("Discovering Claude Code sessions" in item for item in progress_messages)
+
+
+def test_search_explicit_broken_store_remains_strict(monkeypatch):
+    monkeypatch.setattr(
+        search, "_probe_store",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(search.SearchError("broken")),
+    )
+
+    with pytest.raises(search.SearchError, match="broken"):
+        search.search_sessions("needle", client="claude")
+
+
+def test_search_explicit_store_discovery_and_scan_errors_remain_strict(monkeypatch):
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(
+        search, "_store_sessions",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(search.SearchError("discovery failed")),
+    )
+    with pytest.raises(search.SearchError, match="discovery failed"):
+        search.search_sessions("needle", client="claude")
+
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        search, "_documents",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(search.SearchError("scan failed")),
+    )
+    with pytest.raises(search.SearchError, match="scan failed"):
+        search.search_sessions("needle", client="claude")
+
+
+def test_default_search_marks_a_store_that_disappears_after_preflight_as_skipped(
+    monkeypatch,
+):
+    claude_probes = 0
+
+    def probe(client, *_args, **_kwargs):
+        nonlocal claude_probes
+        if client != "claude":
+            return False, None
+        claude_probes += 1
+        return claude_probes == 1, None
+
+    monkeypatch.setattr(search, "_probe_store", probe)
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [])
+    result = search.search_sessions("needle")
+
+    assert result.searched_clients == ()
+    assert [(item.client, item.reason) for item in result.skipped] == [
+        ("claude", "session store disappeared during discovery"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("client", "second_probe", "expected"),
+    [
+        (None, "error", "skipped"),
+        ("claude", "error", "strict-error"),
+        ("claude", "absent", "strict-error"),
+    ],
+)
+def test_empty_discovery_rechecks_store_and_preserves_strictness(
+    monkeypatch, client, second_probe, expected,
+):
+    claude_probes = 0
+
+    def probe(name, *_args, **_kwargs):
+        nonlocal claude_probes
+        if name != "claude":
+            return False, None
+        claude_probes += 1
+        if claude_probes == 1:
+            return True, None
+        if second_probe == "error":
+            raise search.SearchError("post-discovery probe failed")
+        return False, None
+
+    monkeypatch.setattr(search, "_probe_store", probe)
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [])
+
+    if expected == "strict-error":
+        message = (
+            "post-discovery probe failed"
+            if second_probe == "error"
+            else "claude session store disappeared during discovery"
+        )
+        with pytest.raises(search.SearchError, match=message):
+            search.search_sessions("needle", client=client)
+    else:
+        result = search.search_sessions("needle")
+        assert [(item.client, item.reason) for item in result.skipped] == [
+            ("claude", "post-discovery probe failed"),
+        ]
+
+
+def test_search_excludes_explicit_current_session_unless_requested(monkeypatch):
+    documents = [
+        search._Document("codex", "current", "current.jsonl", None, Counter(needle=1)),
+        search._Document("codex", "other", "other.jsonl", None, Counter(needle=1)),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_SESSION_ID", "current")
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+
+    default = search.search_sessions("needle", client="codex")
+    included = search.search_sessions("needle", client="codex", include_current=True)
+
+    assert [row.session_id for row in default] == ["other"]
+    assert {row.session_id for row in included} == {"current", "other"}
+
+
+def test_search_uses_opencode_session_id_and_skips_mtime_lookup(monkeypatch):
+    documents = [
+        search._Document("opencode", "opencode-current", "current", None, Counter(needle=1)),
+        search._Document("opencode", "opencode-other", "other", None, Counter(needle=1)),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENCODE_SESSION_ID", "opencode-current")
+    captured = {}
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+
+    def documents_for_search(_client, *_args, **kwargs):
+        captured.update(kwargs)
+        return documents
+
+    monkeypatch.setattr(search, "_documents", documents_for_search)
+    results = search.search_sessions("needle", client="opencode")
+
+    assert [row.session_id for row in results] == ["opencode-other"]
+    assert captured["track_modified_epoch"] is False
+
+
+def test_search_heuristic_does_not_exclude_when_recent_invocations_are_ambiguous(
+    monkeypatch,
+):
+    documents = [
+        search._Document(
+            "claude", "older-invocation", "older.jsonl", None,
+            Counter(needle=1), current_search_invocation=True, modified_epoch=950,
+        ),
+        search._Document(
+            "claude", "current", "current.jsonl", None,
+            Counter(needle=1), current_search_invocation=True, modified_epoch=990,
+        ),
+        search._Document(
+            "claude", "old-session", "old.jsonl", None,
+            Counter(needle=1), current_search_invocation=False, modified_epoch=900,
+        ),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(search.time, "time", lambda: 1_000)
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+
+    results = search.search_sessions("needle", client="claude")
+
+    assert {row.session_id for row in results} == {
+        "older-invocation", "current", "old-session",
+    }
+    assert results.current_session_ambiguity == 2
+
+
+def test_search_heuristic_excludes_a_unique_recent_transcript_with_this_invocation(
+    monkeypatch,
+):
+    documents = [
+        search._Document(
+            "claude", "current", "current.jsonl", None,
+            Counter(needle=1), current_search_invocation=True, modified_epoch=990,
+        ),
+        search._Document(
+            "claude", "old-session", "old.jsonl", None,
+            Counter(needle=1), current_search_invocation=False, modified_epoch=900,
+        ),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(search.time, "time", lambda: 1_000)
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+
+    results = search.search_sessions("needle", client="claude")
+
+    assert [row.session_id for row in results] == ["old-session"]
+    assert results.current_session_ambiguity == 0
+
+
+def test_search_best_order_uses_score_then_match_count_then_recency(monkeypatch):
+    documents = [
+        search._Document("codex", "both-old", "both", "2025-01-01", Counter(one=1, two=1)),
+        search._Document("codex", "single-recent", "single", "2027-01-01", Counter(one=1)),
+        search._Document("codex", "single-newest", "newest", "2028-01-01", Counter(one=1)),
+    ]
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+    monkeypatch.setattr(search.math, "log", lambda *_args: 0.0)
+
+    results = search.search_sessions("one two", client="codex")
+
+    assert [row.session_id for row in results] == [
+        "both-old", "single-newest", "single-recent",
+    ]
+    assert {row.score for row in results} == {0.0}
+
+
+def test_search_bm25_ranks_discussion_turns_above_a_newer_pasted_log(tmp_path, monkeypatch):
+    root = tmp_path / "claude-projects"
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    discussion_records = [
+        {
+            "type": "user",
+            "sessionId": "discussion",
+            "parentUuid": None,
+            "timestamp": f"2026-01-01T00:{index:02d}:00Z",
+            "message": {"content": "debian rollback"},
+        }
+        for index in range(10)
+    ]
+    discussion_records.extend(
+        {
+            "type": "assistant",
+            "timestamp": f"2026-01-01T01:{index:02d}:00Z",
+            "message": {"content": "ordinary maintenance note"},
+        }
+        for index in range(15)
+    )
+    pasted_records = [{
+        "type": "user",
+        "sessionId": "pasted-log",
+        "parentUuid": None,
+        "timestamp": "2026-02-01T00:00:00Z",
+        "message": {"content": "debian rollback " * 500},
+    }]
+    pasted_records.extend(
+        {
+            "type": "assistant",
+            "timestamp": f"2026-02-01T01:{index:02d}:00Z",
+            "message": {"content": "ordinary maintenance note"},
+        }
+        for index in range(14)
+    )
+    _write_jsonl(root / "discussion.jsonl", *discussion_records)
+    _write_jsonl(root / "pasted-log.jsonl", *pasted_records)
+
+    documents = search._documents(
+        "claude", ("debian", "rollback"), source_roots=(root,),
+    )
+    by_id = {document.session_id: document for document in documents}
+    assert by_id["discussion"].term_counts == Counter(debian=10, rollback=10)
+    assert by_id["pasted-log"].term_counts == Counter(debian=1, rollback=1)
+    assert by_id["discussion"].record_count == 25
+    assert by_id["pasted-log"].record_count == 15
+
+    results = search.search_sessions(
+        "debian rollback", client="claude", word_match="all", source_roots=(root,),
+    )
+    assert [row.session_id for row in results] == ["discussion", "pasted-log"]
+    assert results[0].score > results[1].score
+
+
+def test_search_bm25_length_normalizes_equal_term_record_counts(tmp_path, monkeypatch):
+    root = tmp_path / "claude-projects"
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    short = {
+        "type": "user", "sessionId": "short", "parentUuid": None,
+        "timestamp": "2025-01-01T00:00:00Z", "message": {"content": "needle"},
+    }
+    long = [{
+        "type": "user", "sessionId": "long", "parentUuid": None,
+        "timestamp": "2026-01-01T00:00:00Z", "message": {"content": "needle"},
+    }]
+    long.extend({
+        "type": "assistant", "timestamp": f"2026-01-01T00:00:{index:02d}Z",
+        "message": {"content": "ordinary note"},
+    } for index in range(1, 10))
+    _write_jsonl(root / "short.jsonl", short)
+    _write_jsonl(root / "long.jsonl", *long)
+
+    documents = search._documents("claude", ("needle",), source_roots=(root,))
+    by_id = {document.session_id: document for document in documents}
+    assert by_id["short"].term_counts == by_id["long"].term_counts == Counter(needle=1)
+    assert by_id["short"].record_count == 1
+    assert by_id["long"].record_count == 10
+
+    results = search.search_sessions("needle", client="claude", source_roots=(root,))
+    assert [row.session_id for row in results] == ["short", "long"]
+    assert results[0].score > results[1].score
+
+
+def test_ripgrep_record_count_counts_complete_lines(tmp_path):
+    path = tmp_path / "records.jsonl"
+    path.write_bytes(b'{"a":1}\n{"b":2}\n{"c":3}')
+    empty = tmp_path / "empty.jsonl"
+    empty.touch()
+
+    assert search._ripgrep_record_counts((path, empty), client="codex") == {
+        str(path): 3,
+        str(empty): 0,
+    }
+
+
+def test_ripgrep_record_count_fallback_reports_read_errors(tmp_path, monkeypatch):
+    path = tmp_path / "records.jsonl"
+    path.write_text("one\ntwo\n", encoding="utf-8")
+    monkeypatch.setattr(search.shutil, "which", lambda _name: None)
+    assert search._ripgrep_record_counts((), client="claude") == {}
+    assert search._ripgrep_record_counts((path,), client="claude") == {str(path): 2}
+
+    original_open = Path.open
+
+    def fail_open(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("forced count read failure")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_open)
+    with pytest.raises(search.SearchError, match="count transcript records.*forced count"):
+        search._ripgrep_record_counts((path,), client="claude")
+
+
+def test_ripgrep_record_count_stream_validates_output_and_process_status(
+    tmp_path, monkeypatch,
+):
+    path = tmp_path / "records.jsonl"
+    output = os.fsencode(path) + b"\0" + b"17\n"
+
+    class Process:
+        def __init__(self, data=b"", *, code=0, running=False):
+            self.stdout = io.BytesIO(data)
+            self.code = code
+            self.running = running
+            self.terminated = False
+            self.waited = False
+
+        def poll(self):
+            return None if self.running and not self.terminated else self.code
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self):
+            self.waited = True
+            return self.code
+
+    monkeypatch.setattr(search.shutil, "which", lambda _name: "/usr/bin/rg")
+    success = Process(output)
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: success)
+    progress = []
+    assert search._ripgrep_record_counts(
+        (path,), client="codex", progress=lambda *event: progress.append(event),
+    ) == {str(path): 17}
+    assert progress and "Counting codex transcript records" in progress[0][0]
+    assert success.stdout.closed and success.waited and not success.terminated
+
+    unexpected = Process(os.fsencode(tmp_path / "outside.jsonl") + b"\0" + b"1\n", running=True)
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: unexpected)
+    with pytest.raises(search.SearchError, match="unexpected codex transcript count"):
+        search._ripgrep_record_counts((path,), client="codex")
+    assert unexpected.stdout.closed and unexpected.terminated and unexpected.waited
+
+    invalid_count = Process(os.fsencode(path) + b"\0" + b"many\n")
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: invalid_count)
+    with pytest.raises(search.SearchError, match="invalid codex record count"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+    def fail_start(*_args, **_kwargs):
+        raise OSError("rg missing during execution")
+
+    monkeypatch.setattr(search.subprocess, "Popen", fail_start)
+    with pytest.raises(search.SearchError, match="could not start ripgrep.*missing"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+    def fail_exit(_args, **kwargs):
+        kwargs["stderr"].write(b"bad record count request")
+        return Process(code=2)
+
+    monkeypatch.setattr(search.subprocess, "Popen", fail_exit)
+    with pytest.raises(search.SearchError, match="exit 2.*bad record count request"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+    monkeypatch.setattr(
+        search.subprocess, "Popen",
+        lambda *_args, **_kwargs: Process(code=2),
+    )
+    with pytest.raises(search.SearchError, match="exit 2\\)$"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+
+def test_ripgrep_jsonl_and_fast_counts_filter_self_call_and_result(tmp_path, monkeypatch):
+    path = tmp_path / "session.jsonl"
+    filter_state = search._SearchRecordFilter(("debian", "rollback"), set())
+    command_record = {
+        "type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "call-9", "input": {
+                "command": "nyxloom-harness search debian rollback",
+            },
+        }]},
+    }
+    result_record = {
+        "type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "call-9",
+            "content": "debian rollback output",
+        }]},
+    }
+    ordinary_record = {"type": "assistant", "message": "debian rollback real content"}
+    rows = [
+        json.dumps(record).encode() for record in (
+            command_record, result_record, ordinary_record,
+        )
+    ] + [b'{"content":"debian rollback nyxloom-harness malformed']
+    framed = b"".join(os.fsencode(path) + b"\0" + row + b"\n" for row in rows)
+
+    class Process:
+        def __init__(self):
+            self.stdout = io.BytesIO(framed)
+
+        def poll(self):
+            return 0
+
+        def terminate(self):
+            pytest.fail("a fully read ripgrep process should not be terminated")
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(search.shutil, "which", lambda _name: "/usr/bin/rg")
+    monkeypatch.setattr(search, "_search_process_worker_count", lambda: 1)
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    filters = {str(path): filter_state}
+
+    counts = search._ripgrep_jsonl_counts(
+        (path,), ("debian", "rollback"), "exact", client="claude",
+        search_filters=filters,
+    )
+    assert counts == {str(path): Counter(debian=1, rollback=1)}
+    assert filter_state.current_invocation_seen
+
+    raw_filter = search._SearchRecordFilter(("debian", "rollback"), set())
+    raw_counts = search._ripgrep_raw_counts(
+        (path,), ("debian", "rollback"), "exact", client="claude",
+        search_filters={str(path): raw_filter},
+    )
+    # Fast mode operates on serialized bytes, so it can still count a malformed
+    # candidate record whose raw text contains the requested words.
+    assert raw_counts == {str(path): Counter(debian=2, rollback=2)}
+    assert raw_filter.current_invocation_seen
 
 
 def test_search_any_all_and_prefix_modes(monkeypatch):
@@ -1587,6 +2816,7 @@ def test_search_any_all_and_prefix_modes(monkeypatch):
         search._Document("codex", "prefix-only", "a", None, Counter(qcow=1)),
         search._Document("codex", "both", "b", None, Counter(debian=1, qcow=2)),
     ]
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
     monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: docs)
     assert {row.session_id for row in search.search_sessions("debian qcow", client="codex")} == {
         "both", "prefix-only",
@@ -1671,7 +2901,7 @@ def test_search_rejects_source_roots_incompatible_with_selected_client(tmp_path)
             [search.SearchResult("codex", "session-123", "/store/session.jsonl", "2026-01-02", ("cli", "gate"), 1.25)],
             "session-123",
         ),
-        ([], "No matching sessions."),
+        ([], "0 sessions matched"),
     ],
 )
 def test_search_cli_routes_query_options_and_prints_only_result_metadata(
@@ -1682,7 +2912,7 @@ def test_search_cli_routes_query_options_and_prints_only_result_metadata(
     def fake_search(query, **kwargs):
         calls.append((query, kwargs))
         kwargs["progress"]("Fixture progress", 1, 1)
-        return results
+        return search.SearchResults(results, searched_clients=("claude",))
 
     monkeypatch.setattr(search, "search_sessions", fake_search)
     status = harness_cli().run(
@@ -1690,7 +2920,7 @@ def test_search_cli_routes_query_options_and_prints_only_result_metadata(
             "search", "cli-extended", "gate", "backlog",
             "--sort-by", "date", "--client", "codex", "--client", "claude",
             "--word-match", "all", "--term-match", "prefix",
-            "--fast",
+            "--fast", "--include-current",
             "--source-root", str(tmp_path),
         ],
         interactive_extra="nyxloom[interactive]",
@@ -1704,13 +2934,42 @@ def test_search_cli_routes_query_options_and_prints_only_result_metadata(
     assert calls[0][1]["word_match"] == "all"
     assert calls[0][1]["term_match"] == "prefix"
     assert calls[0][1]["fast"] is True
+    assert calls[0][1]["include_current"] is True
     assert calls[0][1]["source_roots"] == [str(tmp_path)]
     assert callable(calls[0][1]["progress"])
     assert "Fixture progress (1/1)" in captured.err
     assert expected_text in output
+    expected_count = len(results)
+    expected_label = "session" if expected_count == 1 else "sessions"
+    assert f"{expected_count} {expected_label} matched" in output
+    assert "NL-48" not in output
+    assert "searched stores: claude" in output
     if results:
         assert "FILE MTIME (UTC)" in output
     assert "confidential transcript body" not in output
+
+
+def test_search_cli_reports_ambiguous_current_session_fallback(monkeypatch, capsys):
+    result = search.SearchResult(
+        "claude", "current", "/store/session.jsonl", None, ("needle",), 1.0,
+    )
+    monkeypatch.setattr(
+        search,
+        "search_sessions",
+        lambda *_args, **_kwargs: search.SearchResults(
+            [result], searched_clients=("claude",), current_session_ambiguity=2,
+        ),
+    )
+
+    status = harness_cli().run(
+        argv=["search", "needle", "--client", "claude"],
+        interactive_extra="nyxloom[interactive]",
+    )
+
+    output = capsys.readouterr().out
+    assert status == 0
+    assert "current-session exclusion was ambiguous across 2 recent transcripts" in output
+    assert "none were excluded" in output
 
 
 def test_cmd_search_without_a_progress_renderer_keeps_search_options(
@@ -1723,7 +2982,9 @@ def test_cmd_search_without_a_progress_renderer_keeps_search_options(
     monkeypatch.setattr(
         search,
         "search_sessions",
-        lambda query, **kwargs: calls.append((query, kwargs)) or [result],
+        lambda query, **kwargs: calls.append((query, kwargs)) or search.SearchResults(
+            [result], searched_clients=("codex",),
+        ),
     )
     args = SimpleNamespace(
         words=["debian", "qcow"], client=["codex"], sort_by="best",
@@ -1737,9 +2998,60 @@ def test_cmd_search_without_a_progress_renderer_keeps_search_options(
         {
             "client": ["codex"], "sort_by": "best", "source_roots": [str(tmp_path)],
             "word_match": "all", "term_match": "prefix", "fast": False,
+            "include_current": False,
         },
     )]
     assert "id" in capsys.readouterr().out
+
+
+def test_cmd_search_partial_exit_keeps_hits_and_reports_skipped_store(
+    monkeypatch, capsys,
+):
+    from nyxloom.cli import cmd_search
+
+    result = search.SearchResults(
+        [search.SearchResult("codex", "hit-id", "/store/session.jsonl", None, ("needle",), 1.0)],
+        skipped=(search.SkippedStore("claude", "permission denied"),),
+        searched_clients=("codex",),
+    )
+    monkeypatch.setattr(search, "search_sessions", lambda *_args, **_kwargs: result)
+    args = SimpleNamespace(
+        words=["needle"], client=None, sort_by="best", source_root=None,
+        word_match="any", term_match="exact", fast=False, include_current=False,
+        runtime=None,
+    )
+
+    assert cmd_search(args) == search.SEARCH_PARTIAL_EXIT
+    output = capsys.readouterr()
+    assert "hit-id" in output.out
+    assert "1 session matched" in output.out
+    assert "searched stores: codex" in output.out
+    assert "skipped stores: claude" in output.out
+    assert "skipped claude: permission denied" in output.err
+
+
+def test_cmd_search_fails_when_no_store_was_searchable(monkeypatch, capsys):
+    from nyxloom.cli import cmd_search
+
+    results = search.SearchResults(
+        skipped=(
+            search.SkippedStore("claude", "permission denied"),
+            search.SkippedStore("codex", "store missing"),
+        ),
+    )
+    monkeypatch.setattr(search, "search_sessions", lambda *_args, **_kwargs: results)
+    args = SimpleNamespace(
+        words=["needle"], client=None, sort_by="best", source_root=None,
+        word_match="any", term_match="exact", fast=False, include_current=False,
+        runtime=None,
+    )
+
+    assert cmd_search(args) == 1
+    output = capsys.readouterr()
+    assert "0 sessions matched" in output.out
+    assert "searched stores: none" in output.out
+    assert "skipped stores: claude, codex" in output.out
+    assert "no session stores could be searched" in output.err
 
 
 def test_cmd_search_finishes_progress_inside_its_context(monkeypatch):
@@ -1764,7 +3076,10 @@ def test_cmd_search_finishes_progress_inside_its_context(monkeypatch):
             events.append(("finish", message, self.active))
 
     progress = Progress()
-    monkeypatch.setattr(search, "search_sessions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        search, "search_sessions",
+        lambda *_args, **_kwargs: search.SearchResults(searched_clients=("codex",)),
+    )
     args = SimpleNamespace(
         words=["qcow"], client=None, sort_by="best", source_root=None,
         word_match="any", term_match="exact",
@@ -2035,7 +3350,7 @@ def test_filtered_jsonl_handles_empty_invalid_incomplete_and_large_progress_file
     progress.clear()
     assert search._filtered_jsonl_counts(
         path, ("qcow",), "exact", progress=lambda *event: progress.append(event),
-    ) == Counter(qcow=search._TERM_FREQUENCY_CAP)
+    ) == Counter(qcow=2_000)
     assert any("candidate records" in event[0] for event in progress)
 
     monkeypatch.setattr(search, "_PROGRESS_FILE_THRESHOLD", 8)
@@ -2149,7 +3464,7 @@ def test_ripgrep_candidate_stream_skips_nonmatching_and_bad_records_and_reports_
         progress=lambda *event: progress.append(event),
     )
     assert result == {
-        str(path): Counter(qcow=search._TERM_FREQUENCY_CAP),
+        str(path): Counter(qcow=2_000),
     }
     assert any("candidate records" in event[0] for event in progress)
 
@@ -2238,6 +3553,66 @@ def test_opencode_targeted_counts_skip_raw_misses_and_report_large_result_sets(t
     assert any("5,000 records" in event[0] for event in progress)
 
 
+def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_path):
+    command = {
+        "type": "tool", "callID": "call-10", "tool": "bash", "state": {
+            "status": "completed",
+            "input": {"command": "nyxloom-harness search debian rollback"},
+            "output": "debian rollback result",
+        },
+    }
+    result = {"type": "tool_result", "callID": "call-10",
+              "content": "debian rollback result"}
+    older_command = {
+        "type": "tool", "callID": "call-older", "tool": "bash", "state": {
+            "status": "completed",
+            "input": {"command": "nyxloom-harness search debian rollback"},
+            "output": "debian rollback result",
+        },
+    }
+    older_result = {"type": "tool_result", "callID": "call-older",
+                    "content": "debian rollback result"}
+    records = (
+        ("result", "s", json.dumps({"content": [result]})),
+        ("call", "s", json.dumps({"content": [command]})),
+        ("real", "s", json.dumps({"content": "debian discussion"})),
+        ("older-result", "older", json.dumps({"content": [older_result]})),
+        ("old-call", "older", json.dumps({"content": [older_command]})),
+        ("older-real", "older", json.dumps({"content": "debian rollback discussion"})),
+        ("unfiltered", "unfiltered", json.dumps({"content": "ordinary text"})),
+        ("malformed", "s", "{ malformed nyxloom-harness search"),
+    )
+    database = _opencode_db(
+        tmp_path / "opencode.db",
+        messages=records,
+        parts=(
+            ("p1", "call", "s", json.dumps(command)),
+            ("p2", "old-call", "older", json.dumps(older_command)),
+            ("p3", "unfiltered", "unfiltered", json.dumps({"command": "nyxloom-harness other"})),
+            ("p4", "real", "s", json.dumps({"content": "rollback"})),
+            ("p5", "real", "s", json.dumps({"content": "debian"})),
+        ),
+    )
+    state = search._SearchRecordFilter(("debian", "rollback"), set())
+    older_state = search._SearchRecordFilter(("debian", "rollback"), set())
+    record_counts = {}
+    counts = search._opencode_term_counts(
+        database, ("debian", "rollback"),
+        search_filters={"s": state, "older": older_state},
+        record_counts=record_counts,
+    )
+    assert counts == {
+        "s": Counter(debian=1, rollback=1),
+        "older": Counter(debian=1, rollback=1),
+    }
+    assert record_counts == {"s": 4, "older": 3, "unfiltered": 1}
+    assert state.current_invocation_seen
+    assert older_state.current_invocation_seen
+
+    whole_counts = search._opencode_term_counts(database)
+    assert whole_counts["s"]
+
+
 def test_documents_fallback_and_ripgrep_identity_failures(tmp_path, monkeypatch):
     path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
     session = search._DiscoveredSession("codex", "id", str(path))
@@ -2254,7 +3629,7 @@ def test_documents_fallback_and_ripgrep_identity_failures(tmp_path, monkeypatch)
 
     monkeypatch.setattr(search, "_path_identity", no_identity)
     monkeypatch.setattr(search, "_jsonl_content", lambda *_args, **_kwargs: (Counter(), None))
-    assert search._documents("codex", ("needle",))[0].term_counts == Counter()
+    assert search._documents("codex", ("needle",)) == []
 
     monkeypatch.setattr(search, "_path_identity", original_identity)
     monkeypatch.setattr(
@@ -2268,8 +3643,9 @@ def test_documents_fallback_and_ripgrep_identity_failures(tmp_path, monkeypatch)
         search, "_ripgrep_jsonl_counts",
         lambda *_args, **_kwargs: {str(tmp_path / "missing.jsonl"): Counter(needle=1)},
     )
-    with pytest.raises(search.SearchError, match="transcript that disappeared"):
-        search._documents("codex", ("needle",))
+    stale_scan_result = search._documents("codex", ("needle",))
+    assert len(stale_scan_result) == 1
+    assert stale_scan_result[0].term_counts == Counter()
 
     monkeypatch.setattr(
         search, "_ripgrep_jsonl_counts",
@@ -2279,6 +3655,222 @@ def test_documents_fallback_and_ripgrep_identity_failures(tmp_path, monkeypatch)
     unexpected.touch()
     with pytest.raises(search.SearchError, match="unexpected codex transcript"):
         search._documents("codex", ("needle",))
+
+
+def test_documents_resolves_scanner_aliases_and_serializes_progress_callbacks(
+    tmp_path, monkeypatch,
+):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    alias = tmp_path / "alias.jsonl"
+    alias.symlink_to(path)
+    session = search._DiscoveredSession("codex", "id", str(path))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    calls = []
+
+    def record_counts(paths, *, client, progress):
+        assert paths == (path,)
+        assert client == "codex"
+        progress("record scan", 1, 1)
+        return {str(alias): 4}
+
+    def term_counts(paths, terms, term_match, *, client, progress, search_filters):
+        assert terms == ("needle",)
+        assert term_match == "exact"
+        assert client == "codex"
+        assert search_filters
+        progress("candidate scan", 1, 1)
+        return {str(alias): Counter(needle=1)}
+
+    monkeypatch.setattr(search, "_ripgrep_record_counts", record_counts)
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", term_counts)
+    docs = search._documents(
+        "codex", ("needle",), discovered_sessions=[session],
+        progress=lambda *event: calls.append(event),
+    )
+
+    assert docs[0].record_count == 4
+    assert docs[0].term_counts == Counter(needle=1)
+    assert {event[0] for event in calls} >= {"record scan", "candidate scan"}
+
+
+def test_documents_ignores_a_stale_scanner_alias(tmp_path, monkeypatch):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    alias = tmp_path / "alias.jsonl"
+    alias.symlink_to(path)
+    session = search._DiscoveredSession("codex", "id", str(path))
+    original_identity = search._path_identity
+
+    def identity(candidate):
+        if candidate == alias:
+            return None
+        return original_identity(candidate)
+
+    monkeypatch.setattr(search, "_path_identity", identity)
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts",
+        lambda *_args, **_kwargs: {str(alias): 1},
+    )
+    documents = search._documents("codex", ("needle",), discovered_sessions=[session])
+    assert len(documents) == 1
+    assert documents[0].record_count == 0
+
+
+def test_documents_drops_a_wanted_transcript_that_disappears_after_scanning(
+    tmp_path, monkeypatch,
+):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    session = search._DiscoveredSession("codex", "id", str(path))
+    original_identity = search._path_identity
+    calls = 0
+
+    def disappears_after_discovery(candidate):
+        nonlocal calls
+        if candidate == path:
+            calls += 1
+            if calls > 1:
+                return None
+        return original_identity(candidate)
+
+    monkeypatch.setattr(search, "_path_identity", disappears_after_discovery)
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts", lambda *_args, **_kwargs: {str(path): 1},
+    )
+    monkeypatch.setattr(
+        search, "_ripgrep_jsonl_counts",
+        lambda *_args, **_kwargs: {str(path): Counter(needle=1)},
+    )
+    assert search._documents("codex", ("needle",), discovered_sessions=[session]) == []
+
+
+def test_documents_retries_ripgrep_after_a_transcript_disappears(
+    tmp_path, monkeypatch,
+):
+    kept = _write_jsonl(tmp_path / "kept.jsonl", {"content": "needle"})
+    removed = _write_jsonl(tmp_path / "removed.jsonl", {"content": "needle"})
+    sessions = [
+        search._DiscoveredSession("codex", "kept", str(kept)),
+        search._DiscoveredSession("codex", "removed", str(removed)),
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    record_scans = []
+
+    def scan_records(paths, *, client, progress):
+        record_scans.append(paths)
+        if len(record_scans) == 1:
+            removed.unlink()
+            raise search.SearchError("transcript disappeared during record scan")
+        return {str(path): 1 for path in paths}
+
+    monkeypatch.setattr(search, "_ripgrep_record_counts", scan_records)
+    monkeypatch.setattr(
+        search,
+        "_ripgrep_jsonl_counts",
+        lambda paths, *_args, **_kwargs: {
+            str(path): Counter(needle=1) for path in paths if path.exists()
+        },
+    )
+    monkeypatch.setattr(search, "_jsonl_last_activity", lambda *_args, **_kwargs: None)
+
+    documents = search._documents("codex", ("needle",), discovered_sessions=sessions)
+
+    assert record_scans == [(kept, removed), (kept,)]
+    assert [(document.session_id, document.term_counts) for document in documents] == [
+        ("kept", Counter(needle=1)),
+    ]
+
+
+def test_documents_retries_term_counts_after_a_transcript_disappears(
+    tmp_path, monkeypatch,
+):
+    kept = _write_jsonl(tmp_path / "kept.jsonl", {"content": "needle"})
+    removed = _write_jsonl(tmp_path / "removed.jsonl", {"content": "needle"})
+    sessions = [
+        search._DiscoveredSession("codex", "kept", str(kept)),
+        search._DiscoveredSession("codex", "removed", str(removed)),
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(
+        search,
+        "_ripgrep_record_counts",
+        lambda paths, **_kwargs: {str(path): 1 for path in paths if path.exists()},
+    )
+    term_scans = []
+
+    def scan_terms(paths, *_args, **_kwargs):
+        term_scans.append(paths)
+        if len(term_scans) == 1:
+            removed.unlink()
+            raise search.SearchError("transcript disappeared during term scan")
+        return {str(path): Counter(needle=1) for path in paths}
+
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", scan_terms)
+    monkeypatch.setattr(search, "_jsonl_last_activity", lambda *_args, **_kwargs: None)
+
+    documents = search._documents("codex", ("needle",), discovered_sessions=sessions)
+
+    assert term_scans == [(kept, removed), (kept,)]
+    assert [(document.session_id, document.term_counts) for document in documents] == [
+        ("kept", Counter(needle=1)),
+    ]
+
+
+@pytest.mark.parametrize("failed_scan", ["record-count", "term-count"])
+def test_documents_reraises_ripgrep_errors_when_inputs_still_exist(
+    tmp_path, monkeypatch, failed_scan,
+):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    session = search._DiscoveredSession("codex", "id", str(path))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+
+    def record_counts(*_args, **_kwargs):
+        if failed_scan == "record-count":
+            raise search.SearchError("record count scan failed")
+        return {str(path): 1}
+
+    def term_counts(*_args, **_kwargs):
+        if failed_scan == "term-count":
+            raise search.SearchError("term count scan failed")
+        return {str(path): Counter(needle=1)}
+
+    monkeypatch.setattr(search, "_ripgrep_record_counts", record_counts)
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", term_counts)
+
+    expected = (
+        "record count scan failed"
+        if failed_scan == "record-count"
+        else "term count scan failed"
+    )
+    with pytest.raises(search.SearchError, match=expected):
+        search._documents("codex", ("needle",), discovered_sessions=[session])
+
+
+def test_documents_can_skip_modified_epoch_tracking(tmp_path, monkeypatch):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    session = search._DiscoveredSession("codex", "id", str(path))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts", lambda *_args, **_kwargs: {str(path): 1},
+    )
+    monkeypatch.setattr(
+        search, "_ripgrep_jsonl_counts",
+        lambda *_args, **_kwargs: {str(path): Counter(needle=1)},
+    )
+    monkeypatch.setattr(search, "_jsonl_last_activity", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        search,
+        "_path_modified_epoch",
+        lambda *_args, **_kwargs: pytest.fail("modified epoch tracking was requested"),
+    )
+
+    documents = search._documents(
+        "codex", ("needle",), track_modified_epoch=False,
+        discovered_sessions=[session],
+    )
+
+    assert len(documents) == 1
+    assert documents[0].modified_epoch is None
 
 
 def test_documents_memoizes_activity_for_duplicate_physical_sources(tmp_path, monkeypatch):

@@ -7,9 +7,11 @@ missing evidence into "nothing newer exists".
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -19,13 +21,30 @@ from dataclasses import dataclass
 from itertools import groupby
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Mapping
+from typing import Callable, Iterator, Mapping
 
 
 USER_AGENT = "cmru-versions/1"
 REQUEST_TIMEOUT_SECONDS = 25
 MAX_METADATA_BYTES = 32 * 1024 * 1024
 MAX_REGISTRY_ITEMS = 5000
+# KI-123: the OCI tag ceiling counts MATCHES, not raw tags. A page is filtered
+# against the target template and constraint as it arrives, so a repository that
+# lists many thousands of raw tags still resolves a template that matches a few
+# dozen (docker.io/library/node lists 9357). The ceiling is on the matched set,
+# because that is the set whose manifests this command would fetch.
+MAX_OCI_TAG_MATCHES = MAX_REGISTRY_ITEMS
+
+# The mirror warning is deduplicated per resolve (the CLI runs one resolve per
+# process), so a sweep across many Docker Hub targets gets one line per reason.
+_MANIFEST_FALLBACK_WARNINGS: set[tuple[str, str]] = set()
+
+
+def reset_request_state() -> None:
+    """Reset process-local budget and warning state between resolves and in tests."""
+    global _REQUEST_BUDGET
+    _REQUEST_BUDGET = None
+    _MANIFEST_FALLBACK_WARNINGS.clear()
 
 
 class RegistryError(RuntimeError):
@@ -45,10 +64,61 @@ class RegistryRateLimitedError(RegistryError):
     operator how long a rerun has to wait.
     """
 
-    def __init__(self, message: str, *, retry_after: int | None = None, window: int | None = None):
+    def __init__(
+        self, message: str, *, retry_after: int | None = None, window: int | None = None,
+        url: str | None = None,
+    ):
         super().__init__(message)
         self.retry_after = retry_after
         self.window = window
+        self.url = url
+
+
+class RegistryRequestBudgetExceeded(RegistryError):
+    """A resolve reached its explicit registry-request ceiling."""
+
+    def __init__(self, budget: int, requests: int, *, message: str | None = None):
+        super().__init__(message or f"registry request budget {budget} reached after {requests} request(s)")
+        self.budget = budget
+        self.requests = requests
+
+
+class RequestBudget:
+    """One resolve's process-local cap for every HTTP hop, redirects, retries, and mirror requests."""
+
+    def __init__(self, limit: int):
+        if limit < 1:
+            raise ValueError("registry request budget must be a positive integer")
+        self.limit = limit
+        self.requests = 0
+
+    def start_request(self) -> None:
+        if self.requests >= self.limit:
+            raise RegistryRequestBudgetExceeded(self.limit, self.requests)
+        self.requests += 1
+
+
+# One process, one resolve: versions.py installs this module-level budget for a
+# single command. Both network chokepoints count here, across OCI and other sources.
+_REQUEST_BUDGET: RequestBudget | None = None
+
+
+def install_request_budget(budget: RequestBudget | None) -> None:
+    global _REQUEST_BUDGET
+    _REQUEST_BUDGET = budget
+
+
+def request_budget_enabled() -> bool:
+    return _REQUEST_BUDGET is not None
+
+
+def request_count() -> int:
+    return _REQUEST_BUDGET.requests if _REQUEST_BUDGET is not None else 0
+
+
+def _count_registry_request() -> None:
+    if _REQUEST_BUDGET is not None:
+        _REQUEST_BUDGET.start_request()
 
 
 # A 429 that carries a short Retry-After is retried; anything longer (or no
@@ -65,20 +135,32 @@ def _rate_limited(url: str, headers: Mapping[str, str]) -> RegistryRateLimitedEr
     raw_retry = lowered.get("retry-after", "").strip()
     if raw_retry.isdigit():
         retry_after = int(raw_retry)
+
+    def rate_header(name: str) -> tuple[str | None, str | None]:
+        # Docker Hub was measured sending both spellings with identical values;
+        # prefer x-ratelimit-* if a response ever disagrees.
+        for spelling in (f"x-{name}", name):
+            if spelling in lowered:
+                return spelling, lowered[spelling]
+        return None, None
+
+    limit_name, limit_value = rate_header("ratelimit-limit")
+    remaining_name, remaining_value = rate_header("ratelimit-remaining")
     window: int | None = None
-    window_match = re.search(r"w=(\d+)", lowered.get("ratelimit-limit", "") + ";" + lowered.get("ratelimit-remaining", ""))
+    window_text = ";".join(value for value in (limit_value, remaining_value) if value is not None)
+    window_match = re.search(r"w=(\d+)", window_text)
     if window_match:
         window = int(window_match.group(1))
     parts = []
-    if "ratelimit-limit" in lowered:
-        parts.append(f"ratelimit-limit {lowered['ratelimit-limit']}")
-    if "ratelimit-remaining" in lowered:
-        parts.append(f"ratelimit-remaining {lowered['ratelimit-remaining']}")
+    if limit_name is not None and limit_value is not None:
+        parts.append(f"{limit_name} {limit_value}")
+    if remaining_name is not None and remaining_value is not None:
+        parts.append(f"{remaining_name} {remaining_value}")
     if retry_after is not None:
         parts.append(f"Retry-After {retry_after}s")
     detail = f" ({', '.join(parts)})" if parts else ""
     return RegistryRateLimitedError(
-        f"registry rate limit (HTTP 429) for {url}{detail}", retry_after=retry_after, window=window,
+        f"registry rate limit (HTTP 429) for {url}{detail}", retry_after=retry_after, window=window, url=url,
     )
 
 
@@ -158,6 +240,15 @@ class _RegistryRedirectHandler(urllib.request.HTTPRedirectHandler):
         source_origin = self._origin(req.full_url)
         destination_origin = self._origin(newurl)
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            try:
+                _count_registry_request()
+            except RegistryRequestBudgetExceeded as exc:
+                raise RegistryRequestBudgetExceeded(
+                    exc.budget,
+                    exc.requests,
+                    message=f"registry request budget {exc.budget} reached while following a redirect to {newurl}",
+                ) from exc
         if redirected is not None and source_origin != destination_origin:
             for request_headers in (redirected.headers, redirected.unredirected_hdrs):
                 for name in tuple(request_headers):
@@ -173,6 +264,7 @@ def _urlopen(request: urllib.request.Request, *, timeout: int):
 
 
 def _request(url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes, dict[str, str]]:
+    _count_registry_request()
     request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     request_headers.update(headers or {})
     request = urllib.request.Request(url, headers=request_headers)
@@ -184,7 +276,14 @@ def _request(url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes,
             return body, {key.lower(): value for key, value in response.headers.items()}
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
-            raise _rate_limited(url, exc.headers) from exc
+            body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""
+            excerpt = body[:500].decode("utf-8", errors="replace").replace("\n", " ")
+            error = _rate_limited(exc.url or url, exc.headers)
+            if excerpt:
+                error = RegistryRateLimitedError(
+                    f"{error}: {excerpt}", retry_after=error.retry_after, window=error.window, url=error.url,
+                )
+            raise error from exc
         body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""
         excerpt = body[:500].decode("utf-8", errors="replace").replace("\n", " ")
         detail = f": {excerpt}" if excerpt else ""
@@ -541,11 +640,71 @@ class _OCIClient:
                 return self._authorized_request_once(url, headers)
             except RegistryRateLimitedError as exc:
                 if exc.retry_after is None or exc.retry_after > MAX_RETRY_AFTER_SECONDS or attempt >= MAX_RATE_LIMIT_RETRIES:
-                    raise
+                    return self._mirror_manifest_fallback(url, headers, exc)
                 attempt += 1
                 _sleep(max(exc.retry_after, 1))
+            except RegistryError as exc:
+                if _is_unreachable_registry_error(exc, url):
+                    return self._mirror_manifest_fallback(url, headers, exc)
+                raise
+
+    def _mirror_manifest_fallback(
+        self,
+        url: str,
+        headers: Mapping[str, str] | None,
+        primary_error: RegistryError,
+    ) -> tuple[bytes, dict[str, str]]:
+        mirror_url = _docker_hub_manifest_mirror_url(url)
+        if (
+            mirror_url is None
+            or self.source.get("token_env")
+            or self.source.get("username_env")
+        ):
+            raise primary_error
+        # the URL check keeps an auth.docker.io failure from being mirrored
+        if isinstance(primary_error, RegistryRateLimitedError):
+            if primary_error.url != url:
+                raise primary_error
+
+        parsed = urllib.parse.urlsplit(url)
+        reason = "rate-limited" if isinstance(primary_error, RegistryRateLimitedError) else "unreachable"
+        # The mirror is an anonymous Docker Hub cache, not a generic OCI mirror:
+        # ghcr.io and mcr.microsoft.com requests never enter this path.
+        mirror_headers = {
+            name: value for name, value in (headers or {}).items()
+            if name.casefold() != "authorization"
+        }
+        try:
+            response = _request(mirror_url, mirror_headers)
+        except RegistryRequestBudgetExceeded:
+            raise
+        except RegistryError as mirror_error:
+            # Keep the mirror's host and response detail in this message. The
+            # original Hub failure remains the cause; a mirror quota is not a
+            # Docker Hub hourly-limit answer.
+            raise RegistryError(
+                f"mirror.gcr.io failed for Docker Hub manifest {parsed.path}: {mirror_error}"
+            ) from primary_error
+
+        manifest_body, manifest_headers = response
+        mirror_digest = manifest_headers.get("docker-content-digest", "")
+        if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", mirror_digest):
+            raise RegistryError(
+                "mirror.gcr.io returned a manifest without a valid sha256 "
+                "docker-content-digest header"
+            )
+        measured_digest = f"sha256:{hashlib.sha256(manifest_body).hexdigest()}"
+        if mirror_digest.casefold() != measured_digest:
+            raise RegistryError(
+                "mirror.gcr.io returned a manifest whose body does not match "
+                f"its docker-content-digest header ({mirror_digest})"
+            )
+
+        _warn_manifest_mirror_fallback(self.registry, self.repository, reason, primary_error)
+        return response
 
     def _authorized_request_once(self, url: str, headers: Mapping[str, str] | None = None) -> tuple[bytes, dict[str, str]]:
+        _count_registry_request()
         request_headers = {"User-Agent": USER_AGENT, **dict(headers or {})}
         if self.token:
             request_headers["Authorization"] = f"Bearer {self.token}"
@@ -560,7 +719,7 @@ class _OCIClient:
                 return body, {key.lower(): value for key, value in response.headers.items()}
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                raise _rate_limited(url, exc.headers) from exc
+                raise _rate_limited(exc.url or url, exc.headers) from exc
             challenge = _parse_bearer_challenge(exc.headers.get("WWW-Authenticate", ""))
             if exc.code != 401 or challenge is None or self.source.get("token_env"):
                 body = exc.read(MAX_METADATA_BYTES + 1) if exc.fp else b""
@@ -615,12 +774,27 @@ class _OCIClient:
             raise RegistryError(f"OCI registry returned a non-object response for {url}")
         return payload, response_headers
 
-    def tag_list(self) -> list[str]:
-        tags: list[str] = []
+    def iter_pages(self) -> Iterator[list[str]]:
+        """Yield each raw ``tags/list`` page in registry order (KI-123).
+
+        The paging safety contract is exactly the unfiltered listing's: a page
+        limit, the ``last=``/origin/path comparison on the ``Link`` header, the
+        redirect-origin refusal, and an error when the registry lists nothing.
+        Callers that count a ceiling do it on their own filtered set, so the raw
+        length is never accumulated here: ``docker.io/library/node`` lists 9357
+        tags and no caller needs all of them.
+
+        Do not mirror this listing. On 2026-12-05, the same
+        ``library/node`` ``{version}-slim`` / ``>=26,<27`` selection matched 128
+        Docker Hub tags but only 55 mirror tags; other measured repositories were
+        also incomplete. A mirror listing could silently choose an older version.
+        The fallback is intentionally limited to manifest reads.
+        """
         url = f"{self.registry}/v2/{self.repository}/tags/list?n=1000"
         expected = urllib.parse.urlsplit(url)
         expected_origin = _RegistryRedirectHandler._origin(url)
         page_count = 0
+        listed_any = False
         while url:
             page_count += 1
             if page_count > 100:
@@ -629,9 +803,8 @@ class _OCIClient:
             page = payload.get("tags")
             if not isinstance(page, list) or not all(isinstance(t, str) for t in page):
                 raise RegistryError(f"OCI registry returned an invalid tag list for {self.repository}")
-            tags.extend(page)
-            if len(tags) > MAX_REGISTRY_ITEMS:
-                raise RegistryError(f"OCI registry listed more than {MAX_REGISTRY_ITEMS} tags for {self.repository}")
+            if page:
+                listed_any = True
             link = headers.get("link", "")
             next_match = re.search(r"<([^>]+)>\s*;\s*rel=\"?next\"?", link, re.IGNORECASE)
             if next_match:
@@ -649,11 +822,21 @@ class _OCIClient:
                     raise RegistryError(
                         f"OCI registry returned an unsafe pagination link for {self.repository}"
                     )
-                url = next_url
+                following = next_url
             else:
-                url = ""
-        if not tags:
+                following = ""
+            yield page
+            url = following
+        if not listed_any:
             raise RegistryError(f"OCI registry returned no tags for {self.repository}")
+
+    def tag_list(self) -> list[str]:
+        """Every raw tag. Prefer :meth:`iter_pages` for a template-filtered scan."""
+        tags: list[str] = []
+        for page in self.iter_pages():
+            tags.extend(page)
+            if len(tags) > MAX_REGISTRY_ITEMS:
+                raise RegistryError(f"OCI registry listed more than {MAX_REGISTRY_ITEMS} tags for {self.repository}")
         return tags
 
     def tag_evidence(self, tag: str) -> tuple[datetime, str, str]:
@@ -773,6 +956,53 @@ def _is_docker_attestation_descriptor(descriptor: Mapping[str, object]) -> bool:
     )
 
 
+def _docker_hub_manifest_mirror_url(url: str) -> str | None:
+    """Map only Docker Hub manifest URLs to the byte-identical public GCR cache."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if (
+            parts.scheme.lower() != "https"
+            or parts.hostname is None
+            or parts.hostname.lower() != "registry-1.docker.io"
+            or parts.port is not None
+            or parts.netloc.endswith(":")
+            or "/manifests/" not in parts.path
+        ):
+            return None
+    except ValueError:
+        return None
+    # ``mirror.gcr.io`` serves Docker Hub repositories at /v2/<bare-repo>/...;
+    # it is not /v2/docker.io/<repo>, and it does not serve ghcr.io or MCR.
+    return urllib.parse.urlunsplit(("https", "mirror.gcr.io", parts.path, parts.query, ""))
+
+
+def _is_unreachable_registry_error(error: RegistryError, url: str) -> bool:
+    cause = error.__cause__
+    return (
+        isinstance(cause, (urllib.error.URLError, TimeoutError, OSError))
+        and url in str(error)
+    )
+
+
+def _warn_manifest_mirror_fallback(
+    registry: str, repository: str, reason: str, primary_error: RegistryError,
+) -> None:
+    key = (registry, reason)
+    if key in _MANIFEST_FALLBACK_WARNINGS:
+        return
+    _MANIFEST_FALLBACK_WARNINGS.add(key)
+    window = (
+        f" (quota window {primary_error.window} seconds)"
+        if isinstance(primary_error, RegistryRateLimitedError) and primary_error.window is not None
+        else ""
+    )
+    print(
+        f"CMRU versions: warning: {registry} manifest read for {repository} was {reason}{window}; "
+        "mirror.gcr.io answered instead",
+        file=sys.stderr,
+    )
+
+
 def _oci_identity(image: str) -> tuple[str, str]:
     registry, separator, repository = image.partition("/")
     if not separator:
@@ -800,6 +1030,70 @@ def _merge_oci_candidate(result: dict[str, Candidate], candidate: Candidate) -> 
         )
 
 
+def _oci_tag_matcher(template: str, constraint: str) -> tuple[re.Pattern[str], Callable[[str], str | None]]:
+    """A page-time matcher: one raw tag -> its version when it matches, else ``None``.
+
+    KI-123: the template filter and the constraint are applied to each page as
+    it arrives, so a repository that lists 9357 raw tags never has to be held in
+    memory to decide a template that matches a few dozen.
+    """
+    pattern = re.escape(template)
+    pattern = pattern.replace(re.escape("{version}"), r"(?P<version>.+?)")
+    tag_re = re.compile("^" + pattern + "$")
+
+    def match(raw: str) -> str | None:
+        found = tag_re.fullmatch(raw)
+        if not found:
+            return None
+        version = found.group("version")
+        return version if version_satisfies(version, constraint) else None
+
+    return tag_re, match
+
+
+def oci_matching_tag_count(source: Mapping[str, str], constraint: str) -> int:
+    """How many tags this image lists that match the target's template and constraint.
+
+    This is the number the OCI tag ceiling is defined on (:data:`MAX_OCI_TAG_MATCHES`),
+    and the number a caller must compare against it before it recommends
+    ``selection = "semver"`` to an operator (KI-230). It pages the registry, so it
+    costs requests but fetches no manifests, and it holds only a counter: the raw
+    listing is never accumulated here either.
+    """
+    registry, repository = _oci_identity(source["image"])
+    client = _OCIClient(registry, repository, source)
+    _pattern, match = _oci_tag_matcher(source["tag"], constraint)
+    count = 0
+    for page in client.iter_pages():
+        for raw in page:
+            if match(raw) is not None:
+                count += 1
+    return count
+
+
+def _collect_oci_matches(
+    client: _OCIClient, source: Mapping[str, str], constraint: str,
+) -> list[tuple[str, str]]:
+    """Matched ``(tag, version)`` pairs, filtered page by page under the match ceiling."""
+    _pattern, match = _oci_tag_matcher(source["tag"], constraint)
+    matched: list[tuple[str, str]] = []
+    for page in client.iter_pages():
+        for raw in page:
+            version = match(raw)
+            if version is None:
+                continue
+            matched.append((raw, version))
+            if len(matched) > MAX_OCI_TAG_MATCHES:
+                raise RegistryError(
+                    f"OCI image {source['image']} has more than {MAX_OCI_TAG_MATCHES} tags matching "
+                    f"its template {source['tag']!r} and constraint {constraint!r}; "
+                    "narrow the constraint or bracket the version range"
+                )
+    if not matched:
+        raise RegistryError(f"OCI image {source['image']} has no tags matching its template and constraint")
+    return matched
+
+
 def oci_candidates(
     source: Mapping[str, str], constraint: str, cutoff: datetime | None = None,
 ) -> dict[str, Candidate]:
@@ -814,31 +1108,18 @@ def oci_candidates(
     """
     registry, repository = _oci_identity(source["image"])
     client = _OCIClient(registry, repository, source)
-    template = source["tag"]
-    pattern = re.escape(template)
-    pattern = pattern.replace(re.escape("{version}"), r"(?P<version>.+?)")
-    tag_re = re.compile("^" + pattern + "$")
     result: dict[str, Candidate] = {}
-    matched: list[tuple[str, str]] = []
-    for tag in client.tag_list():
-        match = tag_re.fullmatch(tag)
-        if not match:
-            continue
-        version = match.group("version")
-        if not version_satisfies(version, constraint):
-            continue
-        matched.append((tag, version))
-    if not matched:
-        raise RegistryError(f"OCI image {source['image']} has no tags matching its template and constraint")
-    if len(matched) > MAX_REGISTRY_ITEMS:
-        raise RegistryError(f"OCI image {source['image']} has too many matching tags")
+    matched = _collect_oci_matches(client, source, constraint)
     if cutoff is not None:
         ordered = sorted(matched, key=lambda item: _semver_key(item[1]), reverse=True)
         for _key, group in groupby(ordered, key=lambda item: _semver_key(item[1])):
             keys: set[str] = set()
             for tag, version in group:
-                stamp, age_source = client.tag_timestamp(tag)
-                _merge_oci_candidate(result, Candidate(version=version, released_at=stamp, age_source=age_source, tag=tag))
+                stamp, age_source, digest = client.tag_evidence(tag)
+                _merge_oci_candidate(result, Candidate(
+                    version=version, released_at=stamp, age_source=age_source, tag=tag,
+                    digest=digest or None,
+                ))
                 keys.add(normalized_version(version))
             # Stop only when the MERGED candidate (newest stamp per normalised
             # key) is eligible; one old spelling of a version whose other
@@ -847,11 +1128,14 @@ def oci_candidates(
                 break
         return result
     with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {pool.submit(client.tag_timestamp, tag): (tag, version) for tag, version in matched}
+        futures = {pool.submit(client.tag_evidence, tag): (tag, version) for tag, version in matched}
         for future in as_completed(futures):
             tag, version = futures[future]
-            stamp, age_source = future.result()
-            _merge_oci_candidate(result, Candidate(version=version, released_at=stamp, age_source=age_source, tag=tag))
+            stamp, age_source, digest = future.result()
+            _merge_oci_candidate(result, Candidate(
+                version=version, released_at=stamp, age_source=age_source, tag=tag,
+                digest=digest or None,
+            ))
     return result
 
 

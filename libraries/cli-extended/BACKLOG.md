@@ -671,8 +671,9 @@ no-progress watchdog; contract in [SPEC section 16](SPEC.md#16-child-process-sup
 
 **Open (R2):** the module is listed in `assay.toml` targets, but the mutation
 campaign has not been run for it; the owner runs the `r2` lane before release.
-Adoption in cmru, mdt-cockpit `build-push.py`, ciu and nyxloom follows the release,
-one package each, with the floor raised to the first release that ships `procio`.
+Adoption order is CLI-EXT-43, then cmru P7, ciu CIU-220, nyxloom NL-83 and
+mdt MDT-104; each package raises its floor to the first release with the
+required `procio` API.
 
 **Finding (2026-11-18, fixed):** the gate lane failed once on
 `test_pipe_holder_scan_names_holders_and_skips_what_it_cannot_inspect` (`[228] == [228, 229]`).
@@ -687,4 +688,418 @@ the listing. The scan now skips only the vanished descriptor. Regression test:
 `test_pipe_holder_scan_survives_a_descriptor_closing_mid_scan`. Report:
 `artifacts/release-program-20261027/reports/procio-flake-REPORT.md`.
 
+**Finding (2026-11-18, fixed, tests only; package P11; the guard moves to
+estate_test_policy TP-12):** the R2 of 0.7.0 ended after 4 minutes
+with `ERROR/EXEC_FAILED`, `leaked-process-tree: ... comm=sleep` (24 entries). All were zombies:
+assay makes the pytest leader a child subreaper, so when a `procio` test killed a shell group,
+the `sleep` the scripted shell had running was orphaned onto pytest and nobody `wait()`ed for it
+(a plain run hides it: with no subreaper the zombies go to init). A subreaper wrapper measured 25
+zombie `sleep` children for `tests/test_procio.py` locally (22 in a capped container) and 0 for
+every other file. No library call
+leaked: `src` is unchanged since `cli-extended-v0.7.0`. Fix: `tests/conftest.py` now has an
+autouse guard that fails any test leaving a new direct child of pytest (zombie or alive; it
+reaps/kills through a pidfd that pins the process identity) and sets the subreaper flag so a
+plain run behaves like assay's; the guard named three to four tests depending on timing (one of
+them is timing-dependent), which now use the `reap_orphans` fixture of `tests/test_procio.py`.
+The same work made the short-window `procio` tests load-independent (a child must outlast its
+own start-up: `START_LIMIT`). Meta-test: `tests/test_no_leftover_children.py`. After: the wrapper
+reports `leaked=0` for the whole suite and for `test_procio.py`.
+
+**Upstreamed 2026-11-24 (P-core-04b):** `estate_test_policy` TP-12 now owns the
+leftover-child guard. cli-extended removed its local subreaper, scanner,
+pidfd cleanup and `allow_children` marker; its remaining subprocess oracle
+tests the source-loaded plugin's behaviour, and the procio orphan fixture
+uses a source-backed compatibility shape rather than cli-extended guard logic.
+
 **Provenance:** `ciu/docs/DESIGN-NOTE-2026-11-CIU-215-CIU-220.md`, Decision 2.
+
+## CLI-EXT-35 — shared line-stream engine with per-line severity rendering
+
+**Status:** FIXED 2026-11-24 by the severity-only line-stream branch.
+**Type:** Feature. **Area:** Output and terminal rendering.
+
+**Observed.** `CliOutput` formats diagnostics while CMRU keeps a separate
+`SeverityStream`; neither is the shared line-stream engine specified for
+incremental terminal output.
+
+**Cause/Need.** Severity recognition must happen at each line boundary,
+including every line in a multi-line write, while output remains equivalent
+when the same input arrives in different write chunks.
+
+**Fix.** Add the stdlib line-stream engine proposed in
+[`DESIGN-LINE-STREAM-RENDERER.md`](docs/DESIGN-LINE-STREAM-RENDERER.md), with
+line-oriented severity formatting and streaming `write()`/`flush()` behavior.
+Keep colour decisions outside the engine and pass them in from `CliOutput`.
+
+**Close when.** Exact plain and colour goldens show per-line severity for
+single- and multi-line writes, and a deterministic chunking-equivalence test
+proves that arbitrary write partitions of the same complete input render
+identically.
+
+**Landed.** `LineStreamRenderer` now processes every LF-delimited line,
+buffers partial lines, strips input-origin terminal controls before
+recognition, and passes the exact plain/colour/multi-line/chunking oracles.
+
+## CLI-EXT-36 — highlight paths, URLs, hashes, and branch names in line output
+
+**Status:** Deferred (no consumer, 2026-11-24 review M3)
+**Type:** Feature. **Area:** Output and terminal rendering.
+
+**Observed.** The shared output API has no inline highlighters for file paths,
+URLs, commit-like hashes, or branch names.
+
+**Cause/Need.** These common references should be easier to distinguish in
+terminal output; URL hyperlinks must use OSC 8 only on a colour-capable TTY.
+
+**Fix.** Add the four highlighters to the line-stream engine from CLI-EXT-35.
+Use the `CliOutput`-resolved colour setting for styling and the destination's
+TTY fact for OSC 8. Keep the exact grammars and styles subject to the open
+questions in the design note.
+
+**Close when.** Golden tests identify positive and negative examples for each
+reference type, cover punctuation and overlapping candidates, show plain
+output when styling is off, and prove untrusted OSC input cannot create a
+hyperlink.
+
+## CLI-EXT-37 — render the agreed inline Markdown subset on a TTY
+
+**Status:** Deferred (no consumer, 2026-11-24 review M3)
+**Type:** Feature. **Area:** Output and terminal rendering.
+
+**Observed.** Human text currently has no shared inline rendering for
+`` `code` ``, `**bold**`, or link syntax using a `[text]` label followed by a
+`(url)` destination.
+
+**Cause/Need.** Consumers should be able to use this small subset without
+adding separate Markdown renderers or changing redirected output.
+
+**Fix.** Add only the three inline constructs to the line-stream engine. Render
+them on a colour-enabled TTY; preserve the original Markdown source when the
+stream is redirected, colour is off, or JSON mode is active.
+
+**Close when.** Exact TTY goldens cover all three forms and malformed input;
+redirected, colour-off, and forced-colour JSON goldens retain the original
+Markdown source without generated terminal escapes.
+
+## CLI-EXT-38 — expose the line-stream renderer through `CliOutput`
+
+**Status:** FIXED 2026-11-24 by the severity-only line-stream branch.
+**Type:** Feature. **Area:** Output API and terminal policy.
+
+**Observed.** `CliOutput.color_enabled(stream)` is already public, but there is
+no `CliOutput` entry point for the shared line-stream renderer.
+
+**Cause/Need.** Consumers need the same output engine without reimplementing
+colour policy, destination selection, or the rule that JSON remains plain.
+
+**Fix.** Add the factory proposed in
+[`DESIGN-LINE-STREAM-RENDERER.md`](docs/DESIGN-LINE-STREAM-RENDERER.md), passing
+the destination stream, the result of `color_enabled(stream)`, and JSON/plain
+mode to the renderer. Do not duplicate TTY or environment policy inside it.
+
+**Close when.** API tests prove the requested destination determines the
+shared colour result, `NO_COLOR` and explicit colour switches retain their
+existing meaning, forced colour still styles a redirected human stream, and
+JSON has no ANSI even when colour is forced.
+
+**Landed.** `CliOutput.line_stream(stream)` passes `color_enabled(stream)` and
+this invocation's JSON mode to the shared renderer. Markdown and OSC 8 are
+outside this package and remain deferred under CLI-EXT-37.
+
+## CLI-EXT-39 — make CMRU's output layer a thin adapter over the shared engine
+
+**Status:** OPEN. **Type:** Feature. **Area:** CMRU adoption and output.
+
+**Observed.** The shared severity renderer now exists in `cli-extended`,
+but `cmru/src/cmru/output.py` still owns `SeverityStream`, with its own
+line-start parsing, severity styling, and TTY colour selection.
+
+**Cause/Need.** The output layer must share the `cli-extended` implementation
+instead of maintaining a second rendering engine.
+
+**Fix.** Replace CMRU's local renderer with a thin adapter to the shared API.
+Preserve the CMRU output contract. Adoption must explicitly resolve the
+partial-line buffering differences: CMRU's
+`test_plain_partial_progress_is_forwarded_immediately_and_not_decorated`
+(`cmru/tests/test_output.py:40`) contradicts the shared renderer's buffered
+contract; `\r`-only progress grows the partial buffer and displays nothing
+until the line ends or is flushed; and `write(prompt)` without `flush()` stays
+hidden while the CLI waits for input.
+
+The shared API also needs a CLI-EXT-39 addition for CMRU's `time_short`
+prefix, because CMRU currently colours `HH:MM:SS [INFO]` as one unit. CMRU's
+`SeverityStream.__getattr__` additionally forwards `isatty`, `fileno`,
+`encoding`, `writelines`, and `closed`; the thin adapter must provide those
+attributes or `LineStreamRenderer` must gain them in CLI-EXT-39.
+
+**Close when.** CMRU output tests prove it delegates line rendering to the
+shared engine, preserve plain and terminal behavior, and the CMRU adapter
+contains no independent severity parser or ANSI renderer.
+
+**Tracking:** CMRU KI-185.
+
+## CLI-EXT-40 — migrate CMRU output call sites incrementally
+
+**Status:** Closed — rule: touched call sites use the renderer
+**Type:** Migration. **Area:** CMRU adoption and output.
+
+**Observed.** CMRU has many output call sites, so converting them in one
+rewrite would broaden review and regression risk.
+
+**Cause/Need.** The operator selected incremental adoption: new code and call
+sites already being changed should use the renderer while untouched call
+sites remain as they are.
+
+**Fix.** Migrate only call sites in small, scoped packages; use the shared
+renderer for new output and output that a package intentionally changes. Keep
+the thin compatibility adapter until its remaining call sites have moved.
+
+**Close when.** Each migration package demonstrates that changed call sites
+use the shared API and that the untouched call sites are unchanged; the final
+package removes the compatibility adapter only after no caller depends on it.
+
+**Design:** [line-stream renderer proposal](docs/DESIGN-LINE-STREAM-RENDERER.md).
+
+## CLI-EXT-41 — the `r2` run-gate lane could not be sharded
+
+**Status:** FIXED 2026-11-18. Size S.
+**Type:** Tooling
+**Area:** Gate configuration
+
+`run-gate.toml` lane `r2` was a `kind = "command"` lane that called `assay run`
+itself, so run-gate refused `--shard K/N`, `--merge-shards N`, `--carry-over` and
+`--only-candidates` (RG-265 applies them only to `kind = "assay"` lanes) and the
+1,561-candidate campaign (median 10.9 s, mean 15 s per candidate) could only run
+as one container for the whole window. The lane is now `kind = "assay"` with
+`assay_lane = "cli-extended"`, `jobs = "auto"` (ceiling `jobs_max = 3`; B157 is
+closed), `candidate_ram = "300m"` against the measured 256 MiB RSS maximum, and
+`resource_observer = "cgprofile"`. The sharded run is documented in the README
+("Run the R2 mutation campaign sharded"). Guards: `/opt/tester-venv/bin/python3
+-m pytest tests/test_r2_lane_contract.py` for the lane contract facts
+`run-gate lanes --check` does not decide (CLI-EXT-45), and the `estate-lint`
+lane's `run-gate lanes --check --all --strict` for the budget, canary and shard
+shape rules.
+
+**Open (first run):** the owner runs the baseline preflight and the first sharded
+campaign; the worker count `auto` picks and the per-shard wall time are not yet
+measured on the native lane.
+
+**Provenance:** release program package P12 (filed as CLI-EXT-35 on the branch;
+renumbered to CLI-EXT-41 at the merge because the line-stream renderer packages
+took CLI-EXT-35 to CLI-EXT-40 first).
+
+## CLI-EXT-42 — colour policy contradicts no-color.org and cmru/ciu
+
+**Status:** FIXED 2026-11-24 (P-core-03). **Type:** Bug. **Area:** Output and terminal policy.
+
+`CliOutput.color_enabled()` treated the presence of `NO_COLOR`, including an
+empty value, as a disable signal and ignored `TERM=dumb`; `ProgressRenderer`
+had its own copy of the same wrong check. That contradicted no-color.org and
+the policies CMRU and CIU already implement. Automatic colour is now on only
+for a TTY with `NO_COLOR` unset or empty and `TERM` not `dumb`; explicit
+`--color` and `--no-color` still win. cli-extended had two places that decided
+this (`CliOutput.color_enabled` and `ProgressRenderer`); both now call the one
+helper `cli_extended.output.auto_color_enabled`. cmru and ciu already treated
+an empty `NO_COLOR` as unset and `TERM=dumb` as colour off.
+
+Source: `.controller-state/design-review-2026-11-24/cmru-cli-extended.md` M3
+
+## CLI-EXT-43 — procio 0.8 API polish
+
+**Status:** FIXED 2026-11-24 (P-core-03). **Type:** API polish. **Area:** Child-process supervision.
+
+`StreamResult` and `CaptureResult` now carry `abandoned: bool`, true exactly
+when reading was abandoned even if no holder pid was found.
+`StreamResult.outcome` uses the exported `Outcome = Literal["exited",
+"watchdog"]` alias with unchanged string values. `run_capture` accepts
+`stdin=None` or `subprocess.DEVNULL`; the latter gives the child immediate
+EOF. `input` with `DEVNULL`, and every other `stdin` value, raises
+`ValueError` before spawning.
+
+Source: `.controller-state/design-review-2026-11-24/cmru-cli-extended.md` L3
+
+## CLI-EXT-44 — record the three supervision tiers
+
+**Status:** FIXED 2026-11-24 (P-core-03). **Type:** Documentation and guard. **Area:** Child-process supervision.
+
+SPEC section 16 now records the three tiers: CLI tools use
+`cli_extended.procio`; judges keep their own supervision for judge
+independence; test suites use `estate_test_policy` TP-12 descendant checks.
+The stdlib-only import test also rejects relative imports and any
+`cli_extended` import.
+
+Source: `.controller-state/design-review-2026-11-24/cmru-cli-extended.md` H1
+
+## CLI-EXT-45 — `tests/test_r2_lane_contract.py` restates run-gate
+
+**Status:** PARTLY DONE 2026-11-24 (P-core-12). **Type:** Test debt. **Area:** R2 gate.
+
+`tests/test_r2_lane_contract.py` duplicated run-gate's own lane-contract
+coverage. `run-gate lanes --check --all --strict` now runs in the `estate-lint`
+lane, so the groups it decides were removed here: the shard instance shape
+(`r2.shard0of2` + `refuse_serialized_shard`), `merge_shards` acceptance and the
+outer-budget margin.
+
+**Kept, because `lanes --check` does not decide them** (each test names the rule
+it guards in a comment; the controller files the run-gate follow-up):
+
+- `test_run_gate_loads_the_project_config_and_resolves_r2_as_a_native_assay_lane`
+  — r2 is `kind = "assay"`, `assay_lane = "cli-extended"`, environment ephemeral.
+- `test_a_sharded_r2_lane_names_its_own_artifact_lane` — `assay_artifact_lane`.
+- `test_run_gate_accepts_the_carry_over_request_for_the_r2_lane` — `--carry-over`.
+- `test_run_gate_would_refuse_the_old_command_lane` — a command-kind r2 refused by `attach_r2_flex`.
+- `test_run_gate_picks_three_workers_per_shard_with_cheap_clone_and_one_without` — `select_r2_jobs`.
+- `test_candidate_ram_covers_the_measured_rss_maximum` — `candidate_ram` >= 256 MiB.
+- `test_r2_keeps_the_observer_and_clean_tree_declarations_of_the_sibling_native_lanes` — `resource_observer`, `clean_tree`, `pids`, no `argv`.
+
+Source: `.controller-state/design-review-2026-11-24/cmru-cli-extended.md` M5
+
+## CLI-EXT-46 — per-run scratch helper
+
+**Status:** OPEN. **Type:** Feature. **Area:** Process scratch lifecycle.
+
+Add a per-run scratch helper whose directory the parent removes in `finally`,
+plus `prune(root, live_ids, older_than)`. It waits for a consumer (T1 agctl).
+
+Source: `.controller-state/design-review-2026-11-24/cmru-cli-extended.md` SYNTHESIS T3
+
+## CLI-EXT-47 — timed `procio` oracles need non-duration substitutes
+
+**Status:** OPEN. **Type:** Test debt. **Area:** Process supervision tests.
+
+Six tests carry `estate_allow` markers for this id:
+- Five are intentionally timed `procio` tests (`tests/test_procio.py`: two
+  `short-timeout`, three `wall-time-assert`). Replace their elapsed bounds and
+  short real timeouts with operation-count, event or injected-clock oracles
+  where that preserves the behavioural contract, then remove the markers.
+- One, `tests/test_w6_testing.py:239-243` (`short-timeout`), is not a timed
+  test. It is a static false positive of the plugin's `short-timeout` rule on
+  fake call data, with no process and no timing. Its marker stays until the
+  rule stops matching literal test data (a test-policy detection fix, not a
+  cli-extended change).
+
+## CLI-EXT-48 — the module-wide containment marker in `test_procio.py` covers pure tests
+
+**Status:** OPEN. **Type:** Test debt. **Area:** Process supervision tests.
+
+`tests/test_procio.py:35` sets a module-level
+`pytestmark = pytest.mark.requires_contained_cgroup`, so all 80 tests carry
+it. That includes pure ones: the fake-`/proc` parsers, the vocabulary test and
+the import checks. Outside a contained cgroup all 80 fail at setup (mode
+`fail`). This is correct, but broader than needed. Mark only the tests that
+start, signal or reap real processes, so the pure tests run anywhere.
+
+Source: P-core-04b Opus review NIT 3, 2026-11-24.
+
+## CLI-EXT-49 — `tests/conftest.py` keeps a `direct_children` adapter
+
+**Status:** OPEN. **Type:** Test debt. **Area:** Process supervision tests.
+
+`tests/conftest.py:23-30` keeps a `direct_children()` compatibility adapter
+over `estate_test_policy.children.direct_children`. P-core-04b kept it because
+that package could only add markers to `test_procio.py`, not change its
+imports. The adapter's key changes the start time from a string to an int.
+That is safe today, because the fixture only uses set membership and the pid.
+Wanted: import `estate_test_policy.children.direct_children` in
+`test_procio.py` directly and delete the adapter.
+
+Source: P-core-04b Opus review NIT 4, 2026-11-24.
+
+## CLI-EXT-50 — `tools/canary-run.sh` counts any pytest failure as a canary rejection
+
+**Status:** Fixed (unreleased). **Type:** Bug (gate evidence). **Area:** R3 canary.
+
+`tools/canary-run.sh` sends pytest's output to `/dev/null` and reports any
+non-zero pytest exit as "canary rejected". A test-policy setup error, a
+collection error or a broken image therefore passes as a successful canary.
+Wanted: tell the expected oracle failure apart from infrastructure failure,
+for example by pytest's exit code (1 = test failures, 2+ = interrupted or
+usage/internal error) plus a check that the canary test itself failed. Same
+class as run-gate RG-292.
+Done: `tools/canary-run.sh` now runs the oracle test on the unchanged copy
+first and requires it to pass, then counts a rejection only for pytest exit 1
+with a `FAILED` line naming that test and no `ERROR` line; anything else exits
+2. The control run must report `1 passed`; a skipped or expected-failure oracle
+exits 2. The old text's "sends pytest's output to `/dev/null`" no longer matched the
+script (its output was shown, but any non-zero exit still counted).
+
+Source: P-core-04b Opus review NIT 6 (outside the contract), 2026-11-24.
+
+## CLI-EXT-51 — `procio._SignalScope` replaces a caller's own SIGTERM/SIGHUP handler
+
+**Status:** Fixed (unreleased). **Type:** Bug. **Area:** `procio` signal scope.
+
+`procio._SignalScope` (`src/cli_extended/procio.py:249-300`) installs its
+`SystemExit(128 + signum)` handler over any SIGTERM or SIGHUP disposition that
+is not `SIG_IGN`. A caller with its own handler therefore loses it for the whole
+duration of every `run_capture` and `run_streaming` call; ciu's foreground
+one-shot (`remember_signal`, CIU-141) is the known case, and ciu mirrors this as
+CIU-232. SIGINT is already left alone unless it still has Python's default
+handler.
+
+Wanted: leave a handler that is not `SIG_DFL` alone for SIGTERM and SIGHUP too
+(as SIGINT already is), or offer an explicit opt-out. Test: install a recording
+SIGTERM handler, run a child that SIGTERMs its parent; the handler records and
+the call returns normally.
+Done: `_SignalScope` now takes over only a default disposition (`SIG_DFL`, or
+Python's default SIGINT handler) or an enclosing scope's handler; a caller's
+own SIGTERM/SIGHUP handler and `SIG_IGN` stay, and the SPEC, README and CHANGES
+record the consequence (no automatic reap on that signal while a caller handler
+is installed).
+
+Source: P-core-10 Opus review round 2, 2026-11-24.
+
+## CLI-EXT-52 — host-load-independent test and gate configuration
+
+**Status:** Fixed for `r0-r1`, `r3`, and `gate`; the `r2` wall bounds are
+filed as CLI-EXT-53.
+**Type:** Test and gate configuration. **Area:** Run-Gate liveness.
+
+Two host-load hazards affected the `r0-r1` verdict. The process-tree test
+captured a child immediately after reading `$!`, before `exec` had replaced
+the shell command with `sleep`. The lane also had a 10-minute wall budget,
+which could expire during a healthy two-pass run. The test now waits for the
+expected last process-tree line, with witness tests for both eventual success
+and expiry. The lane emits unbuffered per-test output, has a 15-minute
+`stall_timeout` that watches command-output silence, and has no wall budget.
+The `r3` canary now streams its focused expected-failing pytest output, with
+unbuffered `-vv` output and a line announcing that failure is expected. Its
+15-minute `stall_timeout` watches command-output silence; it has no wall
+budget. The streamed assertion can show the made-up secret `private` in the
+actual and expected values; it is a test fixture, not a real credential. The
+aggregate `gate` has a 760-minute `stall_timeout` that watches command-output
+silence, with no wall budget. A mutation candidate may be silent for a long
+time. No silence bound has been measured for either lane.
+
+The `r2` lane remains bounded separately: `assay.toml` sets the 720-minute
+Assay campaign budget and `run-gate.toml` sets the 730-minute outer container
+budget. The Assay budget is the binding wall limit.
+
+## CLI-EXT-53 — the `r2` mutation lane is still bounded by wall time
+
+**Status:** Open.
+**Type:** Test and gate configuration. **Area:** Run-Gate liveness.
+
+`assay.toml` gives the `cli-extended` lane a 720-minute `budget` and
+`[lanes.r2]` in `run-gate.toml` gives its container a 730-minute `budget`. A
+campaign that is still making progress on a loaded host ends at the first of
+these, so the verdict can depend on host load (the hazard CLI-EXT-52 removed
+from `r0-r1`, `r3` and `gate`).
+
+Not a plain key removal: `run-gate lanes --check --all --strict` (the
+`estate-lint` lane) applies an outer-budget-at-least-inner-plus-5-minutes rule
+to assay lanes. Decide what bounds a stalled campaign (assay liveness or a
+measured stall bound) before removing either wall bound.
+
+Source: CLI-EXT-52, 2026-11-28.
+
+## CLI-EXT-54 — the canary does not verify which copy of `cli_extended` was imported
+
+**Status:** Open.
+**Type:** Test and gate configuration. **Area:** R3 canary.
+
+`tools/canary-run.sh` relies on `PYTHONPATH` putting the copied `src` ahead of any installed `cli_extended`. A shadowing
+install would make the mutated run test the unmutated code. The result is "canary survived" (exit 1), never a false
+rejection. Wanted: check the imported module's path lies in the copy before the control run.
+
+Source: CLI-EXT-50 review, 2026-11-29.

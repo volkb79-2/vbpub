@@ -1,7 +1,11 @@
 # Design guide: snapshot and rollback for Debian
 
-Status: planning, 2026-11-12. Nothing here is implemented or tested. Evidence
-for the statements below is in [RESEARCH-2026-11.md](RESEARCH-2026-11.md).
+Historical design and research baseline dated 2026-11-12. The opening status
+and work order below predate the implemented M1/M2 work and are not current
+status. See [INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md) for
+the current implementation and install flows, and [`../TODO.md`](../TODO.md)
+for the active work order. Evidence for the original research remains in
+[RESEARCH-2026-11.md](RESEARCH-2026-11.md).
 
 ## 1. Goal
 
@@ -17,7 +21,7 @@ unpacked into a new boot environment, and regenerates `/etc` from one
 configuration database. Stock Debian has no such database, so that model does
 not transfer (section 6).
 
-## 2. Decisions (operator, 2026-11-12)
+## 2. Decisions
 
 | # | Decision |
 |---|---|
@@ -36,10 +40,35 @@ not transfer (section 6).
 | D13 | A mirrored (RAID1) root pool is nice to have, not needed now. |
 | D14 | The filesystem (btrfs or ZFS) is **not decided**. It is decided after the experiments in [EXPERIMENTS.md](EXPERIMENTS.md). |
 | D15 | The VM launcher in `scripts/truenas/tcg_vm.py` becomes a general tool in its own directory and stops being TrueNAS-specific (section 9). |
-| D16 | Keep planning until a host is free; no host work before the lease. |
+| D16 | Historical 2026-11-18 scheduling rule: keep planning until a host is free. Superseded by D21, which makes r1002 and v1001 available for this work without another approval request. |
 | D17 | VM files (decided 2026-11-17, estate rule in AGENTS.md "Directory conventions and VM files"): project VMs in `<project>/vm-lab/`, ISOs in `downloads/iso/`, shared qemu base images in `downloads/vm-images/`. Raw disks on btrfs, per-VM disks as reflink copies of a base, zstd compression (storage is scarce; the random-write concern is kept in mdt-cockpit `BTRFS-COW-OPTIONS.md` 4.6, no benchmark yet). Run disks use `cache=unsafe`, **including the rollback experiments**: the host page cache survives a killed QEMU, so a hard power cut of the guest stays testable; a host crash is out of scope. |
 | D18 | Operator 2026-11-18: outside the snapshot by default are `/home`, `/root`, `/srv`, `/var/www`, `/var/lib/docker`, `/var/lib/containers`, `/var/log`, `/var/lib/postgresql`, `/var/lib/mysql`. `/opt` is inside by default (it usually holds software that must match the OS state; opt-out per host in the install config). `/etc` stays inside: boot and system configuration (systemd units and slices, apt configuration) changes together with apt install/remove and must roll back with it. `/usr/local` stays outside (not asked, left as in this section). |
-| D19 | Operator 2026-11-18: evaluate by hand first (PoC matrix: btrfs with snapper and GRUB, btrfs with systemd-boot, ZFS boot environments with ZFSBootMenu or GRUB), in nested QEMU (TCG assumed) on v1001 within the controller's limits; the unattended btrfs ISO flavor starts about 5 h after the PoC begins; `debian-install-v2` stays separate (documented handoff point only). Plan in [MILESTONES-2026-11-18.md](MILESTONES-2026-11-18.md). |
+| D19 | Operator 2026-11-18: evaluate by hand first (PoC matrix: btrfs with snapper and GRUB, btrfs with systemd-boot, ZFS boot environments with ZFSBootMenu or GRUB); `debian-install-v2` stays separate (documented handoff point only). The original controller scheduling and host-lease sequence in this decision was superseded on 2026-11-20; see D21. |
+| D20 | Operator 2026-11-20: M2 will have separate build-time Debian Live ISO variants for target-disk GRUB and systemd-boot. The Debian Live environment continues to boot through the base ISO's GRUB path in both variants. |
+| D21 | Operator 2026-11-20: complete the systemd-boot PoC first and continue with the ZFS PoC later. r1002 and v1001 are available for project VMs without another approval request. Codex owns this work while Claude and its project controller/subcontroller are unavailable. |
+| D22 | Historical ZFS checkpoint design. **Superseded by D28.** |
+| D23 | Operator 2026-11-23: with the systemd-boot PoC complete, make ZFSBootMenu the first ZFS variant. Keep ZFS with restricted GRUB as a later comparison only if the ZFSBootMenu guest report leaves a specific question open. |
+| D24 | Codex design choice for the first ZFS system-acceptance guest (subject to proof): use the current Debian 13/ZFSBootMenu 3.1 compatibility line (`openzfs-2.3-linux`), a 512 MiB ESP plus one pool partition, no target swap, 64 GiB disk, and 2048 MiB RAM for installed-system boot and recovery. Boot ZBM through the ESP fallback path without requiring writable NVRAM; measure the pinned EFI asset and keep three identical copies plus at least 128 MiB ESP free. Record the displayed countdown. `prune` defaults to the initial install plus two checkpoints, and pool capacity derives from measured BE `REFER`, persistent-data budget, and update/metadata reserve. ZFS reinstall safety has its own fail-closed signature guard with `REINSTALL=yes` as the explicit override. Retention default superseded by DR-85. |
+| D25 | Operator 2026-11-24: keep the current TCG Live install at 3072 MiB, then test installed-system boot and recovery at 2048 MiB. The install RAM is a test setting, not a claimed 3 GiB minimum. Add a separate later 1–2 GiB usefulness experiment comparing no swap, ZRAM, and Zswap backed by a dedicated swap partition outside the ZFS pool; keep the current no-swap layout/default until that experiment reports evidence. |
+| D26 | F11: stdlib Python, one CLI, runtime outside the OS states, versioned global formats (Q1). |
+| D27 | GRUB target non-SB; systemd-boot is the SB path (Q5, M9). |
+| D28 | ZFS checkpoint = native snapshot; BE by clone/promote on rollback; name = state ID; supersedes D22 (Q4, M7). |
+| D29 | test images: commands via QGA or SSH; serial for boot observation; product agent-free (Q6, F2). |
+| D30 | counter floor = max(counter, names, sidecars) (Q3, M6). |
+| D31 | legacy `@os-0001`/`.conf` compatibility deleted; foreign `@os-*` unmanaged (Q2, H1). |
+| D32 | loader contracts verified against the real loader (bootctl parser or loader boot), never only our own reading (H3; rewords the 2026-11-18 guest-only rule). |
+| D33 | TODO.md is the only status page (M11). |
+| D34 | No automatic retention yet (operator 2026-11-24); `prune` stays manual with a `check` warning; revisit after the P-rollback-40 ESP-exhaustion evidence; source DESIGN-CORE-SPLIT D34. |
+| D35 | Operator 2026-11-30: no user may log in over SSH with a password, on every install, with or without a key. The installer writes `/etc/ssh/sshd_config.d/00-dr-no-password.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`) and leaves `PermitRootLogin` at Debian's default, which admits key login. Console and serial logins are unchanged. The rule holds for global settings only: a `Match` block added later in any `sshd` config file, or a drop-in whose name sorts before `00-`, can turn SSH password login back on for what it matches; `sshd -T` shows the result (DR-150 files the hardened reader). |
+| D36 | The install authorises **one** OpenSSH public key for root, from the install config (`ROOT_SSH_AUTHORIZED_KEY`) or `install-btrfs.sh --root-ssh-authorized-key` (NoCloud seed: `build-seed.sh --root-ssh-authorized-key-file`), written to the data subvolume mounted at `/root`. Without one, nothing is created and the install says SSH login is impossible. |
+| D37 | The installer prints the target's host public keys as `DR-AUTOINSTALL-HOSTKEY <type> <base64>` console markers, and `iso/dr-parse-hostkeys` turns them into pins. A serial log of an unattended ISO install prefixes every installer line with the journal console prefix `[ <seconds>] dr-autoinstall[<pid>]: `, which the parser accepts (exactly one, in front of the bare line); any other text in front of or behind the line is refused. Only the parsed pins are stored with a base; the raw install/serial log is not a base's record, and no root password or hash is written to it any more (D38, DR-146). |
+| D38 | Operator 2026-11-30 (refined after the series review): the ISO build chooses what the image ships for root access, and the build writes a document saying what it chose. `build-iso.sh --root-ssh-keys FILE` bakes `authorized_keys`-style root keys in (or none), staged as `/dr/root-authorized-keys`; `--root-password first-boot|fixed` (default `first-boot`) stages `/dr/root-password-mode`, and a `fixed` build generates a 12-character `A-Z0-9` password, hashes it with `openssl passwd -6 -stdin`, and stages only the hash as `/dr/root-password-hash` while the plaintext goes to `<OUT>.credentials.md` (`0600`, atomic, path printed) and nowhere else. `install-btrfs.sh --root-ssh-authorized-key` is repeatable and gains `--root-password-first-boot`; `dr-autoinstall` reports `DR-AUTOINSTALL-ROOT-PASSWORD source=config|fixed|first-boot` instead of logging a generated password. There is no "no password" image. The accepted key types gain `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521`. **A `first-boot` image makes and shows a new password on every boot until the first interactive root login**, which removes the shown password and the first-boot flag, so a rollback to a state from before that login makes a new password. The password is printed on **both** consoles (`console=tty0 console=ttyS0,115200`): a serial capture of the first boot holds it, and the operator runs `passwd` after the first login. The display is only supported on **trixie** (util-linux 2.41 reads `/run/issue.d`), so a first-boot install for any other suite is refused by name. |
+| D39 | The ISO is a credential when it embeds a secret. One decision in `iso/build-iso.sh` counts the payloads: `--root-password fixed` (it stages `/dr/root-password-hash`) and any `--config` (embedded as `/dr/dr-install.conf` without being inspected, so it may set `ROOT_PASSWORD` in clear text); baked root SSH keys are public keys and do not count. Every build writes the ISO into a fresh `0700` directory in `--out`'s own directory (so the final move is a rename); only a build that embeds a secret runs the writer under `umask 077` and creates the image `0600`, and it reads the mode back and refuses a filesystem that did not apply it (the read-back does not turn a writer that ignored the umask into a refused build: the `0700` directory covers the write and the `chmod` repairs the finished file); the credentials document then says `ISO is a credential: yes (<reasons>), file mode 0600`, followed by the sentence that a copy does not keep the file mode, or `ISO is a credential: no (no password hash and no install config embedded)`. A build without a secret keeps the caller's umask. A later secret payload (DR-148's API key option) must set that same decision (DR-156). |
+| D40 | (a) A build to the same `--out` REPLACES the earlier credentials document, a `fixed` password record included; operator decision 2026-11-30, kept simple on purpose: no refusal, no override flag, no automatic copy, and the documents tell the user to save a `fixed` root password elsewhere before any rebuild (and that for an already-installed machine the replaced document was its only record; the old document is removed just before the new ISO is moved into place, so a build that fails in those two final moves can lose it too). (b) A base ISO whose root already carries `/dr` is REFUSED instead of cleaned or stripped: the build cannot know what else an earlier build left in that tree (`root-authorized-keys`, `dr-install.conf`, a hash, anything a later version stages), and xorriso's `-map` merge would ship every member the new staging tree does not overwrite under a document that describes only the new payload. The refusal reads the base's ROOT listing and matches the name `dr` exactly, whatever the entry is. It fails closed: a listing that fails, or that does not name `/boot`, refuses the build. (c) DR-160: `iso/build-cidata.sh` uses the `0600` mechanism of D39 for EVERY image, unconditionally, because every CIDATA image carries the install config (a clear-text password included). |
+| D41 | A medium that announces itself as the config medium is **used or the install is refused, and only one may announce it** (2026-11-30, rollback controller default; the operator was told that two media and an empty config are refused and has not answered; series review findings B1, X2, X4). `dr-autoinstall` matches the label `cidata` in any letter case but exactly, after stripping leading and trailing blanks (a vfat label may be padded, and `lsblk -r` writes those as the four characters `\x20` and a tab as `\x09`); a label that only contains it, such as `CIDATA2`, `xcidata` or `CI DATA`, is not the medium. A medium so labelled that cannot be mounted, or that has no top-level regular `dr-install.conf`, refuses the install with a message naming the medium and what to do instead of silently skipping it in favour of the ISO-embedded or URL config. The skipped fallback was the defect: the operator's `TARGET_DISK`, root password and SSH key were lost and the embedded config could name another disk. A cloud-init NoCloud seed carries the same label and no `dr-install.conf`, so it refuses the install too and must be removed; an old disk with that label refuses it as well when it has no top-level file, and one that still holds that file IS USED, however old, when it is the only labelled medium. **Exactly one** device may carry the label: with two or more the install is refused *before anything is mounted*, and the refusal names every one of them and says to leave exactly one attached; a hybrid image that shows the label on the disk and on its partition therefore counts as two (documented, not special-cased). Reason: nothing can tell the operator's stick from an old disk or a seed, and the old rule (whichever device name sorted first, with a warning) let an old disk on `sda`/`nvme0` outrank the operator's stick, whose warning scrolls by. `udevadm settle --timeout=30` runs first, and it only waits for device events the kernel has already queued: a stick that appears after the single listing is NOT seen, because media are listed once there and are not listed again before the later plan (DR-174). Every refusal after a successful mount unmounts the medium first, so a rerun with the same stick does not fail as `EBUSY` and blame the mount. Rejected: keeping first-by-name with a warning; matching only the upper-case spelling (a stick written `cidata` was skipped); a `gsub` that strips inner blanks too (`CI DATA` would match); falling back on an unmountable medium (the point of the rule is that the operator's settings win). |
+| D42 | A config that **sets nothing** is refused, by `--check-config` too (2026-11-30, rollback controller default; the operator was told that two media and an empty config are refused and has not answered; series review finding X1). `dr-plan` refuses when no known key has a non-empty value: an empty file, one holding only comments and blank lines, or one holding only keys such as `TARGET_DISK=`. Such a file passes every other rule, and on a one-disk host it then installs unattended with none of the operator's settings and no typed confirmation, replacing the embedded config: no target, no password, no key. A zero-length `dr-install.conf` on a FAT stick pulled early is the realistic cause. The rule lives in `dr-plan` alone, so the install, both media/flash builds (`--check-config`) and any future caller share one check; `--no-config` is unchanged. An empty value still reads as "unset" for every key where the settings are used (`ROOT_PASSWORD=` is not a password and changes nothing), so `TARGET_DISK=` plus `HOSTNAME=h1` still installs; only a config with no non-empty known key at all is refused. Rejected: refusing every empty value (it would break `ROOT_PASSWORD=` meaning "no password"); duplicating the rule in `build-iso.sh` and `build-cidata.sh` (two copies, and a medium-carried config still reaches the installer). |
+| D43 | The typed confirmation of a no-config install works on the console the kernel actually uses (2026-12-01, rollback controller default, from the 2026-12-01 guest run in [RESULTS-VM-ISO-2026-12-01.md](RESULTS-VM-ISO-2026-12-01.md)). `/dev/console` is the console named LAST on the boot line, and a getty for that same line reads what is typed too: in the guest run `serial-getty@ttyS0` echoed `RS vda` out of the typed `ERASE vda`, the installer read no matching answer, refused after 120 s, and nothing was erased, so the question could not be answered at all. The installer now stops that console's getty while it asks and brings it back in every outcome (right answer, wrong answer, nothing typed, end of file): `systemctl mask --runtime --now <unit>` before the question is written (one call, it stops a running getty and keeps a later start from happening), `stty sane` on the console with its status ignored (a getty stopped while it reads a login name can leave the line in raw mode, where Enter never ends `read`; read from code, not observed, and only when the mask was attempted), then the prompt and the `read`, then `systemctl unmask --runtime` and `systemctl start --no-block`, and only then the comparison and the refusal. The getty is chosen from the kernel's `console/active` list: `tty<digits>` maps to `getty@tty1.service` (each virtual console has its own `getty@ttyN`; `tty1` is the one `console=tty0` normally names as the foreground console, and for `console=tty2` this stops `getty@tty1` instead (ending any login there) and leaves a getty on `tty2`, if one was started, reading the answer), any other name N to `serial-getty@N.service`; an unreadable or empty list says so and touches no getty while still asking. It does this only when the unit `iso/config-hook` writes for the unattended entry sets `DR_AUTOINSTALL_UNIT=1`: exactly that value, so `0`, `yes` and unset are a run by hand. An unattended run therefore also ends a login someone already has open on that console (read from code; observed in the 2026-12-01 guest run of [RESULTS-VM-CONFIRM-2026-12-01.md](RESULTS-VM-CONFIRM-2026-12-01.md), case R3c). That run also answered the question at the boot entry (R1, R4), got the login prompt back after a right, a wrong and a missing answer (R1-R3), and answered the cursor queries the guest sent to it at once, from its own end of the local socket, in R4 only (R1-R3 got no replies); still unobserved there: a killed installer or a failed restore leaving the prompt off, a monitor console, and a slow real serial line. **A run by hand asks on its own terminal** (`CONFIRM_TTY=/dev/tty`, again a plain assignment) and reads the answer there, and it refuses before the question when that terminal cannot be opened for reading and writing (a service, or ssh without a tty), naming the target and telling the operator to run the installer from a terminal: it does not fall back to the console. Reason: in the same guest run the command started under `sudo`, from a serial login, ran on its own pseudo-terminal (`/dev/pts/0`) while the installer read the serial console, and the typed answer was not received (refused at the timeout, nothing written; R3b with a wrong answer and R3d with the right one). That `sudo`'s relay took the typed line is INFERRED, not observed: nothing recorded which consumer took the characters. Only `sudo` from a serial login was tried, on the code before this change, so a hand run from another terminal (a monitor included) is untested. Because that fix came after the run it is not proven in a guest. A failing systemctl call is reported with `say` and never changes the decision, the prompt, the marker, the timeout and the refusal are unchanged, and there is no `trap` (the mask is runtime-only, so a killed installer, or a restore whose `unmask`/`start` fails, leaves the console's login prompt off until the next boot). Rejected: a single early stop before the installer starts (the getty can start later, after it, and then reads the answer again, which is what happened in the guest run); refusing every no-config install (removes the last way to install on a one-disk host without preparing a config); asking on the monitor as well (it needs a second prompt and a second read with the same timeout and accepted answer; filed in the backlog, not built); keeping the console read for a run by hand and only documenting that the typed line may go to `sudo`'s relay instead (that leaves the typed line unanswered on the hand run the guest run tried, and the fix is one device choice, not a new flow). |
+| D44 | **One CIDATA medium carries the install config and cloud-init's seed** (2026-12-04, rollback controller default). The installed system carries `cloud-init` (never `cloud-initramfs-growroot`: the root's size is this installer's and later `debian-install-v2`'s decision), so its first boot reads a NoCloud seed from a stick, and the operator must not have to prepare two sticks for one install. `iso/build-cidata.sh` therefore gains optional `--user-data FILE` and `--meta-data FILE`, imaged byte for byte under cloud-init's own names at the medium's TOP LEVEL beside `dr-install.conf`. The medium is ISO9660 (Rock Ridge) so that no root and no mount are needed to build it, and that is also the only form cloud-init reads: `dr-autoinstall` mounts any device labelled `cidata` read-only whatever its filesystem, but cloud-init's NoCloud datasource reads only a vfat or ISO9660 volume, so the same label on a btrfs or ext4 stick is an install config cloud-init skips silently (DR-184). `--config` stays REQUIRED: the medium is an install config first, and a medium carrying only a seed is refused by `dr-autoinstall`, whose message now names both causes (a cloud-init-only seed is not an install config, and the operator's own stick lost its config). Both seed names or neither: cloud-init reads both, so half a seed cannot run on a first boot. Each seed path is refused BY NAME when it is missing, a symlink, not a regular file or not readable — a seed may hold a password hash or a provider token, so it is a credential exactly like the config, and every image stays `0600` unconditionally (DR-160). NOTHING in the seed is validated: `dr-plan --check-config` reads `dr-install.conf` only and cloud-init is the seed's only reader, so a build that grew a rule of its own could refuse a good seed, or half-check a bad one and certify it. The installed system's identity is NOT the seed's: `poc/install-btrfs.sh` bakes `/etc/cloud/cloud.cfg.d/99-dr.cfg` with `ssh_deletekeys: false`, `ssh_pwauth: false`, `disable_root: true`, a named/locked/`bash` default user, `datasource_list: [ NoCloud, None ]`, `growpart: {mode: off}`, `resize_rootfs: false` and `manual_cache_clean: true`, so a seedless boot is inert and a seed cannot undo the installer's SSH decisions (DR-154). `dr-cloud-init-seed-report` prints ONE console line per boot and separates three states — the datasource it used, "no seed found" (cloud-init searched and recorded none), and "recorded no datasource yet" (still running or not started) — from the installer's own oneshot rather than cloud-init's per-version journal wording, and it never touches the first-boot password flag. `iso/examples/no-cloud-{user,meta}-data` are the copy-ready pair, and their guard covers `bootcmd` and `runcmd` ONLY. Those are two separate STAGES, and cloud-init renders the whole `runcmd` list into ONE `/bin/sh` script (`util.shellify`; `cc_scripts_user` then runs that one script through `runparts`, which catches a failing script and keeps going, so nothing else aborts the list). Within that one script a STRING entry is written literally and shares the outer shell, so its `exit 1` aborts every later STRING entry; a LIST entry (`- [ sh, -c, "..." ]`) is written as `'sh' '-c' '<the string>'`, one line that runs as its OWN process, so its `exit 1` ends only itself and a guard placed earlier cannot reach it. The example therefore ships `runcmd` as a list of STRING entries whose FIRST entry is the bare guard line, and shows the list-form shape with the guard repeated inside its own string, so the unsafe form is never presented as safe; any other top-level key (`write_files`, `packages`, `users`, `mounts`, ...) is run by cloud-init's own module on ANY machine the stick is attached to, before or regardless of that stage, which is why the pair carries nothing else. Its predicate is `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`, the file `poc/install-btrfs.sh` bakes into the root filesystem: present only on a system this product installed, READABLE when `bootcmd` runs (cloud-init-local, before `local-fs.target` mounts anything), and untouched by `cloud-init clean`; it lives in the root filesystem, which is the OS state subvolume, so a rollback restores it with the state it belongs to. `/.top/.dr-state/format` — dr-state's control marker on the top-level btrfs subvolume — is the STRONGER identity check but cannot be the predicate: `/.top` only becomes a MOUNT at `local-fs.target`, so from `bootcmd` that path resolves inside the root filesystem and finds nothing. The live image carries no `/etc/cloud` at all (its root is the stock live squashfs with only `files/`, one config hook and `grub.cfg` added), so nothing there reads a seed, and the guard would refuse there anyway. That is checked as two separate facts on the two surfaces each is true of: no member of the image's ISO tree is named after cloud-init (which covers what this build adds and every separate file the base ships), and the live root's own package record `/live/filesystem.packages` lists no cloud-init package (where a cloud-init installed in the live root would appear). Neither check looks inside the squashfs, so a file there whose name says nothing about cloud-init is invisible to both, and is left to the installed target. Debian's own packaged `/etc/cloud/cloud.cfg` already names its default user `debian`, with `lock_passwd: True`, `shell: /bin/bash`, `gecos: Debian`, the nine Debian `groups` and `sudo: ["ALL=(ALL) NOPASSWD:ALL"]`; the shipped `system_info.default_user` restates the first three and sets nothing else, so the gecos and the sudo rule survive exactly as Debian wrote them — the gecos is `Debian`, and the rule's value is `ALL=(ALL) NOPASSWD:ALL`. The decision on that is made (operator, 2026-12-04): this install adheres to Debian's own cloud-image defaults, so the shipped block keeps inheriting Debian's `sudo: ["ALL=(ALL) NOPASSWD:ALL"]` — no `sudo: false`, no rule of ours — and a later divergence is `debian-install-v2`'s own decision. What is NOT settled is which ACCOUNT that rule lands against on a first boot: `write_sudo_rules` builds each line as `<the account being created> <rule>` and writes `/etc/sudoers.d/90-cloud-init-users`, and the account being created is Debian's own `debian`, so the source reading is that the rule names `debian` — but that file has never been read on a booted target, so the account it really names (and whether a locked-password `debian` has passwordless sudo) is unproven; DR-183 is parked for that one observation, and nothing here is changed for it. They are documentation; no build stages them. Rejected: a single `--seed DIR` option (two explicit paths follow the repo path rule and name each credential); validating the seed with `dr-plan` (cloud-init's format is not this product's to judge); leaving `manual_cache_clean` at its default `false` (v2's stage2 runs `cloud-init clean`, so a retained local stick would otherwise never be re-read on a plain reboot — v2's NoCloud-replay note expects the opposite); using `/etc/dr-state.conf` as the guard (DR-86 removes it in favour of the ESP marker, and a rolled-back state carries its own copy); staging the seed example in the ISO payload (the image must carry nothing of debian-install-v2). |
 
 ## 3. What "the operating system" means here
 
@@ -350,3 +379,242 @@ experiment E1 to read boot menus), then Y5, Y4, Y6.
 | Q7 | Health check for phase 2: what counts as "booted well" (reachable by SSH, key services up) | Design |
 | Q8 | Project name and final location | Operator |
 | Q9 | Partition-table ownership between our installer and `debian-install-v2` | Design |
+
+## 11. SSH identity at install time
+
+Four choices here are not free, so the reasons are recorded once.
+
+**Why the key lives on the data subvolume.** `/root` is one of the paths that
+are *outside* the OS state (section 3, D18). An authorised key written to
+`<target>/root/.ssh/authorized_keys` therefore survives every rollback: booting
+an earlier state does not lock the operator out of their own host, which is the
+entire point of a recovery mechanism that is reached over SSH. The install
+writes the directory `0700` and the file `0600` itself, and asserts `root:root`
+instead of inheriting the uid of whoever ran the script, so a pre-existing
+`/root/.ssh` from an earlier attempt cannot keep a foreign owner.
+
+**Why the drop-in is called `00-dr-no-password.conf`.** sshd keeps the **first**
+value it reads for a keyword, and the `Include /etc/ssh/sshd_config.d/*.conf`
+line that Debian ships near the top of `sshd_config` reads the directory in name
+order. A later drop-in (cloud-init writes `50-cloud-init.conf`) could therefore
+turn password login back on if ours sorted after it; sorting first is what makes
+"no password login" binding rather than advisory. `sshd_config` itself is not
+edited: the target's own distribution file stays readable and the local intent
+is one small, greppable file.
+
+**Why the install refuses when the drop-in would not be read.** sshd's
+first-value rule cuts both ways: if the target's `sshd_config` has no active
+`Include /etc/ssh/sshd_config.d/*.conf` line before any active
+`PasswordAuthentication`/`KbdInteractiveAuthentication`, the drop-in is dead
+text. The install then fails by name instead of reporting a system whose SSH
+accepts passwords. The alternative considered and rejected was to `sed` the
+target's `sshd_config`; that edits a file the distribution owns and one the
+operator may also have edited, and it makes the local intent invisible.
+
+**Why the host keys are printed instead of copied.** A pin is only useful if it
+can be trusted without first contact, so the target announces its own keys on the
+console it also reports every other install fact on. The installer reads only
+`ssh_host_*_key.pub` regular files (never a private key, never a symlink) and
+prints them through the same `DR-AUTOINSTALL-` marker prefix `dr-autoinstall`
+uses, so the NoCloud seed path produces identical lines without `dr-autoinstall`
+at all. The whole set is validated before the first line so a partial set cannot
+read as a complete one, and the parser (`iso/dr-parse-hostkeys`) is the single
+place that decides what a line means; the base rebuild consumes parsed pins, not
+log text.
+
+**Why the parser accepts the journal console prefix (D37).** The documented step
+`iso/dr-parse-hostkeys serial.log > base.hostkeys` runs on a log the install itself
+wrote, and that log does not hold bare marker lines: `iso/config-hook` starts
+`/opt/dr/dr-autoinstall` with `StandardOutput=journal+console`
+(`StandardError=journal+console` too), so journald puts
+`[ <seconds>] dr-autoinstall[<pid>]: ` in front of every installer line it copies
+to the console and the serial port (kernel, systemd and getty lines in the same
+log do not carry it). Five VM installs of 2026-11-30 each wrote three such lines,
+and the parser, which anchored the bare line at the first character, refused all
+of them — the pinning step of the product was unusable on a real install.
+The unit was not changed to print bare lines because the installer's log file
+(`/var/log/dr-autoinstall.log`) and the journal live in the RAM of the live system
+and are gone after the poweroff: the serial capture is the record that survives,
+and printing bare lines on the console would mean taking the unit's output out of
+journald. So the prefix is what the product promises to read, and it is one named
+pattern in front of the unchanged line rule: exactly one prefix, its exact form
+(`[`, spaces, seconds, `.` and a fraction, `]`, one space, `dr-autoinstall[`, the
+pid, `]:`, one space), and nothing else — a doubled prefix, another identifier, a
+missing stamp or pid, or text in front of or behind the line is still refused,
+because accepting a wider line would pin a key out of text nothing wrote. Three
+unit settings shape that prefix: `ExecStart=` (its basename is the identifier
+journald writes by default), `StandardOutput=` and `SyslogIdentifier=`. The
+parser's own test checks all three as whole lines (`grep -Fxq`), and also that
+there is exactly one `StandardOutput=` line and no `SyslogIdentifier=` line.
+
+**When a log cannot be parsed.** The parser refuses the whole file rather than
+pin a key out of text that is not exactly a key line, and a serial console can mix
+text into a line: a login prompt reprinted while a key was printed, or a kernel
+message splitting the long RSA line. In that case the keys can still be read from
+the machine itself: log in on the console of the installed target and read
+`/etc/ssh/ssh_host_*_key.pub`. Those are the files the pins are made from, so the
+pins are recoverable without the log.
+
+A cut inside the base64 of a type that appears once in the log is **not** detected
+by the parser: the remainder simply becomes that type's pin, which matches no key
+on the target (DR-158).
+
+**Why the key rule gained two types (D38).** The rule has always been "one of
+the OpenSSH types an operator actually holds", and the operator's own key is
+`ecdsa-sha2-nistp521`. A narrower list than the keys in use is not a security
+boundary: the point of the rule is that a *key* is validated as one key line
+(no options, no quotes, no second line, no private-key text), which the type
+alternation does not weaken. Every validator (`iso/dr-plan`,
+`poc/install-btrfs.sh`, `poc/build-seed.sh`, `iso/build-iso.sh`) carries the
+same five types, so a key one entry point accepts is never refused by the next
+stop. The host-key *printer* and `iso/dr-parse-hostkeys` rules were left alone:
+they read what the target generated, not what an operator typed.
+
+**Why the password is chosen at build time, and why a document.** Two
+constraints collide: the unattended installer must not ask a question, and the
+operator must end up able to log in on the console of a machine that has no key
+baked in. So the mode is fixed by the image and not by the config, and every
+image ends up with a working console login (a locked-password image with no
+documented way in is worse than a fixed password in a file only the operator
+reads) — in `first-boot` mode that login exists from the moment the first boot
+has made and shown the password. The `fixed`
+plaintext exists only in `<OUT>.credentials.md`, created `0600` and moved into
+place after the ISO, because every other channel the build has is either
+copied (the ISO, the scratch), printed (stdout, `xorriso` output) or
+argument-shaped (a process list). A `first-boot` image keeps the plaintext
+nowhere at all until the installed system generates it and shows it above the
+console login prompt; that is also why the marker carries only
+`source=config|fixed|first-boot` and never the secret — the serial log is
+copied as build evidence (DR-146).
+
+**Why the ISO itself became a credential (DR-156).** The document protects the
+plaintext, but the image carries the other half: `fixed` stages a hash of the
+root password, and `--config` is embedded as the whole config file, which may
+carry `ROOT_PASSWORD` in clear text — a clear password is not a lesser leak than
+the document's own copy. The build therefore cannot treat the document as the
+only protection: the ISO had to stop being world-readable while it carried such
+a payload. Four choices follow from making them one decision.
+
+- **Any `--config` counts, and its content is not inspected.** A build that
+  grepped the config for `ROOT_PASSWORD` would be a check whose narrow
+  comparison stands in for "this file may hold anything": the same file can hold
+  a password under another name, a hash, a future option, or a comment the
+  operator later edits into a value, and a `CIDATA` stick's config is outside the
+  build's reach entirely. Refusing to embed a secret-bearing config was rejected
+  too: it removes a deliberate feature for a property the mode can express.
+- **A mode set after the write is not enough.** The requirement is that nobody
+  but the owner can read the image *from the first byte*, which is why every
+  build writes the ISO into a fresh `0700` directory beside `--out` (so the
+  final move is still a rename on the same filesystem) and why, for a secret
+  build, the writer runs under `umask 077`. The finished part file is then set
+  to `0600` and read back: the read-back refuses a filesystem that does not
+  apply that mode (on such a filesystem the mount's own options decide who
+  can read the file, and the refusal comes only after the bytes were written), and it
+  does **not** turn a writer that ignores the umask into a refused build — the
+  `chmod` happens before the read and repairs such a file, while the `0700`
+  directory keeps it unreadable during the write. A `chmod 600` after a plain
+  0644 write in a world-readable directory would leave a window an unrelated
+  process on the build host can read. Writing into the scratch on another
+  filesystem was rejected because the final move across filesystems is a copy
+  and not atomic: an interruption in the middle of it can leave a truncated
+  image where a rename would have replaced it whole.
+- **The claim and the mode come from one decision.** The document states
+  whether the ISO is a credential and, after a `yes` line, that a copy (a Ventoy
+  stick, an upload, another user's job directory) does not keep the file mode.
+  A claim the mode could contradict, or a mode with no claim beside it, is
+  exactly the silent disagreement DR-156 reported; a later secret payload (the
+  API-key option of DR-148) must set the same decision, not add its own mode.
+- **A build without a secret keeps the caller's umask.** Changing the mode of
+  every ISO would hide which images actually are credentials, and the image an
+  operator hands to someone else is not made safer by a permission its copy
+  loses anyway.
+
+**Why the generator ships inside the installer.** `poc/dr-serial.py` treats
+`files/usr/local` as the installed rollback runtime and refuses a member it does
+not know, so a console-side helper there would break the acceptance driver. The
+installer therefore writes the generator from an embedded heredoc. The same
+argument keeps the flag, the unit and the `profile.d` hook out of `files/`: they
+belong to the installed state of a `first-boot` image only, and no other mode
+may see them.
+
+**Why the first-boot mode is the default but not the only safe choice.**
+`first-boot` leaves no password anywhere before the machine boots, which is the
+best available answer for a host whose console the operator controls; `fixed`
+exists because a console is not always reachable and because an image built for
+someone else cannot rely on "the operator is standing there". Neither is
+forced: `--root-password` with a `--config` that sets a password is refused
+rather than silently outvoted, since the document would then name the wrong
+source.
+
+**Why the flag outlives the generator, and who removes it (review M1/B1).**
+The first design had the generator remove the flag right after `chpasswd`, and a
+`profile.d` hook that removed the shown password at a root login. Both were
+wrong, in opposite directions. Removing the flag in the generator makes a
+reboot before the first root login leave `/run` empty, the flag gone and nothing
+that could regenerate: a headless image without a key then has no way in at all,
+and a rescue medium is the only recovery. So the generator now only makes and
+shows a password; the flag — which lives in the root state and therefore rolls
+back with it — is removed by the **first interactive root login**, together with
+the issue file. Until that login every boot makes and shows a new password,
+which also means the password above the prompt belongs to the boot that printed
+it.
+
+The hook itself is **sourced** by `/etc/profile` (`. $i` for every
+`/etc/profile.d/*.sh`), so its `exit` was not a "leave root alone" guard but the
+end of every user's login shell: any normal user's console logins were killed
+outright, and `su - user` exited at once. A `profile.d` file must therefore never
+call `exit` or `return` at top level; the hook is a plain `if` that acts in an
+interactive root shell and only when the issue file exists. That is checked by
+really sourcing the installer's own written bytes with a stubbed `id` for root
+and non-root, interactive and not, and requiring the sourcing shell to continue
+in every case.
+
+**Why the hook owns no variables (review r1).** A sourced `profile.d` file also
+shares the login shell's variables, so `ROOT`, `ISSUE` and `FLAG` were handed to
+every login shell and to every script that sources `/etc/profile` — an exported
+`ROOT` reached the shell's children too, and a script that sets `ROOT=/mnt/x`
+before sourcing `/etc/profile` found it pointing at `/` afterwards. The file now
+uses only `_dr_`-prefixed names, builds its two paths inline from
+`${DR_FIRSTBOOT_ROOT:-}` (safe under `set -u`) and unsets them before it ends;
+the test sources the installer's file with `ROOT`, `ISSUE` and `FLAG` preset
+(one exported) and requires all three unchanged and no `_dr_` name left.
+
+**Why the docs say nobody may set a password before the interactive login
+(review r4).** The flag is what makes the generator run, so while it exists any
+password set another way — `ssh -t root@host passwd`, `chpasswd`, automation,
+a NoCloud seed's `runcmd`/`bootcmd` on that first boot — is overwritten at the next boot. That is the price of
+"every boot makes and shows a new password", and it is not obvious from the code,
+so the architecture page, the credentials document and DR-154 (a later step that
+sets the password must remove the flag) state it.
+
+**Why only a key gets in before the first boot (review r5).** In `first-boot`
+mode the installer leaves root's hash at `!`, which every PAM password check
+reads as locked, so the first console prompt accepts nothing typed at it; only a
+baked SSH key works until the generator has run. The texts said the console was
+the way in, which was wrong, and the same pass dropped an unproven claim about
+a `0700` `/run/issue.d` (agetty runs as root, so that was never demonstrated):
+the `755` on that directory is stated as what makes the block readable, not as
+the one thing that could hide it.
+
+**Why the first-boot display is trixie-only (review M2).** agetty reads
+`/run/issue.d` only from util-linux 2.41; from 2.35 to 2.40 it reads that
+directory only when `/etc/issue` does not exist, and Debian ships `/etc/issue`
+(bookworm has 2.38). A first-boot install on another suite would set a password
+nothing ever displays — a silent lockout on a keyless image. So the mode is
+refused by name for any other suite at all three places that could start such an
+install (the installer itself, `dr-autoinstall` before the installer, and
+`build-iso.sh` for an embedded config), while a config password and a `fixed`
+image keep working with any suite. The alternative — teaching the installer to
+also write `/etc/issue.d` — was rejected: it must cover 2.38 *and* 2.41, and a
+dangling symlink or a stale `/etc/issue.d` file fails open in exactly the silent
+way this refusal exists to prevent.
+
+**Why the password is also on the serial console (review m7).** The installed
+kernel command line carries `console=tty0 console=ttyS0,115200`, so
+`serial-getty@ttyS0` prints the same `/run/issue.d` block: a serial capture, an
+IPMI/SoL log or a VM console recording of the first boot holds the password in
+clear text, on every prompt until the first root login. The product does not
+hide it — a headless host's serial console *is* its console — so the documents
+say it plainly and tell the operator to run `passwd` after the first login; a
+vm-lab capture that keeps the block is handled there (backlogged), not by
+pretending the block is invisible.

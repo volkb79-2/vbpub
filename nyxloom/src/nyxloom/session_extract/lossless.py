@@ -39,11 +39,13 @@ Two use cases this exists for:
    unsummarized prose for the segment that IS still cache-worth keeping
    verbatim. See the session_extract README's "Future" section.
 
-Claude Code, Codex, opencode, and Reasonix are all supported today
-(`dump_claude_code`, `dump_codex`, `dump_opencode`, `dump_reasonix`) -- each
-independently reads its own format's
-raw records rather than sharing code with that format's adapters/*.py
-parse(), per this module's own "unbiased ground-truth" design point above.
+Claude Code, Codex, pi, opencode, and Reasonix are supported today
+(`dump_claude_code`, `dump_codex`, `dump_pi`, `dump_opencode`, `dump_reasonix`).
+Each dumper decides what prose to emit from its format's raw records rather
+than reusing that format's adapters/*.py parse() classification path, per this
+module's own "unbiased ground-truth" design point above. Pure accessors for
+record types, message wrappers, and content blocks may be shared to keep field
+interpretation aligned with the adapter.
 None of the Codex/opencode dumpers has been exercised against a real
 hand-curated reference the way `dump_claude_code` has (see that function's
 own history, docstring point 1 above) -- they are validated against real
@@ -60,11 +62,18 @@ content-block-text extractor, not a classification decision). Everything
 about WHAT counts as prose to
 keep is independently re-derived here, same as `dump_claude_code`.
 
+The Pi dumper uses `adapters/pi.py`'s record, message, timestamp and block
+accessors; the keep/drop decision remains local to `pi_blocks`.
+
 The per-record block functions (`claude_code_blocks`, `codex_blocks`,
 `reasonix_blocks`, `opencode_blocks` -- see `LosslessBlock`) are the whole-file dumpers' own
 loop bodies, factored out 2026-09-12 so `extract-lossless --follow` can
 apply them to a newly-appended record. That sharing is WITHIN this module,
 so it does not weaken the independence-from-adapters point above.
+
+Pi keeps only source-backed text and thinking blocks plus summaries Pi
+actually stores. Tool calls, tool results, lifecycle records without summary
+text, and session bookkeeping do not become prose.
 
 `dump_codex` also found the same real-data surprise `stats.py`'s own
 `_build_call_rows_codex` documents in full: the NEW generation's
@@ -125,6 +134,7 @@ def _render_dump(
     format_name: str,
     last_marker: str | None,
     block_render: Callable[[str], str] | None = None,
+    notices: list[str] | None = None,
 ) -> str:
     """Render a dump and, when it has a cursor, make it resumable.
 
@@ -133,6 +143,8 @@ def _render_dump(
     block prose so the footer remains machine-readable under ``--highlight``.
     """
     text = "\n\n".join(block.render(block_render) for block in blocks) + "\n"
+    if notices:
+        text += "\n" + "\n".join(notices) + "\n"
     if last_marker is not None:
         text += "\n" + _MARKER_FOOTER.format(format=format_name, marker=last_marker) + "\n"
     return text
@@ -325,6 +337,59 @@ def reasonix_blocks(rec: dict, marker: str) -> list[LosslessBlock]:
             blocks.append(LosslessBlock(f"===[{marker} |  | THINKING]===", reasoning))
 
     return blocks
+
+
+def pi_blocks(rec: dict, marker: str) -> list[LosslessBlock]:
+    """The source-backed prose contributions of one Pi session record.
+
+    Only actual text/thinking and summary strings are emitted. Tool calls,
+    tool results, shell execution records, API bookkeeping, and empty
+    lifecycle markers are omitted without turning them into invented prose.
+    """
+    from .adapters import pi
+
+    rtype = pi.record_type(rec)
+    timestamp = pi.record_timestamp(rec, pi.message_of(rec) or {})
+    message = pi.message_of(rec)
+    out: list[LosslessBlock] = []
+
+    def add(text: str, kind: str) -> None:
+        if text:
+            out.append(LosslessBlock(
+                f"===[{marker} | {timestamp} | {kind}]==", text,
+            ))
+
+    if message is not None:
+        role = message.get("role")
+        if role in ("user", "assistant"):
+            label = "USER" if role == "user" else "ASSISTANT"
+            content = message.get("content")
+            if isinstance(content, str):
+                add(content, label)
+            else:
+                for block in pi.blocks(message):
+                    if block.get("type") == "text" and isinstance(block.get("text"), str):
+                        add(block["text"], label)
+                    elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
+                        add(block["thinking"], "THINKING")
+        elif role == "custom":
+            add(pi.custom_message_text(message.get("content")), "CUSTOM")
+        elif role == "branchSummary":
+            summary = message.get("summary")
+            add(summary if isinstance(summary, str) else "", "BRANCH_SUMMARY")
+        elif role == "compactionSummary":
+            summary = message.get("summary")
+            add(summary if isinstance(summary, str) else "", "COMPACTION_SUMMARY")
+        return out
+
+    if rtype == "custom_message":
+        add(pi.custom_message_text(rec.get("content")), "CUSTOM")
+    elif rtype == "branch_summary":
+        summary = rec.get("summary")
+        add(summary if isinstance(summary, str) else "", "BRANCH_SUMMARY")
+    elif rtype in ("compaction", "compaction_end"):
+        add(pi.compaction_summary(rec), "COMPACTION_SUMMARY")
+    return out
 
 
 def opencode_block_for_texts(
@@ -596,6 +661,62 @@ def dump_reasonix(
             last_marker = marker
 
     return _render_dump(blocks, "reasonix", last_marker, block_render)
+
+
+def dump_pi(
+    path: Path,
+    since_marker: str | None = None,
+    until_marker: str | None = None,
+    *,
+    block_render: Callable[[str], str] | None = None,
+) -> str:
+    """Render every Pi source-backed prose block under stable ``line<N>`` markers.
+
+    Bounds use the adapter's exclusive-``since`` / inclusive-``until``
+    semantics and resolve against every parseable physical record, including
+    bookkeeping records that do not themselves contribute prose.
+    """
+    from .adapters import pi
+    from .config import ExtractConfig
+
+    records, unparseable_lines = pi.records_and_skips(path)
+    by_marker = {f"line{index}": index for index, _rec in records}
+
+    def resolve(marker: str | None, flag: str) -> int | None:
+        if marker is None:
+            return None
+        index = by_marker.get(marker)
+        if index is None:
+            raise ValueError(f"{flag} marker {marker!r} not found as a Pi line marker in {path}")
+        return index
+
+    since_line = resolve(since_marker, "--since")
+    until_line = resolve(until_marker, "--until")
+    blocks: list[LosslessBlock] = []
+    last_marker = since_marker
+    for index, rec in records:
+        if since_line is not None and index <= since_line:
+            continue
+        if until_line is not None and index > until_line:
+            continue
+        marker = f"line{index}"
+        record_blocks = pi_blocks(rec, marker)
+        blocks.extend(record_blocks)
+        if record_blocks:
+            last_marker = marker
+
+    _events, skip_report = pi.parse_records_with_stats(
+        records,
+        unparseable_lines,
+        path,
+        ExtractConfig(since_marker=since_marker, until_marker=until_marker),
+    )
+    skip_lines = skip_report.lines()
+    notices = (
+        ["[pi lossless companion skip report:]"] + skip_lines
+        if skip_lines else None
+    )
+    return _render_dump(blocks, "pi", last_marker, block_render, notices)
 
 
 def dump_opencode(

@@ -56,7 +56,10 @@ overcommit is allowed while recent PSI remains below policy. Starts are
 serialized across worktrees. For a stopped
 guest, retain the same directory and repeat the command
 with `--resume`; the overlay, EFI variables, and guest state continue. The
-base disk is mounted read-only.
+base disk is mounted read-only. An installer boot is a record too: a guest
+started with `--readonly-media` may be resumed without it (no CD-ROM is then
+attached, the recorded ISO entry stays, and the file need not exist), and media
+that is given must be the recorded ISO exactly.
 
 For disposable storage-topology tests, add one or more sparse QCOW2 data disks
 to a fresh guest by repeating `--data-disk-size`:
@@ -115,7 +118,8 @@ can connect to that path.
 
 To add the console to a stopped guest, repeat the original `start` invocation
 with `--resume --vnc-console`, keeping its name, base disk, image, firmware,
-network, slice, ports, and any read-only media the same. The overlay and OVMF
+network, slice and ports the same (read-only media may be omitted on a resume,
+and given media must be the recorded ISO exactly). The overlay and OVMF
 variables are reused. For the current VGA frame and basic keyboard input, use
 the QMP-backed helpers while the managed guest is running:
 
@@ -140,7 +144,9 @@ are described in the [runner design](DESIGN-GUIDE.md#graphical-installer-console
 For an installer boot entry that uses the serial port, start the guest with
 `--serial-console`. For a stopped guest, repeat its original `start` command
 with `--resume --serial-console` and the same name, disks, firmware, network,
-slice, ports, and read-only media. This changes the QEMU console backend, so it
+slice and ports. Read-only media may be omitted on a resume (no CD-ROM is then
+attached and the recorded ISO entry is kept); media that is given must be the
+recorded ISO exactly. This changes the QEMU console backend, so it
 cannot be added to an already-running process. Connect from an interactive
 terminal with:
 

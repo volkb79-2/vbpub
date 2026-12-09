@@ -36,9 +36,9 @@ cmru worktrees              # discover retained failed build/release worktrees (
 cmru tool-deps [--allow-stale-tool-deps] [--refresh PROJECT]
                              # verify declared tool dependencies (S15): integrity/authenticity/freshness
                              # (network; also runs inside `release`'s preflight — never during tests)
-cmru versions init [all|P[,P...]] [--dry-run]    # derive source targets from package manifests
+cmru versions adopt [all|P[,P...]] [--dry-run]   # derive source targets from package manifests
 cmru versions resolve [all|P[,P...]] [--dry-run] # explicitly resolve and write native artifacts
-cmru versions check [all|P[,P...]] [--json]      # read-only fresh registry comparison
+cmru versions preview [all|P[,P...]] [--json]    # compare fresh state and explain age-cutoff declines
 cmru changelog P --backfill-tag TAG  # migration: catalog an already-published tagged release
 cmru cleanup --remove-assets 30d --dry-run
                                   # preview the configured age-based remote cleanup
@@ -100,10 +100,16 @@ verb that is read-only MUST NOT expose `--dry-run` as a no-op. Conditional write
 `dependencies --write`, `standards --update`, and `tool-deps --refresh` require their
 explicit mutation selector when `--dry-run` is supplied.
 
-**S-CLI.6 — Version refresh is explicit.** `cmru versions init` and `cmru versions resolve`
-are the only CMRU commands that create or refresh version targets and their native outputs.
-`cmru build`, `cmru release`, tester gates, and schedules MUST NOT invoke them implicitly.
-`cmru versions check` performs fresh registry reads and MUST NOT write files.
+**S-CLI.6 — Version refresh is explicit.** `cmru versions adopt` and `cmru versions resolve`
+create or refresh version targets and their native outputs. `cmru release --resolve-versions`
+is an explicit request to run `cmru versions resolve` inside the new committed transaction;
+without that option, `cmru build`, `cmru release`, tester gates, and schedules MUST NOT invoke
+version resolution implicitly.
+`cmru versions preview` performs fresh registry reads, explains candidates declined by the age
+cutoff, and MUST NOT write files. Its decline list names every candidate the resolver EXAMINED and
+refused on age; it is not a claim about candidates the scan never reached. A single-source OCI
+target stops reading tags once it reaches an age-eligible one, in descending version order, so
+lower-versioned tags below that point are never fetched and MUST NOT be reported as declined.
 
 **S-CLI.7 — The installed CLI grammar has one source.** The `cmru` entrypoint
 MUST declare its public verbs, arguments, aliases, option
@@ -584,10 +590,10 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | route:entrypoint:cmru/status | invocation | status | command route; parser handles remaining tokens |  | Preview changed projects and their next versions (read-only). | Preview changed projects and their next versions (read-only). | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; status: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/status/--log-prefix-time-short.action"] | complete |
 | route:entrypoint:cmru/tester-gate | invocation | tester-gate | single-command; empty remainder is parsed |  | Run one command inside tester-unified. [mutating] | Run one command inside tester-unified. | MODIFICATION | mutating | true | {} | [{"behavior": ["mutating", "dry-run"], "confirmation": false, "description": "Run the supplied command inside tester-unified with declared host limits.", "group": "MODIFICATION", "id": null, "name": "tester-gate", "summary": "Run the supplied command inside tester-unified with declared host limits. [mutating; dry-run]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; tester-gate: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/tester-gate/--cpus.type", "option:route:entrypoint:cmru/tester-gate/--log-prefix-time-short.action"] | complete |
 | route:entrypoint:cmru/tool-deps | invocation | tool-deps | single-command; empty remainder is parsed |  | Verify declared tool dependency integrity, authenticity, and freshness. [mutating] | Verify declared tool dependency integrity, authenticity, and freshness. | MIXED OPERATIONS | mutating | true | {} | [{"behavior": ["mutating", "dry-run"], "confirmation": false, "description": "Verify declared dependencies or explicitly refresh one provider pin.", "group": "MIXED OPERATIONS", "id": null, "name": "tool-deps", "summary": "Verify declared dependencies or explicitly refresh one provider pin. [mutating; dry-run]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; tool-deps: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/tool-deps/--log-prefix-time-short.action"] | complete |
-| route:entrypoint:cmru/versions | delegate-group | versions | delegated group; child CLI parses remaining tokens | delegated: route:entrypoint:cmru/versions/init, route:entrypoint:cmru/versions/resolve, route:entrypoint:cmru/versions/check | Derive, resolve, and check declared dependency versions. [mutating] | Derive, resolve, and check declared dependency versions. | MODIFICATION | mutating | true | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | [] | complete |
-| route:entrypoint:cmru/versions/check | invocation | versions check | command route; parser handles remaining tokens |  | Compare recorded and currently eligible versions without writing. | Compare recorded and currently eligible versions without writing. | EXPLORATION |  | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Derive, resolve, and check declared dependency versions.", "group": "MODIFICATION", "id": null, "name": "versions", "summary": "Derive, resolve, and check declared dependency versions. [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions check: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/versions/check/--log-prefix-time-short.action"] | complete |
-| route:entrypoint:cmru/versions/init | invocation | versions init | command route; parser handles remaining tokens |  | Derive version targets from supported project manifests. [mutating; dry-run] | Derive version targets from supported project manifests. | MODIFICATION | mutating, dry-run | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Derive, resolve, and check declared dependency versions.", "group": "MODIFICATION", "id": null, "name": "versions", "summary": "Derive, resolve, and check declared dependency versions. [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions init: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/versions/init/--log-prefix-time-short.action"] | complete |
-| route:entrypoint:cmru/versions/resolve | invocation | versions resolve | command route; parser handles remaining tokens |  | Resolve declared versions and write their records and artifacts. [mutating; dry-run] | Resolve declared versions and write their records and artifacts. | MODIFICATION | mutating, dry-run | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Derive, resolve, and check declared dependency versions.", "group": "MODIFICATION", "id": null, "name": "versions", "summary": "Derive, resolve, and check declared dependency versions. [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions resolve: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short.action"] | complete |
+| route:entrypoint:cmru/versions | delegate-group | versions | delegated group; child CLI parses remaining tokens | delegated: route:entrypoint:cmru/versions/adopt, route:entrypoint:cmru/versions/resolve, route:entrypoint:cmru/versions/preview | Adopt, resolve, and preview declared dependency versions. [mutating] | Adopt, resolve, and preview declared dependency versions. | MODIFICATION | mutating | true | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | [] | complete |
+| route:entrypoint:cmru/versions/adopt | invocation | versions adopt | command route; parser handles remaining tokens |  | Derive version targets from supported project manifests. [mutating; dry-run] | Derive version targets from supported project manifests. | MODIFICATION | mutating, dry-run | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Adopt, resolve, and preview declared dependency versions.", "group": "MODIFICATION", "id": null, "name": "versions", "summary": "Adopt, resolve, and preview declared dependency versions. [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions adopt: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short.action"] | complete |
+| route:entrypoint:cmru/versions/preview | invocation | versions preview | command route; parser handles remaining tokens |  | Compare recorded and currently eligible versions and explain declined candidates. | Compare recorded and currently eligible versions and explain declined candidates. | EXPLORATION |  | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Adopt, resolve, and preview declared dependency versions.", "group": "MODIFICATION", "id": null, "name": "versions", "summary": "Adopt, resolve, and preview declared dependency versions. [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions preview: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short.action"] | complete |
+| route:entrypoint:cmru/versions/resolve | invocation | versions resolve | command route; parser handles remaining tokens |  | Resolve declared versions and write their records and artifacts. [mutating; dry-run] | Resolve declared versions and write their records and artifacts. | MODIFICATION | mutating, dry-run | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Adopt, resolve, and preview declared dependency versions.", "group": "MODIFICATION", "id": null, "name": "versions", "summary": "Adopt, resolve, and preview declared dependency versions. [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; versions resolve: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short.action"] | complete |
 | route:entrypoint:cmru/worktrees | invocation | worktrees | command route; parser handles remaining tokens |  | Discover retained CMRU build and release worktrees (read-only). | Discover retained CMRU build and release worktrees (read-only). | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; worktrees: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:cmru/worktrees/--log-prefix-time-short.action"] | complete |
 
 ### Arguments and options
@@ -712,6 +718,8 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:cmru/release/--minor | option | --minor | bump minor versions | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": "version-override", "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/release/--major | option | --major | bump major versions | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": "version-override", "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/release/--set-version | option | --set-version | set an explicit version (exactly one project must be selected) | {"metavar": "VER", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": "version-override", "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/release/--resolve-versions | option | --resolve-versions | explicitly resolve versions once inside the committed release candidate before building | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/release/--allow-dev-versions | option | --allow-dev-versions | allow internal targets recorded with resolved_regime=dev-build and print each exception | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/release/--no-build | option | --no-build | tag and push only; skip build and publish | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/release/--from-worktree | option | --from-worktree | release the clean checked-out feature branch when origin/<branch> has the exact same commit; retain the generated origin candidate branch for a PR | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/release/--secret-file | option | --secret-file | explicit root cmru.secret.toml path for this release; another worktree's file is never read automatically | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["release"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
@@ -790,15 +798,18 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:cmru/tool-deps/--allow-stale-tool-deps | option | --allow-stale-tool-deps | allow staleness only; integrity and authenticity failures remain errors | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["tool-deps"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": true}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/tool-deps/--refresh | option | --refresh | re-vendor this provider's latest artifact and rewrite the selected pin | {"metavar": "PROVIDER_PROJECT", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["tool-deps"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": true}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/tool-deps/--timeout | option | --timeout | network timeout for each GitHub request | {"metavar": "SECONDS", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": {"callable": "builtins.int"}} | false | {"choices": null, "declared_default": 10, "default": 10, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["tool-deps"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": true}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
-| option:route:entrypoint:cmru/versions/check/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "check"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
-| argument:route:entrypoint:cmru/versions/check/target | argument | target | project target; omitted: the current project, or every orchestrated project at the estate root | {"metavar": "[all\|PROJECT[,PROJECT...]]", "minimum_values": 0, "nargs": "?"} | {"action": "argparse._StoreAction", "const": null, "type": {"all_token": "all", "callable": "cli_extended.SelectorList", "choices": null, "separator": ","}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "check"], "scope": "positional"} | {"help_group": "positional arguments", "hidden": false} |
-| option:route:entrypoint:cmru/versions/check/--config | option | --config | path to cmru.toml or cmru.orchestration.toml | {"metavar": "FILE", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "check"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
-| option:route:entrypoint:cmru/versions/init/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "init"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
-| argument:route:entrypoint:cmru/versions/init/target | argument | target | project target; omitted: the current project, or every orchestrated project at the estate root | {"metavar": "[all\|PROJECT[,PROJECT...]]", "minimum_values": 0, "nargs": "?"} | {"action": "argparse._StoreAction", "const": null, "type": {"all_token": "all", "callable": "cli_extended.SelectorList", "choices": null, "separator": ","}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "init"], "scope": "positional"} | {"help_group": "positional arguments", "hidden": false} |
-| option:route:entrypoint:cmru/versions/init/--config | option | --config | path to cmru.toml or cmru.orchestration.toml | {"metavar": "FILE", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "init"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "adopt"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
+| argument:route:entrypoint:cmru/versions/adopt/target | argument | target | project target; omitted: the current project, or every orchestrated project at the estate root | {"metavar": "[all\|PROJECT[,PROJECT...]]", "minimum_values": 0, "nargs": "?"} | {"action": "argparse._StoreAction", "const": null, "type": {"all_token": "all", "callable": "cli_extended.SelectorList", "choices": null, "separator": ","}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "adopt"], "scope": "positional"} | {"help_group": "positional arguments", "hidden": false} |
+| option:route:entrypoint:cmru/versions/adopt/--config | option | --config | path to cmru.toml or cmru.orchestration.toml | {"metavar": "FILE", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "adopt"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "preview"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
+| argument:route:entrypoint:cmru/versions/preview/target | argument | target | project target; omitted: the current project, or every orchestrated project at the estate root | {"metavar": "[all\|PROJECT[,PROJECT...]]", "minimum_values": 0, "nargs": "?"} | {"action": "argparse._StoreAction", "const": null, "type": {"all_token": "all", "callable": "cli_extended.SelectorList", "choices": null, "separator": ","}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "preview"], "scope": "positional"} | {"help_group": "positional arguments", "hidden": false} |
+| option:route:entrypoint:cmru/versions/preview/--config | option | --config | path to cmru.toml or cmru.orchestration.toml | {"metavar": "FILE", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "preview"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
 | argument:route:entrypoint:cmru/versions/resolve/target | argument | target | project target; omitted: the current project, or every orchestrated project at the estate root | {"metavar": "[all\|PROJECT[,PROJECT...]]", "minimum_values": 0, "nargs": "?"} | {"action": "argparse._StoreAction", "const": null, "type": {"all_token": "all", "callable": "cli_extended.SelectorList", "choices": null, "separator": ","}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "scope": "positional"} | {"help_group": "positional arguments", "hidden": false} |
 | option:route:entrypoint:cmru/versions/resolve/--config | option | --config | path to cmru.toml or cmru.orchestration.toml | {"metavar": "FILE", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/versions/resolve/--dev-build | option | --dev-build | record these results in the dev-build regime; `release` refuses internal targets recorded this way | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/versions/resolve/--target | option | --target | TARGET ID to resolve (not a project; projects are selected positionally); repeat to select the union | {"metavar": "ID", "minimum_values": 1} | {"action": "argparse._AppendAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/versions/resolve/--request-budget | option | --request-budget | cap registry requests at N; if the cap interrupts resolution, keep resume data and exit 5 | {"metavar": "N", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": {"callable": "builtins.int"}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["versions", "resolve"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/worktrees/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["worktrees"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
 
 ### Library common controls
@@ -840,8 +851,8 @@ The manifest records registered syntax. The review catalog owns expected behavio
 - `route:entrypoint:cmru/tester-gate`: Common controls: --color, --debug, --debug-raw, --dry-run, --help, --log-level, --no-color, --quiet, --traceback, --version
 - `route:entrypoint:cmru/tool-deps`: Common controls: --color, --debug, --debug-raw, --dry-run, --help, --json, --log-level, --no-color, --quiet, --traceback, --version
 - `route:entrypoint:cmru/versions`: Common controls: none
-- `route:entrypoint:cmru/versions/check`: Common controls: --color, --debug, --debug-raw, --help, --json, --log-level, --no-color, --quiet, --traceback, --version
-- `route:entrypoint:cmru/versions/init`: Common controls: --color, --debug, --debug-raw, --dry-run, --help, --log-level, --no-color, --quiet, --traceback, --version
+- `route:entrypoint:cmru/versions/adopt`: Common controls: --color, --debug, --debug-raw, --dry-run, --help, --log-level, --no-color, --quiet, --traceback, --version
+- `route:entrypoint:cmru/versions/preview`: Common controls: --color, --debug, --debug-raw, --help, --json, --log-level, --no-color, --quiet, --traceback, --version
 - `route:entrypoint:cmru/versions/resolve`: Common controls: --color, --debug, --debug-raw, --dry-run, --help, --log-level, --no-color, --quiet, --traceback, --version
 - `route:entrypoint:cmru/worktrees`: Common controls: --color, --debug, --debug-raw, --help, --json, --log-level, --no-color, --quiet, --traceback, --version
 
@@ -859,6 +870,8 @@ The manifest records registered syntax. The review catalog owns expected behavio
   - --release-tag requires --from-checkout: --release-tag needs --from-checkout
   - --gates-skipped requires --release-tag: --gates-skipped only declares the gates fact of a --release-tag retry
   - --gates-ran requires --release-tag: --gates-ran only declares the gates fact of a --release-tag retry
+- `route:entrypoint:cmru/release`:
+  - --resolve-versions and --resume cannot be used together: a resumed release cannot change its committed version inputs
 - `route:entrypoint:cmru/resolve`:
   - --repo and --config cannot be used together: config-free mode reads no configuration
   - --repo requires --prefix: a repository needs the tag prefix to resolve
@@ -1098,17 +1111,19 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:cmru/publish/option-spelling/option:route:entrypoint:cmru/publish/--secret-file/--secret-file | option-spelling | {"members": ["option:route:entrypoint:cmru/publish/--secret-file"], "shape": {"option_id": "option:route:entrypoint:cmru/publish/--secret-file", "spelling": "--secret-file"}} | ACCEPT | publish demo --from-checkout --secret-file /tmp/cmru.secret.toml | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | The option is accepted; execution stops at config discovery (exit 2), before the secret file is read. | tests/test_cli_review_cases.py::test_reviewed_case[publish/option-spelling/--secret-file/--secret-file] | --secret-file explicitly selects the root credential document for a publish invocation; CMRU never guesses another worktree's path. |
 | case:route:entrypoint:cmru/publish/option-spelling/option:route:entrypoint:cmru/publish/--show-run-details/--show-run-details | option-spelling | {"members": ["option:route:entrypoint:cmru/publish/--show-run-details"], "shape": {"option_id": "option:route:entrypoint:cmru/publish/--show-run-details", "spelling": "--show-run-details"}} | ACCEPT | publish --build-output 20260101T000000Z-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --show-run-details | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing streams. | tests/test_cli_review_cases.py::test_reviewed_case[publish/option-spelling/--show-run-details/--show-run-details] | --show-run-details streams publisher output. |
 | case:route:entrypoint:cmru/release/argument-shape/argument:route:entrypoint:cmru/release/target | argument-shape | {"members": ["argument:route:entrypoint:cmru/release/target"], "shape": {"argument_id": "argument:route:entrypoint:cmru/release/target"}} | ACCEPT | release demo | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate is created. | tests/test_cli_review_cases.py::test_reviewed_case[release/argument-shape/target] | The optional target selects projects; --set-version additionally requires exactly one selected project. |
+| case:route:entrypoint:cmru/release/constraint-conflict/1 | constraint-conflict | {"members": ["option:route:entrypoint:cmru/release/--resolve-versions", "option:route:entrypoint:cmru/release/--resume"], "shape": {"kind": "conflicts", "options": ["--resolve-versions", "--resume"], "reason": "a resumed release cannot change its committed version inputs"}} | REFUSE | release --resolve-versions --resume missing-worktree | {"status": 2, "stderr contains": "a resumed release cannot change its committed version inputs", "stdout contains": ""} | Refused during argument parsing (exit 2); no candidate is opened or changed. | tests/test_cli_review_cases.py::test_reviewed_case[release/constraint-conflict/1] | A retained release resumes its original committed inputs, so it cannot also request a fresh version resolution. |
 | case:route:entrypoint:cmru/release/exclusive-conflict/version-override/option:route:entrypoint:cmru/release/--major/option:route:entrypoint:cmru/release/--minor | exclusive-conflict | {"members": ["option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--minor"], "shape": {"group_id": "version-override", "options": ["option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--minor"]}} | REFUSE | release --major --minor | {"status": 2, "stderr contains": "not allowed with argument", "stdout contains": ""} | Refused during argument parsing (exit 2); nothing changes. | tests/test_cli_review_cases.py::test_reviewed_case[release/exclusive-conflict/version-override/--major/--minor] | --minor, --major and --set-version are mutually exclusive version overrides. |
 | case:route:entrypoint:cmru/release/exclusive-conflict/version-override/option:route:entrypoint:cmru/release/--major/option:route:entrypoint:cmru/release/--set-version | exclusive-conflict | {"members": ["option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--set-version"], "shape": {"group_id": "version-override", "options": ["option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--set-version"]}} | REFUSE | release --major --set-version 1.2.3 | {"status": 2, "stderr contains": "not allowed with argument", "stdout contains": ""} | Refused during argument parsing (exit 2); nothing changes. | tests/test_cli_review_cases.py::test_reviewed_case[release/exclusive-conflict/version-override/--major/--set-version] | --minor, --major and --set-version are mutually exclusive version overrides. |
 | case:route:entrypoint:cmru/release/exclusive-conflict/version-override/option:route:entrypoint:cmru/release/--minor/option:route:entrypoint:cmru/release/--set-version | exclusive-conflict | {"members": ["option:route:entrypoint:cmru/release/--minor", "option:route:entrypoint:cmru/release/--set-version"], "shape": {"group_id": "version-override", "options": ["option:route:entrypoint:cmru/release/--minor", "option:route:entrypoint:cmru/release/--set-version"]}} | REFUSE | release --minor --set-version 1.2.3 | {"status": 2, "stderr contains": "not allowed with argument", "stdout contains": ""} | Refused during argument parsing (exit 2); nothing changes. | tests/test_cli_review_cases.py::test_reviewed_case[release/exclusive-conflict/version-override/--minor/--set-version] | --minor, --major and --set-version are mutually exclusive version overrides. |
 | case:route:entrypoint:cmru/release/exclusive-member/version-override/option:route:entrypoint:cmru/release/--major | exclusive-member | {"members": ["option:route:entrypoint:cmru/release/--major"], "shape": {"group_id": "version-override", "required": false, "selected_option": "option:route:entrypoint:cmru/release/--major"}} | ACCEPT | release --major | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate is created. | tests/test_cli_review_cases.py::test_reviewed_case[release/exclusive-member/version-override/--major] | --major bumps major versions; rejected for external-version or no-tag projects. |
 | case:route:entrypoint:cmru/release/exclusive-member/version-override/option:route:entrypoint:cmru/release/--minor | exclusive-member | {"members": ["option:route:entrypoint:cmru/release/--minor"], "shape": {"group_id": "version-override", "required": false, "selected_option": "option:route:entrypoint:cmru/release/--minor"}} | ACCEPT | release --minor | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate is created. | tests/test_cli_review_cases.py::test_reviewed_case[release/exclusive-member/version-override/--minor] | --minor bumps minor versions; rejected for external-version or no-tag projects. |
 | case:route:entrypoint:cmru/release/exclusive-member/version-override/option:route:entrypoint:cmru/release/--set-version | exclusive-member | {"members": ["option:route:entrypoint:cmru/release/--set-version"], "shape": {"group_id": "version-override", "required": false, "selected_option": "option:route:entrypoint:cmru/release/--set-version"}} | ACCEPT | release --set-version 1.2.3 | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate is created. | tests/test_cli_review_cases.py::test_reviewed_case[release/exclusive-member/version-override/--set-version] | --set-version VER sets an explicit version for exactly one selected project. |
-| case:route:entrypoint:cmru/release/minimum | minimum | {"members": ["option:route:entrypoint:cmru/release/--log-prefix-time-short", "option:route:entrypoint:cmru/release/--minor", "option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--no-build", "option:route:entrypoint:cmru/release/--from-worktree", "option:route:entrypoint:cmru/release/--allow-uncommitted", "option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head", "option:route:entrypoint:cmru/release/--allow-stale-tool-deps", "option:route:entrypoint:cmru/release/--show-run-details", "option:route:entrypoint:cmru/release/--log-append"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/release/--log-prefix-time-short", "option:route:entrypoint:cmru/release/--minor", "option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--no-build", "option:route:entrypoint:cmru/release/--from-worktree", "option:route:entrypoint:cmru/release/--allow-uncommitted", "option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head", "option:route:entrypoint:cmru/release/--allow-stale-tool-deps", "option:route:entrypoint:cmru/release/--show-run-details", "option:route:entrypoint:cmru/release/--log-append"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | release | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate, tag or push exists. Plan refusals after config use exit 4, failures after start exit 1. | tests/test_cli_review_cases.py::test_reviewed_case[release/minimum] | Nothing is required: `release` selects changed projects and derives versions. It uses origin/main by default; `--from-worktree` explicitly selects a matching pushed feature branch. |
+| case:route:entrypoint:cmru/release/minimum | minimum | {"members": ["option:route:entrypoint:cmru/release/--log-prefix-time-short", "option:route:entrypoint:cmru/release/--minor", "option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--resolve-versions", "option:route:entrypoint:cmru/release/--allow-dev-versions", "option:route:entrypoint:cmru/release/--no-build", "option:route:entrypoint:cmru/release/--from-worktree", "option:route:entrypoint:cmru/release/--allow-uncommitted", "option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head", "option:route:entrypoint:cmru/release/--allow-stale-tool-deps", "option:route:entrypoint:cmru/release/--show-run-details", "option:route:entrypoint:cmru/release/--log-append"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/release/--log-prefix-time-short", "option:route:entrypoint:cmru/release/--minor", "option:route:entrypoint:cmru/release/--major", "option:route:entrypoint:cmru/release/--resolve-versions", "option:route:entrypoint:cmru/release/--allow-dev-versions", "option:route:entrypoint:cmru/release/--no-build", "option:route:entrypoint:cmru/release/--from-worktree", "option:route:entrypoint:cmru/release/--allow-uncommitted", "option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head", "option:route:entrypoint:cmru/release/--allow-stale-tool-deps", "option:route:entrypoint:cmru/release/--show-run-details", "option:route:entrypoint:cmru/release/--log-append"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | release | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate, tag or push exists. Plan refusals after config use exit 4, failures after start exit 1. | tests/test_cli_review_cases.py::test_reviewed_case[release/minimum] | Nothing is required: `release` selects changed projects and derives versions. It uses origin/main by default; `--from-worktree` explicitly selects a matching pushed feature branch, while version refresh remains opt-in. |
 | case:route:entrypoint:cmru/release/option-choice/option:route:entrypoint:cmru/release/--discard/6f1976ed2d | option-choice | {"members": ["option:route:entrypoint:cmru/release/--discard"], "shape": {"choice": "artifacts", "option_id": "option:route:entrypoint:cmru/release/--discard"}} | ACCEPT | release --discard artifacts | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is retained or discarded. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-choice/--discard/6f1976ed2d] | --discard artifacts drops build artifacts from a successful release's retention. |
 | case:route:entrypoint:cmru/release/option-choice/option:route:entrypoint:cmru/release/--discard/a05264829b | option-choice | {"members": ["option:route:entrypoint:cmru/release/--discard"], "shape": {"choice": "logs", "option_id": "option:route:entrypoint:cmru/release/--discard"}} | ACCEPT | release --discard logs | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is retained or discarded. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-choice/--discard/a05264829b] | --discard logs drops logs from a successful release's retention. |
 | case:route:entrypoint:cmru/release/option-choice/option:route:entrypoint:cmru/release/--discard/edecec53ab | option-choice | {"members": ["option:route:entrypoint:cmru/release/--discard"], "shape": {"choice": "evidence", "option_id": "option:route:entrypoint:cmru/release/--discard"}} | ACCEPT | release --discard evidence | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is retained or discarded. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-choice/--discard/edecec53ab] | --discard evidence drops evidence from a successful release's retention. |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--ahead-check-ref/--ahead-check-ref | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--ahead-check-ref"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--ahead-check-ref", "spelling": "--ahead-check-ref"}} | ACCEPT | release --ahead-check-ref main | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no guard runs. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--ahead-check-ref/--ahead-check-ref] | --ahead-check-ref REF sets the ref the local-ahead guard compares against (the snapshot itself is always origin/main); it replaces the old --ref spelling. |
+| case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-dev-versions/--allow-dev-versions | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--allow-dev-versions"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--allow-dev-versions", "spelling": "--allow-dev-versions"}} | ACCEPT | release --allow-dev-versions | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | The option is accepted, then configuration discovery refuses (exit 2); no release or override occurs. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--allow-dev-versions/--allow-dev-versions] | --allow-dev-versions explicitly accepts internal dev-build version records and prints each target and reason; it does not change the record. |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-stale-tool-deps/--allow-stale-tool-deps | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--allow-stale-tool-deps"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--allow-stale-tool-deps", "spelling": "--allow-stale-tool-deps"}} | ACCEPT | release --allow-stale-tool-deps | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no verification runs. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--allow-stale-tool-deps/--allow-stale-tool-deps] | --allow-stale-tool-deps relaxes tool-dependency freshness only. |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head/--allow-tag-ahead-of-head | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head", "spelling": "--allow-tag-ahead-of-head"}} | ACCEPT | release --allow-tag-ahead-of-head | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no baseline check runs. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--allow-tag-ahead-of-head/--allow-tag-ahead-of-head] | --allow-tag-ahead-of-head allows only the strictly-ahead baseline case (the removed --allow-tag-at-head spelling has no compatibility window). |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-uncommitted/--allow-uncommitted | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--allow-uncommitted"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--allow-uncommitted", "spelling": "--allow-uncommitted"}} | ACCEPT | release --allow-uncommitted | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no snapshot is taken. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--allow-uncommitted/--allow-uncommitted] | --allow-uncommitted permits caller edits to be omitted from the origin/main snapshot instead of blocking the release (exit 4 otherwise). |
@@ -1123,6 +1138,7 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--minor/--minor | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--minor"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--minor", "spelling": "--minor"}} | ACCEPT | release --minor | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate is created. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--minor/--minor] | Exact spelling of the minor bump. |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--no-build/--no-build | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--no-build"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--no-build", "spelling": "--no-build"}} | ACCEPT | release --no-build | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is tagged or pushed. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--no-build/--no-build] | --no-build intentionally stops after tag and push (no build or publish). |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--ref/--ref | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--ref"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--ref", "spelling": "--ref"}} | ACCEPT | release --ref main | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing runs. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--ref/--ref] | --ref REF is the deprecated spelling of --ahead-check-ref, accepted with a warning for one release. |
+| case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--resolve-versions/--resolve-versions | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--resolve-versions"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--resolve-versions", "spelling": "--resolve-versions"}} | ACCEPT | release --resolve-versions | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | The option is accepted, then configuration discovery refuses (exit 2); no transaction or resolver runs. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--resolve-versions/--resolve-versions] | --resolve-versions explicitly refreshes selected version records once inside the new committed release transaction. |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--resume/--resume | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--resume"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--resume", "spelling": "--resume"}} | ACCEPT | release --resume missing-worktree | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no worktree is touched. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--resume/--resume] | --resume WORKTREE resumes a retained pre-tag candidate using its recorded scope; an explicit target must match; it is not post-tag publication recovery (KI-06). |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--secret-file/--secret-file | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--secret-file"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--secret-file", "spelling": "--secret-file"}} | ACCEPT | release --secret-file /tmp/cmru.secret.toml | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | The option is recognized, then configuration discovery refuses (exit 2); the named file is not read and no transaction starts. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--secret-file/--secret-file] | --secret-file PATH explicitly selects the root credential document for this release; another worktree's secret is never read automatically. |
 | case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--set-version/--set-version | option-spelling | {"members": ["option:route:entrypoint:cmru/release/--set-version"], "shape": {"option_id": "option:route:entrypoint:cmru/release/--set-version", "spelling": "--set-version"}} | ACCEPT | release --set-version 1.2.3 | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no candidate is created. | tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--set-version/--set-version] | Exact spelling of the explicit-version override. |
@@ -1263,24 +1279,27 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:cmru/tool-deps/option-spelling/option:route:entrypoint:cmru/tool-deps/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:cmru/tool-deps/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:cmru/tool-deps/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | tool-deps --log-prefix-time-short | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Presentation only; stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[tool-deps/option-spelling/--log-prefix-time-short/--log-prefix-time-short] | Consumer-global presentation option; output only. |
 | case:route:entrypoint:cmru/tool-deps/option-spelling/option:route:entrypoint:cmru/tool-deps/--refresh/--refresh | option-spelling | {"members": ["option:route:entrypoint:cmru/tool-deps/--refresh"], "shape": {"option_id": "option:route:entrypoint:cmru/tool-deps/--refresh", "spelling": "--refresh"}} | ACCEPT | tool-deps --refresh provider/project | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is fetched or written. | tests/test_cli_review_cases.py::test_reviewed_case[tool-deps/option-spelling/--refresh/--refresh] | --refresh PROJECT replaces the selected pins and hashes; it refuses --json and --allow-stale-tool-deps. |
 | case:route:entrypoint:cmru/tool-deps/option-spelling/option:route:entrypoint:cmru/tool-deps/--timeout/--timeout | option-spelling | {"members": ["option:route:entrypoint:cmru/tool-deps/--timeout"], "shape": {"option_id": "option:route:entrypoint:cmru/tool-deps/--timeout", "spelling": "--timeout"}} | ACCEPT | tool-deps --timeout 5 | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); no network request. | tests/test_cli_review_cases.py::test_reviewed_case[tool-deps/option-spelling/--timeout/--timeout] | --timeout SECONDS bounds each network request (default 10). |
-| case:route:entrypoint:cmru/versions/check/argument-shape/argument:route:entrypoint:cmru/versions/check/target | argument-shape | {"members": ["argument:route:entrypoint:cmru/versions/check/target"], "shape": {"argument_id": "argument:route:entrypoint:cmru/versions/check/target"}} | ACCEPT | versions check demo | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/check/argument-shape/target] | The optional target selects the recorded target set; registry reads are fresh and read-only. |
-| case:route:entrypoint:cmru/versions/check/minimum | minimum | {"members": ["option:route:entrypoint:cmru/versions/check/--log-prefix-time-short"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/versions/check/--log-prefix-time-short"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | versions check | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/check/minimum] | Nothing is required; `versions check` is read-only (no --dry-run offered). |
-| case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--config/--config | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/check/--config"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/check/--config", "spelling": "--config"}} | REFUSE | versions check --config missing.toml | {"status": 2, "stderr contains": "must be named cmru.toml or cmru.orchestration.toml", "stdout contains": ""} | Refuses on the file name (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--config/--config] | --config selects the target set's contract; only the two canonical names are accepted. |
-| case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/check/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/check/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | versions check --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
-| case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--json/--json | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/check/--json"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/check/--json", "spelling": "--json"}} | ACCEPT | versions check --json | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--json/--json] | --json is a real read mode (machine output), not a dry-run substitute. |
-| case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/check/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/check/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | versions check --log-prefix-time-short | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Presentation only; stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--log-prefix-time-short/--log-prefix-time-short] | Consumer-global presentation option; output only. |
-| case:route:entrypoint:cmru/versions/init/argument-shape/argument:route:entrypoint:cmru/versions/init/target | argument-shape | {"members": ["argument:route:entrypoint:cmru/versions/init/target"], "shape": {"argument_id": "argument:route:entrypoint:cmru/versions/init/target"}} | ACCEPT | versions init demo | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/init/argument-shape/target] | The optional target selects manifests from which version targets are derived. |
-| case:route:entrypoint:cmru/versions/init/minimum | minimum | {"members": ["option:route:entrypoint:cmru/versions/init/--log-prefix-time-short"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/versions/init/--log-prefix-time-short"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | versions init | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/init/minimum] | Nothing is required; init is the explicit target-creation operation (never implicit in build or release). |
-| case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--config/--config | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/init/--config"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/init/--config", "spelling": "--config"}} | REFUSE | versions init --config missing.toml | {"status": 2, "stderr contains": "must be named cmru.toml or cmru.orchestration.toml", "stdout contains": ""} | Refuses on the file name (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--config/--config] | --config selects the manifests' contract; only the two canonical names are accepted. |
-| case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/init/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/init/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | versions init --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
-| case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--dry-run/--dry-run | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/init/--dry-run"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/init/--dry-run", "spelling": "--dry-run"}} | ACCEPT | versions init --dry-run | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); with a config the preview writes nothing. | tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--dry-run/--dry-run] | --dry-run reports the prospective target changes without writing. |
-| case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/init/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/init/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | versions init --log-prefix-time-short | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Presentation only; stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--log-prefix-time-short/--log-prefix-time-short] | Consumer-global presentation option; output only. |
+| case:route:entrypoint:cmru/versions/adopt/argument-shape/argument:route:entrypoint:cmru/versions/adopt/target | argument-shape | {"members": ["argument:route:entrypoint:cmru/versions/adopt/target"], "shape": {"argument_id": "argument:route:entrypoint:cmru/versions/adopt/target"}} | ACCEPT | versions adopt demo | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/argument-shape/target] | The optional target selects manifests from which version targets are derived. |
+| case:route:entrypoint:cmru/versions/adopt/minimum | minimum | {"members": ["option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | versions adopt | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/minimum] | Nothing is required; adopt is the explicit target-creation operation (never implicit in build or release). |
+| case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--config/--config | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/adopt/--config"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/adopt/--config", "spelling": "--config"}} | REFUSE | versions adopt --config missing.toml | {"status": 2, "stderr contains": "must be named cmru.toml or cmru.orchestration.toml", "stdout contains": ""} | Refuses on the file name (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--config/--config] | --config selects the manifests' contract; only the two canonical names are accepted. |
+| case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/adopt/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/adopt/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | versions adopt --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
+| case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--dry-run/--dry-run | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/adopt/--dry-run"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/adopt/--dry-run", "spelling": "--dry-run"}} | ACCEPT | versions adopt --dry-run | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); with a config the preview writes nothing. | tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--dry-run/--dry-run] | --dry-run reports the prospective target changes without writing. |
+| case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | versions adopt --log-prefix-time-short | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Presentation only; stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--log-prefix-time-short/--log-prefix-time-short] | Consumer-global presentation option; output only. |
+| case:route:entrypoint:cmru/versions/preview/argument-shape/argument:route:entrypoint:cmru/versions/preview/target | argument-shape | {"members": ["argument:route:entrypoint:cmru/versions/preview/target"], "shape": {"argument_id": "argument:route:entrypoint:cmru/versions/preview/target"}} | ACCEPT | versions preview demo | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/argument-shape/target] | The optional target selects the recorded target set; registry reads are fresh and read-only. |
+| case:route:entrypoint:cmru/versions/preview/minimum | minimum | {"members": ["option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | versions preview | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/minimum] | Nothing is required; `versions preview` is read-only and explains age-cutoff declines (no --dry-run offered). |
+| case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--config/--config | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/preview/--config"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/preview/--config", "spelling": "--config"}} | REFUSE | versions preview --config missing.toml | {"status": 2, "stderr contains": "must be named cmru.toml or cmru.orchestration.toml", "stdout contains": ""} | Refuses on the file name (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--config/--config] | --config selects the target set's contract; only the two canonical names are accepted. |
+| case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/preview/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/preview/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | versions preview --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
+| case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--json/--json | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/preview/--json"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/preview/--json", "spelling": "--json"}} | ACCEPT | versions preview --json | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--json/--json] | --json is a real read mode (machine output), not a dry-run substitute. |
+| case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | versions preview --log-prefix-time-short | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Presentation only; stops at configuration discovery (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--log-prefix-time-short/--log-prefix-time-short] | Consumer-global presentation option; output only. |
 | case:route:entrypoint:cmru/versions/resolve/argument-shape/argument:route:entrypoint:cmru/versions/resolve/target | argument-shape | {"members": ["argument:route:entrypoint:cmru/versions/resolve/target"], "shape": {"argument_id": "argument:route:entrypoint:cmru/versions/resolve/target"}} | ACCEPT | versions resolve demo | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/argument-shape/target] | The optional target selects version resolution; normal execution writes the declared version record and native artifacts. |
-| case:route:entrypoint:cmru/versions/resolve/minimum | minimum | {"members": ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | versions resolve | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/minimum] | Nothing is required; resolution is never implicit in build or release. |
+| case:route:entrypoint:cmru/versions/resolve/minimum | minimum | {"members": ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short", "option:route:entrypoint:cmru/versions/resolve/--dev-build"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short", "option:route:entrypoint:cmru/versions/resolve/--dev-build"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | versions resolve | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); with a valid config, omission of --dev-build writes resolved_regime = "released". | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/minimum], tests/test_versions.py::test_root_and_project_resolved_records_have_their_selected_policy | No argument or option is required; omitting the optional --dev-build selector resolves in the released regime, and resolution is never implicit in build or release. |
 | case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--config/--config | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--config"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--config", "spelling": "--config"}} | REFUSE | versions resolve --config missing.toml | {"status": 2, "stderr contains": "must be named cmru.toml or cmru.orchestration.toml", "stdout contains": ""} | Refuses on the file name (exit 2); nothing is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--config/--config] | --config selects the version contract; only the two canonical names are accepted. |
 | case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | versions resolve --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
+| case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dev-build/--dev-build | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--dev-build"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--dev-build", "spelling": "--dev-build"}} | ACCEPT | versions resolve --dev-build | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); with a valid config, writes resolved_regime = "dev-build" to each resolved record. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--dev-build/--dev-build], tests/test_versions.py::test_root_and_project_resolved_records_have_their_selected_policy | --dev-build selects the dev-build resolution regime; omitting it keeps the released regime. |
 | case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dry-run/--dry-run | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--dry-run"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--dry-run", "spelling": "--dry-run"}} | ACCEPT | versions resolve --dry-run | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2); with a config no file is written. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--dry-run/--dry-run] | --dry-run performs the read/derivation path and suppresses every declared file write. |
 | case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | versions resolve --log-prefix-time-short | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Presentation only; stops at configuration discovery (exit 2). | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--log-prefix-time-short/--log-prefix-time-short] | Consumer-global presentation option; output only. |
+| case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--request-budget/--request-budget | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--request-budget"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--request-budget", "spelling": "--request-budget"}} | ACCEPT | versions resolve all --request-budget 1 | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2) before registry requests or writes; the budget is not consumed. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--request-budget/--request-budget] | --request-budget N caps registry requests for this resolution run; when the cap interrupts resolution, CMRU preserves resume data and exits 5. |
+| case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--target/--target | option-spelling | {"members": ["option:route:entrypoint:cmru/versions/resolve/--target"], "shape": {"option_id": "option:route:entrypoint:cmru/versions/resolve/--target", "spelling": "--target"}} | ACCEPT | versions resolve all --target pypi.alpha | {"status": 2, "stderr contains": "config file not found", "stdout contains": ""} | Stops at configuration discovery (exit 2) before target selection or writes. | tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--target/--target] | --target ID filters version targets within the projects selected positionally; repeating it selects the union of those IDs. |
 | case:route:entrypoint:cmru/worktrees/minimum | minimum | {"members": ["option:route:entrypoint:cmru/worktrees/--log-prefix-time-short"], "shape": {"defaulted_options": ["option:route:entrypoint:cmru/worktrees/--log-prefix-time-short"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | worktrees | {"status": 2, "stderr contains": "must run inside the repository", "stdout contains": ""} | Outside a git repository it refuses (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[worktrees/minimum] | No positional target; read-only listing of retained build/release worktrees. It must run inside the repository whose worktrees are inspected. |
 | case:route:entrypoint:cmru/worktrees/option-spelling/option:route:entrypoint:cmru/worktrees/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:cmru/worktrees/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:cmru/worktrees/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | worktrees --debug-raw | {"status": 2, "stderr contains": "--debug-raw is active", "stdout contains": ""} | Prints the warning, then refuses outside a repository (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[worktrees/option-spelling/--debug-raw/--debug-raw] | Library control: --debug-raw lifts diagnostic redaction and warns. |
 | case:route:entrypoint:cmru/worktrees/option-spelling/option:route:entrypoint:cmru/worktrees/--json/--json | option-spelling | {"members": ["option:route:entrypoint:cmru/worktrees/--json"], "shape": {"option_id": "option:route:entrypoint:cmru/worktrees/--json", "spelling": "--json"}} | ACCEPT | worktrees --json | {"status": 2, "stderr contains": "must run inside the repository", "stdout contains": ""} | Outside a git repository it refuses (exit 2); read-only. | tests/test_cli_review_cases.py::test_reviewed_case[worktrees/option-spelling/--json/--json] | --json emits machine-readable retained worktree records (a genuine output mode, not a mutation selector). |
@@ -1288,7 +1307,7 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 
 ### Open review findings
 
-- **minor** `grammar-resolve-format-vs-json` (route: route:entrypoint:cmru/resolve): `resolve` selects output with its own `--format {url,env,json}` and does not offer the library `--json`, unlike worktrees, status, dependencies, standards, tool-deps and versions check. `handler wheel-validate`/`tarball-validate` (exploration) offer no machine-readable output at all. Remedy: Controller decision D5 (partial output depth) kept the converted-result subset. Follow-up: accept `--json` on resolve as the alias of `--format json` (Conflicts with --format), and give the two validate verbs `--json` through runtime.output.primary.
+- **minor** `grammar-resolve-format-vs-json` (route: route:entrypoint:cmru/resolve): `resolve` selects output with its own `--format {url,env,json}` and does not offer the library `--json`, unlike worktrees, status, dependencies, standards, tool-deps and versions preview. `handler wheel-validate`/`tarball-validate` (exploration) offer no machine-readable output at all. Remedy: Controller decision D5 (partial output depth) kept the converted-result subset. Follow-up: accept `--json` on resolve as the alias of `--format json` (Conflicts with --format), and give the two validate verbs `--json` through runtime.output.primary.
 - **minor** `help-no-examples` (route: none): No verb declares VerbSpec.examples, so no verb help carries a pasteable example, including the verbs with more than one meaningful input (release, tester-gate, resolve --repo/--prefix, publish --build-output, cleanup modes, abandon BRANCH|PATH). The generated S-CLI.9 region and the packaged SKILL.md carry the examples today. Remedy: Add `examples=(...)` to release, publish, cleanup, abandon, tester-gate, resolve, get-py and versions resolve, copied from the skill's parse-tested example lines, then run `cli-extended surface sync`.
 - **note** `adoption-doctor-cli-extended-floor-warn` (route: route:entrypoint:cmru/doctor): In an editable development venv whose stale dist metadata predates the cli-extended floor, doctor's `cli-extended` check warns instead of passing; it reads the requirement from installed cmru metadata. Remedy: Reinstall the cmru wheel (or `pip install -e` again) so dist metadata carries `cli-extended>=0.3.0`; no code change.
 - **note** `help-description-style` (route: route:entrypoint:cmru/doctor): Library-built verbs (`doctor`, `skills`, `skills *`) use lowercase descriptions without a final period and no `(read-only)` mark, while cmru verbs use sentence case with a period and a (read-only) suffix on exploration verbs. `resolve` (network read) and `handler *-validate` are exploration verbs without the suffix. Remedy: Library wording is not cmru-owned; for cmru's own verbs append `(read-only)` to resolve and handler wheel-validate/tarball-validate descriptions at the next help pass. No behaviour change.
@@ -1375,9 +1394,9 @@ Module-adapter rows share the registered implementation named beside them.
 | cmru cleanup | Optional target selects projects. Exactly one explicit mode is REQUIRED (a bare `cleanup` is refused with the mode list, exit 2): `--policy` applies the configured `[cleanup]` policy to the resolved scope (it deletes Releases, tags and GHCR versions, runs `steps.clean`, and commits); `--remove-assets AGE` prunes configured age-based remote Releases/tags/GHCR versions estate-wide under the `[cleanup]` policy and refuses a project target (exit 2, CLI-05); `--delete-unmanaged-release-tag TAG` deletes one exact unmanaged GitHub Release but never its Git tag; `--delete-build-output ID` deletes the exact validated local retained record. Discarding a failed build worktree moved to `abandon`. `--config` selects policy. Every mutating mode displays a captured target plan and asks for confirmation; `--yes` accepts that plan without rediscovery. `--dry-run` displays the plan and performs no deletion. | ACCEPTED; explicit cleanup modes are mutually exclusive, and age cleanup applies only the targets shown before confirmation (S2.5a). |
 | cmru abandon | Optional `branch` must exactly match a managed branch or the absolute path of its worktree; a release branch takes the transaction flow below, a BUILD branch or path discards that one retained failed build worktree (formerly `cleanup --discard-build-worktree`); omission selects the complete retained release set. `--config` selects the project policy used to validate each recorded scope, including externally configured multi-project releases. `--dry-run` reports exact local and known remote candidates without changing them. `--yes` confirms the complete displayed set; otherwise interactive confirmation is required. | ACCEPTED; KI-29 exact selection, publication-evidence refusal, and no-widening semantics remain canonical in S-CLI.8. |
 | cmru init | `--root PATH` selects the adoption directory; `--layout` is exactly `single` or `monorepo`; `--owner`, `--repo`, and `--owner-type user or org` supply facts otherwise read from the Git origin. For `--layout single`, `--folder`, `--id`, `--description`, `--kind python or generic`, `--artifacts`, `--release-tags yes or no`, `--build-command` and `--publish-command` supply the project facts. `init` is non-interactive exactly when no required fact is open (a monorepo always asks per project); an open fact is asked through the library prompt driver, which refuses a non-terminal with exit 2. Contracts are validated with the real loaders before anything is written. `--dry-run` renders and validates without writing; the library `--yes` accepts the write confirmation, and a declined confirmation exits 0. | ACCEPTED; numeric `1`/`2` layout spellings were removed rather than carried as compatibility aliases. The per-project options deliberately avoid the removed `--project` spelling. |
-| cmru versions init | Optional target and `--config` select manifests from which version targets are derived. `--dry-run` reports the prospective target changes without writing. | ACCEPTED; init remains the explicit target-creation operation. |
+| cmru versions adopt | Optional target and `--config` select manifests from which version targets are derived. `--dry-run` reports the prospective target changes without writing. | ACCEPTED; adopt remains the explicit target-creation operation. |
 | cmru versions resolve | Optional target and `--config` select version resolution; normal execution writes the declared version record/native artifacts. `--dry-run` performs the read/derivation path and suppresses every declared file write. | ACCEPTED; no implicit resolution was added to build or release. |
-| cmru versions check | Optional target and `--config` select the recorded target set; `--json` changes output format. Registry reads are fresh and read-only; no `--dry-run` is offered. | ACCEPTED; JSON is a real read mode, not a dry-run substitute. |
+| cmru versions preview | Optional target and `--config` select the recorded target set; `--json` changes output format and includes age-cutoff declines. Registry reads are fresh and read-only; no `--dry-run` is offered. | ACCEPTED; JSON is a real read mode, not a dry-run substitute. |
 | cmru handler wheel-build; python -m cmru.handlers wheel-build | Required `--cwd` identifies the project tree. `--dry-run` validates and displays inputs without running the build. Before any builder `docker run`, and before any stale-wheel deletion, the build slice is proved a real host systemd unit (`LoadState=loaded`, non-empty `FragmentPath`) with the `tester-gate` host probe, using `CMRU_TESTER_CGROUP_PROBE_IMAGE` (digest-pinned) placed in `CMRU_TESTER_CGROUP_PARENT`, which is itself proved first with `tester-gate`'s self-check; a missing probe input, an unverified or typo'd slice (build or gates tier), or an unavailable probe exits 3 with no workload started. A declaration that names `${CGROUP_PARENT_DEV_GATES}` while that variable is unset is a configuration error (exit 2) raised by the config load before any docker call; no slice name is ever substituted. | ACCEPTED; project contracts use this explicit adapter, and the fresh-checkout bootstrap needs it before the CMRU console script exists. It is not a second parser. |
 | cmru handler wheel-publish; python -m cmru.handlers wheel-publish | Required `--prefix` and `--cwd` select the release namespace and source tree; `--glob` overrides the prefix-derived asset selector; `--notes-env` names an environment variable whose text replaces only the body's opening line (the body always ends with the project's exact changelog section for the released version, read from the protected `CMRU_RELEASE_NOTES_SOURCE` declaration; a missing or malformed section, or no declaration, refuses before any upload; KI-75); repeatable `--extra-asset PATH` adds uploads. `--dry-run` shows the full accepted inputs and performs no publication. | ACCEPTED; it remains a low-level declared handler; future glob/asset overlap must retain a fail-closed oracle. |
 | cmru handler wheel-validate; python -m cmru.handlers wheel-validate | Required `--prefix` selects the latest release to validate. It is read-only, so no `--dry-run` is offered. | ACCEPTED; validation does not accept a meaningless mutation flag. |
@@ -1396,6 +1415,13 @@ Module-adapter rows share the registered implementation named beside them.
 | cmru standards | Optional target and `--config` choose projects; default mode checks conformance. `--update` writes only CMRU-owned template revision markers; `--dry-run` requires `--update` and prints diffs without writing. `--json` prints one document `{schema_version, conforms, projects[{name, conforms, messages, problems}]}` on stdout (human lines move to stderr). Exit 4 means issues were found (refused by policy, nothing changed). | ACCEPTED; mixed read/write verb is `mutating` with the library `--dry-run` (D4) and a declared `Requires` of `--update`. |
 | cmru tool-deps | Optional target and `--config` select declarations; `--timeout SECONDS` defaults to 10 for each network request; `--json` renders verification results; `--allow-stale-tool-deps` relaxes freshness only during verification. `--refresh PROJECT` replaces selected pins and hashes; it refuses `--json` and `--allow-stale-tool-deps` because those have no refresh meaning. `--dry-run` requires `--refresh`, fetches/verifies the proposed artifact, and prints planned file/config changes without writing. A blocking (stale or mismatched) dependency exits 4 (refused by verification policy; redesign E). | ACCEPTED; invalid combinations are declared constraints (`Requires`/`Conflicts`) that fail with status 2 rather than silently ignoring options. |
 <!-- cmru-cli-semantic-audit:end -->
+
+For `cmru release`, `--resolve-versions` is an explicit one-time refresh inside the new
+transaction at its committed base; its generated records and outputs are committed before
+release preparation and build. It is rejected with `--resume`, and it is not accepted by
+`build` or `publish`. The default release path stays pinned to the committed records.
+`--allow-dev-versions` is also release-only; it prints and accepts each internal dev-build pin
+without mutating the committed record. External dev-build records are not refused.
 
 The verb/group review keeps distinct paths for atomic source-first release,
 retained local build and artifact publication, caller-checkout publication,
@@ -2051,9 +2077,8 @@ and is owed on the latest release. The registered `release-gate` lane implements
 it runs every lane of the full `gate` conjunction except `mutation`. No release version is
 compared against a window and none is refused for its number. The recognised deferral tracking
 id is `KI-79` (the id value is kept because retained markers and manifests record it), and
-`FIRST-RELEASE-R2` is recognised only for a first release with no published stable tag. Both
-require a dated prepared changelog heading, whose version is recorded as the marker's
-`target_version`. Any other id, or a missing or undated prepared heading, refuses before a lane
+it is the only recognised id. A release requires a dated prepared changelog heading, whose
+version is recorded as the marker's `target_version`. Any other id, or a missing or undated prepared heading, refuses before a lane
 runs.
 
 A gate that deliberately defers the mutation lane (`--postpone-mutation`, `release-gate`)
@@ -2063,10 +2088,9 @@ exits 0 after every required non-mutation lane and the final canary pass, and re
   (a full gate records `"passed"`; any other outcome `"failed"`, `"interrupted"` or
   `"incomplete"`), and `deferred_lanes` is a list whose entries are `{lane: "mutation",
   tracking_id, reason, follow_up_lane, follow_up_prerequisites: [{id, requirement}]}`. It is
-  `[]` for every state other than `"provisional"`. `follow_up_lane` is `gate` (the full
-  Run-Gate `gate`: the standalone `mutation` lane refuses to run without the baseline facts only
-  the aggregate gate prepares) or, for a first release with no published stable tag,
-  `assay-first-release-r2`.
+  `[]` for every state other than `"provisional"`. `follow_up_lane` is
+  `assay-first-release-r2` for every release, first or not: the native whole-target lane is the one
+  surviving R2 path (KI-199).
 - `cmru/.assay/mutation-postponed-cmru.json` (`schema_version` 3): the earlier fields plus
   `result: "provisional"` and `follow_up_prerequisites`. It is deleted when a valid new gate
   starts and written only after the canary succeeds, so a failed gate leaves none.
@@ -2079,7 +2103,7 @@ check the manifest state rather than the marker alone.
 Success is decided only after cleanup succeeds. Snapshot finalization (planted-canary removal
 and lease release) runs after the lanes; if either fails after a claimed `passed` or
 `provisional`, the gate rewrites the manifest as `failed` with `deferred_lanes: []`, deletes
-the marker and exits non-zero. Input validation (tracking id, release-version, first-release and
+the marker and exits non-zero. Input validation (tracking id, release-version and
 Run-Gate-identity checks) runs before any evidence is touched, so an invocation refused there
 leaves the previous valid run's marker and manifest exactly as they were; a valid new gate
 removes the stale marker before its first lane.
@@ -2223,18 +2247,45 @@ constraint) — that cross-project check is performed by `cmru.dependencies`'
 
 **S2.7 — Version policy and generated state** (`[versions]`). Both
 `cmru.orchestration.toml` and `cmru.toml` MAY declare `[versions]` with a positive
-`age_window_days` (default 14), `targets`, optional `outputs`, and optional `discovery`. Unknown keys and source
+`age_window_days` (default 14), `targets`, optional `outputs`, and optional `discovery`. The
+`[versions]` and `[versions]`-of-a-project `age_window_days` MUST be a positive integer: a
+project- or root-level `0` is rejected (exit 2), because it would exempt every external target
+of that scope at once. A TARGET may additionally declare its own `age_window_days`, an integer
+`>= 0` where `age_window_days = 0` means "no minimum age: record the digest and report normally".
+Booleans, negatives and non-integers are rejected (exit 2) at both levels. This per-target key is
+an escape for an own artifact that cannot wait for a regime run; the primary mechanism for
+own-vs-external supply-chain policy is the build/release regime model in S-VER.7 (see
+`docs/DESIGN-GUIDE.md`). Unknown keys and source
 families are rejected (exit 2). Target source tables use the closed values `.pypi`, `.npm`,
 `.go`, and `.oci`; `mode` is exactly `single` or `aligned`. Constraints use the documented
-common SemVer-compatible subset. A single target has exactly one source; an aligned target has
+common SemVer-compatible subset. That subset has NO prerelease exclusion: a prerelease sorts
+below its own release, so `<X` also matches `X.0.0-alpha...` (and, with a `{version}`-only OCI
+`tag` template, every hyphenated registry variant such as `-windowsservercore-ltsc2025`); an
+upper bound that excludes the prereleases and variants OF THE VERSION IT NAMES MUST be written
+`<X.0.0-0`, as `docs/CONSUMERS.md` states with the measured case. That spelling does NOT
+filter a prerelease or variant of an intermediate version inside the range (`26.15.0-rc.1` satisfies
+`>=26.0.0,<27.0.0-0`), so no constraint expresses "stable only" across a range; P4's planned
+`allow = stable|rc|any` release-kind filter is required for that policy. A lower bound `>=X`
+needs no such spelling because it already excludes the prereleases below `X`.
+A single target has exactly one source; an aligned target has
 at least two and CMRU MUST find the same version in every source whose timestamp is at or before
-the target's cutoff. OCI source tables name a fully-qualified image. Their `selection` field is
+the target's cutoff. OCI source tables name a fully-qualified image and MAY declare
+`internal = true` (boolean, default false). This key is valid only in `.oci`; CMRU MUST NOT infer
+internal status from the image name. When an internal target omits its own `age_window_days`, its
+effective window is `0`; an explicitly declared target window still wins. The resolved state MUST
+record the `internal` fact alongside its effective `age_window_days`. Their `selection` field is
 `selection = "semver"` by default or `selection = "rolling"`. SemVer selection uses a tag template with exactly one
 `{version}` placeholder; every other tag character is literal. Rolling selection uses one
 literal OCI tag, requires `mode = "single"` and `constraint = "*"`, and MUST NOT be aligned with
 other sources or use an exact version override. CMRU MUST record a valid `Docker-Content-Digest`
-sha256 digest for a rolling tag, and `check` MUST treat a digest change as a refresh even when
-the tag string is unchanged.
+sha256 digest for a rolling tag, and `preview` MUST treat a digest change as a refresh even when
+the tag string is unchanged. SemVer OCI targets also record the Docker-Content-Digest returned by
+the manifest request used for age evidence; digest recording adds no registry request. It is on by
+default. A SemVer target MAY opt out with `.oci.digest = false`, but that declaration MUST include
+a non-empty `.oci.reason`; `.oci.digest = true` is accepted without a reason. Rolling targets MUST
+not opt out. An opted-out SemVer target's resolved state records `record_digest = false` and
+`digest_reason`; other OCI targets retain their existing record shape. `preview` reports the
+SemVer digest policy and opt-out reason.
 When an OCI index contains Docker attestation descriptors marked
 `vnd.docker.reference.type = "attestation-manifest"`, CMRU MUST exclude those descriptors from
 runtime-platform age calculation. Every remaining runtime platform MUST have a usable registry or
@@ -2247,13 +2298,61 @@ values or embedded-credential URLs. Missing referenced credentials are unavailab
 (exit 3). CMRU MUST NOT forward credentials to an OCI bearer-token realm outside the configured
 registry origin, except Docker Hub's documented `auth.docker.io` token host.
 
+An OCI manifest read from canonical Docker Hub MAY fall back to `mirror.gcr.io` after a terminal
+429 or an unreachable primary. The fallback MUST be limited to manifest reads from sources without
+configured credentials; tag listings, non-Hub registries, and sources declaring `token_env` or
+`username_env`/`password_env` MUST NOT use it. CMRU MUST remove `Authorization` from the mirror
+request and MUST accept the mirror response only when it has a valid `sha256:<64 hex>`
+`docker-content-digest` whose digest matches the raw manifest body. A missing or invalid header,
+a mismatched body, or any mirror request failure MUST fail the resolve. After a successful verified
+fallback CMRU MUST warn once per registry and failure reason.
+
 A target's exact `version` override MUST carry a non-empty `reason`. If its version is newer
 than the age cutoff in any configured source, it MUST carry a future ISO-date `expires`; CMRU
-refuses an expired override. Otherwise CMRU selects the highest SemVer-compatible, age-eligible
+refuses an expired override, and an override that is too new without an `expires` date is
+refused as an age-window refusal under the rule below — the same one message shape, naming the
+declared version's publication time, the cutoff, its eligibility and the remedies. Otherwise
+CMRU selects the highest SemVer-compatible, age-eligible
 version. The cutoff is `resolve time - age_window_days`, and releases exactly at the cutoff are
-eligible for every source family, including literal rolling OCI tags. When an age-window refusal
+eligible for every source family, including literal rolling OCI tags. A target's effective window
+is its own `age_window_days` when it declares one, else `0` for an OCI target declared
+`.oci.internal = true`, else the window of the project that owns it, else the root default; a
+target in a project uses the project's effective window, and a root target stays on the root's.
+For a target whose effective window is `0` the cutoff is the
+resolution instant itself, so no candidate is too young and the cutoff comparison is skipped in
+the SemVer, rolling and override paths alike; the record keeps a real timestamp and a real digest.
+The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve
+report's `AGE WINDOW` column and in `preview --json`, so a `0` is visible in review.
+Resolved records include `internal = true` for a declared internal OCI target and carry
+`resolved_regime`; the only regime values are `dev-build` and `released`, and an unknown value is a
+configuration error (exit 2). Every `resolved` table MUST carry `version`, `resolved_at`,
+`age_cutoff`, and a non-empty `sources` table. A missing `resolved_regime` means no regime has
+been established; a legacy record without that field remains absent when loaded and MUST NOT be
+treated as `released`. `versions adopt` writes a new target's declaration (`mode`, `constraint`,
+and source tables) and no `resolved` table. Only a resolution establishes a regime:
+`versions resolve` records `released` by default, and `versions resolve --dev-build` records
+`dev-build`.
+
+Every age-window refusal MUST state, in the one message it prints, the cutoff date and the
+remedies CMRU itself would honour, each with the value to write — a literal versioned tag
+that is age-eligible now (naming the newest one when it is cheaply known), SemVer selection with
+the exact `tag` template and its measured match count (offered only when that count is at or
+below the OCI match ceiling, otherwise the message states the ceiling and the measured count and
+that a SemVer target would be refused), the target's own `age_window_days` including
+`0` for an own artifact, and the fact that an exact `version` + `reason` override is not
+supported for rolling selection while it is for SemVer selection — where it is supported, the
+remedy names the future `expires` date that override needs. Whenever the refusal names one
+failed candidate, it MUST also state when that candidate becomes eligible
+(`eligible from <ISO timestamp> (<n> days remaining)`); an aligned target that finds no version
+shared by its sources names no single candidate and reports the per-source facts plus the same
+remedy list instead. A refusal MUST NOT print a
+remedy CMRU would then refuse. When the OCI match count cannot be measured, the
+refusal MUST NOT print a count and MUST NOT recommend SemVer selection; it states that the
+listing could not be read. A registry rate limit is not that state: the listing exists and the
+run was refused, so it MUST surface as the rate-limit answer (exit 5, rerun after the window)
+instead of being reported as an unreadable listing. When an age-window refusal
 is determined by Go `.info` commit time or publisher-created OCI time, the refusal diagnostic MUST
-include the corresponding weaker-evidence warning.
+include the corresponding weaker-evidence warning as the tail of that same message.
 
 Root targets and their `resolved` state belong to `cmru.orchestration.toml` and use the root age
 window. A project target declaration or overlay is project-local: it uses that project's
@@ -2261,13 +2360,63 @@ effective age window and stores `resolved` in that project's `cmru.toml`. A proj
 setting alone MUST NOT alter a root target. Deep table values merge recursively; scalars and
 arrays replace.
 
+**S-VER.7 — Build and release are different regimes, and internal targets resolve differently in
+each.** The age-window and registry-lookup rules above describe the **released** regime. A
+**dev-build** regime exists alongside it, and which one a command uses is part of that command's
+contract, not a target's property.
+
+| | `build` (regime `dev-build`) | `release` (regime `released`) |
+|---|---|---|
+| Source tree | anything, including a dirty tree; the contents are taken as they are | branches off a commit and commits before building |
+| Version of an internal target | a dev build; the latest local code | the released artifact it consumes |
+| Version of an external target | latest local / unrestricted | resolved under the age window |
+| Registry lookup for version selection | none for internal targets | required, per the rules above |
+| History artifact | none | the commit it built from |
+| A dev version may ship | n/a | only behind an explicit override |
+
+Each resolved result records its regime. `versions resolve` records `resolved_regime = "released"`
+by default, including the refresh requested by `release --resolve-versions`; `versions resolve
+--dev-build` records `resolved_regime = "dev-build"`. `versions adopt` writes declarations only
+and creates no `resolved` table. Readers preserve a legacy record's missing field as absent; it
+means no regime has been established, never `released`.
+
+`cmru release` refuses an internal target whose committed record says `dev-build`, naming the
+target and the remedies `cmru versions resolve` or `--resolve-versions`. The only override is
+`cmru release --allow-dev-versions`: it prints every affected target, its regime, and why that
+pin does not prove a released artifact, then proceeds without changing the record. An external
+target with a `dev-build` record does not require this override; the age window still applies.
+
+Consequences this fixes, each of which the older per-target `age_window_days = 0` convention
+addressed only by hand:
+
+1. **Self-consumption.** A project that consumes an image we publish ourselves (nyxloom consumes
+   `ghcr.io/volkb79-2/pwmcp`) must not see a 14-day delay on its own release. `release` consuming
+   the *released* artifact, rather than a recently published one, is what makes the pair
+   reproducible; the window is not the mechanism.
+2. **Reproducibility.** A release MUST record which released version of each internal dependency it
+   consumed, so two releases of the same commit cannot silently consume different internal builds.
+3. **Override.** A version produced by a dev build with no matching commit (an upstream build, or a
+   tree never committed) MUST NOT be released without an explicit operator override. The record
+   itself stays clean; the exception is the human's, and it is auditable by being explicit.
+4. **No implicit resolution.** S-CLI.6 still holds: neither `build` nor `release` may invoke
+   `cmru versions resolve` implicitly. The regime selects which *record* a command reads, never
+   whether a refresh happens.
+
+`cmru release` reads the `resolved` records at its committed base and never refreshes them
+implicitly. `cmru release --resolve-versions` explicitly runs `cmru versions resolve` inside
+the new transaction against that base, then commits the resolved inputs before release
+preparation and build. The selected config must resolve inside the transaction checkout so
+resolution cannot write caller-owned external config. It is refused with `--resume`; with
+`--from-worktree`, the source branch must still be at the exact same commit as fetched
+`origin/<branch>` (S-CLI.5e). There is no `--no-resolve` option.
+
 `[versions.discovery]` MAY set `scope` to `shipped` or `all`. Omitted `scope` means `shipped`.
 The orchestration root MAY set the shared scope default; `pypi_extras` and `requirements_files`
 are project-local fields and MUST be declared in a project's `cmru.toml`. `pypi_extras` is an
 array of names from `pyproject.toml [project.optional-dependencies]`; it is valid only with
 `scope = "shipped"`. `requirements_files` is an array of project-relative `.in` or `.txt` files.
 
-With `scope = "shipped"`, `cmru versions init` derives supported dependency facts from
+With `scope = "shipped"`, `cmru versions adopt` derives supported dependency facts from
 `requirements.in` and configured `requirements_files`, `pyproject.toml` project dependencies
 and selected extras, npm `dependencies`/`optionalDependencies`/`peerDependencies`, and Go
 `go.mod` require entries (including `// indirect` entries). With `scope = "all"`, it also reads
@@ -2277,12 +2426,14 @@ root `requirements*.in`/`requirements*.txt` files and files under `requirements/
 MUST be reported. `cmru versions resolve` writes the
 generated result plus native outputs: Python constraints, npm direct versions/overrides and
 lockfile, Go `go.mod`/`go.sum`, OCI JSON, and any configured strict Jinja2 output. `cmru versions
-check` performs a fresh read-only comparison. None of these actions is coupled to build, release,
-gates, or scheduling.
+preview` performs a fresh read-only comparison and explains candidates declined by the age cutoff;
+it reports the candidates the resolver examined, not tags an early stop never read.
+These actions are not run implicitly by build, release, gates, or scheduling. A release resolves
+versions only when `release --resolve-versions` is explicitly requested.
 
-`cmru versions resolve` and `cmru versions init` edit `cmru.toml` as text. They change only the
+`cmru versions resolve` and `cmru versions adopt` edit `cmru.toml` as text. They change only the
 values and tables they own inside the `[versions]` region (the `resolved` tables, and the target
-tables `init` creates) and leave every other byte identical: comments above, between and below the
+tables `adopt` creates) and leave every other byte identical: comments above, between and below the
 version tables, blank-line runs, multi-line string values, key order and line endings. A new table
 is inserted after the last existing `[versions...]` block (at the end of the file when the file has
 none). When a target cannot be edited as text (an inline table, a dotted key, a multi-line value, a
@@ -2292,10 +2443,25 @@ equal the requested document before it replaces the file. `cmru.toml` is the onl
 commands write with this rule; cmru does not rewrite `package.json` to get past the manifest
 refusal: when one or more resolved targets contradict the committed manifest (typically
 `constraint = "*"` npm targets whose exact pin is older than the registry's eligible version)
-`resolve`, `resolve --dry-run` and `check` report every such target in one run (target, resolved
+`resolve`, `resolve --dry-run` and `preview` report every such target in one run (target, resolved
 version, manifest requirement and the exact `package.json` edit) and exit non-zero without writing
 a partial record. (Once the compatibility check passes, the npm lockfile step does update the
 `overrides` and the dependency fields of `package.json` for the resolved packages.)
+
+`resolve` and `preview` do not stop at their first blocker either: a sweep over the selected
+projects keeps resolving after a target could not be resolved, and reports every blocker it
+collected in one run, in declaration order, as `<owner>/<target>` — or `<owner>` alone when the
+blocker covers the whole project, as a manifest contradiction does — followed by that reason. A
+single blocker is printed unwrapped, the same message it would print alone. A prerequisite or
+registry failure
+(the source could not be read, or a registry rate limit) is not collected: it stops the sweep
+and keeps its own exit code, because a partial report must not displace the retry answer. The
+sweep reports `REFUSED` (`4`) only when every collected blocker is an age-window refusal, so
+that a rerun after the window genuinely resolves all of them; one non-age-window blocker in the
+same report makes it "a declaration has to change" and the exit is `2`. Targets the sweep did
+resolve before it was rejected still enter the interrupted-run resume cache (outside the
+repository), which is why the rejected run still writes no configuration file and no native
+output.
 
 Timestamp evidence is recorded per source. PyPI uses upload time; npm uses registry version
 time; Go uses module proxy `.info` `Time`, which is VCS commit time rather than proxy publication
@@ -2314,12 +2480,22 @@ writer fails.
 
 The built-in OCI output is JSON schema 1 at `versions/oci-images-YYYYMMDD.json` and the stable
 `versions/oci-images.json`; existing files may be replaced only when their `generated_by` marker
-is `cmru versions resolve`. Rolling OCI entries include the recorded `digest`. A configured
+is `cmru versions resolve`. OCI entries include `digest` by default; opted-out SemVer entries
+include `record_digest = false` and `digest_reason`. A configured
 `[versions.outputs.<id>]` requires `template`, `path`,
 and `dated_path` (with `{date}`), all project-relative. It renders with Jinja2 `StrictUndefined`
 and is an optional feature requiring the `versions-templates` extra. The context contains
 `resolved_at` and `targets`, whose entries contain `version`, `override`, `reason`, `expires`,
-`owner`, `age_cutoff`, and per-source `version`, `released_at`, `age_source`, and optional `tag`.
+`owner`, `age_cutoff`, SemVer OCI `record_digest` and optional `digest_reason`, and per-source `version`,
+`released_at`, `age_source`, and optional `tag` and `digest`.
+With `versions resolve --target`, an existing OCI record MUST retain every unselected entry and
+retain an old selected entry if the new results omit it; the file-wide `resolved_at` is updated.
+Templates receive unselected targets from their existing `resolved` state or the prior OCI record.
+A template lookup absent from both MUST refuse with the missing target ID and narrowed `--target`
+selection in the diagnostic.
+If a narrowed selection would pass a strict subset of the PyPI targets applicable to a project's
+shared constraints compiler, CMRU MUST refuse before updating project files and name every omitted
+target ID because constraints artifacts are generated as one project-wide set.
 
 ---
 
@@ -2345,6 +2521,7 @@ may use the runner controls below. No second runner config exists:
 
 ```toml
 commands      = [{ label = "build", argv = ["docker", "buildx", "bake", "all"], cwd = "." }]
+no_progress_timeout_seconds = 3600
 login         = { registry = "ghcr.io", username_env = "GITHUB_USERNAME", token_env = "GITHUB_PUSH_PAT", required = true }
 required_env  = ["GITHUB_TOKEN"]
 clean_dirs    = ["dist/"]
@@ -2353,6 +2530,24 @@ no_cache_env  = "BUILD_NO_CACHE"
 bake_set_prefix = "base.args."
 bake_set_vars = ["OCI_VERSION"]
 ```
+
+The optional top-level `[runner]` table accepts only
+`no_progress_timeout_seconds`. A step's optional
+`steps.<name>.no_progress_timeout_seconds` wins; otherwise the project value applies;
+otherwise the resolved value is the finite default 1800 seconds. Both values must be numeric,
+not boolean, finite, and greater than zero. An invalid value exits 2 with exactly one of:
+
+```
+runner.no_progress_timeout_seconds must be a finite number of seconds greater than 0; got <value>
+steps.<step>.no_progress_timeout_seconds must be a finite number of seconds greater than 0; got <value>
+```
+
+Unknown `[runner]` keys are refused. Every parsed step carries both the resolved duration and
+the exact winning source key: `steps.<name>.no_progress_timeout_seconds`,
+`runner.no_progress_timeout_seconds`, or
+`default runner.no_progress_timeout_seconds`. Direct `run_command` calls without parsed step
+metadata use the exported 1800-second CMRU constant. These keys are optional, so template
+revision 5 is unchanged and a project that declares neither key remains valid.
 
 **S3.3** The runner MUST set `SOURCE_DATE_EPOCH` to the Unix timestamp of the HEAD commit before every step.
 
@@ -2370,26 +2565,46 @@ choice: every CMRU line that already starts `[INFO]`, `[WARN]`, or `[ERROR]` is 
 three severity tokens green/yellow/red; redirected stdout/stderr is deliberately ANSI-free so
 the stable logs and machine consumers retain plain text.
 
-**S3.4a — Step process lifetime (KI-178).** A step ends when its own process exits, not when
-every holder of its output pipe closes it. After the child has exited the runner drains the
-output for at most `OUTPUT_DRAIN_SECONDS` (2 s; a module constant, not a configuration key),
-then stops reading and closes the pipe, keeps the child's own exit code, and logs one `[WARN]`
-(also written to the step log) naming the pids that still hold the pipe, found through
-`/proc/<pid>/fd`; when that scan fails the WARN omits the pids. The holders are named, never
-killed. Each command starts in its own session and process group (`start_new_session`). While a
-command runs, `run_command` turns SIGTERM and SIGHUP delivered to cmru into `SystemExit` (main
-thread only; other threads install nothing; the previous handlers are restored afterwards; a
-signal that was ignored when cmru started, such as a SIGHUP ignored by `nohup`, stays ignored for
-cmru and, because the disposition survives exec, for the step), and
-Ctrl-C raises `KeyboardInterrupt`; each of them sends SIGTERM to the whole group, SIGKILL after
-`GROUP_TERM_GRACE_SECONDS` (5 s) if any member survives, and reaps it. SIGKILL of cmru itself
-cannot be caught and still leaves the step running as an orphan in its own session. The output
-wait uses poll/epoll, so it works for pipe descriptors numbered 1024 and above. Output lines,
-their order, decoding (locale encoding, universal newlines) and exit codes are unchanged for a
-child that closes its pipe. A command in its own session has no controlling terminal: plain
-reads on the inherited standard input still work, but anything that opens `/dev/tty` (sudo, ssh
-or git prompts) fails with `ENXIO`; steps are non-interactive. A no-progress watchdog and a
-helper shared with other tools remain open under KI-178.
+**S3.4a — Step process lifetime (KI-178/KI-180/KI-188).** Every step command is supervised by
+`cli_extended.procio.run_streaming` with `progress_paths=()`: pipe bytes are the only progress
+source because the step log is written from those bytes. The child's exit status is authoritative.
+After it exits, the runner drains output for at most `OUTPUT_DRAIN_SECONDS` (2 s; a module
+constant, not a configuration key), then stops and closes the pipe. If a descendant still holds
+the pipe, CMRU prints exactly one `[WARN] ...` line to stdout and writes exactly one
+`[cmru] ...` line to the step log, including in quiet mode. The warning is never copied into the
+aggregate mirror, names the visible holder PIDs, and never kills those holders.
+
+The no-progress watchdog uses the resolved 1800-second default or the valid project/step override
+from S3.2. Its diagnostic is printed and logged even in quiet mode, names the winning source key,
+shows the process tree captured before signalling, sends SIGTERM to the command's process group,
+then sends SIGKILL after `GROUP_TERM_GRACE_SECONDS` (5 s) if needed. Watchdog expiry fails through
+the existing step path with return code 1; the killed child's negative signal status is never the
+CLI exit code. Each command starts in its own session and group. During supervision, SIGTERM and
+SIGHUP delivered to cmru become `SystemExit`, and Ctrl-C becomes `KeyboardInterrupt`; each takes
+the same group-reaping path. A SIGTERM or SIGHUP ignored when cmru started, such as a SIGHUP
+ignored by `nohup`, stays ignored and is inherited by the child. The shared helper defers a
+signal across spawn and closes pipes in `finally`, so a signal cannot leave an unreaped child
+behind, and a failing reap cannot hide an open pipe.
+
+Streamed output uses the locale encoding and universal newlines with `errors="replace"`. Malformed
+bytes therefore become U+FFFD and do not change a child's success or failure (D-179); every
+complete line and unterminated tail is still written to the step log and aggregate mirror.
+Captured probes remain strict: `run_process(capture=True)` delegates to
+`cli_extended.procio.run_capture` for bounded output capture; on timeout,
+`reap_process_group` sends SIGTERM to the child's whole process group and, after the grace period
+if needed, SIGKILL to that group and reaps its leader, returning early only once the leader has
+exited and the group is empty; after the final SIGKILL it waits for the leader only, while other
+members exit and are reaped asynchronously by their parent.
+Its `stdin` accepts exactly `None` or `subprocess.DEVNULL`; any other value raises `ValueError`.
+
+Cleanup preserves its historical contract (D-178): `cleanup --policy` copies only the resolved
+no-progress timeout and its source key from parsed `steps.clean` into the existing synthetic
+cleanup step. The cleanup command/cwd, `quiet=True`, ignored step controls and login/environment
+helpers, project and protected environments, and `repo_root/logs` log root all remain unchanged.
+The output wait is selector-based, so it works for pipe descriptors numbered 1024 and above. A
+command in its own session has no controlling terminal: plain reads on inherited standard input
+still work, but anything that opens `/dev/tty` (sudo, ssh or git prompts) fails with `ENXIO`; steps
+are non-interactive.
 
 **S3.5 — Transaction evidence lifecycle.** Release failure MUST retain its worktree, logs,
 artifacts, and generated gate evidence for inspection/resume. Successful release MUST remove
@@ -2994,11 +3209,12 @@ identical to, CIU S10.3 (redesign section E, CLI-16):
 | `1` | The operation failed after it started: build/publish failure or native version-artifact writer failure |
 | `2` | Usage or configuration error (missing required field, unknown key, parse error, bad argument) |
 | `3` | Missing prerequisite, including an unavailable registry metadata source, required environment variable, external tool, a `tester-gate` missing its required configuration, and a cmru that is not installed as a distribution |
-| `4` | Refused by policy or verification; nothing was changed |
+| `4` | Refused by policy or verification; nothing was changed. `cmru versions` uses it for an age-window refusal (the release exists but is newer than the target's cutoff) |
 
 A refusal made before anything changed exits `4` in EVERY verb that can refuse; `1` is reserved
 for failure after the operation started. The refusal is one exception type
-(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`), mapped to
+(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`, and
+`versions.VersionsRefusedError` for an age-window refusal), mapped to
 `4` by the verb dispatch, never recognised by message text.
 
 Verbs that exit `4` (root and delegates):
@@ -3011,7 +3227,17 @@ Verbs that exit `4` (root and delegates):
 - `abandon`: ambiguous or published transactions block it (also on `--dry-run`), origin state
   changed on the post-confirmation re-check, or another release transaction already holds the lock;
 - `standards`: any standards issue is reported (delegate);
-- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate).
+- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate);
+- `versions resolve` / `versions preview`: an age-window refusal — a target whose only candidates
+  are newer than its age cutoff, including a too-new exact override with no `expires` date.
+  Nothing is invalid and nothing is written; rerunning after the window succeeds. The two refusal
+  shapes that are not age-window refusals keep exit `2`: a source that publishes no candidate
+  satisfying the `constraint` at all, and an aligned target whose sources share no version (which
+  is also reachable when one source's version is merely too young, so the run cannot honestly
+  promise that waiting fixes it). "Refuse before writing" is the invariant either way: `resolve`
+  still writes no file until every target resolves. A `resolve` sweep that collects several
+  blockers reports `4` only when all of them are age-window refusals; with any other blocker in
+  the same report it exits `2` (SPEC S2.7).
 
 No other verb exits `4`.
 
@@ -3631,7 +3857,7 @@ action, reviewed like any other source change before it is committed.
 CMRU's internal `assay.toml` declares the `cmru` lane at R0/R1/R3. R0 runs
 the full CMRU test suite. R1 judges `whole_target` coverage over every
 executable production module, requires 100% line and branch coverage, and
-forbids excluded source. The `cmru`, `cmru-r0-r1`, and first-release lanes
+forbids excluded source. The `cmru`, `cmru-r0-r1`, and `cmru-first-release-r2` lanes
 share one target list, checked against the executable source inventory by
 `tests/test_assay_lane_inventory.py`. R1 has no release-tag base; merging a
 candidate onto `origin/main` cannot make its measurement range empty. R3 runs
@@ -3649,24 +3875,53 @@ tag at HEAD against its exact origin commit, including older tag names that
 point to the same commit.
 
 A CMRU release tag at HEAD is never a base; every release tag at HEAD is
-excluded before the ancestry checks. If HEAD is a merge, Assay resolves the
-comparison to HEAD's first parent. When that commit differs from the base tag
-commit, the configured CMRU source roots MUST be unchanged between them, or the
-checker refuses, because the mutation range would cover only the merge's own
-payload.
+excluded before the ancestry checks. The base is the CALLER's comparison, and
+CMRU's two R2 tools (`tools/check_assay_baseline.py` and
+`tools/mutation_campaign.py`) say so to Assay themselves: both pass
+`delegated=True` to `assay.git.resolve_base(...)` (Assay B552). The baseline
+checker includes the result of `assay.git.base_resolution_mode(...)` in its
+refusal detail when the effective base differs; it does not report the mode on
+a passing path. The mutation campaign does not call that helper or report the
+mode. The answer is
+`merge-base(base, HEAD)` rather than a merge HEAD's first parent. This is a
+keyword argument at the call site, not lane configuration: CMRU's own Assay
+lanes are `whole_target` and declare no base at all (`judge.base_source` is
+refused under `whole_target` and is not used here). Because the checker has
+proven the selected tag is in HEAD's ancestry, `merge-base(tag, HEAD)` IS the
+tag commit, on a merge HEAD exactly as on a linear one, and the judged
+MUTATION range is `tag..HEAD` -- every changed source, including what a
+merged-in parent brought in. R1 is judged `whole_target` and reads no base.
+An undeligated Assay resolution would answer a merge HEAD with its first
+parent instead and judge only the merge's own payload; the checker MUST NOT
+accept that answer. If the resolved effective base is not the selected tag
+commit the checker refuses, naming the resolved commit and the selected tag.
 
 The registered host `gate` lane queries origin with CMRU's credential-scoped
 Git transport and passes only token-free tag and commit facts through
 `CMRU_ASSAY_BASELINE_FACTS` to its dedicated `cmru-mutation` environment. The
 facts are bound to HEAD. The aggregate release flow retains its current
 latest-published-ancestor selection until the R2 lane transition is complete.
-An empty source diff writes skip evidence bound to HEAD. The known-good control
-has an 1800-second ceiling; each serial candidate has at least that timeout and
-scales to twice the measured control when higher. This ceiling is based on the
-2026-11-12 rehearsal's 368-, 752-, and 825-second controls under concurrent
-lanes; it is a hang bound, not a speed target. The campaign also uses
-`--maxfail=1`, `--resume`, and a progress stream. `run-gate gate` runs the Assay R0/R1/R3
-lane plus the tag-based R2 campaign. Assay's whole-target R1 judgment owns the
+An empty source diff writes skip evidence bound to HEAD. Neither the known-good
+control nor a candidate has an elapsed-time limit. The control ends after 600
+seconds without output growth; after a successful control, each candidate's
+idle window is `min(600, max(420, 2 * control_longest_output_gap_upper_bound))`
+seconds, where the measured upper bound includes the 30-second sampling
+resolution. The floor MUST be the longest silent subprocess timeout the tracked
+test suite declares, 300 seconds
+(`cmru/tests/test_release_end_to_end_real_git.py:212`), plus a 120-second
+margin. A control gap bound above 480 seconds leaves no such margin under the
+cap: the run MUST be INCONCLUSIVE (exit 2), judge no candidate and leave an
+existing evidence file untouched. A resumed kill keeps the window of the run that
+judged it, which MUST be one the policy derives; every other recorded outcome
+MUST carry the file's own candidate bounds. Memory-pressure credit
+uses the Run-Gate RG-320 pattern and is capped by the lesser of 1800 seconds
+or the remaining allowance under the 780-second effective silence bound. The
+effective per-child window is at most 780 seconds; polling
+and process cleanup add at most 40 seconds, below the R2 lane's 900-second
+stall timeout. A child that continues printing has no elapsed limit and can
+continue indefinitely. The campaign also uses `--maxfail=1`, `--resume`, and a
+progress stream. `run-gate gate` runs the Assay R0/R1/R3 lane plus the tag-based
+R2 campaign. Assay's whole-target R1 judgment owns the
 100% floor; CMRU has no separate coverage or pytest-cov canary lane.
 
 **S16.1 — Snapshot boundary.** Assay R1/R3 run in
@@ -3685,10 +3940,40 @@ mutation lane records `.assay/mutation-cmru.json` and appends
 file is an append-only progress stream. Its first-failure limit stops a bad mutant from running
 the rest of the suite. Mutation outcomes MAY be reused on resume only when the test suite and
 copied fixture closure exactly match the recorded run; any test or fixture change requires a
-new campaign. The mutation evidence uses schema 6 and records
-`candidate_isolation = "process-tree/1"` with per-run process-tree evidence;
-a reusable kill requires a normally exited leader, no outliving descendants,
-and clean cgroup resource evidence. Schema 6 records configured resource-limit
+new campaign. The standalone `r2` lane has no total wall budget. The campaign
+polls at most every 30 seconds using `os.fstat` and prints a heartbeat only
+after output grows; its own silence bound also applies in the aggregate
+`mutation` lane. Memory-pressure credit follows Run-Gate RG-320 and keeps the
+maximum effective silence bound, poll interval, and process cleanup under the
+R2 lane's 15-minute `stall_timeout`. A continuously printing child is not
+bounded by elapsed time. The separate aggregate `mutation` lane retains its
+7-hour lane budget.
+
+Mutation evidence uses schema 8 and records the silence policy, control output
+gap evidence, and candidate idle bounds together with `candidate_manifest`,
+`candidate_indices`, `scope`, and `shard` alongside
+`candidate_isolation = "process-tree/1"` and per-run process-tree evidence.
+With zero-based `--shard K/N`, candidates are assigned round-robin over the
+ordered candidate list and the full manifest is repeated in every shard file;
+unassigned result slots are `null`, and evidence is marked
+`scope: shard`, `status: partial`; `shard_complete` and `shard_outcome` are set
+only after every assigned candidate finishes. A shard's Run-Gate PASS is
+partial and MUST NOT be read as a whole-campaign verdict; the merged evidence
+file is the only whole-change R2 record. `--merge-shards N` accepts exactly one complete
+file for every index, requires identical HEAD, base, manifest and campaign
+identity, and writes `scope: whole` evidence only after every candidate is
+covered. Resume is bound to the same shard identity and assignment. The `r2`
+command lane forwards selectors through `run-gate r2 -- --shard K/N`.
+A candidate ended by the silence bound has `outcome: timeout` in its own
+bucket and makes its shard and merged campaign fail; it is never counted as
+killed or survived. A control ended by the silence bound records
+`status: inconclusive`, `baseline_exit_code: 124`, and
+`baseline_termination: no-output`; the tool exits 2 and the lane reports
+`ERROR`, with no candidate judgment.
+The evidence JSON is unsigned and does not establish who produced it.
+
+A reusable kill requires a normally exited leader, no outliving descendants,
+and clean cgroup resource evidence. Schema 8 records configured resource-limit
 changes as advisories separately from cgroup limit events. It records
 `assay_distribution_version` as package metadata and `assay_source_commit` as
 the exact source identity. CMRU checks Assay's declared package roots with
@@ -3711,6 +3996,12 @@ read at test-module import time, including in modules whose test bodies are
 skipped after import. A failed baseline control reports its Assay verdict tail
 and lane log before refusing the campaign. The `gate` lane combines Assay's
 whole-target coverage judgment with the tag-based R2 campaign.
+
+The remote-gate artifact bundle's `.assay` filename allowlist includes the
+progress JSONL but not `mutation-cmru.json`. Remote T3 shard runs that need
+resume or merge evidence MUST use `remote-gate --collect-store cmru/.assay`;
+the collected store is seeded back with `--seed-store` when resuming on another
+host. See the R2 runbook in `docs/CONTRIBUTING.md`.
 
 **S16.3 — Admission boundary.** The canonical entrypoint is the installed
 `run-gate` CLI; the tester-unified lane requires the estate-provided

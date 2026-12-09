@@ -21,10 +21,197 @@ the technical detail below it.
 
 ## [Unreleased]
 
-### Testing
-- CIU-223: the CIU-215 tests now disable git's automatic gc and maintenance per process, and an autouse test fixture reports any direct child left under pytest without signalling it. Tests only; no consumer action.
+### Added
+- CIU-218 adds opt-in `ciu host enroll --forced-command` for a fleetd-only SSH
+  key. The caller must provide an absolute normalized agent path and a
+  fleetd-valid group; the target installs only `restrict,command="..."` for
+  fleetd's fixed argv. Restricted step 2 checks the pinned identity with empty
+  stdin and accepts one fleetd framed identity-or-transport error on stdout,
+  empty stderr and the matching SSH status. Its JSON object has exactly
+  `schema`, `agent_version`, and `error: {exit_code, reason}`. This proves login,
+  forced-command execution and group resolution, not an agent operation. Root-owned state records exact written
+  lines for safe rotation/removal; the installer serializes updates and
+  preserves unrelated bytes. Without the flag, ordinary enrollment keeps its
+  prior behavior, except that it takes the shared lock and refuses a key that is
+  already on a line with the visible restricted marker or fixed command shape,
+  recorded or not. Step 1 prints a target-side command that removes only a
+  state-recorded restricted entry.
+
+### Adoption / Migration Notes
+- No action is needed for existing enrollments. Consumers that need a
+  fleetd-only key can opt in during enrollment and supply the installed agent
+  path and group explicitly. The installing host needs a root-owned, protected
+  `/run/lock` for `/run/lock/ciu-enroll-authorized-keys.lock`; the lock
+  serializes CIU writers only, and an outside `authorized_keys` write between
+  CIU's final check and atomic replacement can be lost.
+
+### Fixed
+- fix(ciu): CIU-235 — the R2 lane's per-candidate bound is now DERIVED from the run's own baseline (`budget_per_candidate = "auto"`: `max(3 x baseline, baseline + 60 s)` over the measured lane-command wall time, recorded on the verdict) instead of a fixed number, because the ~416 s suite it bounds was being cut at 302 s under the old 5m bound, so a mutant no test kills read `BUDGET_EXCEEDED` instead of `survived`; `liveness = true` stays on and ends an IDLE stall only (`hung`/`CANDIDATE_HUNG`), with a complete pressure-free resource trace — a candidate that keeps working (spinning, printing, busy child) is ended by the per-candidate bound and reported `budget_exceeded` while more than that bound remains in the lane; if no more than the derived bound remains, the lane deadline can instead leave the attempt unclassified and end the lane `BUDGET_EXCEEDED`/`LANE_TIMEOUT` (see [SPEC S18.2](docs/SPEC.md#s18--implementation-gate-assay-backed)); the bound is a wall clock, the interim until assay's CPU-seconds-without-progress bound (design P4) ships; the `ciu-gate` canary's `budget_per_attempt` rises 20m -> 45m because the coverage baseline alone took 1108 s on a loaded host and the attempt expired (`rgw-ciu-gate-20261125T222402-v1001`); the three unjudged `engine.py` candidates (helper verdict, two dry-run `flush=True` lines) are now killed by behavioural tests
 
 <!-- cmru: release history -->
+
+## [7.28.0] - 2026-11-24
+<!-- cmru: generated -->
+<!-- cmru: source-end=c45dd7393d469cda84ee280e302fec9a58683e91 -->
+
+### Fixed
+- fix(ciu): CIU-227 r2 fix-forward: flip the luna_medium59 seed-refusal pin (no directory is left), reword SPEC S6.3 absolute sentence, correct S8.3/S9.6 and a test docstring on --dry-run, note the root-squash residue and the CIU-231/CIU-228 remedy limit (2a920e6df)
+- fix(ciu): CIU-227 review r1 fix-forward: S6.6 seed refused before mkdir, once-resolved helper tier test, real-run Step-8 wiring test, SPEC S6.3 wording, stale dry-run hostdir claims, DESIGN-GUIDE edit dropped, follow-ups filed (52b7114d1)
+- fix(ciu): CIU-227 hostdirs only after the S6.5 preconditions; CIU-230 refusal remedy; CIU-231 empty-selection refusal (09253513c)
+
+### Changed
+- run-gate: raise the 14 estate assay-wrapper budgets to inner + 5m (RG-307) (892d86ffa)
+
+### Documentation
+- docs(ciu): CIU-227/230/231 in CHANGES, backlog, SPEC S6.3/S6.5, CONSUMERS 14 and the DESIGN-GUIDE (811347637)
+
+### Testing
+- test(ciu): cover the existing-compatible-hostdir early return (ciu-gate coverage 99.98% on 14d8f4157) (9acb108e6)
+- test(ciu): CIU-227/230/231 focused tests (preconditions-before-hostdir, remedy text, empty-selection refusal) (a4be59c2a)
+
+<!-- cmru: pending release notes begin -->
+### Changed
+- CIU-231: an empty deploy selection no longer reports success when the
+  invocation directory is one stack directory of this CIU root. `ciu up` there
+  used to warn `No phases/stacks selected to deploy` and exit 0, which hides the
+  miss from automation; it now refuses with exit 2 and names the remedy
+  (`ciu up --dir .` in that directory). A profile that genuinely selects nothing,
+  an invocation at the root, and a directory that is not a stack keep the
+  previous rc-0 no-op.
+
+### Fixed
+- CIU-227: the S6.5 root helper's own preconditions are now evaluated BEFORE the
+  first hostdir is created, and `--dry-run` creates no hostdir at all. A refused
+  `ciu up` therefore leaves the filesystem untouched instead of leaving the
+  directory whose ownership the next run refuses with `[S6.3] Existing hostdir
+  has incompatible ownership/permissions`; after the precondition is fixed the
+  next run succeeds with no manual cleanup. The helper is only required for a
+  target ownership this process cannot apply itself (a foreign uid, or a gid
+  outside its groups; root never needs it), which is DERIVED from the process
+  identity, never defaulted. `--dry-run` resolves, checks and reports every
+  declaration (`Would create ...`, `S6.5 root helper REQUIRED/not needed`),
+  including the S6.6 seed and the S6.3 refusals, and still rewrites each value
+  to its absolute physical path (S6.2). The S6.6 seed check now also runs before
+  `mkdir` in a real run (a mistyped `seed` used to leave an unchowned
+  runner-owned directory, the same symptom). The ordering is per directory, not a
+  two-pass walk: a directory created earlier in the same walk with ownership
+  already applied remains and passes the next run. The stale statements that
+  `--dry-run` creates hostdirs were corrected in SPEC S13.4a, `docs/FEATURES.md`
+  and two `deploy.py` docstrings. Not covered (follow-up): a failure AFTER
+  `mkdir` that is not a precondition (the helper's `docker run`, `copytree`)
+  still leaves a runner-owned directory.
+- CIU-230: the S6.5 root helper's refusals now carry their remedy. Each names
+  `CGROUP_PARENT_DEV_INTERACTIVE`, the expected value shape (a LOADED `.slice`
+  unit name) and the command that lists candidates
+  (`systemctl list-units --type=slice`). No fallback slice is derived or
+  invented: neither the host nor the stack config identifies the *interactive*
+  tier, so a guess would place the one-shot helper outside the governed tier
+  silently.
+
+### Testing
+- CIU-227/230/231: `tests/tests/test_ciu_227_230_hostdir_preconditions.py`
+  covers the ownership-need derivation, the refuse-fix-rerun sequence with no
+  manual cleanup, the plan-only (dry-run) mode against both a missing and a
+  satisfiable precondition, the S6.6/S6.3 refusals under plan mode, a missing
+  seed in a real run, the S6.5 tier resolved once for several hostdirs, the
+  Step-8 wiring for both a dry run and a real run, and the three remedy texts (plus a bare-message control that fails
+  them). `tests/tests/test_ciu_231_implicit_stack_selection.py` covers the
+  refusal inside a stack dir, its shipped-stack form, and the three rc-0 cases
+  that stay unchanged. CIU-227 flipped two pinned expectations: the S6.6 seed-refusal pin in
+  `test_ciu_engine_luna_medium59.py::test_missing_seed_directory_fails_closed_with_typed_error`
+  (the refusal now leaves no directory) and the one in
+  `test_spec_contracts.py` (`test_logs_hostdir_is_absolute_physical_path` now
+  asserts the rendered S6.2 path and the ABSENT directory, because that run is
+  a dry run) and gave
+  `test_ciu_engine_deeper6.py::test_hostdir_permission_fallback_targets_physical_path`
+  the S6.5 precondition its foreign ownership now requires.
+
+### Adoption / Migration Notes
+- `ciu up --dry-run` no longer creates hostdirs. A dry run that used to leave
+  `vol-*` directories behind now leaves none; run a real `ciu up` (or
+  `ciu up --dir <stack>`) to provision them. A consumer that relied on a dry run
+  materializing the mount directory must create it with a real run.
+- `ciu up` run from INSIDE a stack directory of a multi-stack root now exits 2
+  instead of 0 when that root's active profile selects nothing. Use
+  `ciu up --dir .` there (or `ciu up --dir <stack>` from the root) to deploy the
+  stack you are standing in. Automation that read the old rc 0 as "nothing to do,
+  fine" must accept the new refusal.
+- The S6.5 root helper still requires `CGROUP_PARENT_DEV_INTERACTIVE`; what
+  changed is that a missing value is refused BEFORE any hostdir exists, and the
+  refusal now says what to export and how to find a loaded slice.
+<!-- cmru: pending release notes end -->
+
+## [7.27.0] - 2026-11-24
+<!-- cmru: generated -->
+<!-- cmru: source-end=14a43edb2e11c5a65f6b8508b3143275ed88c494 -->
+
+### Fixed
+- fix(ciu): P-core-10 r2 fix-forward: disable git auto-maintenance in the suite env (M1), CLI-EXT-47 -> CLI-EXT-51 in the three ciu references (M3), file CIU-234 (M2) (6a154c358)
+- fix(ciu): close P-core-10 review round 1 (11d17f969)
+- fix(ciu): adopt shared renderer and bounded procio (CIU-220, CIU-224) (f7cd47d51)
+
+### Documentation
+- docs(ciu): file CIU-230/231; amend CIU-227 (second dry-run hostdir specimen) and CIU-229 (git-created worktree rm) (c4d9e21e9)
+- docs(ciu): file CIU-224..229; amend CIU-220 (procio design) and CIU-162 (d01efbfdd)
+- docs(ciu): record CIU-223 pathlib-fake follow-up and leak scan (e697de42a)
+- docs(ciu): record CIU-223 test-process fix (tests only) (cd6014365)
+- docs(ciu): CIU-222 review fixes (code locations in the worktree library, verified-once wording, evidence reference without host name) (98f2bb3e6)
+- docs(ciu): CIU-222 lists all four measured requirements of a standalone instance dir (04a5a6fbe)
+- docs(ciu): file CIU-222 (ciu up in a standalone non-git instance dir aborts at the S16.3 git requirement) (166c43dd7)
+
+### Testing
+- test(ciu): make pytester child cleanup load-independent (fcac9a4ac)
+- test(ciu): reap pytester probe children before inner exit (53eb3ea86)
+- test(ciu): release pytester children through an inherited pipe (9dd0080f0)
+- test(ciu): prove the CIU-223 guard and add its opt-out (758367fb9)
+- test(ciu): keep CIU-223 guard independent of pathlib test fakes (d4c4d5f09)
+- test(ciu): keep CIU-215 git calls from leaving maintenance children (CIU-223) (132f7bebb)
+
+<!-- cmru: pending release notes begin -->
+### Changed
+- CIU-220: `procutil.run_cmd(capture=True)` now delegates to
+  `cli_extended.procio.run_capture`, preserving the existing
+  `CompletedProcess` and timeout shapes while bounding the post-exit drain and
+  reaping a timed-out child group. UTF-8 replacement decoding also translates
+  universal newlines, and a held output pipe produces one PID-naming `[WARN]`
+  on stderr. Compose-up now delegates to
+  `procio.run_streaming`: it keeps the child's exit code, drains for at most
+  two seconds, warns once with the PIDs still holding the pipe, uses the
+  exported 1800-second no-progress watchdog, and prints the pre-signal process
+  tree when that watchdog expires. The 17 unbounded captured direct subprocess
+  sites are explicit, justified guard-test exceptions owned by CIU-233.
+- CIU-224: severity presentation is now a thin adapter over the shared
+  cli-extended `LineStreamRenderer`. Prefixes and the
+  `CIU_LOG_PREFIX_TIME_SHORT` timestamp remain unchanged; each line is
+  classified independently. `NO_COLOR` (when non-empty) and `TERM=dumb` keep
+  output plain, and input-origin terminal escapes are removed when ciu decorates
+  the stream. Unterminated text is emitted on `flush()`.
+- The `cli-extended` floor is now `>=0.8.0`, the release carrying the shared
+  renderer and bounded process readers.
+
+### Fixed
+- CIU-220: malformed UTF-8 in streamed command output is replaced with
+  `U+FFFD` instead of failing a command that otherwise exited successfully.
+- CIU-232: captured `run_cmd` calls on the main thread preserve a caller's
+  installed SIGTERM/SIGHUP handlers until cli-extended CLI-EXT-51 lands.
+
+### Testing
+- CIU-223: the CIU-215 tests now disable git's automatic gc and maintenance per process, and an autouse test fixture reports any direct child left under pytest without signalling it. Tests only; no consumer action.
+- CIU-220/CIU-224: estate test policy is loaded from source in warn mode;
+  process-signalling oracles carry `requires_contained_cgroup`, and the new
+  behavioral tests cover bounded draining, group reaping, holder warnings,
+  replacement decoding, multi-line severity rendering and the full direct
+  subprocess exception inventory.
+
+### Adoption / Migration Notes
+- ciu now requires cli-extended 0.8.0 or newer. Install cli-extended before
+  ciu; `get.py` already hoists the matching wheel from a release bundle. No
+  configuration changes are required. When a descendant keeps the output pipe
+  open, a captured `run_cmd` now returns the child's code and writes one
+  PID-naming WARN to stderr; Compose-up returns the child's code and writes that
+  WARN to CIU's stdout. Compose-up also gains the 1800-second no-progress
+  boundary.
+<!-- cmru: pending release notes end -->
 
 ## [7.26.0] - 2026-11-18
 <!-- cmru: generated -->

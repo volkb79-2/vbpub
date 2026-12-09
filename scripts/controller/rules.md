@@ -1,8 +1,65 @@
 # Controller implementation rules
 
-- The devcontainer is a cockpit. Tests and gates run only through the
-  registered `run-gate` lane in `tester-unified`; never run a test suite in the
-  cockpit. Take a gate slot through the gate wrapper (below) and run one lane
+## House rules for every implementer brief (CTL-50)
+
+Paste this block verbatim into section 6 of every brief. Where an older rule
+below disagrees, this block wins. For a `deepseek-pi` brief, `BRIEF-TEMPLATE.md`
+section 9h (`implementer-run-and-selfcheck-block.md`) replaces house rules 1
+and 2 where they say to compile and test through `dev` before every commit or
+to allow a local `gate-run.sh` lane: a pi implementer runs the registered lanes
+through `remote-gate.sh` and self-checks (red first, green on the code head;
+docs-only and report-only commits after it need no lane, proven by an empty
+`git diff --name-only <code-head>..HEAD -- <judged paths>`; DONE only with a
+PASS bound to that sha). It replaces the same statements in
+the Standing rules below (house rule 1 through `dev`, a lane through
+`gate-run.sh`, and the shared gate lock); the controller pastes the exception
+paragraph that 9h carries directly after this block, so the pasted rules state
+their own scope. Its other safety lines stay, and section 9i gives the series
+review that replaces per-step reviews.
+
+1. **Compile and test remotely before every commit, serially.** Use
+   `scripts/controller/dev -p <project> <verb> …` (the remote capped dev
+   container; profiles in `scripts/controller/dev-profiles.toml`, guide in
+   `scripts/controller/docs/DEV.md`; `hostobs/tools/dev` is a shim onto it).
+   A project without a profile is not run before the commit, only through its
+   registered lane. On exit 75 (not admitted: host memory pressure) or exit 3
+   for a transport failure or for another dev call on the same worktree in
+   progress, retry once, then report it. Any other exit 3 (the host user or
+   identity refusal, a failed sync step) is never retried: report it. A dev run is never
+   gate evidence: evidence is only a registered lane on the exact CODE HEAD (the
+   newest commit touching anything the lane judges; docs-only and report-only
+   commits after it need no lane, proven by an empty `git diff --name-only
+   <code-head>..HEAD -- <judged paths>`).
+2. **Never use `hx.sh`, `ssh` or `docker` directly, and never run `pytest`,
+   `cargo` or a project test script in the devcontainer** (it is cockpit-only;
+   killing its PID 1's child stops the whole cockpit).
+   `scripts/controller/gate-run.sh <lane>` is allowed: the lane runs in its own
+   container. Code that sends signals to processes (kill, pkill, process
+   groups, pidfds) runs only inside the dev container or a registered lane's
+   container (both have a private PID namespace), never in the devcontainer.
+3. **Contract and size.** The brief states a contract (allowed files and
+   behaviour) and a target size. Review runs at most 2 rounds against that
+   contract; a finding outside it is closed by design and filed in the tool's
+   backlog, not fixed in the package. A series gets one final review
+   (`BRIEF-TEMPLATE.md` 9i): its blocking findings are re-checked by the same
+   reviewer, not sent through the whole round again.
+4. **Explicit effort.** The caller launches with an explicit effort. The route
+   defaults are `xhigh` for Luna and Sol and `high` for the DeepSeek routes
+   (pi: an explicit `PI_THINKING=<value>` stated in the brief) until routes.toml
+   lands (CTL-39); raise it per run when the package is precision-sensitive.
+5. **Unique run names** (`<label>-$(date -u +%Y%m%dT%H%M%S)`), never reused.
+   Every Codex exec path derives `.last.txt` from that invocation's stream on
+   normal and signal exits; verify the result from git before publication.
+6. **Finish with DONE, PARTIAL or BLOCKED** plus the finalization: what is done
+   and verified (heads, gate logs), what is half-known, the exact next step,
+   and facts that exist only in the conversation. A budget or context stop is
+   PARTIAL with an estimate of the remaining work, never BLOCKED.
+
+## Standing rules
+
+- The devcontainer is a cockpit. Gate evidence comes only from the registered
+  `run-gate` lane in `tester-unified`; pre-commit compile and test runs go
+  through the dev tool (house rule 1). Never run a test suite in the cockpit. Take a gate slot through the gate wrapper (below) and run one lane
   at a time per job.
 - Keep run logs, run streams, host config, queue state, release archives, and
   reports outside the repository (the controller's own `plan.yaml` and
@@ -12,6 +69,11 @@
 - Do not commit host addresses, server IDs, token paths, SSH key paths, or
   private credentials. Put local values in ignored config files and commit
   placeholders only.
+- Batch evidence gathering by phase, not by question: everything independent
+  goes in one call (loops, heredocs, capture-then-parse in the same call),
+  orientation collects more than the immediate question needs, a variant matrix
+  is written up front, and a genuinely sequential step is named as such before
+  it is run (`BRIEF-TEMPLATE.md` 5a).
 - Run status and job checks are read-only. A missing value that has an
   authoritative source must be read or rejected; do not invent a fallback.
 - Tests must be deterministic under arbitrary host load. Use fake roots and
@@ -58,7 +120,9 @@
 - Every Bash call carries a `description` that states its intent in plain
   words; successor extracts and audits depend on it.
 - Do not ship unrun code: if a gate cannot run yet, still run the focused test
-  files of your change serially and report exactly what ran. Coverage gates
+  files of your change serially through the dev tool where house rule 1
+  provides one (never in the cockpit); otherwise say that nothing ran before
+  the commit, and report exactly what ran. Coverage gates
   hide never-run branches, so keep the static undefined-name test green.
 - Make the final required `origin/main` merge the last content change, then
   run gates on a clean tree and confirm every gate log names the final head.
@@ -82,4 +146,7 @@
   shorter command or a background command there, and pick an explicit sandbox
   where the read-only one does not start.
 - Review a change on a separate route and against the exact final commit. The
-  review must critique the design as well as list defects.
+  review must critique the design as well as list defects. There is no per-step
+  review: one fresh Sonnet review per series, before the hand-over to main
+  (`BRIEF-TEMPLATE.md` 9i); `pi-review.sh` stays available for a review the
+  main or topic controller orders.

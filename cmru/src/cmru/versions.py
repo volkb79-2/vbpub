@@ -1,6 +1,6 @@
 """Version policy CLI and native artifact writers (FEAT-03).
 
-Resolution is explicit and read-only check never writes. A root target is
+Resolution is explicit and read-only preview never writes. A root target is
 resolved once with root policy; a project target (including a project overlay
 of a root target) uses project policy and records its state in that project's
 cmru.toml.
@@ -19,13 +19,15 @@ import sys
 import tempfile
 import tomllib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from cmru import exit_codes
+from cmru import version_registry as registry
+from cmru.process_run import run_process
 from cmru.config import (
     ForgeConfig,
     InvocationContext,
@@ -40,15 +42,19 @@ from cmru.cli_support import (
     select_target_names,
     target_argument,
 )
+from cmru.errors import RefusedBeforeChange
 from cli_extended import CliFailure, OptionSpec, VerbGroup, VerbSpec
 from cmru.version_config import deep_merge_versions, parse_versions_section
 from cmru.version_registry import (
+    MAX_OCI_TAG_MATCHES,
     Candidate,
     RegistryError,
+    RegistryRequestBudgetExceeded,
     RegistryRateLimitedError,
     candidates,
     candidate_for,
     normalized_version,
+    oci_matching_tag_count,
     oci_rolling_candidate,
     validate_constraint,
     version_satisfies,
@@ -66,6 +72,10 @@ _REQUIREMENT = re.compile(
 class VersionsError(RuntimeError):
     """An invalid version command, policy, or generated output."""
 
+    def __init__(self, message: str, *, declined_candidates=()):
+        super().__init__(message)
+        self.declined_candidates = tuple(declined_candidates)
+
 
 class VersionsPrerequisiteError(VersionsError):
     """A required registry, environment value, or executable is unavailable."""
@@ -75,8 +85,42 @@ class VersionsRateLimitedError(VersionsPrerequisiteError):
     """A registry rate limit stopped resolution; exits ``RATE_LIMITED`` (5), distinct from 3."""
 
 
+class VersionsRequestBudgetExceeded(VersionsError):
+    """A caller-selected registry request ceiling stopped resolution cleanly."""
+
+    def __init__(self, budget: int, requests: int, resume_path: Path, message: str):
+        super().__init__(message)
+        self.budget = budget
+        self.requests = requests
+        self.resume_path = resume_path
+
+
+class VersionsRefusedError(VersionsError, RefusedBeforeChange):
+    """An age-window policy refusal: the release exists, it is simply too new.
+
+    This is a deliberate refusal made before anything changed, so it carries
+    ``REFUSED`` (4) instead of ``CONFIG_ERROR`` (2) (KI-232, SPEC S8): nothing in
+    the declaration is invalid and a rerun after the window succeeds, which a CI
+    consumer has to be able to tell apart from a misconfiguration. It is raised
+    only by the age-window refusal sites, never by a genuinely invalid
+    declaration.
+    """
+
+    default_exit_code = exit_codes.REFUSED
+
+
 class VersionsOperationError(VersionsError):
     """A native resolver or writer failed after its prerequisites were found."""
+
+
+@dataclass(frozen=True)
+class DeclinedCandidate:
+    owner: str
+    target_id: str
+    source_type: str
+    candidate: Candidate
+    age_cutoff: datetime
+    rule: str = "age cutoff"
 
 
 @dataclass(frozen=True)
@@ -90,12 +134,32 @@ class TargetResult:
     reason: str | None
     expires: str | None
     owner: str
+    # The age window actually applied to this target (KI-229): its own
+    # `age_window_days` when declared, else the project's or the root's.
+    # 0 means "no minimum age", and it is reported so a review can see it.
+    age_window_days: int = DEFAULT_AGE_WINDOW_DAYS
+    declined_candidates: tuple[DeclinedCandidate, ...] = ()
+    record_digest: bool | None = None
+    digest_reason: str | None = None
+    internal: bool = False
+    resolved_regime: str | None = None
 
     def state(self) -> dict[str, object]:
         return {
             "version": self.version,
             "resolved_at": _timestamp(self.resolved_at),
             "age_cutoff": _timestamp(self.age_cutoff),
+            # KI-229/F1: the window that actually judged this target, so a `0`
+            # (no minimum age) and an inherited window are both reviewable from
+            # the committed record instead of only from the printed report.
+            "age_window_days": self.age_window_days,
+            # Only the declared internal fact is worth recording: false is the
+            # silent default, so absence means false. This is intentionally the
+            # opposite of record_digest, where the unusual opt-out is recorded.
+            **({"internal": True} if self.internal else {}),
+            **({"resolved_regime": self.resolved_regime} if self.resolved_regime is not None else {}),
+            **({"record_digest": self.record_digest} if self.record_digest is not None else {}),
+            **({"digest_reason": self.digest_reason} if self.digest_reason else {}),
             "sources": {
                 source_type: {
                     "version": candidate.version,
@@ -112,6 +176,46 @@ class TargetResult:
 
 def _timestamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _declined_candidates(
+    owner: str,
+    target_id: str,
+    candidates_by_source: Mapping[str, Mapping[str, Candidate]],
+    age_cutoff: datetime,
+) -> tuple[DeclinedCandidate, ...]:
+    return tuple(
+        DeclinedCandidate(owner, target_id, source_type, candidate, age_cutoff)
+        for source_type, pool in sorted(candidates_by_source.items())
+        for _key, candidate in sorted(pool.items())
+        if candidate.released_at > age_cutoff
+    )
+
+
+def _declined_candidate_record(item: DeclinedCandidate) -> dict[str, str]:
+    candidate = item.candidate
+    return {
+        "owner": item.owner,
+        "target": item.target_id,
+        "source": item.source_type,
+        "version": candidate.version,
+        "released_at": _timestamp(candidate.released_at),
+        "age_cutoff": _timestamp(item.age_cutoff),
+        "rule": item.rule,
+        "age_source": candidate.age_source,
+        **({"tag": candidate.tag} if candidate.tag else {}),
+        **({"digest": candidate.digest} if candidate.digest else {}),
+    }
+
+
+def _declined_candidate_records(items) -> list[dict[str, str]]:
+    records = [_declined_candidate_record(item) for item in items]
+    return sorted(
+        records,
+        key=lambda item: (
+            item["owner"], item["target"], item["source"], item["version"], item["released_at"],
+        ),
+    )
 
 
 def _load_document(path: Path) -> dict[str, Any]:
@@ -516,6 +620,224 @@ def _target_sources(target: Mapping[str, object]) -> dict[str, Mapping[str, str]
     }
 
 
+def _target_age_window(target: Mapping[str, object], default: int) -> int:
+    """The window this target is judged by: its own value, else the inherited one.
+
+    An explicit target value always wins. Otherwise an explicitly declared
+    internal OCI source defaults to zero; external targets keep the project's
+    (or root's) window. A project-level 0 stays refused (:func:`_age_window`),
+    because it would exempt every external target in that project at once.
+    """
+    value = target.get("age_window_days")
+    if value is None:
+        oci = target.get("oci")
+        if isinstance(oci, dict) and oci.get("internal", False):
+            return 0
+        return default
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise VersionsError(
+            f"target age_window_days must be an integer >= 0 (0 = no minimum age), got {value!r}"
+        )
+    return value
+
+
+# KI-230: a literal rolling tag such as `26-slim` names the SemVer template the
+# same image would need (`{version}-slim`), so a refusal can offer the exact
+# string to write instead of a vague "use SemVer". A tag whose leading segment
+# is not numeric (`bookworm-slim`) has no derivable template: its version lives
+# in a distribution name, so the refusal says so rather than inventing one.
+_ROLLING_TAG_TEMPLATE = re.compile(
+    r"^(?P<version>[0-9]+(?:\.[0-9]+)*)(?:-(?P<suffix>[A-Za-z0-9._-]+))?$"
+)
+
+
+def _rolling_semver_template(tag: str) -> str | None:
+    """The ``{version}`` template a literal rolling tag would become, if derivable."""
+    match = _ROLLING_TAG_TEMPLATE.fullmatch(tag)
+    if match is None:
+        return None
+    suffix = match.group("suffix")
+    return "{version}" + (f"-{suffix}" if suffix else "")
+
+
+def _oci_match_cap_status(
+    image_source: Mapping[str, str], template: str, constraint: str,
+) -> tuple[int | None, str]:
+    """Measure the template's matched tags against the OCI match ceiling.
+
+    KI-230 must never recommend ``selection = "semver"`` for a repository whose
+    matches exceed :data:`MAX_OCI_TAG_MATCHES`, because the tool would refuse it
+    (KI-123). ``"unknown"`` is only reachable when the listing genuinely could
+    not be read: it is never the fallback for a failed comparison. A registry
+    RATE LIMIT is not that state either (REV-C3): the tags exist, this run was
+    refused by the registry, and the documented answer for a 429 is exit 5 with
+    a rerun after the window — so it is propagated, not folded into
+    ``"unknown"`` (which would have reported the listing as unreadable and
+    returned exit 2 from the refusal it decorates). The arm order matters:
+    :class:`RegistryRateLimitedError` is a :class:`RegistryError` subclass.
+    """
+    try:
+        count = oci_matching_tag_count({**image_source, "tag": template}, constraint)
+    except RegistryRateLimitedError:
+        raise
+    except RegistryError:
+        return None, "unknown"
+    return count, ("under" if count <= MAX_OCI_TAG_MATCHES else "over")
+
+
+def _eligible_from(candidate: Candidate, age_window_days: int) -> datetime:
+    """When the failed candidate becomes age-eligible: its stamp plus the window."""
+    return candidate.released_at + timedelta(days=age_window_days)
+
+
+def _days_remaining(eligible_from: datetime, resolved_at: datetime) -> int:
+    """Whole days until eligibility, rounded up: a refusal is never 0 days away."""
+    seconds = int((eligible_from - resolved_at).total_seconds())
+    return -(-seconds // 86400)
+
+
+def _count_label(count: int, noun: str) -> str:
+    """``1 matching tag`` / ``3 matching tags``: the number and the noun agree.
+
+    Only ever called with a count that was measured; a caller that could not
+    obtain one prints that it could not, never a placeholder.
+    """
+    return f"{count} {noun}{'s' if count != 1 else ''}"
+
+
+def _eligibility_text(candidate: Candidate, age_window_days: int, resolved_at: datetime) -> str:
+    """``eligible from <date> (<n> days remaining)``: the same wording in every refusal."""
+    eligible_from = _eligible_from(candidate, age_window_days)
+    days = _days_remaining(eligible_from, resolved_at)
+    return (
+        f"eligible from {_timestamp(eligible_from)} "
+        f"({days} day{'s' if days != 1 else ''} remaining)"
+    )
+
+
+def _age_window_remedies(
+    *,
+    age_window_days: int,
+    rolling: bool,
+    semver_template: str | None,
+    cap_status: tuple[int | None, str],
+    newest_eligible_tag: str | None,
+) -> str:
+    """The remedies an operator can actually apply, in the order they can try them.
+
+    Only remedies this tool honours are named, and every one carries the value to
+    write. SemVer advice is gated on the measured cap status (KI-123): above the
+    ceiling the tool refuses a SemVer target for that image, so the message says
+    that instead of recommending it.
+    """
+    remedies: list[str] = []
+    if rolling:
+        eligible = (
+            f" (newest age-eligible tag: {newest_eligible_tag})" if newest_eligible_tag
+            else " (no age-eligible tag is known from this scan)"
+        )
+        remedies.append(
+            f"replace the rolling literal with a literal versioned tag that is age-eligible now{eligible}"
+        )
+    count, status = cap_status
+    if semver_template is None:
+        if rolling:
+            # A rolling literal whose tag is not version-led (`latest`,
+            # `bookworm-slim`): no template can be derived, so the operator must
+            # choose one; the advice states the ceiling it has to stay under
+            # instead of promising success.
+            remedies.append(
+                "switch to SemVer selection with a `tag` template of your own: this literal tag is "
+                "not version-led, so none can be derived from it, and the template must match at "
+                f"most {MAX_OCI_TAG_MATCHES} tags or a SemVer target refuses it"
+            )
+        # Any other source (a pypi/npm/go target, or an aligned target) has no tag
+        # template to offer, so no SemVer remedy is printed for it at all.
+    elif not rolling:
+        # The refused target already IS a SemVer target: its template stays, and
+        # the advice is what it can still change without leaving SemVer. The
+        # match count is printed only when it was actually measured (F4): a
+        # listing that could not be read must never render as a count, because
+        # `None matching tags` reports a measurement that did not happen.
+        counted = (
+            f"({_count_label(count, 'matching tag')})" if count is not None
+            else "(the matched tag count could not be obtained: the registry did not answer)"
+        )
+        remedies.append(
+            f"this source already uses SemVer selection with `tag = \"{semver_template}\"` "
+            f"{counted}: widen `constraint` or wait for "
+            "an older release to become eligible"
+        )
+    elif status == "under":
+        remedies.append(
+            f"switch to SemVer selection with `tag = \"{semver_template}\"` "
+            f"({_count_label(count, 'tag')} match it, at or below the "
+            f"{MAX_OCI_TAG_MATCHES}-tag match ceiling)"
+        )
+    elif status == "over":
+        remedies.append(
+            f"SemVer selection is not available for this image: {count} tags match "
+            f"`tag = \"{semver_template}\"`, above the {MAX_OCI_TAG_MATCHES}-tag match ceiling, so a "
+            "SemVer target refuses it; narrow the `constraint` or the template instead"
+        )
+    else:
+        remedies.append(
+            f"SemVer selection could not be assessed: the listing for `tag = \"{semver_template}\"` "
+            "could not be read, so it is not recommended here"
+        )
+    remedies.append(
+        f"raise this target's `age_window_days` (per-target, KI-229; `0` = no minimum age, and it "
+        f"is for own tools and own releases only — external tools keep the {DEFAULT_AGE_WINDOW_DAYS}-day "
+        f"window by default); this target currently uses {age_window_days}"
+    )
+    remedies.append(
+        (
+            "an exact `version` + `reason` override is not supported for rolling selection; "
+            "it is for SemVer selection (with a future `expires` date when the version is too new)"
+        ) if rolling else (
+            "an exact `version` + `reason` override is supported here (SemVer selection): set a "
+            "future expires date after review when the version is newer than the cutoff"
+        )
+    )
+    return " To proceed: " + "; ".join(
+        f"({index}) {remedy}" for index, remedy in enumerate(remedies, start=1)
+    )
+
+
+def _too_young_error(
+    target_id: str,
+    candidate: Candidate,
+    cutoff: datetime,
+    age_window_days: int,
+    *,
+    owner: str,
+    subject: str,
+    resolved_at: datetime,
+    rolling: bool,
+    semver_template: str | None,
+    cap_status: tuple[int | None, str],
+    newest_eligible_tag: str | None = None,
+    declined_candidates: tuple[DeclinedCandidate, ...] = (),
+) -> VersionsRefusedError:
+    """The age-window refusal, in one place, so every refusal shape agrees (KI-230)."""
+    warning = _age_evidence_warning(owner, target_id, candidate)
+    message = (
+        f"target {target_id!r} {subject} is newer than the "
+        f"{age_window_days}-day age cutoff ({_timestamp(candidate.released_at)} > "
+        f"{_timestamp(cutoff)}); {_eligibility_text(candidate, age_window_days, resolved_at)}"
+        + _age_window_remedies(
+            age_window_days=age_window_days, rolling=rolling,
+            semver_template=semver_template, cap_status=cap_status,
+            newest_eligible_tag=newest_eligible_tag,
+        )
+    )
+    # The weak-evidence warning stays the tail of the refusal exactly as before.
+    return VersionsRefusedError(
+        f"{message}; {warning}" if warning else message,
+        declined_candidates=declined_candidates,
+    )
+
+
 def _resolve_target(
     target_id: str,
     target: Mapping[str, object],
@@ -523,17 +845,46 @@ def _resolve_target(
     age_window_days: int,
     resolved_at: datetime,
     owner: str,
+    resolved_regime: str = "released",
 ) -> TargetResult:
+    if resolved_regime not in {"dev-build", "released"}:
+        raise VersionsError(f"resolved_regime must be 'dev-build' or 'released', got {resolved_regime!r}")
     source_tables = _target_sources(target)
     if not source_tables:
         raise VersionsError(f"target {target_id!r} has no configured registry sources")
     constraint = str(target["constraint"])
-    cutoff = resolved_at - timedelta(days=age_window_days)
+    # KI-229: the window is this target's effective one (its own value, else the
+    # project's/root's). `0` is "no minimum age": the cutoff is the resolution
+    # instant, so every candidate is eligible and the record still carries a real
+    # timestamp for the uv/npm exclusion arithmetic.
+    no_minimum_age = age_window_days == 0
+    cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
+    oci_source = source_tables.get("oci")
+    internal = bool(oci_source.get("internal", False)) if isinstance(oci_source, dict) else False
+    # Recorded ONLY for a DECLARED OPT-OUT. Recording the digest is the default and is
+    # implied by an `.oci` table that does not say `digest = false`; emitting
+    # `record_digest: true` for every semver OCI target would churn every committed record
+    # without telling a reviewer anything the declaration does not already say.
+    record_digest = (
+        False
+        if isinstance(oci_source, dict)
+        and oci_source.get("selection", "semver") == "semver"
+        and oci_source.get("digest", True) is False
+        else None
+    )
+    digest_reason = str(oci_source["reason"]) if isinstance(oci_source, dict) and record_digest is False else None
+
+    def apply_digest_policy(source_type: str, candidate: Candidate) -> Candidate:
+        if source_type == "oci" and record_digest is False:
+            return replace(candidate, digest=None)
+        return candidate
+
     override = target.get("version")
     selected: dict[str, Candidate] = {}
     try:
-        oci_source = source_tables.get("oci")
         if isinstance(oci_source, dict) and oci_source.get("selection", "semver") == "rolling":
+            if oci_source.get("digest", True) is False:
+                raise VersionsError(f"target {target_id!r} rolling OCI selection cannot opt out of digest recording")
             if set(source_tables) != {"oci"} or target.get("mode") != "single" or constraint != "*":
                 raise VersionsError(
                     f"target {target_id!r} rolling OCI selection requires one OCI source, mode='single', and constraint='*'"
@@ -541,18 +892,27 @@ def _resolve_target(
             if override is not None:
                 raise VersionsError(f"target {target_id!r} rolling OCI selection does not support exact overrides")
             candidate = oci_rolling_candidate(oci_source)
-            if candidate.released_at > cutoff:
-                warning = _age_evidence_warning(owner, target_id, candidate)
-                warning_text = f"; {warning}" if warning else ""
-                raise VersionsError(
-                    f"target {target_id!r} rolling OCI tag {candidate.tag!r} is newer than the "
-                    f"{age_window_days}-day age cutoff ({_timestamp(candidate.released_at)} > "
-                    f"{_timestamp(cutoff)}){warning_text}"
+            if not no_minimum_age and candidate.released_at > cutoff:
+                # KI-230: measure the SemVer ceiling before offering the switch.
+                semver_template = _rolling_semver_template(str(oci_source["tag"]))
+                cap_status = (
+                    _oci_match_cap_status(oci_source, semver_template, constraint)
+                    if semver_template is not None else (None, "no-template")
+                )
+                raise _too_young_error(
+                    target_id, candidate, cutoff, age_window_days,
+                    owner=owner, subject=f"rolling OCI tag {candidate.tag!r}",
+                    resolved_at=resolved_at, rolling=True, semver_template=semver_template,
+                    cap_status=cap_status,
+                    declined_candidates=(DeclinedCandidate(owner, target_id, "oci", candidate, cutoff),),
                 )
             return TargetResult(
                 target_id=target_id, version=candidate.version, resolved_at=resolved_at,
                 age_cutoff=cutoff, sources={"oci": candidate}, override=False, reason=None,
-                expires=None, owner=owner,
+                expires=None, owner=owner, age_window_days=age_window_days,
+                record_digest=record_digest, digest_reason=digest_reason,
+                internal=internal,
+                resolved_regime=resolved_regime,
             )
         if override is not None:
             version = str(override)
@@ -561,12 +921,16 @@ def _resolve_target(
                     f"target {target_id!r} exact override {version!r} violates {constraint!r}"
                 )
             for source_type, source in source_tables.items():
-                selected[source_type] = candidate_for(source_type, source, version)
+                selected[source_type] = apply_digest_policy(
+                    source_type, candidate_for(source_type, source, version),
+                )
                 if normalized_version(selected[source_type].version) != normalized_version(version):
                     raise VersionsError(
                         f"target {target_id!r} source {source_type} does not publish exact version {version!r}"
                     )
-            too_new = [candidate for candidate in selected.values() if candidate.released_at > cutoff]
+            too_new = [] if no_minimum_age else [
+                candidate for candidate in selected.values() if candidate.released_at > cutoff
+            ]
             reason = str(target["reason"])
             expires = target.get("expires")
             if expires is not None and str(expires) <= resolved_at.date().isoformat():
@@ -575,20 +939,51 @@ def _resolve_target(
                 )
             if too_new and expires is None:
                 freshest = max(too_new, key=lambda item: item.released_at)
-                warning = _age_evidence_warning(owner, target_id, freshest)
-                warning_text = f"; {warning}" if warning else ""
-                raise VersionsError(
-                    f"target {target_id!r} override {version!r} bypasses the {age_window_days}-day age window "
-                    f"(published {_timestamp(freshest.released_at)}){warning_text}; "
-                    "set a future expires date after review"
+                # REV-C2: this is an age-window refusal like every other one, so it
+                # goes through the one builder (SPEC S2.7 "Every age-window refusal
+                # MUST state ..."). It used to hand-roll its own message, which
+                # named neither the cutoff, nor `eligible from`, nor the remedies
+                # the tool honours. The declared override is the subject here:
+                # its version is genuinely newer than the cutoff (the published
+                # timestamp is what makes it ineligible), and the missing piece is
+                # the future `expires` date that the last remedy names.
+                #
+                # The match ceiling is measured for an OCI target exactly as the
+                # SemVer no-eligible-version refusal measures it: same remedies,
+                # same vocabulary (`under`/`over`/`unknown`), same REV-C3 rule that
+                # a 429 propagates instead of being reported as an unreadable
+                # listing. A non-OCI target has no tag template, so no SemVer
+                # remedy is printed for it and nothing is fetched.
+                oci_source = source_tables.get("oci")
+                template = oci_source.get("tag") if oci_source is not None else None
+                if oci_source is not None and template is not None:
+                    semver_template = str(template)
+                    cap_status = _oci_match_cap_status(oci_source, semver_template, constraint)
+                else:
+                    semver_template, cap_status = None, (None, "no-template")
+                raise _too_young_error(
+                    target_id, freshest, cutoff, age_window_days,
+                    owner=owner, subject=f"exact override {version!r}",
+                    resolved_at=resolved_at, rolling=False,
+                    semver_template=semver_template, cap_status=cap_status,
+                    declined_candidates=tuple(
+                        DeclinedCandidate(owner, target_id, source_type, candidate, cutoff)
+                        for source_type, candidate in sorted(selected.items())
+                        if candidate.released_at > cutoff
+                    ),
                 )
             return TargetResult(
                 target_id=target_id, version=version, resolved_at=resolved_at,
                 age_cutoff=cutoff, sources=selected, override=True, reason=reason,
                 expires=str(expires) if expires is not None else None, owner=owner,
+                age_window_days=age_window_days,
+                record_digest=record_digest, digest_reason=digest_reason,
+                internal=internal,
+                resolved_regime=resolved_regime,
             )
 
         pools: dict[str, dict[str, Candidate]] = {}
+        declined: list[DeclinedCandidate] = []
         for source_type, source in source_tables.items():
             # A single-source OCI target needs only the newest age-eligible tag,
             # so let the scan stop there instead of fetching every tag's
@@ -598,26 +993,56 @@ def _resolve_target(
                 else ()
             )
             records = candidates(source_type, source, constraint, *scan_args)
+            records = {
+                key: apply_digest_policy(source_type, candidate)
+                for key, candidate in records.items()
+            }
             compatible = {
                 key: candidate for key, candidate in records.items()
                 if version_satisfies(candidate.version, constraint)
             }
-            eligible = {
+            eligible = compatible if no_minimum_age else {
                 key: candidate for key, candidate in compatible.items()
                 if candidate.released_at <= cutoff
             }
+            refused = _declined_candidates(owner, target_id, {source_type: compatible}, cutoff)
+            declined.extend(refused)
             if not eligible:
                 if not compatible:
-                    detail = "registry returned no compatible candidates"
+                    # Not an age refusal: no candidate satisfies the constraint at
+                    # all, so no age remedy applies here.
+                    raise VersionsError(
+                        f"target {target_id!r} source {source_type} has no age-eligible version: "
+                        f"registry returned no compatible candidates "
+                        f"(age_window_days={age_window_days}, cutoff={_timestamp(cutoff)})"
+                    )
+                newest = max(compatible.values(), key=lambda item: item.released_at)
+                detail = f"newest compatible release is {_timestamp(newest.released_at)}, newer than the cutoff"
+                warning = _age_evidence_warning(owner, target_id, newest)
+                if source_type == "oci":
+                    template = str(source["tag"])
+                    cap_status = _oci_match_cap_status(source, template, constraint)
                 else:
-                    newest = max(compatible.values(), key=lambda item: item.released_at)
-                    detail = f"newest compatible release is {_timestamp(newest.released_at)}, newer than the cutoff"
-                    warning = _age_evidence_warning(owner, target_id, newest)
-                    if warning:
-                        detail += f"; {warning}"
-                raise VersionsError(
+                    template, cap_status = None, (None, "no-template")
+                # KI-232: a candidate EXISTS and is merely younger than the cutoff,
+                # so this is the policy refusal (REFUSED, 4). The `not compatible`
+                # arm above is not one: nothing can satisfy the constraint, which is
+                # a declaration problem and keeps CONFIG_ERROR (2).
+                raise VersionsRefusedError(
                     f"target {target_id!r} source {source_type} has no age-eligible version: {detail} "
-                    f"(age_window_days={age_window_days}, cutoff={_timestamp(cutoff)})"
+                    f"(age_window_days={age_window_days}, cutoff={_timestamp(cutoff)}); "
+                    f"{_eligibility_text(newest, age_window_days, resolved_at)}"
+                    + _age_window_remedies(
+                        age_window_days=age_window_days, rolling=False,
+                        semver_template=template, cap_status=cap_status,
+                        newest_eligible_tag=None,
+                    )
+                    # SPEC S2.7: the weaker-evidence warning is the TAIL of this
+                    # same message, after the remedies. It used to be spliced into
+                    # the middle of the sentence, which is where the hollow
+                    # "warning last" test name came from (REV-C2).
+                    + (f"; {warning}" if warning else ""),
+                    declined_candidates=tuple(declined),
                 )
             pools[source_type] = eligible
 
@@ -630,9 +1055,23 @@ def _resolve_target(
         else:
             common = set.intersection(*(set(pool) for pool in pools.values()))
             if not common:
+                # KI-232 decision, the half that stays CONFIG_ERROR (2): this
+                # shape reaches here both when a shared version is merely too
+                # young in one source AND when the sources publish disjoint
+                # version sets, which no rerun will ever fix. A code that said
+                # "rerun after the window" for the disjoint case would be a
+                # false promise, so this refusal keeps 2 instead of claiming the
+                # age-window answer it cannot verify.
                 raise VersionsError(
                     f"aligned target {target_id!r} has no age-eligible version shared by "
-                    f"{', '.join(sorted(pools))}"
+                    f"{', '.join(sorted(pools))} "
+                    f"(age_window_days={age_window_days}, cutoff={_timestamp(cutoff)})"
+                    + _age_window_remedies(
+                        age_window_days=age_window_days, rolling=False,
+                        semver_template=None, cap_status=(None, "no-template"),
+                        newest_eligible_tag=None,
+                    ),
+                    declined_candidates=tuple(declined),
                 )
             selected_key = max(
                 common,
@@ -650,8 +1089,14 @@ def _resolve_target(
         return TargetResult(
             target_id=target_id, version=version, resolved_at=resolved_at,
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
-            expires=None, owner=owner,
+            expires=None, owner=owner, age_window_days=age_window_days,
+            declined_candidates=tuple(declined),
+            record_digest=record_digest, digest_reason=digest_reason,
+            internal=internal,
+            resolved_regime=resolved_regime,
         )
+    except RegistryRequestBudgetExceeded:
+        raise
     except RegistryError as exc:
         message = str(exc)
         if isinstance(exc, RegistryRateLimitedError):
@@ -670,6 +1115,11 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "version": result.version,
         "resolved_at": _timestamp(result.resolved_at),
         "age_cutoff": _timestamp(result.age_cutoff),
+        "age_window_days": result.age_window_days,
+        **({"internal": True} if result.internal else {}),
+        **({"resolved_regime": result.resolved_regime} if result.resolved_regime is not None else {}),
+        **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+        **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "override": result.override,
         "reason": result.reason,
         "expires": result.expires,
@@ -692,12 +1142,23 @@ def _parse_timestamp(value: str) -> datetime:
 
 
 def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
+    resolved_regime = record.get("resolved_regime")
+    if resolved_regime is not None and resolved_regime not in {"dev-build", "released"}:
+        raise ValueError("resolved_regime must be one of: dev-build, released")
+    internal = record.get("internal", False)
+    if type(internal) is not bool:
+        raise ValueError("internal must be a boolean")
     return TargetResult(
         target_id=record["target_id"], version=record["version"],
         resolved_at=_parse_timestamp(record["resolved_at"]),
         age_cutoff=_parse_timestamp(record["age_cutoff"]),
         override=bool(record["override"]), reason=record["reason"], expires=record["expires"],
         owner=record["owner"],
+        age_window_days=int(record.get("age_window_days", DEFAULT_AGE_WINDOW_DAYS)),
+        record_digest=record.get("record_digest"),
+        digest_reason=record.get("digest_reason"),
+        internal=internal,
+        resolved_regime=resolved_regime,
         sources={
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
@@ -739,9 +1200,12 @@ class _ResumeStore:
             pass
 
     @staticmethod
-    def fingerprint(target: Mapping[str, object], age_window_days: int, owner: str) -> str:
+    def fingerprint(
+        target: Mapping[str, object], age_window_days: int, owner: str,
+        resolved_regime: str = "released",
+    ) -> str:
         declared = {key: value for key, value in target.items() if key != "resolved"}
-        text = json.dumps([declared, age_window_days, owner], sort_keys=True, default=str)
+        text = json.dumps([declared, age_window_days, owner, resolved_regime], sort_keys=True, default=str)
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     @staticmethod
@@ -776,15 +1240,105 @@ class _ResumeStore:
         self.entries[self._key(owner, result.target_id)] = {
             "fingerprint": fingerprint, "result": _result_record(result),
         }
+        self.save()
+
+    def save(self) -> bool:
+        """Persist current entries, returning whether the resume file was written."""
         if not self.persist:
-            return
+            return False
         try:
             _write_text_atomic(self.path, json.dumps({"schema": 1, "entries": self.entries}, indent=1, sort_keys=True) + "\n")
         except OSError:
-            pass
+            return False
+        return True
 
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
+
+    def finish_successful_resolve(
+        self,
+        root_results: Mapping[str, TargetResult],
+        project_results: Mapping[str, Mapping[str, TargetResult]],
+        *,
+        target_ids: set[str] | None,
+    ) -> None:
+        if target_ids is None:
+            # An unfiltered resolve covers the whole configured target set, so it can clear the cache.
+            self.clear()
+            return
+        for target_id in root_results:
+            self.entries.pop(self._key("root", target_id), None)
+        for owner, results in project_results.items():
+            for target_id in results:
+                self.entries.pop(self._key(owner, target_id), None)
+        if self.entries:
+            self.save()
+        else:
+            self.clear()
+
+
+TargetFailure = tuple[str, str | None, Exception]
+"""One blocker a version sweep collected: ``(owner, target_id, error)``.
+
+``target_id`` is ``None`` when the blocker covers the project as a whole (a
+manifest contradiction lists every affected target at once) rather than one
+target.
+"""
+
+
+def _report_sweep_failures(
+    failures: list[TargetFailure],
+    *,
+    additional_declined_candidates: tuple[DeclinedCandidate, ...] = (),
+) -> None:
+    """Raise one report naming every blocker a sweep collected (KI-232 item 2).
+
+    A sweep used to stop at the first blocker, so an operator learned about one
+    per run; KI-176 set the aggregate shape for manifest targets (report every
+    target in one run, one non-zero exit). The collected targets keep resolving,
+    and whatever resolved still enters the interrupted-run resume cache -- that
+    cache lives in the user cache directory and is not a configured file, which
+    is why "refuse before writing" (no config edit, no native output) still
+    holds.
+
+    A single blocker re-raises its own error unchanged: a wrapper adds nothing,
+    and the per-target message already states the cutoff, the eligibility and
+    the remedies (SPEC S2.7).
+
+    A mixed sweep reports ``CONFIG_ERROR`` (2), and only an all-refusal sweep
+    reports ``REFUSED`` (4). Exit 4 tells a consumer "rerun after the window
+    succeeds"; that is a claim about every blocker, so one declaration problem
+    in the same report makes it false (D-180 records the rule).
+    """
+    if not failures:
+        return
+    if len(failures) == 1:
+        failure = failures[0][2]
+        failure.declined_candidates = tuple(failure.declined_candidates) + additional_declined_candidates
+        raise failure
+    refused_only = all(isinstance(error, VersionsRefusedError) for _owner, _target_id, error in failures)
+    lines = [
+        f"- {owner}/{target_id}: {error}" if target_id is not None else f"- {owner}: {error}"
+        for owner, target_id, error in failures
+    ]
+    lead = (
+        f"{len(failures)} version target(s) refused by the age window, so nothing was written; "
+        "a rerun after the window resolves every one of them"
+        if refused_only else (
+            f"{len(failures)} version target(s) could not be resolved, so nothing was written; "
+            "at least one of them needs a declaration change, so a rerun alone does not get "
+            "past this run"
+        )
+    )
+    error = f"{lead}:\n" + "\n".join(lines)
+    declined = tuple(
+        candidate
+        for _owner, _target_id, failure in failures
+        for candidate in getattr(failure, "declined_candidates", ())
+    ) + additional_declined_candidates
+    if refused_only:
+        raise VersionsRefusedError(error, declined_candidates=declined)
+    raise VersionsError(error, declined_candidates=declined)
 
 
 def _resolve_targets(
@@ -793,28 +1347,104 @@ def _resolve_targets(
     age_window_days: int,
     resolved_at: datetime,
     owner: str,
+    resolved_regime: str = "released",
     resume: _ResumeStore | None = None,
+    failures: list[TargetFailure] | None = None,
+    progress: bool = False,
 ) -> dict[str, TargetResult]:
+    """Resolve this owner's targets, collecting per-target blockers.
+
+    ``failures`` lets a whole-estate sweep (``_resolve_all_targets``) keep every
+    project's blockers in one list and report them together; without it the
+    collected blockers of this owner are raised here, as one report.
+    """
     results: dict[str, TargetResult] = {}
     reused = 0
+    collected: list[TargetFailure] = [] if failures is None else failures
+
+    def report_progress(target_id: str, status: str) -> None:
+        if progress:
+            print(
+                f"CMRU versions: target {owner}:{target_id}: {registry.request_count()} "
+                f"registry request(s) so far; {status}",
+                file=sys.stderr,
+            )
+
     for target_id, target in targets.items():
-        if not isinstance(target, dict):
-            raise VersionsError(f"target {target_id!r} is not a table")
-        usable = bool(resume) and resume.reusable(target)
-        fingerprint = _ResumeStore.fingerprint(target, age_window_days, owner) if usable else ""
-        cached = resume.get(owner, target_id, fingerprint) if usable else None
-        if cached is not None:
-            results[target_id] = cached
-            reused += 1
-            continue
-        results[target_id] = _resolve_target(
-            target_id, target, age_window_days=age_window_days,
-            resolved_at=resolved_at, owner=owner,
-        )
-        if usable:
-            resume.put(owner, fingerprint, results[target_id])
+        try:
+            if not isinstance(target, dict):
+                raise VersionsError(f"target {target_id!r} is not a table")
+            # KI-229: the window this target is actually judged by. It is part of the
+            # resume fingerprint, so editing a target's window invalidates its cache
+            # entry instead of silently reusing a result resolved under the old one.
+            effective_window = _target_age_window(target, age_window_days)
+            usable = bool(resume) and resume.reusable(target)
+            fingerprint = _ResumeStore.fingerprint(
+                target, effective_window, owner, resolved_regime,
+            ) if usable else ""
+            cached = resume.get(owner, target_id, fingerprint) if usable else None
+            oci_declaration = target.get("oci")
+            expected_record_digest = (
+                bool(oci_declaration.get("digest", True))
+                if isinstance(oci_declaration, dict)
+                and oci_declaration.get("selection", "semver") == "semver"
+                else None
+            )
+            expected_digest_reason = (
+                str(oci_declaration["reason"])
+                if isinstance(oci_declaration, dict) and expected_record_digest is False else None
+            )
+            expected_internal = (
+                isinstance(oci_declaration, dict)
+                and oci_declaration.get("internal", False) is True
+            )
+            if cached is not None and (
+                cached.record_digest != expected_record_digest
+                or cached.digest_reason != expected_digest_reason
+                or cached.internal != expected_internal
+                or cached.resolved_regime != resolved_regime
+            ):
+                # Resume records written before digest recording was added do not
+                # carry the policy or semver OCI manifest digest. Resolve those
+                # targets again instead of committing an incomplete cached result.
+                cached = None
+            if cached is not None:
+                results[target_id] = cached
+                reused += 1
+                report_progress(target_id, "reused")
+                continue
+            resolve_context = (
+                {"resolved_regime": resolved_regime}
+                if resolved_regime != "released" else {}
+            )
+            results[target_id] = _resolve_target(
+                target_id, target, age_window_days=effective_window,
+                resolved_at=resolved_at, owner=owner, **resolve_context,
+            )
+            if usable:
+                resume.put(owner, fingerprint, results[target_id])
+        except RegistryRequestBudgetExceeded:
+            report_progress(target_id, "fresh resolution stopped by request budget")
+            raise
+        except (VersionsPrerequisiteError, VersionsOperationError):
+            # 3, 5 and 1 are answers about the run, not about this target: a
+            # registry that could not be read, a 429, or an operation that failed
+            # after it started. Each stops the sweep. A partial report must not
+            # hide the retry-after answer (KI-121), and the collect rule must not
+            # turn exit 5 into a mixed report that exits 2/4.
+            report_progress(target_id, "fresh resolution failed")
+            raise
+        except (VersionsError, ValueError) as exc:
+            # KI-232 item 2: a declaration problem or an age-window refusal is a
+            # per-target blocker. Keep sweeping so one run names them all.
+            collected.append((owner, target_id, exc))
+            report_progress(target_id, "fresh resolution failed")
+        else:
+            report_progress(target_id, "freshly resolved")
     if reused:
         print(f"cmru versions: reused {reused} target(s) from an earlier interrupted run ({owner})", file=sys.stderr)
+    if failures is None:
+        _report_sweep_failures(collected)
     return results
 
 
@@ -835,6 +1465,25 @@ def _selected_projects(forge: ForgeConfig, context: InvocationContext, target: o
         )
     except TargetSelectionError as exc:
         raise VersionsError(str(exc)) from exc
+
+
+def _selected_version_target_ids(
+    forge: ForgeConfig, projects: list[str], requested: list[str] | None,
+) -> set[str] | None:
+    """Validate repeated ``--target`` IDs within the already selected projects."""
+    if not requested:
+        return None
+    valid: set[str] = set()
+    for project_name in projects:
+        valid.update(_target_declarations_for_project(forge, project_name))
+    unknown = sorted(set(requested) - valid)
+    if unknown:
+        valid_text = ", ".join(sorted(valid)) if valid else "(none)"
+        raise VersionsError(
+            f"unknown --target ID(s) {', '.join(unknown)}; valid target IDs for the selected "
+            f"project(s): {valid_text}"
+        )
+    return set(requested)
 
 
 def _project_root(forge: ForgeConfig, name: str) -> Path:
@@ -892,6 +1541,15 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
     recorded_version = current.get("version") if isinstance(current, dict) else current
     recorded_sources = current.get("sources", {}) if isinstance(current, dict) else {}
     matches = recorded_version == result.version
+    if matches and result.record_digest is not None:
+        matches = (
+            isinstance(current, dict)
+            and current.get("record_digest") is result.record_digest
+            and (
+                result.record_digest is not False
+                or current.get("digest_reason") == result.digest_reason
+            )
+        )
     if matches:
         for source_type, candidate in result.sources.items():
             if candidate.digest is None:
@@ -911,6 +1569,9 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
         "reason": result.reason,
         "expires": result.expires,
         "resolved_at": _timestamp(result.resolved_at),
+        "age_window_days": result.age_window_days,
+        **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+        **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "age_cutoff": _timestamp(result.age_cutoff),
         "sources": {
             source_type: {
@@ -1025,11 +1686,89 @@ def _safe_relative_path(root: Path, value: str, *, label: str) -> Path:
     return candidate
 
 
+class _MissingTemplateTarget(RuntimeError):
+    def __init__(self, target_id: object):
+        super().__init__(str(target_id))
+        self.target_id = str(target_id)
+
+
+class _TemplateTargets(dict):
+    def __init__(self, values: Mapping[str, object], target_selection: set[str] | None):
+        super().__init__(values)
+        self.target_selection = target_selection
+
+    def __getitem__(self, target_id):
+        if self.target_selection is not None and target_id not in self:
+            raise _MissingTemplateTarget(target_id)
+        return super().__getitem__(target_id)
+
+    def get(self, target_id, default=None):
+        # A default argument does not excuse a missing target in a narrowed resolve.
+        if self.target_selection is not None and target_id not in self:
+            raise _MissingTemplateTarget(target_id)
+        return super().get(target_id, default)
+
+
+def _template_target_from_state(
+    state: Mapping[str, object], declaration: Mapping[str, object], owner: str | None,
+) -> dict[str, object] | None:
+    if not isinstance(state.get("version"), str):
+        return None
+    raw_sources = state.get("sources", {})
+    sources: dict[str, dict[str, object]] = {}
+    if isinstance(raw_sources, dict):
+        for source_type, raw_source in sorted(raw_sources.items()):
+            if not isinstance(raw_source, dict):
+                continue
+            sources[source_type] = {
+                "version": raw_source.get("version"),
+                "released_at": raw_source.get("released_at"),
+                "age_source": raw_source.get("age_source"),
+                **({"tag": raw_source["tag"]} if "tag" in raw_source else {}),
+                **({"digest": raw_source["digest"]} if "digest" in raw_source else {}),
+            }
+    return {
+        "version": state["version"],
+        "override": declaration.get("version") is not None,
+        "reason": state.get("provenance", declaration.get("reason")),
+        "expires": declaration.get("expires"),
+        "owner": owner,
+        "age_cutoff": state.get("age_cutoff"),
+        "sources": sources,
+    }
+
+
+def _template_target_from_oci_record(
+    record: Mapping[str, object], declaration: Mapping[str, object], owner: str | None,
+) -> dict[str, object] | None:
+    if not isinstance(record.get("version"), str):
+        return None
+    source = {
+        "version": record.get("version"),
+        "released_at": record.get("released_at"),
+        "age_source": record.get("age_source"),
+        **({"tag": record["tag"]} if "tag" in record else {}),
+        **({"digest": record["digest"]} if "digest" in record else {}),
+    }
+    return {
+        "version": record["version"],
+        "override": declaration.get("version") is not None,
+        "reason": record.get("reason", declaration.get("reason")),
+        "expires": declaration.get("expires"),
+        "owner": owner,
+        "age_cutoff": None,
+        "sources": {"oci": source},
+    }
+
+
 def _template_artifacts(
     project_root: Path,
     outputs: Mapping[str, Mapping[str, str]],
     results: Mapping[str, TargetResult],
     date_string: str,
+    *,
+    extra_targets: Mapping[str, Mapping[str, object]] | None = None,
+    target_selection: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
     if not outputs:
         return []
@@ -1040,29 +1779,34 @@ def _template_artifacts(
             "configured [versions.outputs] require Jinja2; install CMRU with its "
             "versions-templates extra"
         ) from exc
+    target_context = {
+        target_id: {
+            "version": result.version,
+            "override": result.override,
+            "reason": result.reason,
+            "expires": result.expires,
+            **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+            **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
+            "owner": result.owner,
+            "age_cutoff": _timestamp(result.age_cutoff),
+            "sources": {
+                source_type: {
+                    "version": item.version,
+                    "released_at": _timestamp(item.released_at),
+                    "age_source": item.age_source,
+                    "tag": item.tag,
+                    "digest": item.digest,
+                }
+                for source_type, item in sorted(result.sources.items())
+            },
+        }
+        for target_id, result in sorted(results.items())
+    }
+    for target_id, target in (extra_targets or {}).items():
+        target_context.setdefault(target_id, dict(target))
     context = {
         "resolved_at": max((_timestamp(item.resolved_at) for item in results.values()), default=None),
-        "targets": {
-            target_id: {
-                "version": result.version,
-                "override": result.override,
-                "reason": result.reason,
-                "expires": result.expires,
-                "owner": result.owner,
-                "age_cutoff": _timestamp(result.age_cutoff),
-                "sources": {
-                    source_type: {
-                        "version": item.version,
-                        "released_at": _timestamp(item.released_at),
-                        "age_source": item.age_source,
-                        "tag": item.tag,
-                        "digest": item.digest,
-                    }
-                    for source_type, item in sorted(result.sources.items())
-                },
-            }
-            for target_id, result in sorted(results.items())
-        },
+        "targets": _TemplateTargets(target_context, target_selection),
     }
     environment = Environment(undefined=StrictUndefined, autoescape=False)
     artifacts: list[tuple[Path, str]] = []
@@ -1078,6 +1822,12 @@ def _template_artifacts(
             raise VersionsError(f"could not read version template {output_id!r}: {exc}") from exc
         try:
             rendered = environment.from_string(source).render(**context)
+        except _MissingTemplateTarget as exc:
+            selection = ", ".join(sorted(target_selection or ()))
+            raise VersionsError(
+                f"could not render version output {output_id!r}: target {exc.target_id!r} "
+                f"has no resolved state or prior OCI record in the narrowed --target selection [{selection}]"
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             # The one justified broad catch (CMRU-C): the render evaluates
             # user-authored template expressions, which may raise anything
@@ -1101,6 +1851,8 @@ def _native_output_files(
     now: datetime,
     outputs: Mapping[str, Mapping[str, str]],
     oci_results: Mapping[str, TargetResult] | None = None,
+    target_ids: set[str] | None = None,
+    target_owners: Mapping[str, str] | None = None,
 ) -> list[tuple[Path, str]]:
     files: list[tuple[Path, str]] = []
     date_string = now.astimezone(timezone.utc).strftime("%Y%m%d")
@@ -1120,32 +1872,83 @@ def _native_output_files(
                     "released_at": _timestamp(candidate.released_at),
                     "age_source": candidate.age_source,
                     "reason": result.reason,
+                    **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+                    **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
                     **({"digest": candidate.digest} if candidate.digest else {}),
                 }
 
-    if oci_items:
+    stable_oci_path: Path | None = None
+    previous_oci_targets: dict[str, object] = {}
+    dated_oci_targets: dict[str, object] = {}
+    oci_paths: tuple[Path, Path] | None = None
+    if oci_items or target_ids is None or outputs and target_ids is not None:
+        stable_oci_path = _safe_relative_path(project_root, "versions/oci-images.json", label="generated OCI path")
+    if oci_items or target_ids is None:
+        assert stable_oci_path is not None
+        oci_paths = (
+            _safe_relative_path(project_root, f"versions/oci-images-{date_string}.json", label="generated OCI path"),
+            stable_oci_path,
+        )
+    paths_to_check = oci_paths or ((stable_oci_path,) if stable_oci_path is not None else ())
+    for path in paths_to_check:
+        if not path.exists():
+            continue
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}") from exc
+        if not isinstance(previous, dict) or previous.get("generated_by") != "cmru versions resolve":
+            raise VersionsError(f"refusing to overwrite an OCI output not generated by CMRU: {path}")
+        previous_targets = previous.get("targets", {})
+        if not isinstance(previous_targets, dict):
+            raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}")
+        if path == stable_oci_path:
+            previous_oci_targets = previous_targets
+        else:
+            dated_oci_targets = previous_targets
+
+    if not previous_oci_targets:
+        previous_oci_targets = dated_oci_targets
+
+    if oci_items or target_ids is None:
+        assert oci_paths is not None
+        merged_oci_items = {**previous_oci_targets, **oci_items} if target_ids is not None else oci_items
         payload = {
             "schema_version": 1,
             "generated_by": "cmru versions resolve",
             "resolved_at": _timestamp(now),
-            "targets": oci_items,
+            "targets": merged_oci_items,
         }
         content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        oci_paths = (
-            _safe_relative_path(project_root, f"versions/oci-images-{date_string}.json", label="generated OCI path"),
-            _safe_relative_path(project_root, "versions/oci-images.json", label="generated OCI path"),
-        )
-        for path in oci_paths:
-            if path.exists():
-                try:
-                    previous = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    raise VersionsError(f"refusing to overwrite an unrecognized OCI output: {path}") from exc
-                if not isinstance(previous, dict) or previous.get("generated_by") != "cmru versions resolve":
-                    raise VersionsError(f"refusing to overwrite an OCI output not generated by CMRU: {path}")
-        files.extend((path, content) for path in oci_paths)
+        files.extend((path, content) for path in oci_paths if oci_items or path.exists())
 
-    files.extend(_template_artifacts(project_root, outputs, results, date_string))
+    template_targets: dict[str, dict[str, object]] = {}
+    owners = target_owners or {}
+    for target_id, declaration in declarations.items():
+        if target_id in results or not isinstance(declaration, Mapping):
+            continue
+        state = declaration.get("resolved")
+        if isinstance(state, dict):
+            context_target = _template_target_from_state(state, declaration, owners.get(target_id))
+            if context_target is not None:
+                template_targets[target_id] = context_target
+    template_oci_targets = (
+        oci_items if target_ids is None else {**previous_oci_targets, **oci_items}
+    )
+    for target_id, record in template_oci_targets.items():
+        if target_id in results or target_id in template_targets or not isinstance(record, dict):
+            continue
+        declaration = declarations.get(target_id, {})
+        if not isinstance(declaration, Mapping):
+            declaration = {}
+        context_target = _template_target_from_oci_record(record, declaration, owners.get(target_id))
+        if context_target is not None:
+            template_targets[target_id] = context_target
+
+    files.extend(_template_artifacts(
+        project_root, outputs, results, date_string,
+        extra_targets=template_targets, target_selection=target_ids,
+    ))
     _assert_unique_output_paths(files)
     return files
 
@@ -1163,6 +1966,7 @@ def _compile_python_constraints(
     project_root: Path,
     results: Mapping[str, TargetResult],
     declarations: Mapping[str, Mapping[str, object]],
+    required_pypi_target_ids: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
     selected: dict[str, tuple[str, str, TargetResult, Mapping[str, str]]] = {}
     for target_id, result in results.items():
@@ -1182,6 +1986,14 @@ def _compile_python_constraints(
         selected[name] = (candidate.version, target_id, result, source)
     if not selected:
         return []
+    if required_pypi_target_ids is not None:
+        selected_pypi = {item[1] for item in selected.values()}
+        unselected_pypi = sorted(required_pypi_target_ids - selected_pypi)
+        if unselected_pypi:
+            raise VersionsError(
+                "cannot regenerate Python constraints for a narrowed --target selection; "
+                f"unselected PyPI target(s): {', '.join(unselected_pypi)}"
+            )
 
     registries = {str(item[3]["registry"]).rstrip("/") for item in selected.values()}
     if len(registries) != 1:
@@ -1263,12 +2075,12 @@ def _compile_python_constraints(
         f"{name}=={version}" for name, (version, _target_id, _result, _source) in sorted(selected.items())
     ) + "\n"
     try:
-        completed = subprocess.run(
+        completed = run_process(
             command,
             cwd=project_root,
             input=requirements,
             text=True,
-            capture_output=True,
+            capture=True,
             check=False,
             env=environment,
             timeout=900,
@@ -1321,20 +2133,60 @@ def _apply_resolved_state(path: Path, results: Mapping[str, TargetResult]) -> No
 
 def _render_report(records: list[dict]) -> str:
     if not records:
-        return "No version targets are configured. Run cmru versions init after declaring project dependencies."
-    headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE SOURCE")
+        return "No version targets are configured. Run cmru versions adopt after declaring project dependencies."
+    has_digest_policy = any(record.get("record_digest") is not None for record in records)
+    headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE WINDOW", "AGE SOURCE")
+    if has_digest_policy:
+        headers += ("RECORD DIGEST", "DIGEST REASON")
     rows = []
     for record in records:
         age_sources = ",".join(sorted({source["age_source"] for source in record["sources"].values()}))
-        rows.append((
+        # KI-229: the window that was actually applied, so a target's own
+        # `age_window_days = 0` (no minimum age) is visible in review.
+        row = (
             str(record["owner"]), str(record["target"]), str(record["recorded_version"] or "—"),
-            str(record["eligible_version"]), str(record["status"]), age_sources,
-        ))
+            str(record["eligible_version"]), str(record["status"]),
+            f"{record['age_window_days']}d", age_sources,
+        )
+        if has_digest_policy:
+            row += (
+                "—" if record.get("record_digest") is None else "yes" if record["record_digest"] else "no",
+                str(record.get("digest_reason") or "—"),
+            )
+        rows.append(row)
     widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
     lines = ["  ".join(headers[i].ljust(widths[i]) for i in range(len(headers)))]
     lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
     lines.extend("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows)
     return "\n".join(lines)
+
+
+def _render_declined_report(records: list[dict[str, str]]) -> str:
+    if not records:
+        return ""
+    headers = ("OWNER", "TARGET", "SOURCE", "CANDIDATE", "RELEASED", "CUTOFF", "RULE")
+    rows = [(
+        item["owner"], item["target"], item["source"], item["version"],
+        item["released_at"], item["age_cutoff"], item["rule"],
+    ) for item in records]
+    widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
+    lines = ["DECLINED CANDIDATES"]
+    lines.append("  ".join(headers[i].ljust(widths[i]) for i in range(len(headers))))
+    lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
+    lines.extend("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows)
+    return "\n".join(lines)
+
+
+def _result_declines(
+    root_results: Mapping[str, TargetResult],
+    project_results: Mapping[str, Mapping[str, TargetResult]],
+) -> list[dict[str, str]]:
+    items = [item for result in root_results.values() for item in result.declined_candidates]
+    items.extend(
+        item for results in project_results.values()
+        for result in results.values() for item in result.declined_candidates
+    )
+    return _declined_candidate_records(items)
 
 
 def _resolve_context(config_arg: str | None) -> tuple[InvocationContext, ForgeConfig]:
@@ -1360,7 +2212,7 @@ def _resolve_context(config_arg: str | None) -> tuple[InvocationContext, ForgeCo
 
 
 
-def _versions_init(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -> list[str]:
+def _versions_adopt(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -> list[str]:
     summaries: list[str] = []
     pending: dict[Path, tuple[str, str]] = {}
     for name in projects:
@@ -1422,7 +2274,11 @@ def _versions_init(forge: ForgeConfig, projects: list[str], *, dry_run: bool) ->
                     )
                 shared.append(target_id)
                 continue
-            targets[target_id] = {"mode": "single", "constraint": constraint, family: source}
+            targets[target_id] = {
+                "mode": "single",
+                "constraint": constraint,
+                family: source,
+            }
             added.append(target_id)
         if not added:
             if shared:
@@ -1953,8 +2809,8 @@ def _run_npm(
             age_exclusions.append(name)
     if age_exclusions:
         try:
-            version_probe = subprocess.run(
-                ["npm", "--version"], cwd=project_root, text=True, capture_output=True,
+            version_probe = run_process(
+                ["npm", "--version"], cwd=project_root, text=True, capture=True,
                 check=False, timeout=20,
             )
         except FileNotFoundError as exc:
@@ -1973,8 +2829,8 @@ def _run_npm(
         if npm_config is not None:
             command.extend(("--userconfig", str(npm_config)))
         try:
-            completed = subprocess.run(
-                command, cwd=project_root, text=True, capture_output=True, check=False, timeout=900,
+            completed = run_process(
+                command, cwd=project_root, text=True, capture=True, check=False, timeout=900,
             )
         except FileNotFoundError as exc:
             raise VersionsPrerequisiteError("npm targets require npm on PATH") from exc
@@ -2031,9 +2887,9 @@ def _temporary_netrc(
 def _go_workspace_files(project_root: Path, environment: Mapping[str, str]) -> list[Path]:
     """Ask Go which workspace it will use and return every mutable workspace file."""
     try:
-        completed = subprocess.run(
+        completed = run_process(
             ["go", "env", "GOWORK"], cwd=project_root, text=True,
-            capture_output=True, check=False, timeout=20, env=dict(environment),
+            capture=True, check=False, timeout=20, env=dict(environment),
         )
     except FileNotFoundError as exc:
         raise VersionsPrerequisiteError("Go targets require go on PATH") from exc
@@ -2091,8 +2947,8 @@ def _run_go(
             for workspace_path in _go_workspace_files(project_root, environment):
                 transaction.track(workspace_path)
         try:
-            completed = subprocess.run(
-                command, cwd=project_root, text=True, capture_output=True, check=False,
+            completed = run_process(
+                command, cwd=project_root, text=True, capture=True, check=False,
                 timeout=900, env=environment,
             )
         except FileNotFoundError as exc:
@@ -2219,9 +3075,15 @@ def _resolve_all_for_command(
     *,
     resolved_at: datetime,
     resume: _ResumeStore | None = None,
+    target_ids: set[str] | None = None,
+    progress: bool = False,
+    resolved_regime: str = "released",
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     try:
-        return _resolve_all_targets(forge, projects, resolved_at=resolved_at, resume=resume)
+        return _resolve_all_targets(
+            forge, projects, resolved_at=resolved_at, resume=resume,
+            target_ids=target_ids, progress=progress, resolved_regime=resolved_regime,
+        )
     except VersionsRateLimitedError as exc:
         if resume is None:
             raise
@@ -2244,36 +3106,70 @@ def _resolve_all_targets(
     *,
     resolved_at: datetime,
     resume: _ResumeStore | None,
+    target_ids: set[str] | None = None,
+    progress: bool = False,
+    resolved_regime: str = "released",
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
         root_targets = {}
+    if target_ids is not None:
+        root_targets = {key: value for key, value in root_targets.items() if key in target_ids}
+    # KI-232 item 2: every selected project is swept, and every blocker is
+    # reported in one run with its own per-target reason. `_run_resolve` writes
+    # only after this returns, so a report still means nothing was written.
+    failures: list[TargetFailure] = []
     root_results = _resolve_targets(
         root_targets,
         age_window_days=_age_window(forge.versions),
         resolved_at=resolved_at,
         owner="root",
+        resolved_regime=resolved_regime,
         resume=resume,
+        failures=failures,
+        progress=progress,
     )
     project_results: dict[str, dict[str, TargetResult]] = {}
     declarations: dict[str, dict[str, dict[str, object]]] = {}
     for name in projects:
         declarations[name] = _target_declarations_for_project(forge, name)
         local_targets = _local_target_overlays(forge, name)
+        if target_ids is not None:
+            local_targets = {key: value for key, value in local_targets.items() if key in target_ids}
         versions = _versions_for_project(forge, name)
+        # `_resolve_targets` raises a prerequisite/operation error itself and puts
+        # a collected per-target blocker in `failures`, so nothing here may
+        # intercept either: a broken project declaration is not a per-target
+        # blocker, and it keeps aborting the sweep as before.
         project_results[name] = _resolve_targets(
             local_targets,
             age_window_days=_age_window(versions),
             resolved_at=resolved_at,
             owner=name,
+            resolved_regime=resolved_regime,
             resume=resume,
+            failures=failures,
+            progress=progress,
         )
-        _validate_manifest_target_compatibility(
-            _project_root(forge, name),
-            {**root_results, **project_results[name]},
-            declarations[name],
-            discovery=versions.get("discovery", {}),
-        )
+        try:
+            # The manifest check is project-scoped: a project whose manifest
+            # contradicts its resolved targets must not hide another project's
+            # blockers, so it is collected with the project as its owner.
+            _validate_manifest_target_compatibility(
+                _project_root(forge, name),
+                {**root_results, **project_results[name]},
+                declarations[name],
+                discovery=versions.get("discovery", {}),
+            )
+        except VersionsError as exc:
+            failures.append((name, None, exc))
+    completed_declines = tuple(
+        item for result in root_results.values() for item in result.declined_candidates
+    ) + tuple(
+        item for results in project_results.values()
+        for result in results.values() for item in result.declined_candidates
+    )
+    _report_sweep_failures(failures, additional_declined_candidates=completed_declines)
     return root_results, project_results, declarations
 
 
@@ -2346,12 +3242,32 @@ def _run_resolve(
     projects: list[str],
     *,
     dry_run: bool,
+    target_ids: set[str] | None = None,
+    resolved_regime: str = "released",
 ) -> list[str]:
     resolved_at = datetime.now(timezone.utc).replace(microsecond=0)
     resume = _ResumeStore(_resume_path(context.config_path), resolved_at, persist=not dry_run)
-    root_results, project_results, declarations = _resolve_all_for_command(
-        forge, projects, resolved_at=resolved_at, resume=resume,
-    )
+    try:
+        root_results, project_results, declarations = _resolve_all_for_command(
+            forge, projects, resolved_at=resolved_at, resume=resume,
+            target_ids=target_ids, progress=registry.request_budget_enabled(),
+            resolved_regime=resolved_regime,
+        )
+    except RegistryRequestBudgetExceeded as exc:
+        saved = len(resume.entries)
+        wrote_resume = resume.save()
+        # _run_versions rejects request budgets with --dry-run before this path.
+        if wrote_resume:
+            resume_note = f"resume data for {saved} target(s) is available at {resume.path}"
+        else:
+            resume_note = f"could not write resume data for {saved} target(s) to {resume.path}"
+        raise VersionsRequestBudgetExceeded(
+            exc.budget,
+            exc.requests,
+            resume.path,
+            f"registry request budget {exc.budget} reached after {exc.requests} registry request(s); "
+            f"{resume_note}; rerun the same command to continue",
+        ) from exc
     _emit_age_evidence_warnings(root_results, project_results)
     if dry_run:
         records = _recorded_versions(forge, root_results, project_results, declarations)
@@ -2379,6 +3295,21 @@ def _run_resolve(
         native_results_by_project[name], oci_results_by_project[name] = _native_results_for_project(
             forge, name, project_root, results_by_project[name], declarations[name],
         )
+        local_target_ids = set(_local_target_overlays(forge, name))
+        target_owners = {
+            target_id: name if target_id in local_target_ids else "root"
+            for target_id in declarations[name]
+        }
+        required_pypi_target_ids = None
+        if target_ids is not None:
+            project_has_python = _project_has_python_manifest(project_root)
+            required_pypi_target_ids = {
+                target_id
+                for target_id, declaration in declarations[name].items()
+                if isinstance(declaration, Mapping)
+                and isinstance(declaration.get("pypi"), Mapping)
+                and (target_id in local_target_ids or project_has_python)
+            }
         prepared_native[name] = _native_output_files(
             project_root,
             results_by_project[name],
@@ -2386,12 +3317,15 @@ def _run_resolve(
             now=resolved_at,
             outputs=outputs_by_project[name],
             oci_results=oci_results_by_project[name],
+            target_ids=target_ids,
+            target_owners=target_owners,
         )
         prepared_native[name].extend(
             _compile_python_constraints(
                 project_root,
                 native_results_by_project[name].get("pypi", {}),
                 declarations[name],
+                required_pypi_target_ids,
             )
         )
         _assert_unique_output_paths(prepared_native[name])
@@ -2474,7 +3408,7 @@ def _run_resolve(
         transaction.rollback()
         raise
 
-    resume.clear()
+    resume.finish_successful_resolve(root_results, project_results, target_ids=target_ids)
     records = _recorded_versions(forge, root_results, project_results, declarations)
     for record in records:
         record["recorded_version"] = record["eligible_version"]
@@ -2494,26 +3428,45 @@ def versions_cli():
         "Resolve declared package versions under a supply-chain age window.",
         expected_exceptions=(VersionsOperationError, OSError),
     )
-    for action in ("init", "resolve", "check"):
+    for action in ("adopt", "resolve", "preview"):
         options = [OptionSpec(
             ("--config",),
             f"path to {PROJECT_CONFIG_FILENAME} or {ORCHESTRATION_CONFIG_FILENAME}",
             metavar="FILE", parser_kwargs={"default": None},
         )]
+        if action == "resolve":
+            options.extend((
+                OptionSpec(
+                    ("--dev-build",),
+                    "record these results in the dev-build regime; `release` refuses internal targets recorded this way",
+                    parser_kwargs={"action": "store_true", "default": False},
+                ),
+                OptionSpec(
+                    ("--target",),
+                    "TARGET ID to resolve (not a project; projects are selected positionally); "
+                    "repeat to select the union",
+                    metavar="ID", parser_kwargs={"action": "append", "default": None, "dest": "target_ids"},
+                ),
+                OptionSpec(
+                    ("--request-budget",),
+                    "cap registry requests at N; if the cap interrupts resolution, keep resume data and exit 5",
+                    metavar="N", parser_kwargs={"type": int, "default": None},
+                ),
+            ))
         registry.register(VerbSpec(
             action,
             description={
-                "init": "Derive version targets from supported project manifests.",
+                "adopt": "Derive version targets from supported project manifests.",
                 "resolve": "Resolve declared versions and write their records and artifacts.",
-                "check": "Compare recorded and currently eligible versions without writing.",
+                "preview": "Compare recorded and currently eligible versions and explain declined candidates.",
             }[action],
-            group=VerbGroup.EXPLORATION.value if action == "check" else VerbGroup.MODIFICATION.value,
-            mutating=action != "check",
-            dry_run=action != "check",
+            group=VerbGroup.EXPLORATION.value if action == "preview" else VerbGroup.MODIFICATION.value,
+            mutating=action != "preview",
+            dry_run=action != "preview",
             include_confirmation=False,
             arguments=(target_argument(),),
             options=tuple(options),
-            include_json=action == "check",
+            include_json=action == "preview",
             include_progress=False,
             handler=_run_versions,
         ))
@@ -2523,13 +3476,29 @@ def versions_cli():
 def _run_versions(args, _runtime) -> int | None:
     """Run one verb; domain failures keep their documented exit codes.
 
-    5 = a registry rate limit stopped resolution (partial results saved; rerun),
-    3 = a prerequisite or registry is unavailable, 2 = invalid configuration or
-    selection, 1 = the operation failed (rendered by the library from
-    ``expected_exceptions``: :class:`VersionsOperationError`, ``OSError``).
+    5 = a registry rate limit or request budget stopped resolution (partial results saved; rerun),
+    3 = a prerequisite or registry is unavailable, 4 = an age-window refusal (the
+    release exists but is too young, so nothing was written and a rerun after the
+    window succeeds), 2 = invalid configuration or selection, 1 = the operation
+    failed (rendered by the library from ``expected_exceptions``:
+    :class:`VersionsOperationError`, ``OSError``).
     """
+    registry.reset_request_state()
     try:
+        request_budget = getattr(args, "request_budget", None)
+        if request_budget is not None:
+            if request_budget < 1:
+                raise VersionsError("--request-budget must be a positive integer")
+            if getattr(args, "dry_run", False):
+                raise VersionsError(
+                    "--request-budget cannot be combined with --dry-run because dry runs do not save resume data"
+                )
+            registry.install_request_budget(registry.RequestBudget(request_budget))
         return _dispatch_versions(args)
+    except VersionsRequestBudgetExceeded as exc:
+        raise CliFailure(
+            f"CMRU versions: {exc}", exit_code=exit_codes.RATE_LIMITED,
+        ) from exc
     except (VersionsRateLimitedError, RegistryRateLimitedError) as exc:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.RATE_LIMITED,
@@ -2540,10 +3509,19 @@ def _run_versions(args, _runtime) -> int | None:
         ) from exc
     except VersionsOperationError:
         raise
+    except VersionsRefusedError as exc:
+        # After the rate-limit and prerequisite arms on purpose: a 429 must win
+        # (it is a retryable registry answer, exit 5), and the refused class is a
+        # ``VersionsError`` subclass like the plain configuration errors below.
+        raise CliFailure(
+            f"CMRU versions: {exc}", exit_code=exit_codes.REFUSED,
+        ) from exc
     except (VersionsError, ValueError) as exc:
         raise CliFailure(
             f"CMRU versions: {exc}", exit_code=exit_codes.CONFIG_ERROR,
         ) from exc
+    finally:
+        registry.reset_request_state()
 
 
 def _dispatch_versions(args) -> int | None:
@@ -2552,24 +3530,44 @@ def _dispatch_versions(args) -> int | None:
     context = resolve_invocation_context(context_path)
     forge = load_forge_config(context.config_path)
     projects = _selected_projects(forge, context, args.target)
-    if action == "init":
-        for line in _versions_init(forge, projects, dry_run=args.dry_run):
+    if action == "adopt":
+        for line in _versions_adopt(forge, projects, dry_run=args.dry_run):
             print(line)
         return None
-    if action == "check":
+    if action == "preview":
         now = datetime.now(timezone.utc).replace(microsecond=0)
-        root_results, project_results, declarations = _resolve_all_for_command(
-            forge, projects, resolved_at=now,
-        )
+        try:
+            root_results, project_results, declarations = _resolve_all_for_command(
+                forge, projects, resolved_at=now,
+            )
+        except (VersionsError, ValueError) as exc:
+            declined = _declined_candidate_records(getattr(exc, "declined_candidates", ()))
+            if declined:
+                if args.json:
+                    print(json.dumps({
+                        "schema_version": 1, "targets": [], "declined_candidates": declined,
+                    }, indent=2, sort_keys=True))
+                else:
+                    print(_render_declined_report(declined))
+            raise
         _emit_age_evidence_warnings(root_results, project_results)
         records = _recorded_versions(forge, root_results, project_results, declarations)
+        declined = _result_declines(root_results, project_results)
         if args.json:
             # Deliberately not ``runtime.output.primary``: the report keeps its
             # sorted, indented form (a stable-order contract for consumers).
-            print(json.dumps({"schema_version": 1, "targets": records}, indent=2, sort_keys=True))
+            print(json.dumps({
+                "schema_version": 1, "targets": records, "declined_candidates": declined,
+            }, indent=2, sort_keys=True))
         else:
-            print(_render_report(records))
+            report = _render_report(records)
+            declined_report = _render_declined_report(declined)
+            print(f"{report}\n\n{declined_report}" if declined_report else report)
         return None
-    for line in _run_resolve(forge, context, projects, dry_run=args.dry_run):
+    target_ids = _selected_version_target_ids(forge, projects, getattr(args, "target_ids", None))
+    for line in _run_resolve(
+        forge, context, projects, dry_run=args.dry_run, target_ids=target_ids,
+        resolved_regime="dev-build" if args.dev_build else "released",
+    ):
         print(line)
     return None

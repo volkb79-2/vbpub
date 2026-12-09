@@ -2,12 +2,13 @@
 
 The Rust host-observability daemon planned in
 [`docs/design/hostobs/PLAN-v4-2026-11-08.md`](../docs/design/hostobs/PLAN-v4-2026-11-08.md)
-as a probe plus an actuator. The workspace has the planned `proto`, `model`, `kernel`,
+as a probe plus an actuator. The workspace has the planned `proto`, `serve`, `model`, `kernel`,
 `store`, `eval`, `act`, and `client` library boundaries plus the `probe` and `act`
 binary packages. The `client` crate is the Rust client of `hostobs/1` (handshake, JSON requests,
 block streams, subscriptions and reconnect over an injected transport and clock; WIRE.md §12 `P5a`).
 
-**What is implemented today.** Four of the seven library crates are functional:
+**What is implemented today.** Five core libraries plus the Rust client described above are
+functional:
 
 - **`model`** — the data model: incarnation identity (`(mount id, cgroup inode)` with
   boot/epoch/process keys), the closed eight-code quality vocabulary, good/bad-quality
@@ -16,14 +17,19 @@ block streams, subscriptions and reconnect over an injected transport and clock;
 - **`proto`** — the wire codec: frame header, section directory, fixed-width typed
   little-endian columns (raw `u64` counters, a `u8` quality per value), history buckets
   and bounded per-segment dictionaries. No I/O, no clock, no `unsafe`, no dependencies.
+- **`serve`** — the sans-IO serving core: request argument readers and classification,
+  wire encoders and line framing, the bounded connection/server state machines, the stream
+  registry and the one send hub. It depends on `proto` and performs no I/O or clock reads.
 - **`kernel`** — the read-only collectors: cgroupfs (`cpu.stat`, `cpu.max`/`weight`,
   `memory.current`/`.stat`/`.events`/`.max` and friends, `io.stat`, `pids.current`/`.max`,
-  the three PSI files) and `/proc` (`stat`, `meminfo`, `vmstat`, `loadavg`, one process's
-  `stat`/`statm`/`status`/`cmdline`, the boot id and the host `/proc/pressure/*` files),
-  plus the identity inputs (`(device, inode)`, boot id, `starttime` ticks) and an
-  injectable clock. Every file access goes through one root-anchored, read-only `Fs` trait
-  carrying a byte bound, a line bound and an entry bound; every parse failure is a typed
-  error carrying a quality code, never a zero.
+  `cgroup.freeze` (the cgroup's own setting), `cgroup.events` (`populated` says whether the
+  cgroup or any descendant has a live process, and `frozen` is the effective state that a
+  frozen ancestor also sets), the three PSI files) and `/proc` (`stat`, `meminfo`, `vmstat`,
+  `loadavg`, one process's `stat`/`statm`/`status`/`cmdline`, the boot id and the host
+  `/proc/pressure/*` files), plus the identity inputs (`(device, inode)`, boot id,
+  `starttime` ticks) and an injectable clock. Every file access goes through one
+  root-anchored, read-only `Fs` trait carrying a byte bound, a line bound and an
+  entry bound; every parse failure is a typed error carrying a quality code, never a zero.
 - **`store`** — the on-disk history and events store: a segment file is a sequence of
   `proto` payloads inside a checksummed record envelope (64-byte header, records with their
   own lengths and body CRCs, a 64-byte footer), with tier directories bounded by `keep_s`
@@ -61,23 +67,36 @@ failure, RAM growth is bounded by `writer_queue_bytes` / `dict_active_max` / a q
 limits, a torn file after a crash is *detected* and truncated back to its last good record
 (or quarantined as `.corrupt` when the bytes at an offset do not hold), and silent loss is
 impossible to represent: a dropped job is a `Submit` report and a counter, and a segment is
-only ever removed when it is this store's own file by both name and header. `store` does not
-depend on `proto`/`model` (a path dependency would rewrite the locked `Cargo.lock`, `HOB-27`), so
-it validates the four payload frame-header facts itself and binds its quality table to
-`fixtures/wire/quality.json` instead of to a type.
+only ever removed when it is this store's own file by both name and header. `store` uses
+`proto` for the fixed payload frame fields and declares `model` for the future HOB-39
+decoded-row join; it has no quality or value table of its own. The store adds the two facts
+its segments own — the exact frame type and flag policy of the corpus, and the configured
+payload bound — before accepting a payload.
 
-The `probe` binary's `main` is still the M0 scaffold; its library (`bins/probe/src`) now holds the
-pure serving functions of P5b-1a (`limits`, `verbs`, `codes`, `args`, `classify`, `encode`, `lines`)
-and the sans-IO serving core of P5b-1b (`backend`, `conn` the connection state machine, `server` the
-`Server` that owns the one send hub, the connections and the per-level and per-uid counters); the
-drivers are the next packages (`docs/P5B-SERVER-DESIGN.md`). The proven topos sampler (`topos-sampler-poc-20261105`, `topos/sampler/`) is the
+The `probe` binary is now the activated process: `hostobs-probe --config <path>` adopts exactly
+the named `LISTEN_FDS` sockets configured in `[probe] levels`, starts the sampler, and serves the
+sans-IO `Server` from one bounded non-blocking poll loop. It never binds, spawns or installs a
+signal handler; `SIGTERM` keeps its default action. `hostobs-probe --version` prints the
+package name and version. The installed config path supplied explicitly by the unit is
+`/etc/hostobs/hostobsd.toml`; a start-up refusal is one stderr line and exit 2.
+
+### Crate layout
+
+- `proto` owns the pure wire codec, stream reader/dictionary state and JSON envelope scanner.
+- `serve` owns the sans-IO protocol core: arguments, classification, encoding, limits,
+  connection/server state, selection streams and the send hub.
+- `probe` owns activation, configuration, the poll driver, sampler and live backend.
+
+The proven topos sampler
+(tag `archive/topos-sampler-poc-20261105`, commit `193bf601f`, path `topos/sampler/`) is the
 behavioural source the `kernel` collectors were ported from: its scheduling around a stalled
 `/proc/<pid>/cmdline` read is deliberately not ported, and the parts plan v4 requires to
 change were changed (crate docs, `docs/DESIGN-GUIDE.md` §"Collecting the host", and
-`HOB-17`/`HOB-20`).
+`HOB-20`).
 
 Golden fixtures under `fixtures/` are shared by two independent implementations: the Rust
-tests in `crates/model/tests`, `crates/proto/tests` and `crates/store/tests`, and a
+tests in `crates/model/tests`, `crates/proto/tests`, `crates/serve/tests` and
+`crates/store/tests`, and a
 standard-library-only Python reference codec in `python/reference/` that decodes and re-encodes
 the same bytes (`python3 -I -m unittest discover -s python/tests`); the client package
 `python/hostobs_client` (stdlib only: decoder, frame reader, stream dictionaries, `rate()`, the
@@ -90,46 +109,89 @@ the numbers that confirm decision D4 are in [`docs/SP-4-WIRE-SIZES.md`](docs/SP-
 The normative `hostobs/1` protocol (connection, frames, verbs, budgets, the Python access path) is
 [`docs/WIRE.md`](docs/WIRE.md).
 
-The test-quality claim for these crates is a hand mutation campaign (Rust R2 is not adopted
-yet), recorded in [`docs/HAND-MUTANTS-M1.md`](docs/HAND-MUTANTS-M1.md) (twenty-one mutations,
-all killed), [`docs/HAND-MUTANTS-M1B.md`](docs/HAND-MUTANTS-M1B.md) (thirty-one mutations, all
-killed) and [`docs/HAND-MUTANTS-M1C.md`](docs/HAND-MUTANTS-M1C.md) (fifteen mutations over the
-store's bounds and crash-safety guards, all killed). Each is a stored patch in a replayable
-script, and every restore is SHA-256-verified. The P0 bug fold-in adds
+The test-quality record includes hand mutation campaigns, recorded in
+[`docs/HAND-MUTANTS-M1.md`](docs/HAND-MUTANTS-M1.md) (twenty-one mutations, all killed),
+[`docs/HAND-MUTANTS-M1B.md`](docs/HAND-MUTANTS-M1B.md) (thirty-one mutations, all killed) and
+[`docs/HAND-MUTANTS-M1C.md`](docs/HAND-MUTANTS-M1C.md) (fifteen mutations over the store's
+bounds and crash-safety guards, all killed). Each is a stored patch in a replayable script, and
+every restore is SHA-256-verified. A separate registered `assay-r2` lane is hand-run over
+changed lines in six crates; its registration is not a passing result (HOB-45/K15). R3 remains
+unregistered. The P0 bug fold-in adds
 [`docs/HAND-MUTANTS-M1D.md`](docs/HAND-MUTANTS-M1D.md) (fifty-four stored patches over the
 frame-header bound, quarantined files inside the cap, the sealed-footer and name/header rules
 and the time-section length); its campaign ran on 2026-11-18: 50 of 54 patches killed on the
 first run, and 54 of 54 after the 4 survivors were closed by tests (see its status paragraph).
 
 Open items found while building these packages are in
-[`KNOWN_ISSUES_TODO_BACKLOG.md`](KNOWN_ISSUES_TODO_BACKLOG.md) (`HOB-1` … `HOB-60`; `HOB-8`,
+[`KNOWN_ISSUES_TODO_BACKLOG.md`](KNOWN_ISSUES_TODO_BACKLOG.md) (`HOB-1` … `HOB-106`; `HOB-8`,
 `HOB-42` and `HOB-43` are FIXED by the P0 bug fold-in, `HOB-55` … `HOB-58` by the P0b store
 follow-ups, `HOB-46` … `HOB-48` and `HOB-50` … `HOB-53` by the P2a1 wire codec; `HOB-54` is the
-open stream-layer work for P2, P3 and P5b, specified in [`docs/WIRE.md`](docs/WIRE.md), and
-`HOB-49` is a citation fix in the Python reference): the sharpest still-open ones are `HOB-17`/`HOB-27` (the `kernel` and `store` crates carry their
-own value and quality types until the path-dependency refactor lands; the lane image's
-registry-set identity now allows it), `HOB-21`/`HOB-29` (no `/sys` device-topology source, and `store`'s tmpfs check
-reads the mount table rather than `statfs`), `HOB-39` (a store range answer is the stored
-payload, not decoded `model` rows — the join waits for the `HOB-27` refactor), `HOB-45` (Rust R2/R3 are
-unregistered) and `HOB-30` (no session spools, which are out of this package's scope). `HOB-26` states the SP-2 limit plainly: the
-kernel-side rate arithmetic is a test-local helper, because `kernel` cannot depend on `model`
-(`HOB-17`).
+closed live slice shown on a VM 2026-11-24 (see its closure and the HOB-63 split); `HOB-49` was
+the Python-reference citation issue, now archived as closed): the remaining live-slice coverage is HOB-99/HOB-100,
+and HOB-63's history half awaits P-17. The sharpest other open items are
+`HOB-21`/`HOB-29` (no `/sys` device-topology source, and `store`'s tmpfs check reads the mount
+table rather than `statfs`), `HOB-39` (a store range answer is still the stored payload, not
+decoded `model` rows; the dependency exists, but decoding remains the caller's step), `HOB-45`
+(the registered hand-run R2 campaign has not yet supplied K15 evidence, and R3 is unregistered)
+and `HOB-30` (no session spools, which are out of this package's scope). Workspace unification
+removes the duplication behind `HOB-3`/`HOB-10`/`HOB-17`/`HOB-26`/`HOB-27`:
+there is one model quality/value vocabulary, `proto` derives its metric codes from `model`, and
+SP-2 calls `model::derive_rate`.
+
+## Python client
+
+The `hostobs-client` distribution contains the standard-library `hostobs_client`
+package and the `hostobs-mark` command. The CMRU release contract is present and
+parses, but no tag has been cut. After A3, the planned first release is
+`hostobs-v0.1.0` (M3 ruling A). Its artifacts are a wheel and a source tarball
+with a computed `_pins.json`; CMRU's `wheel-build` handler builds the wheel from
+`hostobs/python`, [`tools/build-tarball.py`](tools/build-tarball.py) takes a
+required `--outdir` and builds the tarball, and both land in `hostobs/python/dist`,
+the single declared release directory from which publishing selects
+`hostobs_client-*.whl` and the `hostobs-v*.tar.gz` pair. See
+[packaging](docs/PACKAGING.md) for the format rationale and [consumer
+instructions](docs/CONSUMERS.md).
+
+An adopter needs three things, and all three are worked examples in
+[adopting the client: one run, one span, one event read](docs/CONSUMERS.md#adopting-the-client-one-run-one-span-one-event-read):
+`require_profiling("observer", required)` once at start, an `annotate` span written either through the
+`hostobs-mark` command or through `build_args`/`send_mark`, and an `events` read of the observer socket. The
+freeze-state reader in the same section is the shape fleetd, run-gate and assay are meant to take (none
+of the three implements it yet): the window must cover
+the guard's own `max_park_s`, and an incomplete or failed read answers `unknown`, never 0. The mechanism for
+the judges themselves is rule 2a in [`docs/CONSUMERS.md`](docs/CONSUMERS.md#boundaries) rule 2: assay and
+run-gate may make an optional, lazy `hostobs_client` import, and a span is still a raw annotate line.
+
+The probe serves `annotate` on the observer socket. `deploy/` installs the
+observer socket, and connecting to it needs membership in the `hostobs-observer`
+group. `hostobs-mark` takes the socket path from `HOSTOBS_OBSERVER_SOCKET` and
+exits 0 once the probe accepts the annotation. When the annotation cannot be
+written (variable unset, socket unreachable, error reply or bad reply),
+`hostobs-mark` prints a notice and exits 0; `--require` exits 1.
 
 ## Developing and debugging
 
-[`tools/dev`](tools/dev) runs `build`, `check`, `test`, `clippy`, `fmt`, `example`, `gdb`,
-`strace` and an interactive shell in a capped, network-less, unprivileged container that shares
-the gate image's exact toolchain and offline crate cache. It runs on the gate host `v1001`
-(your worktree, including uncommitted changes up to 20 MiB, is synced there per call); local
-mode is refused by default. Try `tools/dev --dry-run test -p hostobs-store` to see the plan.
-A green dev run is **not** gate evidence; only the lanes below on a committed head are. The
-image is built on a host only on the controller's go and does not exist yet. See
-[`../tester-unified-rust/docs/DEV.md`](../tester-unified-rust/docs/DEV.md).
+`scripts/controller/dev -p hostobs <verb>` (the generic remote dev tool; [`tools/dev`](tools/dev) is a
+shim for it) runs `build`, `check`, `test`, `clippy`, `fmt`, `example`, `gdb`, `strace` and an
+interactive shell in a capped, network-less, unprivileged container that shares the gate image's exact
+toolchain and offline crate cache. It runs on a gate host, `v1001` by default (your worktree, including
+uncommitted changes up to 20 MiB, is synced there per call); local mode is refused. Try
+`tools/dev --dry-run test -p hostobs-store` to see the plan. A green dev run is **not** gate evidence;
+only the lanes below on a committed head are. The dev image (`tester-unified-rust-dev:rs-20261124b`) exists
+and the dev tool runs remotely on the gate host (measured 2026-11-24 with the pre-shim tool:
+`test -p hostobs-model`, 53 tests, 79 s wall). Guide:
+[`../scripts/controller/docs/DEV.md`](../scripts/controller/docs/DEV.md); the Rust dev image (build,
+toolchain, debugging): [`../tester-unified-rust/docs/DEV.md`](../tester-unified-rust/docs/DEV.md).
 
 ## Gates
 
-The registered default lanes are `lint`, `selftest`, `assay-r1` and `conformance` (the hand-run `assay-r2` is registered too, see below; the Python reference
-decoders, fixture checks and `hostobs_client` tests, standard library only; `HOB-4`). Run them through the estate's
+The registered default lanes are `lint`, `selftest`, `assay-r1` and `conformance` (the hand-run
+`assay-r2` is registered too, see below). `conformance` builds the probe offline, reads the
+cargo target directory from locked offline metadata, exports `HOSTOBS_PROBE_BIN`, checks it is
+executable, and runs the Python reference decoders, fixture
+checks, `hostobs_client` tests and the real-socket probe test, standard library only; `HOB-4`.
+An unset or non-executable `HOSTOBS_PROBE_BIN` fails the real-socket test rather than skipping
+it. Run the lanes through the estate's
 gate wrappers, not a bare `run-gate` (which skips slot admission and refuses container lanes
 on the main checkout). Locally, from this directory in a **linked worktree**:
 
@@ -151,15 +213,15 @@ executing host; see [`docs/CONSUMERS.md`](docs/CONSUMERS.md).
 
 Cargo is offline and locked, and each Cargo invocation checks the mounted `Cargo.lock`
 against the image's registry-set identity and cache manifest first (workspace-member lock
-edits do not change that identity; the Rust lanes run on `tester-unified-rust:rs-20261118`,
+edits do not change that identity; the Rust lanes run on `tester-unified-rust:rs-20261124b`,
 which carries it). `selftest` is the workspace's own
 R0/R1 baseline (nextest, doctests, llvm-cov and the per-crate line/region floors).
 
 **`assay-r1` is the estate-standard coverage verdict**: assay's Rust R1 judge reads the
-same `lcov.info` and judges the 56 declared `src` files of the six functional packages (the five crates and
-`bins/probe`) against
-a 95.0% line floor (the floor was derived from 96.04% measured over the first 33 files and
-floored one point down; the later lanes measure 96.7% to 96.9% — derivation in
+same `lcov.info` and judges the 61 declared `src` files of the seven functional packages
+(the six crates and `bins/probe`) against
+a 95.0% line floor (derived by rounding one point down from the historical 96.04% measured
+at head `3b46df06` over the initial 33-file set; the current declaration has 61 files — see
 [`assay.toml`](assay.toml)). The verdict carries the measured totals, lists the uncovered
 lines as findings, and reports branch coverage as **unavailable** (stable Rust emits no
 branch arcs; assay B523), never as zero-of-zero. R3 (canary) is not registered for Rust yet.
@@ -169,15 +231,16 @@ commands, what the verdict says, the floor derivation and the Python conformance
 are pinned this way. The lane is a **command lane**, not `kind = "assay"`: it runs the judge
 straight from the mounted worktree's own source (`PYTHONPATH={worktree}/assay/src`), so it
 needs no install and therefore no `pip` in the Rust gate image (`HOB-44`, closed by exactly
-that re-declaration). `selftest` stays as the enforced baseline alongside it. The lane was
-proven through Run-Gate in this branch: `PASS` 15100/15723 = 96.0377 % in the lane's own log,
-and `FAIL/UNCOVERED_LINES` 14777/15723 = 93.9833 % when one kernel test file is deleted and
-that deletion is committed in a temporary worktree.
+that re-declaration). `selftest` stays as the enforced baseline alongside it. Historical proof
+at head `3b46df06`, when the lane declared 33 targets, recorded `PASS` 15100/15723 = 96.0377 %
+in the lane's own log and `FAIL/UNCOVERED_LINES` 14777/15723 = 93.9833 % when one kernel test
+file was deleted and that deletion was committed in a temporary worktree. The current
+declaration has 61 targets, so those historical totals are not a current-head result.
 
 **`assay-r2` is hand-run, never a default gate (assay B245 U8b).** It judges mutation (R2) of
-the lines a change touches in the five judged crates by ingesting cargo-mutants' report
+the lines a change touches in the six judged crates by ingesting cargo-mutants' report
 (`cargo-mutants-outcomes`; flags and reasons in the comment block of [`assay.toml`](assay.toml)).
-It is not in the lane list above and no sequence chains it. Run it by hand, one run at a time, on a
+It is not a default lane and no sequence chains it. Run it by hand, one run at a time, on a
 host that can spend hours (about 20-35 s per mutant is an estimate, not a measurement):
 
 ```sh

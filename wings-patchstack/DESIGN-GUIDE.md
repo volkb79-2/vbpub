@@ -3,10 +3,11 @@
 ## Forward-porting and image builds
 
 The active target moved from official Wings `v1.13.3` to `v1.13.4` on
-2026-10-30. The release tag is pinned to full commit
-`747bc4393daf5d95fdf61d76382f5e23749cffe9`; the `.3` series stays available as
-the source record for the earlier image. Separate series directories keep each
-release's patch bytes and digest tied to the exact upstream tree.
+2026-10-30 and to `v1.13.6` on 2026-12-04. The release tag is pinned to the
+peeled commit `4ff4cae99a0c84c3823013ec91d381701d232a2d`; the `.4` and `.3`
+series stay available as the recorded bases for their images. Separate series
+directories keep each release's patch bytes and digest tied to the exact
+upstream tree.
 
 All 11 original Change-Ids remain stable across the port. Patch content changes
 are expected because v1.13.4 changed the configuration loader, startup probe,
@@ -18,9 +19,19 @@ test. Validation first caught the boot merge's compile errors, then the server
 test caught the nil configuration read. The patch-by-patch result is recorded
 in the [forward-port report](reports/forward-port-v1.13.3-to-v1.13.4.md).
 
+The `v1.13.4` → `v1.13.6` port needed no patch content change at all.
+Upstream's 14 commits touched 29 files; the 13-patch series touches 39, and the
+two sets do not intersect. All 13 patches replayed with `git am --3way`
+without a conflict, and the exported `.6` series has patch bodies byte-identical
+to the `.4` series (only the commit hashes and the `git format-patch` version
+trailer differ). The two v1.13.4 port guards remain load-bearing: a build
+without them fails to compile `cmd/root.go` and panics in the console-output
+test, so they are carried with their original Change-Ids rather than renamed.
+
 The `.4` Go test container uses `golang:1.27.2-alpine`, matching the upstream
-Dockerfile's toolchain tag. The image build resolved it to
-`sha256:f92b6ef800e499660581efdabdf25d9d817a9d124eaf900924f0504e7e27e12d`; the
+Dockerfile's toolchain tag. The v1.13.6 Dockerfile pins the same tag, so the
+`.6` build reuses it; the build resolved it to the same digest as `.4`,
+`sha256:f92b6ef800e499660581efdabdf25d9d817a9d124eaf900924f0504e7e27e12d`. the
 runtime base resolved to
 `sha256:15f8637509792e05b97d83451b0b6ccfa4abd548f997e406ac1e72c87fe1fa78`.
 The `.3` rebuild used Go 1.24.11 Alpine at
@@ -44,7 +55,7 @@ reproduced exactly from the current `.3` patch series with Go 1.24.11, the
 Dockerfile build flags, and `VERSION=1.13.3-cgroup.6`. The `.7` binary differs
 because the version linker value changed to `1.13.3-cgroup.7`; its Go build
 settings otherwise match. Full IDs and hashes are in the
-[README image table](README.md#images-observed-and-built-on-2026-10-30).
+[README image table](README.md#images-observed-and-built).
 
 ## Canonical layout and provenance
 
@@ -61,7 +72,7 @@ human-readable name; it does not prove the commit. Clone and apply fetch the
 configured ref and fail unless its resolved commit equals the pinned SHA. Build
 metadata names that base alongside the patchseries version. The equivalence
 proof remains tied to the historical `.3` base and reports that series digest;
-it does not compare trees across the `.3` and `.4` releases. It checks both
+it does not compare trees across releases. It checks both
 applied trees against each other and the recorded canonical tree hash
 `67e1552cc3bd0c695dc22c3d15f5333ee692ca35`, so identical changes to both series
 cannot silently redefine the proven result.
@@ -83,7 +94,9 @@ Their source digests recomputed under the current definition are `3f9df8045b72c0
 `fbe1fcddd19c59127f45d3afb923c532a15d054dfdd23f7d3f6c398c48838dec`. The
 ledger keeps the source digest in `series_digest` and the value present in the
 already-built image label in `image_label_series_digest`; the images were not
-rebuilt to rewrite labels. The active v1.13.4 digest is `fbe1fcddd19c59127f45d3afb923c532a15d054dfdd23f7d3f6c398c48838dec`.
+rebuilt to rewrite labels. The active v1.13.6 digest is
+`a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f`, and the
+retired v1.13.4 digest remains `fbe1fcddd19c59127f45d3afb923c532a15d054dfdd23f7d3f6c398c48838dec`.
 
 The image suffix advances through the upstream version's `cgroup.N` sequence
 for each successful build, including a rebuild of an unchanged digest. This
@@ -103,9 +116,9 @@ The v1.13.3 ledger history includes the pre-ledger `.4` and `.6` suffixes; the
 `.6` record notes the observed image ID and binary hash while leaving its
 label-less original digest unknown. The `.7` build record preserves both the
 recomputed source digest and its earlier image-label digest. v1.13.4 has its
-own suffix sequence, with `.1` recorded for its first image. The
-`current_series` entry tracks the active v1.13.4 source identity separately
-from image history.
+own suffix sequence, with `.1` recorded for its first image; v1.13.6 likewise
+starts at `.1`. The `current_series` entry tracks the active v1.13.6 source
+identity separately from image history.
 
 Patch export follows a fail-preserving staging process. `export-patches.sh`
 writes format-patch output into a sibling staging directory, validates all

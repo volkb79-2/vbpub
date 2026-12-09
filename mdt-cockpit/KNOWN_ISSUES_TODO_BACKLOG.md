@@ -255,7 +255,7 @@ release flow, so `cmru release` does not run it against the images it publishes.
 
 ## MDT-012 - run `image-runtime` as part of the release flow
 
-**FIXED 2026-11-04 (fix-mdt-1-20261104).** New lane `image-runtime-built` (`scripts/run_image_runtime_lane.py`): it takes the native
+**FIXED 2026-11-04 (fix-mdt-1-20261104).** New lane `image-runtime-built` (`scripts/run_image_runtime_lane (`mdt-cockpit/run-gate.toml` `[lanes.smoke]` and `[lanes.release]`).py`): it takes the native
 and VS Code layouts the `prepare` step left (bound to the build by `transaction.json`, the `oci-push` rules), imports them under
 private tags, runs `tests/runtime` on them and removes the tags by exact name. `cmru.toml` `run-tests` runs it after `oci-push`.
 `image-runtime` itself stays the manual lane with explicit refs. Not yet exercised by a real release (needs a full build).
@@ -1417,6 +1417,8 @@ with no score, not a parse of the challenge HTML.
 **Open.**
 1. A supported refresh: for example a finalize step that merges the template's `customizations.vscode.settings` into the machine settings file (template keys win, user-only keys kept), or a `mdt` verb that does the same. It needs a source for the effective settings inside the container (the workspace `devcontainer.json` as JSONC, or the metadata label).
 2. A check that warns when a template key is missing from the machine settings file.
+**Measured consequence (2026-11-18).** On a 6-folder multi-root window the missing block meant the file watcher carried only VS Code's default excludes and held 523,900 of 524,288 inotify watches in the container, 522,385 in the watcher process (ENOSPC, the largest repo demoted to polling). Interim: the `.code-workspace` file's `settings` carry the block (`templates/vscode/multi-root.code-workspace.example`); total watches fell to 9,400 (measured with the example's block plus four estate-specific home excludes; the example alone was not re-measured). The supported refresh (open item 1) is still wanted.
+
 ## MDT-077 - nothing in host provisioning publishes the run-gate gates cap; a reinstalled runner host refuses every dstdns lane (2026-11-05)
 
 **Status:** DONE on branch `mdt-admission-20261105` (found on <host> after the 2026-11-05 reinstall; review findings addressed in the fix round). The finding text was first filed on `mdt-admission-cap-gap-20261105` (`5e37e9cf8`); this entry supersedes it.
@@ -1558,7 +1560,7 @@ unblocks MDT-085.
 **Gaps.**
 1. No `python.analysis.exclude`, `python.analysis.diagnosticMode` or `python.analysis.indexing` setting in either file (`git grep python.analysis` finds nothing), so Pylance indexes `.worktrees/**`, venvs and `scripts/cgroup-profiler` leftovers.
 2. `**/.venv/**` does not match `~/.venvs/` (the estate keeps gate and tool venvs there) or `.cache`; the `<home>` workspace folder is therefore watched and indexed for them.
-3. The multi-root workspace file is not a template: nothing says how its folders should be limited, and an `<home>` root is the heaviest folder in it.
+3. The multi-root workspace file was not a template: nothing said how its folders should be limited, and an `<home>` root is the heaviest folder in it. ADDRESSED 2026-11-18 for the watcher part: `templates/vscode/multi-root.code-workspace.example` ships the exclusions and the Git detection settings (MDT-076 follow-up); the `python.analysis` limits of gap 1 are still missing there.
 4. The untracked `scripts/cgroup-profiler/` directory in the shared vbpub checkout (it holds only ciu runtime files such as `ciu.env`, `ciu.compose.yml` and `artifacts/`; the project itself moved to `cgprofile/` in `e0655e35b`) is inside every watcher and index.
 **Fix.** Ship in both templates and `.devcontainer/devcontainer.json`: `"python.analysis.exclude": ["**/.worktrees/**", "**/.venv*/**", "**/.venvs/**", "**/node_modules/**", "**/.run-gate/**", "**/.assay/**", "**/artifacts/**", "scripts/cgroup-profiler/**"]`, `"python.analysis.diagnosticMode": "openFilesOnly"`, and add `**/.venvs/**` and `**/.cache/**` to `files.watcherExclude` and `search.exclude`. Document in `templates/vscode/README.md` how to apply them to a multi-root workspace file (folder-level `settings`, drop the `~` folder or exclude it) and pair with the MDT-076 refresh so existing containers pick them up. Extend the template-settings test to assert the new keys.
 
@@ -1948,7 +1950,7 @@ the first-party CLIs" section.
 
 **Acceptance.** A fake bake that exits non-zero while a background child holds stdout open makes `build-push.py --build` return that exit code within the drain period and log the holder.
 
-**Audit (same finding).** Review the other pipe readers in this project for the same wait-for-EOF shape and bound each one or record why it cannot hang: `scripts/run_oci_push_lane.py` (two `Popen(stdout=PIPE)` tar/export pipelines), `host-setup/scripts/mdt-io-baseline.py`, `host-setup/estate_doctor.py`, `host-setup/mdt-host-setup-wizard.py`, `host-setup/scripts/mdt-buildkit-guard.py`, `scripts/install_ai_cli_tools.py`, `scripts/iomon_bpf.py`.
+**Audit (same finding).** Review the other pipe readers in this project for the same wait-for-EOF shape and bound each one or record why it cannot hang: `scripts/run_oci_push_lane (`mdt-cockpit/run-gate.toml` `[lanes.smoke]` and `[lanes.release]`).py` (two `Popen(stdout=PIPE)` tar/export pipelines), `host-setup/scripts/mdt-io-baseline.py`, `host-setup/estate_doctor.py`, `host-setup/mdt-host-setup-wizard.py`, `host-setup/scripts/mdt-buildkit-guard.py`, `scripts/install_ai_cli_tools.py`, `scripts/iomon_bpf.py`.
 
 ## MDT-105 - the image build installs codex at the registry's `latest` with no retry, so a release right after a codex publish fails with ETARGET (2026-11-17)
 
@@ -1961,3 +1963,238 @@ the first-party CLIs" section.
 2. Decide whether codex, claude and opencode should follow the same vetted-record and age-buffer rule as the other three tools (the estate rule is a 14-day buffer); if they stay on `latest`, say so in `docs/BUILD-ARCHITECTURE.md`, because a version published minutes before the build is then shipped unvetted.
 
 **Acceptance.** A fake `npm` that answers ETARGET twice and then succeeds lets the install pass and logs both retries; a fake that always answers ETARGET fails after the bound with the original error text.
+
+## MDT-106 - shell-start.d docs export every API key into every shell (2026-11-24)
+
+**Status:** OPEN; severity: medium.
+
+Do not register `~/.env.ai` on agent cockpits; launchers load per-route keys (CTL-47). Also: take over tls-edge's mkcert item.
+
+Source: .controller-state/design-review-2026-11-24/controller-tooling.md M3 (SYNTHESIS.md §5)
+
+## MDT-107 - the devcontainer stops when its PID-1 `sleep` child is killed (2026-11-24)
+
+**Status:** FIXED-pending-rebuild (2026-11-24); severity: high. The image `CMD` (plat-19-pid1-20261124) is released: mdt-cockpit image `trixie-py3.14-php8.5-20261124`, digest sha256:be8d913f095f35ab62fdcf6c239e707afdcd2b8137d0aac7102f0660fa35762e, `Config.Cmd` confirmed from the registry. The `devcontainer.json` flip (`overrideCommand` false, `init` true) is in. The effect needs an operator-run devcontainer rebuild. The runner cockpit gets the keepalive separately (P-plat-19f, start-cockpit-runner.sh).
+
+**Observed.** Without an `overrideCommand` key the Dev Containers default made PID 1 `/bin/sh -c 'echo Container started; trap "exit 0" 15; exec "$@"; while sleep 1 & wait $!; do :; done' -`. Killing its `sleep` child makes `wait` fail, the loop ends and PID 1 exits 0, which stopped the whole cockpit (measured twice on 2026-11-18, `OOMKilled=false`). The cockpit must survive a killed child, so a pid-signalling test or a stray `pkill` can no longer take it down.
+
+**Fix.** See `CHANGES.md` [Unreleased]. Order matters: a rebuild with the flipped `devcontainer.json` on an older image exits at once, so release the image first.
+
+Source: memory `devcontainer-pid1-dies-when-sleep-child-killed` (2026-11-18)
+
+## MDT-108 - dedicated runner hosts must rely on finite caps plus swap, not systemd-oomd kills (2026-11-24)
+
+**Status:** FIXED 2026-11-24 in commit `07dc9d6898eb8fa57e6fb5bd6d86231eae21f3e0`.
+
+Host-setup renders no `ManagedOOMMemoryPressure`, `ManagedOOMMemoryPressureLimit` or `ManagedOOMSwap` on any dev tier, and the dead per-tier pressure-limit knobs are removed. Finite `MemoryMax` plus a large `MemorySwapMax` is the overcommit design: cgroup v2 reclaims to swap before OOM, while fleetd alone freezes work at host memory PSI `full avg10 >= 3` (operator directive 2026-11-24). The default golden changes only for `dev-gates.slice` and `dev-background.slice`; every other rendered unit and every other role is unchanged.
+
+Follow-up P-plat-19d (2026-11-24): `mdt-host-check.sh` FAILs when oomd can still act on a dev tier (live `ManagedOOM*` not `auto`, or `oomctl dump` lists a `dev*.slice` or the root slice), because host-setup never removes a stale drop-in or `set-property` override it did not render; install.sh names the retired oomd keys when a host-setup.env still sets them; on dedicated-dev, `dev-interactive` and `dev-buildkitd` carry no `MemoryMax` by operator decision 2026-11-24 (bounded by dev.slice `MemoryHigh` only).
+
+## MDT-109 - P-plat-19e impl r1 leftovers (2026-11-24)
+
+**Status:** OPEN. From the Opus review `reviews/plat-19e-impl-r1-opus.md`; F1-F3 and B1 were fixed in fix round 1.
+
+- **F4.** Raised floors are not seen by `check.sh`, `mdt_admission.gates_memory_ceiling()` or the wizard: install.sh derives with `--raised` (foreign MemoryMin above the table), the others call `dedicated_memory()` without it, so after a foreign raise check.sh FAILs permanently on the system.slice `memory.min` and the dev/tier `memory.max` derivation. No live impact today (DI2's table equals the mirror). Fix: one shared raise scan.
+- **F5.** The `check.sh` tests are string-level only. Note section 7 asks for the extracted function executed for: runtime file FAIL/WARN by role, IO-only OK, `20-memory-policy.conf` WARN, mismatch FAIL, mismatch WARN with a deferral record, owned key INFO. An executed test with a raise would have caught F4. Also a JSONC parse of the three devcontainer.json files.
+- **B2.** A `DEV_MEMORY_MIN_GUARANTEED_HIGH` pin still renders a MemoryHigh in the dev tree (`dev-memory_min_guaranteed.slice`); add it to the ignored HIGH keys.
+- **B3.** psi-guard role wiring in `main()` (`high_tiers=()` on dedicated-dev) is untested; the test passes `high_tiers=()` directly.
+- **B4.** `_other_memory_min` also scans the real `/run`, `/usr/lib`, `/lib` systemd dirs in tests (not hermetic); a system.slice raise from it bypasses the 460M / 10 % bounds.
+- **B5.** Stale text: `units/dev-cache.slice.in:18` ("their MemoryMax is dev High"); the `runtime-optional-keys.re` comment ("DEV_HOST_MEMORY_KEEP ... default 512M"); the report's claim that `DEV_INTERACTIVE_MEMORY_MIN=-` gives the 512M default (it means no floor).
+- **Cleanup.** The dead HIGH plumbing (`DedicatedMemory.high`, `load_high`, `gates_high`, `background_high`, their `*_source`, the CLI `DEDICATED_{MEM,GATES,BACKGROUND}_HIGH*` lines and the install.sh case arms with their SC2034 directive); check.sh still reads `DEDICATED_MEM_HIGH`.
+- **r2 backlog.** The note's migration "Step 0" sits as a continuation of item 1 instead of standing before it. The wizard may still offer `-` for `DEV_MEMORY_MAX` on dedicated-dev, which install.sh then refuses (safe). `check.sh` and the CLI ignore `--raised` (see F4).
+
+## MDT-110 - P-plat-19g acceptance kit leftovers (2026-11-24)
+
+**Status:** OPEN. From the Opus review `reviews/plat-19g-r2-opus.md` (line numbers are files at e23d857ab, `host-setup/tools/accept/` unless noted); r2 F1, F3 and F4 were fixed in the fix-forward.
+
+- **F2 (floors, K direction).** `accept-eval.py:206-207` compares floor rows with the mirror table, not the tested floors, so a base that already carries `DEV_HOST_MEMORY_MIN` overrides (any second iteration) drops or lowers them and K falls unnoticed; `:155-157` notes only "K rose" (the safe direction). Fix: compare with `cap.host_floors(base, mt).units` and keep base rows not re-measured higher; note `got.keep < tested.keep` ("re-run at the new K"); hint "set MARGIN=<M> and re-run" when measured M is below the tested margin; note that a `DEV_HOST_MEMORY_KEEP` pin masks the lines. The first r1002 run is unaffected (migration step 3 leaves MIN and MARGIN empty).
+- **Finding 9 (attribution).** `accept-run.sh` records no per-tier count of `docker-*.scope` children per tick, so the evaluator cannot show that exactly one gate lane ran and nothing else did; an OOM of another container can only cause a false FAIL (the KEEP=1280M pin). Until then main writes the lane's gate log path into `$EV`.
+- **Finding 10 (memory.peak).** 4.1's per-unit `memory.peak` is not sampled (`accept-run.sh` `ucols`, `:111-116`); no criterion uses it.
+- **F5/F7 (notes).** `swap_used` (`accept-run.sh:134`) feeds no criterion (any OOM FAILs, conservative); optionally cross-check `tested.maximum` against the manifest's `memory.max:dev.slice` (`accept-eval.py:146`).
+- **F6 (tests).** `tests/test_accept_kit.py:366` asserts a prefix of an append-only log (vacuous): use `assertEqual(self.calls(), before)`; the `frac >= 0.5` half of the load rule (`accept-eval.py:112-118`) is untested: add a run whose `dev.max_local` rises on one tick only and expect rc 4.
+
+**Addendum OPEN 2026-11-24 (unexplained flakes, from P-plat-19g/19e runs).**
+
+- **SIGHUP subtest.** `tests/test_accept_kit.py::test_int_term_and_hup_remove_both_probes_by_exact_name` (`:347-355`) failed once on r1002 in the
+  SIGHUP subtest (`:348`); the log tail read "rm bg, rm bg" and the cause is unexplained. Investigate whether a HUP arriving during
+  `start_probe` / sampling (`tools/accept/accept-run.sh:87-97`) can skip the removal of the gates probe (the tail shows `rm bg` twice, which suggests the
+  gates removal was not reached or was logged under the wrong name). Add a subtest that sends HUP before the second probe exists. Note that `finish()` already removes both names
+  unconditionally (`:67`, trap armed at `:74` before `start_probe`), so also check whether a late fake-docker append from the
+  previous subtest (the log is reset at `test_accept_kit.py:350`) or an out-of-order append explains the extra `rm bg`.
+- **dev-cache.slice flake.** `tests/test-render.sh` hit a `dev-cache.slice` flake once (smoke run 2 at `8b3361f73`; the dev-cache.slice assertions are at
+  `:186-190`), not reproduced. Record the failing assertion when it recurs.
+
+## MDT-111 - the `_fifo_file` fixture in `test_io_governance.py` races and times out under load (2026-11-24)
+
+**Status:** FIXED 2026-11-24 (P-mdt-111, fix commit `a37ab07a0`); Minor. Same fixture as MDT-022 (FIXED, orphaned readers); this is a different defect. Source: `.controller-state/platform/reviews/plat-19d-r1-opus.md`, "# Round 2".
+
+**Fix.** A counted serve alone does not cure it (the first reader can still receive the content twice and eat the next serve), and a regular file cannot
+report size 0, so `_fifo_file` now serves every read from a fresh FIFO inode: once a reader has the current one open, a new FIFO is renamed over the path
+before the content is written, so a reopen can never reach a reader that has not yet seen EOF. The thread polls with `O_NONBLOCK`, is stopped and joined on cleanup.
+**Evidence.** New lane `io-governance-stress` (`run-gate.toml`: both tests, 50 repetitions on one CPU with a competing busy loop, first failure fails the lane),
+run on r1002: unfixed fixture (lane-only commit `c7ebd99a3`) FAIL on repetition 1 (`TimeoutExpired` 30 s, run `rgw-io-governance-stress-20261124T164729-r1002`);
+fix head `a37ab07a0` PASS, 139 s (run `rgw-io-governance-stress-20261124T164918-r1002`); final head `557966c7d` stress PASS, 143 s (run
+`rgw-io-governance-stress-20261124T165229-r1002`) and `smoke` 3x PASS on r1002 (runs `rgw-smoke-20261124T165546-r1002`, `rgw-smoke-20261124T165833-r1002`,
+`rgw-smoke-20261124T170148-r1002`). Follow-ups from the Opus r1 review (P-mdt-111b): budget 4m, blocking write fd, serving-thread-ended assertion, one-reader-at-a-time docstring.
+
+`host-setup/tests/test_io_governance.py:569-582` (`_fifo_file`) serves a named pipe from a daemon thread whose `serve()` loop reopens the FIFO for writing as
+soon as the previous writer closes. If the reopen beats the reader (`cat`) to EOF, the reader receives the content a second time and never sees EOF.
+The failing run's captured stdout showed the `dev.slice vda` row twice. `test_it_lists_limits_from_files_that_report_size_zero_with_effective_values`
+(`:601`) and `test_systemd_mode_prints_properties_and_drop_in_paths` (`:614`) time out under host load; the retry passed, so the cause is the fixture
+race and not pure slowness (contention-agnostic rule: a verdict must not depend on load). Fix: serve each FIFO once per expected read (a counted
+loop), or use regular files plus a size-0 shim. Close when both tests pass 50 repetitions under `taskset` to one CPU with a competing busy loop.
+
+## MDT-112 - check.sh WARNs about the runner's deliberate `oom_score_adj=-500`, and no rebuild clears it (2026-11-24)
+
+**Status:** OPEN (filed 2026-11-24); Minor. Source: main controller request 2026-11-24 (platform STATE.md, Queued).
+
+`host-setup/scripts/check.sh:422-425` WARNs "a dev-interactive container (...) runs at oom_score_adj=-500: rebuild the devcontainer so it gets -900"
+for every container in `dev-interactive.slice` whose score is above -900. The netcup runner's cockpit container is such a container, and its launcher
+keeps `-500` deliberately (`scripts/netcup/runner/start-cockpit-runner.sh:16`, `COCKPIT_OOM_SCORE_ADJ`, P-plat-19e note 5.2; design section 5.2), so
+no rebuild removes the WARN. Fix: the check accepts the value of `COCKPIT_OOM_SCORE_ADJ` for the runner container (match its container name or read
+the runner.env value), or the WARN names the runner.env knob (`scripts/netcup/runner/runner.env.example:43`) instead of "rebuild the devcontainer".
+Close when check.sh on a runner host reports no WARN for the runner's cockpit and still WARNs for a devcontainer above -900.
+
+## MDT-113 - a `-` or `0` pin of a tier MemoryMax renders `max` on dedicated-dev (2026-11-24)
+
+**Status:** OPEN. Found by the P-plat-19h r1 review (F7); predates that package, which sets the derived tier Max to dev.slice's.
+
+
+## MDT-114 - the `user.slice` floor may remain untested when session scopes change during a step (2026-11-27)
+
+**Status:** OPEN (accepted limitation; main controller ruling for P-plat-19m fix round 8).
+
+The accept kit measures one DAMON scheme per committed leaf cgroup. Session scopes under `user.slice` can appear, disappear, gain children or be
+re-created with a different directory inode between a step boundary and a sample. The sample is read-only: if that unit's live leaf path/inode set
+differs from its committed set before or after the apply, it writes no row for the unit for that step and records a drop reason. Other units continue,
+and the next boundary commits a fresh complete scheme set. A drop is step-scoped and does not add `user.slice` to the run-wide refusal marker; eval
+still leaves the floor unproved unless every passing step has a measured row with no drop. The installed floor remains in force whenever eval prints a
+candidate as untested.
+
+This is accepted because samples must not stage sysfs scheme inputs or issue a commit. A future live acceptance run may therefore leave `user.slice`
+untested if its session topology changes during a step. No host-memory reserve may be lowered from an untested candidate; record the existing installed
+floor in the result and keep it in `host-setup.env`.
+
+## MDT-115 - P-plat-19m acceptance run PSI peaks followed smoke-lane cleanup (2026-11-27)
+
+**Status:** OPEN (recorded result of one run; no fix proposed).
+
+Run `accept-20261127T120405Z-1` on r1002 at head `ca4b64ddb`: step 0 (K=1560M) PASS with all PSI 0.00; step 1 (K=1432M) FAIL, `system.some`/`system.full` 1.46 > 1.00, and the load criterion was INCONCLUSIVE (62 %, needs 80 %).
+
+The one smoke lane ran 12:23:21-12:25:25Z; its judged window was 12:23:45-12:30:47Z. `system.some` peaked 0.54 while the lane lived; the failing peaks 1.03 (12:26:10) and 1.46 (12:30:06) came after its containers and checkout were removed.
+
+Reading: a recorded result of ONE run; after-effects of the lane are not strictly excluded. No fix is proposed here.
+
+## MDT-116 - host-setup acceptance kit v2: review follow-ups and operating lessons (2026-11-27)
+
+**Status:** OPEN (low severity; none was a merge blocker). Paths are under `host-setup/`. From the static reviews of P-plat-19m (merged in `9a70e5a6a`) and its root runs on r1002.
+
+**Slice floors (review of `68b1a9cc6`):**
+- S1: `accept-eval.py` compares a `.slice` floor with no installed value, because base `.slice` rows are refused. A slice measured in every passing step prints `proved=yes` even when it lies above the real slice MemoryMin (512M dev-interactive, 64M user.slice) that the capacity derivation reserves. Compare with the real MemoryMin and say when the measurement exceeds it.
+- S2: slices still print a `FLOOR` line beside the INFO line; a slice candidate would print `installed 0M`, which is false. Skip slices in the `FLOOR` loop.
+- S3: `docs/DESIGN-ACCEPT-KIT-V2.md` 4.3 says a non-slice candidate enters the `host-setup.env` lines commented out (the code never puts a candidate into the block) and that losing a floor is safe (not so for a slice above its real MemoryMin). `CHANGES.md` does not mention the refusal of invalid base `DEV_HOST_MEMORY_MIN` rows.
+- S4: no test covers that base-row refusal, a snapshot holding a `.slice` row, or the `proved=no` INFO form.
+- S5 (older): r1002's rows leave 8M under the 460M `system.slice` bound; proved service raises above that end `INCONCLUSIVE proposal` without rows (documented bound).
+
+**DAMON refresh and its tests (reviews of `af17e3a11` and `ca4b64ddb`):**
+- D1: `accept-run.sh` discards the output of both `hotset refresh-schemes` calls; append it to `$EVID/hotset-<step>.log` and name that file in the note.
+- D2: a drop recorded by setup or the post-warm-up commit carries step 0, and any momentary "no leaf" makes the unit unproved for the whole run (safe direction). Fix or document.
+- D3: two weak tests around the step-0 refresh: one assertion is tautological, and moving the refresh after the settle window would still pass.
+- D4: `accept-hotset.py` setup retry can rewrite scheme inputs of a kdamond a foreign owner started in the same window before it refuses; check `state == off` on each attempt. The `Inconclusive` check at `sample()`'s retry exit is unreachable.
+- D5: the "unreadable kernel config" WARN arm has no test.
+- D6: the test cleanup in `tests/test_accept_kit.py` has a bounded wait but no kill escalation.
+- D7: the design doc still calls the `stats/sz_ops_filter_passed` and `young` filter checks a preflight fact; setup requires them, preflight does not check them.
+
+**Running the kit:**
+- R1: `accept-run.sh` asks for "one gate lane, the cockpit attached and idle, one ssh login" but gives no commands for that operator part; put the commands into the kit docs.
+- R2: document the no-polling rule: no ssh, helper or remote-gate follower on the measured host during a run. Run 1 (`accept-20261127T114041Z-1`) ran with two ssh pollers and failed step 0 on `user.slice` pressure (a correlation, not proven cause). Start the gate lane detached and collect it after the run.
+- R3: the load criterion was met on only 62-71 % of judged ticks (80 % needed) in failing steps, so such a step is not load-bearing; the load generator's margin is thin.
+- R4: the kit could record external sshd logins during the judged windows, so a disturbed run is visible in its evidence.
+
+## MDT-117 - the Dev Containers credential store leaks one server (and one IPC socket) per VS Code window (2026-12-04)
+
+**Status:** OPEN (low severity, high recurrence). Measured while porting the Wings stack; the
+mechanism and the precedence rules are written up in `docs/DESIGN-GUIDE.md` "Docker Hub login has
+one holder" (new measured subsection) and in `scripts/mdt-docker-auth.py`'s header.
+
+**Observed.** `~/.docker/config.json` named `credsStore=dev-containers-<generation>`; that helper
+forwards over the socket of the window that last connected (`$REMOTE_CONTAINERS_IPC`), and it answers
+only requests from its own generation. This devcontainer had **11
+`vscode-remote-containers-server-<gen>.js` processes (~90 MiB)** and 11 sockets; every one still
+answered its own generation, and every shell from another window got
+`error getting credentials - err: exit status 255` on `docker pull`, on every BuildKit base-image
+resolve and on `docker login`'s attempt to store. A store of an *older* generation answered `list`
+(so `mdt doctor` said a login exists) while its `get` returned the token-seed placeholder, and a
+`credsStore` outranks `auths`/`credHelpers`, so no inline login could paper over it. The same cohort
+is MDT-104's orphaned helper that held a release's output pipe for 11 minutes on 2026-11-17.
+
+**Shipped with the fix.** `mdt-docker-auth sessions [--end-stale]` lists the generations and
+SIGTERMs the ones whose socket is gone (reporting never signals); `mdt doctor` now reports
+`check`'s verdict (`ok`/`env`/`failing`/`absent`, fail-closed when the configured helper fails).
+
+**Wanted.**
+1. Nothing in the image reaps a generation when its window goes away; decide where it belongs - a
+   `mdt-tmux prune`-style periodic hook (the tmux detach hook runs on the same events) or a
+   `mdt finalize` step - and measure the process/RSS effect on a reconnect cycle. Do not add a
+   blanket `pkill`; `mdt-docker-auth sessions --end-stale` is the only sanction for ending one.
+2. When the shell scripts apply `mdt-docker-auth env` (profile.sh), say so in the VS Code template
+   docs if a future terminal hook ever exports a client-side socket literal that differs in form;
+   the current `env` rewrites the generation inside the existing literal and keeps the rest.
+3. The repair path writes the login to `auths` when the configured store's socket is gone entirely;
+   decide whether a later window should instead adopt it back into its own store (this repo keeps
+   the conditional one-holder rule of the design guide, so the config's `auths` is the holder
+   then).
+
+**Acceptance.** A scripted two-generation scenario (one live, one reaped) shows the doctor notice,
+`env`'s export, and `sessions --end-stale` against fake servers; the reconnect cycle leaves at most
+the current generation's server.
+
+## MDT-118 - the `--load` build flow presupposes a dockerd an agent's tool shell does not have, and the daemonless route is undocumented (2026-12-09)
+
+**Status:** OPEN (documentation gap, about two paragraphs and one table row -- not a defect; the documents
+describe a profile that exists and works, they are silent about a second one the estate runs all day).
+Measured while investigating a gate-image build that had to invent the route; evidence in
+`scripts/controller/reports/umask-scope-investigation-2026-12-09.md` section 5.
+
+**Observed.** `docs/BUILDKITD-FLOWS.md` documents three image paths and draws the docker CLI reaching a
+dockerd (`:26` `DOCKERD["dockerd (overlay2, root ext4)"]`, `:34` `CLI -. "docker load / pull / run" .-> DOCKERD`):
+path C, "`--load` (devcontainer / local run)" - `C->>D: docker load (writes overlay2 layers on root ext4)`
+(`:94-97`), the table's `--load` row "use it for running the image locally, devcontainer start" (`:104`),
+"`docker load` | tar into the Docker store | the only way into dockerd" (`:114`) and "Devcontainer build/rebuild |
+devcontainer CLI -> `buildx build --load` | C | buildkitd then dockerd" (`:123`); `docs/BUILD-ARCHITECTURE.md:188`
+adds that "`docker build` and a bare `docker buildx build` leave the image in the local Docker store". That
+profile is real and is configured for a human's terminal (`.devcontainer/devcontainer.json:75` mounts
+`/run/docker-api`, `:155` sets `DOCKER_HOST=unix:///run/docker-api/docker.sock`).
+
+What no document says is that **an agent's tool shell has no Docker endpoint at all, by design**: the pi
+wrapper covers the relay socket with a private tmpfs (`scripts/controller/pi-pidns-bash-worker.sh:52`
+`--perms 0700 --tmpfs /run/docker-api`, `:77-85` covering `/var/run/docker.sock` and any `DOCKER_HOST` socket),
+and `scripts/controller/README.md:570-573` states the hiding as intended. Measured from a tool shell here:
+`/var/run/docker.sock` absent, `/run/docker-api` an empty 0700 tmpfs, `docker info` -> "failed to connect to
+the docker API at unix:///var/run/docker.sock", while `/run/mdt-buildkitd/buildkitd.sock` is reachable and
+`BUILDKIT_HOST` is set. Path C above therefore starts from a capability that shell does not have (paths A and B need only
+buildkitd and the registry, which it does have), and the route it actually needs -- `--output type=docker,dest=<tar>` in the cockpit, then `docker load` on a
+host whose daemon does have the tar -- appears in **no** document (`grep -rn 'type=docker,dest'` finds only
+`plan-image-info-do-not-use-home.md:74`, an argument for `type=oci` instead). The 2026-12-09 gate-image build
+had to derive it from `docker buildx build --help`.
+
+Credential side, **not restated here**: `~/.docker/config.json`'s `credsStore` failing with
+`error getting credentials - err: exit status 255` is **MDT-117** above (one entry per defect).
+
+**Wanted.**
+1. `docs/BUILDKITD-FLOWS.md` section 1: name the tool-shell profile beside the existing ones -- "no Docker
+   endpoint: an agent tool shell behind `pi-pidns-bash` gets buildkitd only; the relay socket is covered by
+   design" -- and say that paths A and B are usable there and path C (`--load`) is not. Do not label it
+   "profile C": the same document already uses `C` for the `--load` path, and that collision is exactly the
+   kind of ambiguity this entry is about.
+2. A row in the section 2 table for `--output type=docker,dest=<file>` -> "a Docker-format tar on the client;
+   `docker load` on any host with a daemon" with its cost (one tar on the client, then one import on the
+   target host, no dockerd in the cockpit), and one sentence in the `--load` row that it presupposes a
+   reachable dockerd.
+3. If that route should be a supported verb rather than prose, file it as its own work item; this entry only
+   asks the documents to stop implying a capability the tool shell does not have.
+
+**Acceptance.** A reader who has only the documents can build an image from an agent's tool shell without
+running `buildx --help`: every command in the new row is a copy-paste sequence, and the `--load` row names its
+precondition. No lane is needed for a docs-only row; if item 3 becomes code, it takes `mdt-cockpit`'s own suite
+lane (`mdt-cockpit/run-gate.toml` `[lanes.smoke]` and `[lanes.release]`).

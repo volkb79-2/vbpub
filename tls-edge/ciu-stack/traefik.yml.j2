@@ -35,15 +35,14 @@ entryPoints:
     http:
       redirections:
         entryPoint:
-          to: websecure
+          to: ":{{ tls_edge.ports.https }}"
           scheme: https
           permanent: true
 {% else %}
 
   # Port 80 / HTTP entrypoint disabled (ports.expose_http = false): the edge
   # is TLS-only and there is no HTTP->HTTPS redirect — clients must use
-  # https:// URLs.  Enable via ciu.toml.j2 + re-render, or install.sh
-  # --enable-port-80.
+  # https:// URLs.  Enable via ciu.toml.j2 + re-render.
 {% endif %}
 
   # Primary HTTPS entrypoint — subdomain-based routing (preferred).
@@ -51,6 +50,11 @@ entryPoints:
   # need tls=true or certresolver labels.
   websecure:
     address: ":443"
+{% if tls_edge.http3.enabled %}
+    http3:
+      # Compose may publish the internal :443 listener on a different host port.
+      advertisedPort: {{ tls_edge.ports.https }}
+{% endif %}
     http:
 {% if tls_edge.headers.enabled %}
       middlewares:
@@ -68,15 +72,6 @@ entryPoints:
 {% else %}
       tls: {}
 {% endif %}
-{% if tls_edge.calls.enabled %}
-
-  # Mattermost Calls media: UDP is preferred, TCP is the fallback.  Consumers
-  # attach tcp/udp routers to these entrypoints (consumer-examples/pattern-e).
-  mattermost-calls-tcp:
-    address: ":{{ tls_edge.calls.tcp_internal_port }}"
-  mattermost-calls-udp:
-    address: ":{{ tls_edge.calls.udp_internal_port }}/udp"
-{% endif %}
 {% if acme %}
 
 # ─── ACME (Let's Encrypt) ─────────────────────────────────────────────────────
@@ -89,7 +84,7 @@ certificatesResolvers:
 {% if tls_edge.acme.email %}
       email: "{{ tls_edge.acme.email }}"
 {% endif %}
-      storage: /etc/traefik/acme/acme.json
+      storage: /var/lib/traefik/acme.json
       caServer: "{{ tls_edge.acme.ca_server }}"
 {% if tls_edge.tls.mode == 'acme-http' %}
       # HTTP-01: requires ports.expose_http = true (challenge arrives on :80).

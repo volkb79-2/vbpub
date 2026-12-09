@@ -306,12 +306,14 @@ markdown = app.catalog.render(output_format="markdown")
 ```
 
 For an executable, generated terminal help uses the same color policy as
-diagnostics. Color is automatic only when the destination stream is a TTY and
-`NO_COLOR` is unset; `--color` forces it, while `--no-color` disables it.
-Explicit `--color` may override `NO_COLOR`, but supplying both switches is an
-invocation error. This applies to bare-invocation help, `--help`, `help VERB`,
-and help accompanying parser/runtime refusals. Markdown help, version output,
-and primary results remain plain; JSON is never decorated with ANSI. The CLI
+diagnostics. Color is automatic only when the destination stream is a TTY,
+`NO_COLOR` is unset or empty, and `TERM` is not `dumb`; any non-empty
+`NO_COLOR` disables it. `--color` forces it, while `--no-color` disables it.
+Explicit `--color` may override `NO_COLOR` and `TERM=dumb`, but supplying both
+switches is an invocation error. This applies to bare-invocation help, `--help`,
+`help VERB`, and help accompanying parser/runtime refusals. Markdown help,
+version output, and primary results remain plain; JSON is never decorated with
+ANSI. The CLI
 boundary applies the policy, so use `app.run()` rather than printing parser
 help directly. Consumers should use `runtime.output.info/warn/error/hint()` for
 diagnostics and should not add ANSI sequences or a second color library for
@@ -319,6 +321,23 @@ severity tags. A custom primary renderer can query
 `runtime.output.color_enabled(runtime.output.stdout)` or pass its stderr stream
 for diagnostics; consumers must still keep JSON plain by disabling color when
 `runtime.json_mode` is true.
+
+For incremental text carrying the machine-readable `[INFO]`, `[WARN]`, and
+`[ERROR]` prefixes, use the shared line renderer rather than a consumer-local
+`SeverityStream`:
+
+```python
+renderer = runtime.output.line_stream(destination)
+renderer.write(text)
+renderer.flush()
+```
+
+The factory resolves colour for that exact destination and carries JSON mode.
+The renderer buffers a partial line until a newline or `flush()`, applies
+severity colour only to the recognized prefix, and strips input-origin ANSI
+CSI/OSC and unsafe controls before recognition. JSON output never receives
+generated ANSI. The current scope is severity only: path/Markdown decoration
+and OSC 8 hyperlinks are deferred.
 
 For a real executable, the package provides a black-box contract assertion:
 
@@ -625,11 +644,12 @@ the write end, so a grandchild that inherited the pipe can hang a finished
 child's caller forever. `run_streaming` and `run_capture` stop `drain_seconds`
 after the child exits, keep its exit code, and return the pids still holding
 the pipe plus the WARN text; every child runs in its own process group, which
-SIGINT, SIGTERM and SIGHUP to the caller reap. `run_streaming` also ends a
-child that makes no progress for `no_progress_seconds` (required, positive,
-no default and no "off") and returns the live process tree taken before the
-kill. Streamed lines are for logs (undecodable bytes become U+FFFD); callers
-that parse output use `run_capture`, which is strict like `subprocess.run`.
+SIGINT, SIGTERM and SIGHUP to the caller reap (unless the signal already had a caller's handler or was ignored: [SPEC section 16](SPEC.md#16-child-process-supervision-cli_extendedprocio)).
+`run_streaming` also ends a child that makes no progress for
+`no_progress_seconds` (required, positive, no default and no "off") and returns
+the live process tree taken before the kill. Streamed lines are for logs
+(undecodable bytes become U+FFFD); callers that parse output use `run_capture`,
+which is strict like `subprocess.run`.
 The contract is [SPEC section 16](SPEC.md#16-child-process-supervision-cli_extendedprocio);
 a call site to paste is in the [consumer guide](docs/CONSUMERS.md#bound-a-child-process-read-with-procio).
 
@@ -643,6 +663,55 @@ The tests and canary run in `tester-unified`, not in the devcontainer cockpit:
 cd libraries/cli-extended
 run-gate gate
 ```
+
+The `r3` canary and aggregate `gate` have no wall budget. Their respective
+15-minute and 760-minute `stall_timeout` values watch command-output silence;
+the `r3` selector prints the output of its control run, which must pass, and
+of its mutated run, which counts only when that test fails with pytest exit 1
+and no error; anything else exits non-zero (CLI-EXT-50). The `r2` campaign
+remains bounded by the 720-minute Assay budget in `assay.toml`, with a
+730-minute outer container budget in `run-gate.toml`.
+
+### Run the R2 mutation campaign sharded
+
+Lane `r2` is a native `kind = "assay"` run-gate lane (Assay lane `cli-extended`).
+The whole-source campaign is 1,561 candidates at a measured median of 10.9 s and
+mean of 15 s per candidate, so one unsharded run is a multi-hour window (Assay
+budget `720m`, container budget `730m`). Split it across containers, then merge
+strictly. Pull `tester-unified:local` once first: a shard starts only from an
+image already on the host. Run every `run-gate` command in this section from
+`libraries/cli-extended` (run-gate finds the project by the current directory,
+and resolves `--carry-over` paths against it).
+
+```bash
+cd libraries/cli-extended
+run-gate r2 --shard 0/3 & run-gate r2 --shard 1/3 & run-gate r2 --shard 2/3 & wait
+run-gate r2 --merge-shards 3
+```
+
+Each shard is its own instance (`r2.shard0of3`, ...) with its own container, Assay
+store (`.run-gate/assay-shards/<project>/r2/cli-extended/<K>of3`) and artifacts
+(`.assay/verdict-cli-extended.r2.shard0of3.json`, `.assay/progress-cli-extended.r2.shard0of3.jsonl`).
+`--merge-shards 3` is strict: every store `0..2` must exist and be complete, and
+it writes the whole-lane verdict `.assay/verdict-cli-extended.json`. After a
+judge-only change (for example an Assay upgrade) resume an earlier store; the
+path lies under the checkout that owns the shared `.git`, so pass it absolute
+(a relative path would be taken from `libraries/cli-extended`):
+
+```bash
+CHECKOUT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+run-gate r2 --carry-over "$CHECKOUT/.run-gate/assay-state/libraries/cli-extended" \
+  --carry-over-reason "<why the change cannot affect outcomes>"
+```
+
+`run-gate-project/CONSUMERS.md` ("Shard, merge, carry over and target a native
+R2 lane") has the full contract. Workers per shard container: `jobs = "auto"`
+takes the minimum of `jobs_max = 3`, the CPU cap (3) and 75% of the container
+memory (`memory = "1536m"`, so 1152m) divided by `candidate_ram = "300m"` (the
+measured candidate RSS maximum is 256 MiB), which is three; and it falls back to
+ONE worker unless run-gate's capacity probe confirms a cheap-clone (CoW)
+workspace. Up to three workers per container when the probe passes, otherwise one;
+adding shards adds containers, not workers per container.
 
 CMRU, the Debian installer, and the Netcup entrypoints are current first-party
 adopters. The consumer guide explains how to inventory shipped entrypoints and
