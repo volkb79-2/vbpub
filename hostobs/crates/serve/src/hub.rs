@@ -579,11 +579,7 @@ impl SendHub {
     #[must_use]
     pub fn conn_query_room(&self, id: ConnId, len: usize) -> bool {
         match self.conns.get(&id) {
-            Some(conn) => conn
-                .totals
-                .query
-                .saturating_add(len)
-                <= self.limits.query_queue_bytes,
+            Some(conn) => conn.totals.query.saturating_add(len) <= self.limits.query_queue_bytes,
             None => true,
         }
     }

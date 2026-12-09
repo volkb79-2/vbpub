@@ -357,7 +357,11 @@ fn finish_if_closed<B: Turn + QueryBackend>(
     true
 }
 
-fn write_ready<B: Turn + QueryBackend>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>, now_ns: u64) {
+fn write_ready<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+    now_ns: u64,
+) {
     let ids: Vec<ConnId> = sockets.keys().copied().collect();
     for id in ids {
         if finish_if_closed(server, sockets, id) {
@@ -419,7 +423,10 @@ fn finish_broken<B: Turn + QueryBackend>(
     }
 }
 
-fn graceful_stop<B: Turn + QueryBackend>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>) {
+fn graceful_stop<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+) {
     let swept = server.shutdown();
     drop_finished(sockets, &swept);
     for id in server.ids() {
