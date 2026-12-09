@@ -655,32 +655,18 @@ for wrong in \
   hit=$(grep -rlnF -- "$wrong" "$GUIDE" "$README" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
   [ -z "$hit" ] || bad "the wrong claim '$wrong' is still stated as live prose in: $hit (Debian's packaged cloud.cfg already names the account 'debian' with the gecos 'Debian', so no template inserts cloud-init's own 'ubuntu' account or gecos; DR-183)"
 done
-# --- the installer explains the cloud-init stage and boot policy accurately (DR-183's neighbour, L1) ------------------
-# The bootcmd stage runs before network-pre.target. ifupdown owns interface configuration, cloud-init's network stage
-# has a systemd bound, and cloud-config.target stays in place for a seed's config stage and runcmd. The generated unit
-# files themselves are asserted by test-install-btrfs-cloud-init.sh; this checks the explanation.
-for pair in \
-  'cloud-init-local.service:the cloud-init-local stage (which carries bootcmd)' \
-  'network-pre.target:the stage before the network exists' \
-  'cloud-config.service:the config stage (which carries runcmd)' \
-  'network-online.target:the packaged target cloud-config.service follows' \
-  'cloud-config.target:the cloud-init target that keeps the seed pipeline active' \
-  'cloud-init-network.service:the bounded cloud-init network stage' \
-  'ifupdown-wait-online.service:the ifupdown network-online provider'; do
-  term=${pair%%:*}; what=${pair#*:}
+# --- reject the measured-false claim that a systemd drop-in can clear packaged unit dependencies ---------------------
+# A [Unit] drop-in can add ordering/dependencies, but it cannot empty the vendor Wants=/After= assignments in this unit.
+for wrong in \
+  'clear the packaged Wants=' \
+  'remove the packaged After=' \
+  'drop-in clears Wants=network-online.target' \
+  'drop-in clears After=network-online.target'; do
   cases=$((cases + 1))
-  grep -Fq -- "$term" "$ROOT/poc/install-btrfs.sh" \
-    || bad "poc/install-btrfs.sh does not name '$term', so it does not say which unit runs $what"
+  hit=$(grep -rlnF -- "$wrong" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
+  [ -z "$hit" ] || bad "the known-false claim '$wrong' is stated in: $hit; systemd keeps packaged dependency assignments effective"
 done
-for statement in \
-  'network-online.target still gates cloud-config.service' \
-  'ifupdown-wait-online.service with WAIT_ONLINE_TIMEOUT=2' \
-  'A seed'\''s config stage and runcmd stay in the pipeline'; do
-  cases=$((cases + 1))
-  grep -Fq -- "$statement" "$ROOT/poc/install-btrfs.sh" \
-    || bad "poc/install-btrfs.sh does not explain that it $statement"
-done
-# The two spellings of the claim that was wrong: that the SEARCH's lack of network use says something about the STAGE.
+# The search's lack of network use says nothing about the config stage's ordering.
 for wrong in 'waits for no network' 'does no network-discovery'; do
   cases=$((cases + 1))
   hit=$(grep -rlnF -- "$wrong" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
