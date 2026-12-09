@@ -38,7 +38,7 @@ cmru tool-deps [--allow-stale-tool-deps] [--refresh PROJECT]
                              # (network; also runs inside `release`'s preflight — never during tests)
 cmru versions adopt [all|P[,P...]] [--dry-run]   # derive source targets from package manifests
 cmru versions resolve [all|P[,P...]] [--dry-run] # explicitly resolve and write native artifacts
-cmru versions preview [all|P[,P...]] [--json]    # compare fresh state and explain age-cutoff declines
+cmru versions preview [all|P[,P...]] [--json]    # compare fresh state; decline and stale-record verdicts
 cmru changelog P --backfill-tag TAG  # migration: catalog an already-published tagged release
 cmru cleanup --remove-assets 30d --dry-run
                                   # preview the configured age-based remote cleanup
