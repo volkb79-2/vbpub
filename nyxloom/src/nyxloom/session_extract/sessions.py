@@ -234,11 +234,6 @@ def _list_pi_directory(
                 continue
             if not stat.S_ISREG(mode) or session_path.suffix != ".jsonl":
                 continue
-            if candidate_jsonl_seen is not None:
-                if candidate_jsonl_seen:
-                    candidate_jsonl_seen[0] = True
-                else:
-                    candidate_jsonl_seen.append(True)
             try:
                 physical_path = session_path.resolve(strict=True)
             except FileNotFoundError:
@@ -250,10 +245,10 @@ def _list_pi_directory(
                 ) from exc
             if physical_path in seen_paths:
                 continue
+            records = None
             try:
-                if not pi.sniff(session_path, strict=True):
-                    continue
-                records = pi.records(session_path)
+                if pi.sniff(session_path, strict=True):
+                    records = pi.records(session_path)
             except FileNotFoundError:
                 # The candidate can vanish after resolution but before the
                 # adapter reads it. It no longer contributes a session.
@@ -263,6 +258,13 @@ def _list_pi_directory(
                     f"session lookup is indeterminate; could not read {session_path}: "
                     f"{type(exc).__name__}: {exc}"
                 ) from exc
+            if candidate_jsonl_seen is not None:
+                if candidate_jsonl_seen:
+                    candidate_jsonl_seen[0] = True
+                else:
+                    candidate_jsonl_seen.append(True)
+            if records is None:
+                continue
             node = _pi_session_file(session_path, records=records)
             if node is None:
                 continue
