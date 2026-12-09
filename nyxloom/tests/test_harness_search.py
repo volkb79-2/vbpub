@@ -2091,6 +2091,48 @@ def test_default_search_marks_a_store_that_disappears_after_preflight_as_skipped
     ]
 
 
+@pytest.mark.parametrize(
+    ("client", "second_probe", "expected"),
+    [
+        (None, "error", "skipped"),
+        ("claude", "error", "strict-error"),
+        ("claude", "absent", "strict-error"),
+    ],
+)
+def test_empty_discovery_rechecks_store_and_preserves_strictness(
+    monkeypatch, client, second_probe, expected,
+):
+    claude_probes = 0
+
+    def probe(name, *_args, **_kwargs):
+        nonlocal claude_probes
+        if name != "claude":
+            return False, None
+        claude_probes += 1
+        if claude_probes == 1:
+            return True, None
+        if second_probe == "error":
+            raise search.SearchError("post-discovery probe failed")
+        return False, None
+
+    monkeypatch.setattr(search, "_probe_store", probe)
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [])
+
+    if expected == "strict-error":
+        message = (
+            "post-discovery probe failed"
+            if second_probe == "error"
+            else "claude session store disappeared during discovery"
+        )
+        with pytest.raises(search.SearchError, match=message):
+            search.search_sessions("needle", client=client)
+    else:
+        result = search.search_sessions("needle")
+        assert [(item.client, item.reason) for item in result.skipped] == [
+            ("claude", "post-discovery probe failed"),
+        ]
+
+
 def test_search_excludes_explicit_current_session_unless_requested(monkeypatch):
     documents = [
         search._Document("codex", "current", "current.jsonl", None, Counter(needle=1)),
@@ -3333,6 +3375,98 @@ def test_documents_retries_ripgrep_after_a_transcript_disappears(
     assert [(document.session_id, document.term_counts) for document in documents] == [
         ("kept", Counter(needle=1)),
     ]
+
+
+def test_documents_retries_term_counts_after_a_transcript_disappears(
+    tmp_path, monkeypatch,
+):
+    kept = _write_jsonl(tmp_path / "kept.jsonl", {"content": "needle"})
+    removed = _write_jsonl(tmp_path / "removed.jsonl", {"content": "needle"})
+    sessions = [
+        search._DiscoveredSession("codex", "kept", str(kept)),
+        search._DiscoveredSession("codex", "removed", str(removed)),
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(
+        search,
+        "_ripgrep_record_counts",
+        lambda paths, **_kwargs: {str(path): 1 for path in paths if path.exists()},
+    )
+    term_scans = []
+
+    def scan_terms(paths, *_args, **_kwargs):
+        term_scans.append(paths)
+        if len(term_scans) == 1:
+            removed.unlink()
+            raise search.SearchError("transcript disappeared during term scan")
+        return {str(path): Counter(needle=1) for path in paths}
+
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", scan_terms)
+    monkeypatch.setattr(search, "_jsonl_last_activity", lambda *_args, **_kwargs: None)
+
+    documents = search._documents("codex", ("needle",), discovered_sessions=sessions)
+
+    assert term_scans == [(kept, removed), (kept,)]
+    assert [(document.session_id, document.term_counts) for document in documents] == [
+        ("kept", Counter(needle=1)),
+    ]
+
+
+@pytest.mark.parametrize("failed_scan", ["record-count", "term-count"])
+def test_documents_reraises_ripgrep_errors_when_inputs_still_exist(
+    tmp_path, monkeypatch, failed_scan,
+):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    session = search._DiscoveredSession("codex", "id", str(path))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+
+    def record_counts(*_args, **_kwargs):
+        if failed_scan == "record-count":
+            raise search.SearchError("record count scan failed")
+        return {str(path): 1}
+
+    def term_counts(*_args, **_kwargs):
+        if failed_scan == "term-count":
+            raise search.SearchError("term count scan failed")
+        return {str(path): Counter(needle=1)}
+
+    monkeypatch.setattr(search, "_ripgrep_record_counts", record_counts)
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", term_counts)
+
+    expected = (
+        "record count scan failed"
+        if failed_scan == "record-count"
+        else "term count scan failed"
+    )
+    with pytest.raises(search.SearchError, match=expected):
+        search._documents("codex", ("needle",), discovered_sessions=[session])
+
+
+def test_documents_can_skip_modified_epoch_tracking(tmp_path, monkeypatch):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    session = search._DiscoveredSession("codex", "id", str(path))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts", lambda *_args, **_kwargs: {str(path): 1},
+    )
+    monkeypatch.setattr(
+        search, "_ripgrep_jsonl_counts",
+        lambda *_args, **_kwargs: {str(path): Counter(needle=1)},
+    )
+    monkeypatch.setattr(search, "_jsonl_last_activity", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        search,
+        "_path_modified_epoch",
+        lambda *_args, **_kwargs: pytest.fail("modified epoch tracking was requested"),
+    )
+
+    documents = search._documents(
+        "codex", ("needle",), track_modified_epoch=False,
+        discovered_sessions=[session],
+    )
+
+    assert len(documents) == 1
+    assert documents[0].modified_epoch is None
 
 
 def test_documents_memoizes_activity_for_duplicate_physical_sources(tmp_path, monkeypatch):
