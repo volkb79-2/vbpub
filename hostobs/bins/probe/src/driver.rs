@@ -2,12 +2,14 @@
 //!
 //! One poll turn has a fixed order: stop check, backend turn, accepts, reads, timers, then
 //! writes. Every socket is non-blocking, every operation has a per-turn bound, and one
-//! connection owns exactly one `UnixStream`. The driver never binds, spawns or installs a
-//! signal handler.
+//! connection owns exactly one `UnixStream`. The driver never binds or spawns; `SIGTERM`
+//! is received through `signalfd` in this loop.
+
+#![allow(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IoSlice, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
@@ -39,6 +41,61 @@ const UCRED_LEN: usize = 12;
 const MAX_COMM_BYTES: usize = 16;
 const MAX_CGROUP_BYTES: usize = 4 * 1024;
 const MAX_CGROUP_DEPTH: usize = 64;
+const SIGTERM: i32 = 15;
+const SIG_BLOCK: i32 = 0;
+const SFD_CLOEXEC: i32 = 0o2000000;
+const SFD_NONBLOCK: i32 = 0o4000;
+
+/// Linux libc's fixed-size signal set ABI.
+#[repr(C)]
+struct SignalSet {
+    words: [u64; 16],
+}
+
+extern "C" {
+    fn sigemptyset(set: *mut SignalSet) -> i32;
+    fn sigaddset(set: *mut SignalSet, signal: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: *const SignalSet, old_set: *mut SignalSet) -> i32;
+    fn signalfd(fd: i32, set: *const SignalSet, flags: i32) -> i32;
+}
+
+/// Block `SIGTERM` and return a non-blocking descriptor for it.
+///
+/// Call this before spawning the sampler: POSIX threads inherit the creator's signal mask,
+/// so every probe thread keeps the signal blocked and process-directed `SIGTERM` is queued for
+/// this descriptor instead of taking the default action.
+pub(crate) fn signal_fd() -> io::Result<OwnedFd> {
+    let mut set = SignalSet { words: [0; 16] };
+    // SAFETY: SignalSet matches Linux libc's 128-byte, 8-byte-aligned sigset_t ABI. The
+    // functions receive valid pointers to this live object; pthread_sigmask returns its error
+    // number directly, and signalfd returns either a new fd or -1 with errno set.
+    let (empty_result, add_result, mask_result, fd) = unsafe {
+        let empty = sigemptyset(&mut set);
+        let add = if empty == 0 { sigaddset(&mut set, SIGTERM) } else { -1 };
+        let mask = if empty == 0 && add == 0 {
+            pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut())
+        } else {
+            -1
+        };
+        let fd = if empty == 0 && add == 0 && mask == 0 {
+            signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK)
+        } else {
+            -1
+        };
+        (empty, add, mask, fd)
+    };
+    if empty_result != 0 || add_result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if mask_result != 0 {
+        return Err(io::Error::from_raw_os_error(mask_result));
+    }
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful signalfd returns a new descriptor owned by this call.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
 
 struct Open {
     stream: UnixStream,
@@ -48,6 +105,7 @@ struct Open {
 #[derive(Clone, Copy)]
 enum PollKey {
     Wake,
+    Signal,
     Listener(usize),
     Connection(ConnId),
 }
@@ -55,6 +113,7 @@ enum PollKey {
 #[derive(Default)]
 struct Ready {
     wake: bool,
+    signal: bool,
     listeners: BTreeSet<usize>,
     reads: BTreeSet<ConnId>,
     broken: BTreeSet<ConnId>,
@@ -438,7 +497,7 @@ fn graceful_stop<B: Turn + QueryBackend>(
     sockets.clear();
 }
 
-/// Serve the activated listeners until `stop` is set.
+/// Serve the activated listeners until `stop` is set; return whether SIGTERM caused the stop.
 ///
 /// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
 /// observed at the top of a turn closes every connection with `shutting-down`, gives each held final frame one
@@ -446,17 +505,18 @@ fn graceful_stop<B: Turn + QueryBackend>(
 ///
 /// # Errors
 ///
-/// An error polling the wake descriptor. Socket errors are local to the connection and
-/// finish it without stopping the process.
+/// An error polling the wake or signal descriptor. Socket errors are local to the connection
+/// and finish it without stopping the process.
 pub(crate) fn run<B: Turn + QueryBackend>(
     mut server: Server<B>,
     mut listeners: Vec<(Level, UnixListener)>,
     wake: OwnedFd,
+    signal: OwnedFd,
     stop: Arc<AtomicBool>,
     proc_root: &Path,
     cgroup_root: &Path,
     now_ns: &mut dyn FnMut() -> u64,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let timeout = Timespec {
         tv_sec: i64::try_from(TURN_MS / 1_000).unwrap_or(i64::MAX),
         tv_nsec: i64::try_from((TURN_MS % 1_000).saturating_mul(NS_PER_MS)).unwrap_or(i64::MAX),
@@ -471,6 +531,7 @@ pub(crate) fn run<B: Turn + QueryBackend>(
             let skipped = std::mem::take(&mut skip_next);
             let mut fds = Vec::with_capacity(
                 1usize
+                    .saturating_add(1)
                     .saturating_add(listeners.len())
                     .saturating_add(sockets.len()),
             );
@@ -478,6 +539,9 @@ pub(crate) fn run<B: Turn + QueryBackend>(
 
             fds.push(PollFd::new(&wake, PollFlags::IN));
             keys.push(PollKey::Wake);
+
+            fds.push(PollFd::new(&signal, PollFlags::IN));
+            keys.push(PollKey::Signal);
 
             for (index, (_level, listener)) in listeners.iter().enumerate() {
                 if skipped.contains(&index) {
@@ -518,6 +582,13 @@ pub(crate) fn run<B: Turn + QueryBackend>(
                                     ready.wake = true;
                                 }
                             }
+                            PollKey::Signal => {
+                                if revents.intersects(
+                                    PollFlags::IN | PollFlags::HUP | PollFlags::ERR,
+                                ) {
+                                    ready.signal = true;
+                                }
+                            }
                             PollKey::Listener(index) => {
                                 if revents
                                     .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
@@ -543,11 +614,14 @@ pub(crate) fn run<B: Turn + QueryBackend>(
             }
         }
 
+        if ready.signal {
+            stop.store(true, Ordering::SeqCst);
+        }
         if stop.load(Ordering::SeqCst) {
             let stop_now_ns = now_ns();
             server.backend_mut().begin_turn(stop_now_ns);
             graceful_stop(&mut server, &mut sockets);
-            return Ok(());
+            return Ok(ready.signal);
         }
 
         if ready.wake {
