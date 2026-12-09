@@ -81,10 +81,33 @@ project-level age-window value alone does not change a root target.
 ### The window covers external tools, not our own releases
 
 The age window exists to let an upstream publication settle before it enters our dependency
-graph; it is a hedge against somebody else's release, not against our own. Own tools and own
-releases are supposed to be the latest, so the 14-day window applies to external tools by
-default and an own artifact opts out explicitly with `age_window_days = 0` on its target. That
-is a declared, reviewable line in the config rather than an inference: CMRU never detects an
+graph; it is a hedge against somebody else's release, not against our own.
+
+**The structural answer is which regime a run is in, not which target is "ours".** A `build` takes
+whatever the tree contains — a dirty tree is legal, and the version of an internal thing comes
+from that tree, so no registry lookup is needed to choose it. A `release` branches off a commit,
+commits before building, and therefore has a commit for history; it consumes the **released**
+artifact of anything internal, so reproducibility comes from both sides being released rather than
+from an age delay. The full model is in `docs/SPEC.md` S-VER.7.
+
+| | `cmru build` | `cmru release` |
+|---|---|---|
+| Source tree | anything, including dirty; takes the contents as they are | branches off a commit, commits before building |
+| Internal target version | a dev build; latest local | the **released** artifact it consumes |
+| External target version | regime `dev-build` (no age hedge needed) | regime `released` — the age window applies |
+| Registry contact for version selection | none for internal targets | resolve against the released regime |
+| History artifact | none required | **a commit** — this is the point of release |
+| Dev version may ship? | n/a | only behind an explicit override |
+
+The self-consumption case that made this necessary: `nyxloom` consumes
+`ghcr.io/volkb79-2/pwmcp`, which we publish ourselves. Before the regime model the only lever was a
+hand-written `age_window_days = 0`, applied at one target (`oci.mdt-base`) and omitted at another
+(`oci.pwmcp`), so a pwmcp we had just published was invisible to nyxloom for the full 14 days. With
+the regime model nyxloom's **release** consumes nyxloom's **released** pwmcp and the window stops
+being a question for our own images at all.
+
+`age_window_days = 0` survives as the per-target escape for an own artifact that cannot wait for a
+regime run. It is a declared, reviewable line rather than an inference: CMRU never detects an
 origin and never exempts one, because "is this ours" is not derivable from an image name and a
 heuristic that guessed wrong would silently drop the hedge from an external target. The window
 resolves per target — the target's own value, else the owning project's, else the root

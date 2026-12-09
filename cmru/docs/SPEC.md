@@ -2227,9 +2227,9 @@ project- or root-level `0` is rejected (exit 2), because it would exempt every e
 of that scope at once. A TARGET may additionally declare its own `age_window_days`, an integer
 `>= 0` where `age_window_days = 0` means "no minimum age: record the digest and report normally".
 Booleans, negatives and non-integers are rejected (exit 2) at both levels. This per-target key is
-the only way to express the supply-chain rule that own tools and own releases are supposed to be
-the latest: an own artifact opts out with an explicit `0`, while external targets keep the
-inherited window (see `docs/DESIGN-GUIDE.md`). Unknown keys and source
+an escape for an own artifact that cannot wait for a regime run; the primary mechanism for
+own-vs-external supply-chain policy is the build/release regime model in S-VER.7 (see
+`docs/DESIGN-GUIDE.md`). Unknown keys and source
 families are rejected (exit 2). Target source tables use the closed values `.pypi`, `.npm`,
 `.go`, and `.oci`; `mode` is exactly `single` or `aligned`. Constraints use the documented
 common SemVer-compatible subset. That subset has NO prerelease exclusion: a prerelease sorts
@@ -2304,6 +2304,40 @@ window. A project target declaration or overlay is project-local: it uses that p
 effective age window and stores `resolved` in that project's `cmru.toml`. A project age-window
 setting alone MUST NOT alter a root target. Deep table values merge recursively; scalars and
 arrays replace.
+
+**S-VER.7 — Build and release are different regimes, and internal targets resolve differently in
+each.** The age-window and registry-lookup rules above describe the **released** regime. A
+**dev-build** regime exists alongside it, and which one a command uses is part of that command's
+contract, not a target's property.
+
+| | `build` (regime `dev-build`) | `release` (regime `released`) |
+|---|---|---|
+| Source tree | anything, including a dirty tree; the contents are taken as they are | branches off a commit and commits before building |
+| Version of an internal target | a dev build; the latest local code | the released artifact it consumes |
+| Version of an external target | latest local / unrestricted | resolved under the age window |
+| Registry lookup for version selection | none for internal targets | required, per the rules above |
+| History artifact | none | the commit it built from |
+| A dev version may ship | n/a | only behind an explicit override |
+
+Consequences this fixes, each of which the older per-target `age_window_days = 0` convention
+addressed only by hand:
+
+1. **Self-consumption.** A project that consumes an image we publish ourselves (nyxloom consumes
+   `ghcr.io/volkb79-2/pwmcp`) must not see a 14-day delay on its own release. `release` consuming
+   the *released* artifact, rather than a recently published one, is what makes the pair
+   reproducible; the window is not the mechanism.
+2. **Reproducibility.** A release MUST record which released version of each internal dependency it
+   consumed, so two releases of the same commit cannot silently consume different internal builds.
+3. **Override.** A version produced by a dev build with no matching commit (an upstream build, or a
+   tree never committed) MUST NOT be released without an explicit operator override. The record
+   itself stays clean; the exception is the human's, and it is auditable by being explicit.
+4. **No implicit resolution.** S-CLI.6 still holds: neither `build` nor `release` may invoke
+   `cmru versions resolve` implicitly. The regime selects which *record* a command reads, never
+   whether a refresh happens.
+
+`release --no-resolve` skips registry lookups and uses the recorded versions; its treatment of an
+internal target with no record is an operator decision recorded in
+`KNOWN_ISSUES_TODO_BACKLOG.md`.
 
 `[versions.discovery]` MAY set `scope` to `shipped` or `all`. Omitted `scope` means `shipped`.
 The orchestration root MAY set the shared scope default; `pypi_extras` and `requirements_files`
