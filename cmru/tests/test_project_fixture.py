@@ -20,9 +20,6 @@ SUPPORT_FILES = (
     "tester-base/Dockerfile",
     "tester-base/ksm-optin.c",
     "tester-unified/Dockerfile",
-    "nyxloom/pyproject.toml",
-    "nyxloom/src/nyxloom/__init__.py",
-    "nyxloom/src/nyxloom/templates/handoff.md",
     ".gitignore",
     "run-gate-project/cmru.toml",
     "assay/src/assay/__init__.py",
@@ -57,10 +54,6 @@ def _estate(repo_root: Path) -> Path:
         "tester-unified/Dockerfile",
         "tester-unified/gen-requirements.py",
         "tester-unified/build-image.sh",
-        "nyxloom/pyproject.toml",
-        "nyxloom/src/nyxloom/__init__.py",
-        "nyxloom/src/nyxloom/templates/handoff.md",
-        "nyxloom/tests/test_nyxloom.py",
         "run-gate-project/cmru.toml",
         "run-gate-project/tools/release_candidate.py",
         "assay/src/assay/__init__.py",
@@ -107,8 +100,8 @@ def _estate(repo_root: Path) -> Path:
     # The fixture copies only TRACKED inputs, resolved through a real Git worktree.
     subprocess.run(["git", "init", "-q", str(repo_root)], check=True)
     subprocess.run(["git", "-C", str(repo_root), "add", "-A"], check=True)
-    _write(repo_root / "nyxloom/src/nyxloom/scratch.py", "UNTRACKED = True\n")
-    _write(repo_root / "nyxloom/src/nyxloom.egg-info/PKG-INFO", "Name: nyxloom\n")
+    _write(repo_root / "nyxloom/scratch.py", "UNTRACKED = True\n")
+    _write(repo_root / "nyxloom/nyxloom.egg-info/PKG-INFO", "Name: nyxloom\n")
     _write(repo_root / "tester-unified/local-wheel/cli_extended-1-py3-none-any.whl", "wheel\n")
     return project_root
 
@@ -217,8 +210,11 @@ def test_fixture_carries_the_suite_collection_inputs_and_keeps_skip_keys_and_unt
     # Nothing beyond the declared pathspecs, nothing untracked or ignored.
     assert not (workspace / "assay/tests").exists()
     assert not (workspace / "nyxloom/tests").exists()
-    assert not (workspace / "nyxloom/src/nyxloom/scratch.py").exists()
-    assert not (workspace / "nyxloom/src/nyxloom.egg-info").exists()
+    # nyxloom survives in the fixture only through its estate config (KI-212), so
+    # this positive control keeps the two negatives beside it non-vacuous.
+    assert (workspace / "nyxloom/cmru.toml").is_file()
+    assert not (workspace / "nyxloom/scratch.py").exists()
+    assert not (workspace / "nyxloom/nyxloom.egg-info").exists()
     assert not (workspace / "tester-unified/local-wheel").exists()
     assert not (workspace / CX_LIBRARY).exists()
     # A tracked symlink keeps its link text rather than becoming a copy.
@@ -248,7 +244,11 @@ def test_mutation_manifest_pins_the_suite_collection_inputs_it_copies(tmp_path):
     assert mutation_campaign._fixture_matches_manifest(
         template_root=workspace, project_prefix=Path("cmru"), manifest=manifest,
     )
-    (workspace / "nyxloom/src/nyxloom/__init__.py").write_text("drift\n", encoding="utf-8")
+    # KI-212: the drift must land on a file the fixture still copies. The former
+    # target (`nyxloom/src/nyxloom/__init__.py`) left the pathspecs with the
+    # dropped collection inputs, so it was absent from both the template and the
+    # manifest and the drift assertion could only ever pass.
+    (workspace / "nyxloom/cmru.toml").write_text("drift\n", encoding="utf-8")
     assert not mutation_campaign._fixture_matches_manifest(
         template_root=workspace, project_prefix=Path("cmru"), manifest=manifest,
     )
