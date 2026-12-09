@@ -13,8 +13,7 @@ extension does not automatically attach terminals when VS Code reconnects.
 | Audience | Guide |
 |---|---|
 | VS Code users | [Install and use the extension](docs/USER-GUIDE.md) |
-| Extension contributors | [Develop, change, and verify it](docs/DEVELOPER-GUIDE.md) |
-| Devcontainer maintainers | [Integrate and distribute it](docs/DEVCONTAINER-INTEGRATION.md) |
+| Extension contributors and devcontainer maintainers | [Develop, integrate, and distribute it](docs/DEVELOPER-GUIDE.md) |
 
 ## V1 commands
 

@@ -46,10 +46,13 @@ with `../../`.
   inherited tmux state.
 - Gather and cleanup run the existing interactive CLI in visible terminals.
   Attached-source gather and `REVIEW` cleanup require UI warnings, while the
-  CLI retains its preview and per-session confirmation.
+  CLI retains its preview and per-session confirmation. `clean --all` still
+  excludes attached, current, and keep-listed sessions from its candidates.
 - Cleanup-before-restore uses VS Code Terminal Shell Integration to run
-  `mdt-tmux clean --all`. Quote each shell argument and stop restore on a
-  missing shell integration, terminal close, command error, or nonzero exit.
+  `mdt-tmux clean --all`. Quote each shell argument. An explicitly disabled
+  shell-integration setting, terminal close, command error, or nonzero exit
+  stops restore. If integration never arrives while the terminal stays open,
+  the extension waits until the user closes it; this wait has no timeout.
 - Keep user-triggered actions explicit. Terminal restore, gather, and cleanup
   can change which clients are attached or end sessions.
 
@@ -69,9 +72,6 @@ The package currently targets VS Code `^1.93.0` and pins `@types/vscode` to
 the engine range and type dependency, then review APIs used by the source. The
 shell integration based cleanup path depends on the terminal shell integration
 API.
-
-Before distribution, also check the integration guide for the template's
-optional extension ID, package version, license state, and distribution status.
 
 ## Compile, test, and package
 
@@ -110,6 +110,68 @@ The package script currently names the artifact using version `0.1.0`, and
 the lane reads that exact filename. When changing `package.json`'s version,
 update the lane's package filename in the same change.
 
+## Template integration and distribution
+
+The extension ID is `vbpub.mdt-cockpit-companion`, derived from the package's
+publisher and name. The template's extension list is in
+[`templates/devcontainer.json`](../../templates/devcontainer.json), under
+`customizations.vscode.extensions`. Its entry for this extension is commented
+out because V1 is a local VSIX and has not been published to a Marketplace.
+
+Dev Container extension lists take extension identifiers, not local file
+paths. For a local trial, install the VSIX manually in a connected devcontainer
+window; do not put a host- or container-specific VSIX path in the template. The
+[user guide](USER-GUIDE.md#install-a-local-vsix-trial) covers that install.
+
+The current template deliberately has no Dev Container `features` block. Its
+VS Code tools come from the image, the extension list, and host integrations.
+The built-in MDT image does not bake this extension into the image. Keep the
+commented extension ID as the only template integration until publication.
+
+When changing the template extension list, validate it through the registered
+`mdt-cockpit:smoke` lane, which runs the `scripts` test suite, including
+devcontainer template checks. When changing the extension or its VSIX,
+`mdt-cockpit:vsc-extension` is the package and behavior lane described above.
+Install the resulting VSIX into a connected remote window for a manual trial.
+
+Before publishing to the Marketplace:
+
+1. Select and add a license. The current package command uses `--skip-license`
+   for the local trial because the project has no chosen license.
+2. Confirm the publisher account, extension ID, release version, and
+   Marketplace publisher workflow.
+3. Update the package version and the filename expected by the
+   `vsc-extension` lane together.
+4. Update the local-only distribution statements in the extension
+   [README](../README.md), the [user guide](USER-GUIDE.md), and the
+   [cockpit consumer guide](../../docs/CONSUMERS.md), then uncomment the
+   template's Marketplace extension ID after confirming the published ID.
+
+An extension installed from a local VSIX does not auto-update. A Marketplace
+release would change its distribution and update path, but must preserve the
+same remote-host requirement and explicit restore behavior.
+
+## Scope and next candidates
+
+The current extension covers the initial tmux workflow: restore detached
+sessions, pick a session, gather sessions, clean candidates, and configure
+cleanup before a manual restore. The CLI remains responsible for safety
+decisions.
+
+Potential follow-on areas from the cockpit's existing tools are:
+
+| Area | Possible extension workflow | Boundary |
+|---|---|---|
+| Dev Container configuration | Summarize configured extensions and, if introduced, declared Dev Container features. | The current template has no `features` block; do not imply that feature management is already implemented. |
+| CIU worktrees and stacks | Show worktree/stack status and open a selected worktree. | Keep lifecycle actions explicit because they can start or stop containers. |
+| Run-Gate, Assay, and CMRU | Discover registered lanes, start a registered gate, and show its status and evidence. | Use registered lanes; do not run project tests directly in the cockpit. |
+| `topos`, `cgprofile`, and estate doctor | Present read-only health and endpoint diagnostics. | Show only data available to the remote extension host. |
+| Existing editor tooling | Link users to configured Python, Ruff, Docker, YAML/TOML, HCL/Terraform, Jinja, CSV/SQL, shell, and Git integrations. | Avoid reimplementing the core features of existing VS Code extensions. |
+
+Treat these as candidates, not current commands. Add each only when there is a
+clear user workflow, a supported command/API boundary, and a tester-lane
+oracle for its behavior.
+
 ## Review checklist
 
 - Is the behavior implemented by the CLI already? If so, call it instead of
@@ -121,7 +183,7 @@ update the lane's package filename in the same change.
 - Does the command continue to work when the VS Code server or tmux environment
   inherited by the extension host differs from an interactive shell?
 - Does a failed subprocess, invalid JSON response, closed terminal, or missing
-  shell integration stop the dependent action with an error the user can act
-  on?
+  shell integration leave the user a clear error or abort path for the
+  dependent action?
 - Are tests added for behavior that can be isolated from the VS Code API, and
   are they exercised by the registered tester lane?
