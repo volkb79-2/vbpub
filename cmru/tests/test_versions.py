@@ -4577,6 +4577,32 @@ tag = "v1.2.3"
     assert "targets.oci.node-agent.oci.internal = true" in error
 
 
+def test_recorded_internal_true_without_oci_table_names_the_missing_table(tmp_path, capsys):
+    project_versions = _versions_table(14) + '''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+internal = true
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+'''
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    assert (
+        "targets.pypi.requests.resolved.internal = true has no "
+        "targets.pypi.requests.oci table to declare it internal"
+    ) in error
+    assert "oci.internal = false" not in error
+
+
 def test_recorded_internal_matches_oci_declaration_and_legacy_external_record_loads():
     resolved_record = '''
 [versions.targets."oci.node-agent".resolved]
