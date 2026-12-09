@@ -20,8 +20,8 @@ CLI; it should not duplicate process inspection or cleanup policy.
 
 ## Source map
 
-Paths below are relative to `mdt-cockpit/vsc-extension/` unless they begin
-with `../../`.
+Paths in the table are relative to `mdt-cockpit/vsc-extension/`; Markdown
+links elsewhere in this guide resolve from this file.
 
 | Path | Responsibility |
 |---|---|
@@ -30,7 +30,7 @@ with `../../`.
 | `src/sessionActions.ts` | Pure planning for detached restore and CLI arguments. Keep decision logic here when it can be expressed without VS Code APIs. |
 | `test/` | Node built-in tests for JSON parsing, error reporting, restore selection, and command arguments. |
 | `package.json` | Extension metadata, command contributions, configuration, dependency pins, and VSIX packaging command. |
-| `../../run-gate.toml` | Registered `vsc-extension` lane that compiles, tests, packages the VSIX, and exercises the `mdt-tmux` Python tests in `tester-unified`. |
+| `../run-gate.toml` | Registered `vsc-extension` lane that compiles, tests, packages the VSIX, and exercises the `mdt-tmux` Python tests in `tester-unified`. |
 
 ## Behavioral contracts
 
@@ -46,8 +46,11 @@ with `../../`.
   inherited tmux state.
 - Gather and cleanup run the existing interactive CLI in visible terminals.
   Attached-source gather and `REVIEW` cleanup require UI warnings, while the
-  CLI retains its preview and per-session confirmation. `clean --all` still
-  excludes attached, current, and keep-listed sessions from its candidates.
+  CLI retains its preview and interactive prompts; `a=rest` approves the
+  current and remaining cleanup candidates. `clean --all` excludes
+  attached, current, and keep-listed sessions when selecting candidates, then
+  refreshes eligibility before each end and skips candidates that no longer
+  qualify at that check.
 - Cleanup-before-restore uses VS Code Terminal Shell Integration to run
   `mdt-tmux clean --all`. Quote each shell argument. An explicitly disabled
   shell-integration setting, terminal close, command error, or nonzero exit
@@ -130,9 +133,16 @@ commented extension ID as the only template integration until publication.
 
 When changing the template extension list, validate it through the registered
 `mdt-cockpit:smoke` lane, which runs the `scripts` test suite, including
-devcontainer template checks. When changing the extension or its VSIX,
+`test_devcontainer_template.py` and related devcontainer checks. When changing
+the extension or its VSIX,
 `mdt-cockpit:vsc-extension` is the package and behavior lane described above.
 Install the resulting VSIX into a connected remote window for a manual trial.
+These existing template checks cover the shared devcontainer contract; the
+fresh-window publication check below verifies this extension's Marketplace ID.
+
+The templates also provide persistent VS Code terminals. Keep extension
+restore explicit so it can skip sessions whose clients VS Code already
+restored; see [Persistent VS Code terminals](../../docs/CONSUMERS.md#persistent-vs-code-terminals).
 
 Before publishing to the Marketplace:
 
@@ -142,10 +152,18 @@ Before publishing to the Marketplace:
    Marketplace publisher workflow.
 3. Update the package version and the filename expected by the
    `vsc-extension` lane together.
-4. Update the local-only distribution statements in the extension
+4. Run the registered `vsc-extension` lane on the release commit and install
+   its VSIX into a connected remote window for a manual trial.
+
+After the Marketplace release:
+
+1. Confirm the published listing uses the expected extension ID.
+2. Update the local-only distribution statements in the extension
    [README](../README.md), the [user guide](USER-GUIDE.md), and the
-   [cockpit consumer guide](../../docs/CONSUMERS.md), then uncomment the
-   template's Marketplace extension ID after confirming the published ID.
+   [cockpit consumer guide](../../docs/CONSUMERS.md).
+3. Uncomment the template extension entry, run `mdt-cockpit:smoke`, then open
+   a fresh devcontainer window and verify that the template installs the
+   extension and it runs in the remote extension host.
 
 An extension installed from a local VSIX does not auto-update. A Marketplace
 release would change its distribution and update path, but must preserve the

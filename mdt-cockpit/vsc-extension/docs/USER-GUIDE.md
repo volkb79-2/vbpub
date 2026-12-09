@@ -44,7 +44,7 @@ environment. See also [Install from a VSIX](https://code.visualstudio.com/docs/c
 | **MDT Cockpit: Restore Detached tmux Sessions** | Creates one VS Code terminal for every session with no attached tmux client. This includes `IDLE` shells. Sessions already attached to another client are skipped. A second restore does not create duplicates while a session terminal is already opening. |
 | **MDT Cockpit: Open tmux Session…** | Shows each session's class, label/name, id, window and pane counts, client state, reason, and path. Opening an attached session asks for confirmation because clients share input. |
 | **MDT Cockpit: Gather Sessions into…** | Selects the destination session, then opens `mdt-tmux gather` in a visible terminal. Detached sources are the default. Including attached sources needs a warning confirmation; the CLI still previews the plan and asks about each source. |
-| **MDT Cockpit: Clean tmux Sessions…** | Offers the normal cleanup set or, after a warning, the `REVIEW` candidates too. The CLI asks before ending each candidate and applies its keep and attached-session safeguards. |
+| **MDT Cockpit: Clean tmux Sessions…** | Offers the normal cleanup set or, after a warning, the `REVIEW` candidates too. The CLI prompts per candidate by default; `a` approves the current and remaining candidates, while `q` stops and keeps the remainder. |
 | **MDT Cockpit: Configure Restore Behavior** | Opens the setting for optional interactive cleanup before a manually requested restore. |
 
 To leave a tmux session without ending its processes, detach with the configured
@@ -62,11 +62,15 @@ chooses among separate tmux sessions.
 | `mdtCockpit.cleanBeforeRestore` | `false` | Window | Before the restore command, run interactive `mdt-tmux clean --all`. This offers the normal candidates plus `REVIEW` candidates; it does not mean every session is offered. |
 
 Cleanup before restore runs only when you invoke **Restore Detached tmux
-Sessions**. It is interactive, and each candidate still requires a decision.
-Attached, current, and kept sessions remain protected by `mdt-tmux`. Enable
-terminal shell integration in VS Code to use this option. If that setting is
-disabled, restore stops with an error before cleanup starts. If shell
-integration is enabled but never becomes available, the cleanup terminal stays
+Sessions**. It is interactive. The CLI prompts per candidate; `a` approves
+that candidate and the remaining eligible sessions, while `q` or Ctrl+D keeps
+the remainder.
+`mdt-tmux` excludes attached, current, and kept sessions when it selects
+candidates, then refreshes eligibility before each end and skips any session
+that no longer qualifies at that check. Enable terminal shell integration in
+VS Code to use this option. If that setting is disabled, restore stops with an
+error before cleanup starts. If shell integration is enabled but never becomes
+available, the cleanup terminal stays
 open while the extension waits; close that terminal to cancel. Restore does
 not start, and the extension reports the cancellation. If a cleanup command
 fails, its terminal stays open for inspection. Turn off the option to restore

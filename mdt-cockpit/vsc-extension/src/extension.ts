@@ -135,7 +135,7 @@ async function runInteractiveClean(command: string): Promise<boolean> {
     shellPath: "bash",
     shellArgs: ["-i"],
     env: { TMUX: "" },
-    message: "Review each prompt. `--all` adds REVIEW candidates to the normal cleanup set; Ctrl+D keeps the remaining sessions.\r\n",
+    message: "Review cleanup prompts. `--all` adds REVIEW candidates; `a` approves the current and remaining candidates, while `q` or Ctrl+D keeps the remainder.\r\n",
     iconPath: new vscode.ThemeIcon("trash"),
   });
   try {
@@ -439,7 +439,7 @@ async function cleanTmuxSessions(): Promise<void> {
     [
       {
         label: "Suggested cleanup candidates",
-        description: "Run `mdt-tmux clean`; the CLI asks before ending each candidate.",
+        description: "Run `mdt-tmux clean`; the CLI prompts per candidate, and `a` approves the rest.",
         includeReview: false,
       },
       {
@@ -456,7 +456,7 @@ async function cleanTmuxSessions(): Promise<void> {
 
   if (choice.includeReview) {
     const confirmation = await vscode.window.showWarningMessage(
-      "REVIEW sessions can still hold background jobs or stopped agents. Inspect each pane before ending it; mdt-tmux will ask for each candidate.",
+      "REVIEW sessions can still hold background jobs or stopped agents. Inspect each pane; at a prompt, `a` approves the current and remaining candidates.",
       { modal: true },
       "Review candidates",
     );
@@ -473,7 +473,7 @@ async function cleanTmuxSessions(): Promise<void> {
       shellArgs: cleanArgs(choice.includeReview),
       env: { TMUX: "" },
       message:
-        "Review each prompt. The CLI skips attached, current, and kept sessions; Ctrl+D leaves remaining candidates alone.\r\n",
+        "Review cleanup prompts. The CLI skips attached, current, and kept sessions; `a` approves the current and remaining candidates, while `q` or Ctrl+D keeps the remainder.\r\n",
       iconPath: new vscode.ThemeIcon("trash"),
     });
     terminal.show(false);
