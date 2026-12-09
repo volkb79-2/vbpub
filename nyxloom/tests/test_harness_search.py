@@ -2886,7 +2886,10 @@ def test_cmd_search_finishes_progress_inside_its_context(monkeypatch):
             events.append(("finish", message, self.active))
 
     progress = Progress()
-    monkeypatch.setattr(search, "search_sessions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        search, "search_sessions",
+        lambda *_args, **_kwargs: search.SearchResults(searched_clients=("codex",)),
+    )
     args = SimpleNamespace(
         words=["qcow"], client=None, sort_by="best", source_root=None,
         word_match="any", term_match="exact",
