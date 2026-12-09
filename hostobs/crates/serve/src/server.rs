@@ -1002,6 +1002,39 @@ impl<B: Backend + QueryBackend> Server<B> {
             page.continuation
         };
         page.blocks.truncate(take);
+        if !page.blocks.is_empty() {
+            let caps = conn.limits().probe;
+            if self.hub.queued_history_streams(conn.id())
+                >= usize::try_from(caps.history_streams_per_connection).unwrap_or(usize::MAX)
+            {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                conn.push_query_error(
+                    corr,
+                    Code::TooManyRequests,
+                    &Detail::Empty,
+                    now_ns,
+                    &mut self.hub,
+                );
+                return;
+            }
+            if self.hub.global_queued_history_streams()
+                >= usize::try_from(caps.history_streams).unwrap_or(usize::MAX)
+            {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                conn.push_query_error(
+                    corr,
+                    Code::Budget,
+                    &Detail::Pool(Pool::Query),
+                    now_ns,
+                    &mut self.hub,
+                );
+                return;
+            }
+        }
         let (next_token, next_token_owned) = if let Some(position) = continuation {
             match self.cursors.reserve(
                 &binding,
@@ -1122,7 +1155,7 @@ impl<B: Backend + QueryBackend> Server<B> {
                 self.fail_series(conn, corr, &mut state, QuerySourceError::Internal, now_ns);
                 return;
             }
-            match conn.push_query_block(corr, block, now_ns, &mut self.hub) {
+            match conn.push_series_block(corr, block, now_ns, &mut self.hub) {
                 QueryOutcome::Queued => {
                     state.next_block += 1;
                 }
@@ -4137,6 +4170,64 @@ mod tests {
             level.max_page_blocks = 64;
         }
         limits
+    }
+
+    #[test]
+    fn series_history_stream_cap_refuses_third_queued_stream_on_one_connection() {
+        let mut d = query_driver();
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+
+        for corr in 3..=5 {
+            d.send(id, &request(corr, "series_batch", &series_args(None, 1)));
+        }
+
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        let refusal = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 5)
+            .expect("third series REP");
+        assert!(is_error(&refusal.2, Code::TooManyRequests));
+        assert_eq!(raw.len(), 7, "two pages and one refusal");
+        d.server.finish(id);
+        assert_clean(&d, "connection history stream cap");
+    }
+
+    #[test]
+    fn series_history_stream_cap_refuses_ninth_queued_stream_across_connections() {
+        let mut d = query_driver();
+        install_series(&mut d);
+        let ids: Vec<_> = (1..=5)
+            .map(|uid| {
+                let id = d.open(Level::Observe, uid);
+                d.ready(id);
+                id
+            })
+            .collect();
+
+        for (index, id) in ids[..4].iter().copied().enumerate() {
+            for offset in 0..2 {
+                let corr = 3 + u32::try_from(index * 2 + offset).expect("small corr");
+                d.send(id, &request(corr, "series_batch", &series_args(None, 1)));
+            }
+        }
+        d.send(ids[4], &request(3, "series_batch", &series_args(None, 1)));
+
+        d.pump(ids[4], usize::MAX);
+        let raw = raw_frames(&d.take_out(ids[4]));
+        let refusal = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("ninth series REP");
+        assert!(is_error(&refusal.2, Code::Budget));
+        assert!(text(&refusal.2).contains("\"pool\":\"query\""));
+        assert_eq!(raw.len(), 1);
+        for id in ids {
+            d.server.finish(id);
+        }
+        assert_clean(&d, "probe history stream cap");
     }
 
     /// A driver whose catalog knows the `hot` tier at the fixture's 1 s step, so a
