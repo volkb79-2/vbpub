@@ -16,6 +16,11 @@ All notable changes to vm-lab are recorded here.
   state after boot (`mokutil --sb-state`). No code change.
 
 ### Changed
+- **Cockpit collector discovery uses its Docker label.** `start` classifies the
+  host cgroup inspector by `io.vbpub.hostctx=1`, refuses duplicate labelled
+  containers, and still refuses any labelled container whose cgroup or system
+  D-Bus mount is not read-only. The README and estate hint now state that
+  contract.
 - **Install from media, then boot the installed disk (VML-BL-15, VML-BL-20).**
   Boot order is a record, like the serial console, not part of the resume
   identity: an install started with `--boot-order dc` resumes with `c` and boots

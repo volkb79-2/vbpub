@@ -218,10 +218,11 @@ Hints, deliberately general. Numbers and host names change; the intent does not.
 - **`MemoryLow`/`MemoryMin` are floors, and floors hoard.** On a host whose tier is idle (a
   dedicated test host with no IDE attached) a generous floor quietly reserves RAM that productive
   work could have. Keep floors token-sized unless something is actually contended.
-- **`vm-lab` needs a host-side cgroup collector before any guest can start.** It refuses with
-  "expected one running Docker container with read-only host /sys/fs/cgroup and system D-Bus mounts"
-  until exactly one exists. Treat its absence as an unmet precondition, not as a vm-lab bug, and do
-  not invent a second one: the lookup requires exactly one match.
+- **`vm-lab` needs exactly one host-side cgroup collector before any cockpit-mode guest can start.**
+  The collector is classified by Docker label `io.vbpub.hostctx=1`, and its host `/sys/fs/cgroup`
+  and system D-Bus mounts must be read-only. Missing, duplicate, or writable labelled collectors
+  are refused. Treat absence as an unmet precondition and configure the existing collector with
+  the label; do not create a second collector.
 - **Host setup is declarative and rendered; do not hand-edit rendered units.** Config lives in
   `/etc/mdt/host-setup.env`; the units say so in their own header. Re-run the installer to re-render,
   and verify the result by reading the value **back from the kernel** (`systemctl show <slice>`) — the

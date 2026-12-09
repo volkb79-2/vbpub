@@ -553,11 +553,14 @@ anything is written: the container runs as the invoking UID, so a root start
 would run QEMU as container UID 0. There is no override flag; run vm-lab as an
 unprivileged user in the `docker` group.
 
-In cockpit mode the host cgroup inspector mounts the host cgroup v2 filesystem
-and system D-Bus socket read-only. It can keep private PID and cgroup namespaces:
-vm-lab resolves the Docker container's systemd scope and checks that it is
-loaded, active, and has tasks before reading the scope's resource limits. That
-path does not need a host PID namespace or writable access to host cgroups.
+In cockpit mode vm-lab discovers exactly one running host cgroup inspector by
+the Docker label `io.vbpub.hostctx=1`; the inspector mounts the host cgroup v2
+filesystem and system D-Bus socket read-only. A missing, duplicate, or
+read-write labelled inspector is refused. It can keep private PID and cgroup
+namespaces: vm-lab resolves the Docker container's systemd scope and checks
+that it is loaded, active, and has tasks before reading the scope's resource
+limits. That path does not need a host PID namespace or writable access to host
+cgroups.
 `--plain-host` instead checks the loaded slice with the local systemd manager,
 reads `/sys/fs/cgroup` directly, and verifies the launched container through
 `/proc/<pid>/cgroup`. The TrueNAS live gate still resolves guest placement with
