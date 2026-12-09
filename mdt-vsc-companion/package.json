@@ -1,0 +1,89 @@
+{
+  "name": "mdt-cockpit-companion",
+  "displayName": "MDT Cockpit Companion",
+  "description": "Restore, gather, and clean MDT cockpit tmux sessions from VS Code.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/volkb79-2/vbpub.git",
+    "directory": "mdt-vsc-companion"
+  },
+  "publisher": "vbpub",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onCommand:mdtCockpit.restoreDetachedSessions",
+    "onCommand:mdtCockpit.openTmuxSession",
+    "onCommand:mdtCockpit.gatherTmuxSessions",
+    "onCommand:mdtCockpit.cleanTmuxSessions",
+    "onCommand:mdtCockpit.configureRestoreBehavior"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "mdtCockpit.restoreDetachedSessions",
+        "title": "MDT Cockpit: Restore Detached tmux Sessions",
+        "category": "MDT Cockpit"
+      },
+      {
+        "command": "mdtCockpit.openTmuxSession",
+        "title": "MDT Cockpit: Open tmux Session…",
+        "category": "MDT Cockpit"
+      },
+      {
+        "command": "mdtCockpit.gatherTmuxSessions",
+        "title": "MDT Cockpit: Gather Sessions into…",
+        "category": "MDT Cockpit"
+      },
+      {
+        "command": "mdtCockpit.cleanTmuxSessions",
+        "title": "MDT Cockpit: Clean tmux Sessions…",
+        "category": "MDT Cockpit"
+      },
+      {
+        "command": "mdtCockpit.configureRestoreBehavior",
+        "title": "MDT Cockpit: Configure Restore Behavior",
+        "category": "MDT Cockpit"
+      }
+    ],
+    "configuration": {
+      "title": "MDT Cockpit Companion",
+      "properties": {
+        "mdtCockpit.tmuxCommand": {
+          "type": "string",
+          "default": "mdt-tmux",
+          "scope": "machine",
+          "description": "Path or command name for the mdt-tmux executable in the remote devcontainer."
+        },
+        "mdtCockpit.cleanBeforeRestore": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "Before restoring, run interactive `mdt-tmux clean --all`. This offers normal cleanup candidates plus REVIEW candidates, not every tmux session; mdt-tmux skips attached, current, and kept sessions. At a prompt, `a` approves the current and remaining candidates."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "test": "node --test",
+    "verify": "npm run compile && npm test && npm run package",
+    "watch": "tsc --watch -p .",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package --skip-license --baseContentUrl https://github.com/volkb79-2/vbpub/blob/main/mdt-vsc-companion"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/vscode": "1.93.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "7.0.2"
+  }
+}
