@@ -2338,7 +2338,9 @@ check_implementer_mode_unchanged() {
   local argv
   clean_worktree
   argv_reset
-  PI_LIVE=0 wait_launch_sequence implementer-mode deepseek-pi-volker pi-success
+  # The off default carries no wrapper; this case pins the wrapper's argv shape under `on`
+  # (the default-off shape is check_pidns_switch's job below).
+  PI_LIVE=0 PI_CTL_PIDNS=on wait_launch_sequence implementer-mode deepseek-pi-volker pi-success
   argv_has --no-extensions 'an implementer launch disables extension discovery for the fixed backend'
   argv_has_pair -e "$TEST_CONTROLLER/pi-pidns-extension.js" 'an implementer launch loads the fixed namespace extension'
   argv_has_pair -e "$TEST_CONTROLLER/pi-ctx-extension.js" 'an implementer launch loads the context signal extension'
