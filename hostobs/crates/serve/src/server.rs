@@ -1429,6 +1429,7 @@ mod tests {
     use crate::conn::{Peer, State, SERVER_MINOR};
     use crate::encode::{control_frame, error_line, server_prefix};
     use crate::limits::{Level, LevelLimits};
+    use crate::query::QueryBackend;
     use crate::registry::{Delivery, SelectionCaps, SubKey};
     use crate::selection::{Sel, Selection};
     use crate::tick::BlockBounds;
@@ -1623,6 +1624,14 @@ mod tests {
         now_ns: u64,
     }
 
+    // A closed connection releases its views after `finish`; this backend creates none, so it
+    // answers the query seam with the explicit "no source yet" budget refusal.
+    crate::unavailable_query_backend!(
+        CloseRecordingBackend,
+        crate::codes::Pool::Rows,
+        crate::codes::Pool::Procs
+    );
+
     impl Backend for CloseRecordingBackend {
         fn identity(&self) -> Identity {
             self.fixed.identity()
@@ -1674,7 +1683,7 @@ mod tests {
         }
     }
 
-    fn drain_output<B: Backend>(server: &mut Server<B>, id: ConnId, now_ns: u64) {
+    fn drain_output<B: Backend + QueryBackend>(server: &mut Server<B>, id: ConnId, now_ns: u64) {
         while let Some(written) = server
             .output(id, now_ns)
             .map(|[first, second]| first.len().saturating_add(second.len()))
