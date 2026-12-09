@@ -199,3 +199,33 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
   as a substitute.
 - Red-first applies to your own tests: one lane run proves the test fails for the reason
   it names before the fix exists.
+
+## 5. Guest VMs and the CoW estate — intent, not inventory
+
+Hints, deliberately general. Numbers and host names change; the intent does not.
+
+- **Raw base + reflink is the intended mechanism.** Guest disks are reflink copies of a base in
+  `downloads/vm-images/`, which only works when the resolved `vm-images` and `vm-lab` paths sit on
+  **btrfs**. The checkout is on ext4; the CoW area is not. If you measure the checkout's filesystem
+  and conclude "no reflink", you measured the wrong volume — resolve paths through `cowtree`
+  (`libraries/cowtree/repo-path NAME`) rather than reading a path literal. `qcow2` is the portability
+  and fetched-image case, not the default.
+- **Guests are a background-tier workload.** They belong in `dev-background` / `dev-gates`, never in
+  `dev-interactive` (that tier is the devcontainer/IDE). `--cgroup-parent` is the control.
+- **Overcommit is intended; paging is the answer.** Tiers are sized so their sum exceeds RAM on
+  purpose. Do not read a slice `MemoryMax` as a budget you must fit inside. The only stop signal is
+  memory PSI `full`; a host with low free RAM and healthy PSI is working as designed.
+- **`MemoryLow`/`MemoryMin` are floors, and floors hoard.** On a host whose tier is idle (a
+  dedicated test host with no IDE attached) a generous floor quietly reserves RAM that productive
+  work could have. Keep floors token-sized unless something is actually contended.
+- **`vm-lab` needs exactly one host-side cgroup collector before any cockpit-mode guest can start.**
+  The collector is classified by Docker label `io.vbpub.hostctx=1`, and its host `/sys/fs/cgroup`
+  and system D-Bus mounts must be read-only. Missing, duplicate, or writable labelled collectors
+  are refused. Treat absence as an unmet precondition and configure the existing collector with
+  the label; do not create a second collector.
+- **Host setup is declarative and rendered; do not hand-edit rendered units.** Config lives in
+  `/etc/mdt/host-setup.env`; the units say so in their own header. Re-run the installer to re-render,
+  and verify the result by reading the value **back from the kernel** (`systemctl show <slice>`) — the
+  config file agreeing with itself proves nothing.
+- **`install.sh` refuses an incomplete checkout** (it needs `mdt-cockpit/` plus the tools beside it).
+  Ship tracked files (`git archive`), not a working tree: those directories carry large ignored bulk.

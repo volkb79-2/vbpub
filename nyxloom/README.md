@@ -132,7 +132,7 @@ how these choices stay in sync with their owning schemas and registries.
 | `nyxloom lint` | Frontmatter schema + carve-quality rules (SPEC §6); gates the carve commit. Also validates the managed per-entry backlog: entry frontmatter (BLG2) and the generated `backlog/INDEX.md` freshness (BLG3), when a project adopts `[backlog_entries]` | No |
 | `nyxloom backlog` | Managed per-entry issue tracker (`nyxloom-trove/backlog/`, one file per entry): `new`/`promote`/`note`/`set-status`/`list`/`show`/`index`; merge auto-ticks linked entries to `merged`. Design authority: [docs/backlog-entries-spec.md](docs/backlog-entries-spec.md); adoption: [docs/CONSUMERS.md](docs/CONSUMERS.md) | No |
 | `nyxloom usage` | Metadata-only Claude Code usage tree, chart data, interactive offline single-file HTML, and paginated PDF, plus dated API-equivalent USD estimates, experimental weighted units, observed reset windows, and private operator anchors/calibration. Report JSON preserves `usage-report-v1` with its `usage-charts-v1` extension. Adoption: [docs/CONSUMERS.md#report-claude-code-usage](docs/CONSUMERS.md#report-claude-code-usage); HTML: [interactive report](docs/CONSUMERS.md#interactive-html-report); PDF: [PDF export](docs/CONSUMERS.md#pdf-export); rationale: [design guide](docs/DESIGN-GUIDE.md#pdf-usage-report). | No |
-| `nyxloom-harness` session tools | Search session words and return ranked session IDs; mechanically extract from Claude Code, Codex, OpenCode, and Reasonix logs; discover/report sessions; resolve bare IDs; render or highlight Markdown; and follow live streams with optional attention delivery. User guide: [`session_extract/README.md`](src/nyxloom/session_extract/README.md); search rationale: [design guide](docs/DESIGN-GUIDE.md#local-session-search). | No |
+| `nyxloom-harness` session tools | Search session words and return ranked session IDs; mechanically extract from Claude Code, Codex, Pi, OpenCode, and Reasonix logs; discover/report sessions; resolve bare IDs; render or highlight Markdown; and follow live streams with optional attention delivery. User guide: [`session_extract/README.md`](src/nyxloom/session_extract/README.md); search rationale: [design guide](docs/DESIGN-GUIDE.md#local-session-search). | No |
 | `nyxloomctl tick` | One operator reconcile pass: scan → dispatch/detect/collect → events → render → notify → exit | No |
 | Attempt wrapper | Runs one CLI leg detached; tees log; writes typed receipt with exit code; holds/releases flock leases | Only the launched agent |
 | Route adapters | Per-CLI dispatch/resume/probe/usage-extraction templates, table-driven from `routes.toml` | No |
@@ -148,23 +148,47 @@ the two places they buy quality: carve and review.
 
 ### Session-log extraction
 
-`extract` and `extract-lossless` read Claude Code, Codex, Reasonix, and
+`extract` and `extract-lossless` read Claude Code, Codex, Pi, Reasonix, and
 opencode session logs without an LLM call. `extract` produces a compact
-resumable brief; `extract-lossless` preserves the adapter's prose and available
-thinking blocks. `extract-sessions` discovers Claude Code, Codex, and opencode
-families; `extract-report` reports cost/timeline data for those formats.
+resumable brief; `extract-lossless` preserves source-backed prose, thinking,
+and summaries. `extract-sessions` discovers Claude Code, Codex, Pi, and
+opencode families; Pi listings are flat because its store has no recorded
+parent/child agent lineage. `extract-report` reports cost/timeline data for
+Claude Code, Codex, Pi, and OpenCode.
 `search` scans locally stored Claude Code, Codex, and OpenCode sessions for
 query words, reports progress, and prints session IDs plus matching metadata,
 never transcript text. It uses ripgrep when available and keeps no index.
 Clients and source roots can be limited; any/all query words and exact/prefix
-matching are selectable. Per-word frequency contributes to ranking up to 64
-occurrences per session, so repeated text cannot dominate the relevance score.
+matching are selectable. Best order scores distinct matching records with
+length-normalized BM25; each term contributes at most 2,000 distinct matching
+records per session. This caps its ranking contribution; selected stores are
+still scanned.
+Nyxloom reads current-session IDs from `CLAUDE_CODE_SESSION_ID`,
+`CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`, and
+`OPENCODE_SESSION_ID`; only `CLAUDE_CODE_SESSION_ID` is confirmed by the
+repository's controller integration. The other names still need validation
+against their harnesses (Claude/Codex: NL-88; OpenCode: NL-86); callers must
+export any recognized name themselves. Without an ID, a
+five-minute modification-time fallback checks Claude Code and Codex JSONL
+transcripts. It excludes a transcript only when exactly one recent transcript
+contains this search invocation; if several qualify, it excludes none and
+reports the ambiguity. A single historical invocation in the time window can
+still be mistaken for the current session, so an exported ID is the reliable
+choice. OpenCode rows have no per-session file mtime, so without an ID search
+may return other matching records from that session. Recognized search
+call/result pairs are filtered in every session when their records match the
+Nyxloom search signature, including historical invocations. Pass
+`--include-current` to disable session exclusion; the search call/result pair
+filter still applies.
 For a quicker approximate search of Codex or Claude JSONL stores, `--fast`
-counts raw tokens emitted by ripgrep without parsing candidate records for
-matching or reading activity tails. It requires ASCII query words and an
-explicit `--client` selection that excludes OpenCode; its date column is
-filesystem modification time, and serialized metadata or escaped text can
-affect matches. Example:
+decodes and tokenizes candidate serialized record lines emitted by ripgrep. It
+JSON-parses candidates only to filter the search call/result pair, and makes a
+separate record-count pass for ranking; it does not read activity tails. It
+requires ASCII query words and an explicit `--client` selection that excludes
+OpenCode; its date column is filesystem modification time, and serialized
+metadata or escaped text can affect matches. If all stores are unavailable,
+search exits 1; if only some stores are unavailable it reports the skipped
+stores and exits 3. Example:
 `nyxloom-harness search debian iso cloud qcow --fast --client codex`.
 See the
 [search design](docs/DESIGN-GUIDE.md#local-session-search) and
@@ -361,6 +385,8 @@ verbatim and rejects `--redact-pattern`.
 
 - [Primary CLI reference](docs/CLI-REFERENCE.md) — complete installed-command
   grammar, behavior, side effects, and cli-extended adoption findings.
+- [Harness CLI specification](docs/HARNESS-CLI-SPEC.md) — generated grammar and
+  option contract for `nyxloom-harness`.
 - [Architecture](docs/ARCHITECTURE.md) — file layout, tick engine, wrapper,
   leases, routes, cost capture, dashboard, notifications/decision loop,
   daemon graduation criteria. (§1's storage claim is superseded — see

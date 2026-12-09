@@ -46,6 +46,44 @@ def parse_start(*extra: str) -> object:
     )
 
 
+@pytest.fixture
+def ovmf_firmware_pairs(tmp_path):
+    plain_code = tmp_path / "OVMF_CODE_4M.fd"
+    plain_vars = tmp_path / "OVMF_VARS_4M.fd"
+    secure_code = tmp_path / "OVMF_CODE_4M.secboot.fd"
+    secure_code_alias = tmp_path / "OVMF_CODE_4M.ms.fd"
+    secure_vars = tmp_path / "OVMF_VARS_4M.ms.fd"
+    plain_code.write_bytes(b"plain OVMF code fixture")
+    plain_vars.write_bytes(b"plain OVMF variables without enrolled certificates")
+    secure_code.write_bytes(b"Secure Boot OVMF code fixture")
+    secure_code_alias.symlink_to(secure_code.name)
+    secure_vars.write_bytes(b"Microsoft Corporation enrolled PK KEK db fixture")
+    return SimpleNamespace(
+        plain_code=plain_code,
+        plain_vars=plain_vars,
+        secure_code=secure_code,
+        secure_code_alias=secure_code_alias,
+        secure_vars=secure_vars,
+    )
+
+
+def start_args_with_firmware(tmp_path, code: Path, variables: Path, *extra: str):
+    arguments = START_ARGS.copy()
+    arguments[arguments.index("--ovmf-code") + 1] = str(code)
+    arguments[arguments.index("--ovmf-vars") + 1] = str(variables)
+    return vm_lab.build_parser(GENERIC_PROFILE).parse_args(
+        arguments
+        + [
+            "--state-dir",
+            str(tmp_path / "guest-state"),
+            *SIZING,
+            "--lock-dir",
+            str(tmp_path / "locks"),
+            *extra,
+        ]
+    )
+
+
 def sized_profile(memory_mib: int = 2048, cpus: int = 2, forwards=("2222:22",)) -> VmProfile:
     extra: list[str] = ["--memory-mib", str(memory_mib), "--cpus", str(cpus)]
     for forward in forwards:
@@ -510,6 +548,106 @@ def test_a_profile_missing_from_the_registry_is_refused_at_start(monkeypatch, tm
         vm_lab.cmd_start(unknown, args)
     monkeypatch.setattr(vm_lab, "KNOWN_VM_LABELS", (*vm_lab.KNOWN_VM_LABELS, profile_pair(unknown)))
     vm_lab.require_registered_profile(unknown)
+
+
+def test_secure_boot_refuses_the_plain_pair_before_lock_docker_or_state_write(
+    monkeypatch, tmp_path, ovmf_firmware_pairs
+):
+    args = start_args_with_firmware(
+        tmp_path, ovmf_firmware_pairs.plain_code, ovmf_firmware_pairs.plain_vars, "--secure-boot"
+    )
+    lock_calls = []
+    docker_calls = []
+
+    @vm_lab.contextlib.contextmanager
+    def recording_lock(*lock_args, **_kwargs):
+        lock_calls.append(lock_args)
+        yield
+
+    monkeypatch.setattr(vm_lab, "require_unprivileged_start", lambda: None)
+    monkeypatch.setattr(vm_lab, "vm_start_admission_lock", recording_lock)
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_kwargs: docker_calls.append(argv))
+    monkeypatch.setattr(vm_lab, "_cmd_start", lambda *_args: pytest.fail("plain firmware reached _cmd_start"))
+
+    with pytest.raises(RunnerError, match=r"not OVMF_CODE_4M.secboot.fd.*OVMF_CODE_4M.fd \+ OVMF_VARS_4M.fd"):
+        vm_lab.cmd_start(GENERIC_PROFILE, args)
+
+    assert lock_calls == []
+    assert docker_calls == []
+    assert not (tmp_path / "guest-state").exists()
+
+
+def test_secure_boot_refuses_a_plain_variables_store(monkeypatch, tmp_path, ovmf_firmware_pairs):
+    args = start_args_with_firmware(
+        tmp_path, ovmf_firmware_pairs.secure_code, ovmf_firmware_pairs.plain_vars, "--secure-boot"
+    )
+    lock_calls = []
+
+    @vm_lab.contextlib.contextmanager
+    def recording_lock(*lock_args, **_kwargs):
+        lock_calls.append(lock_args)
+        yield
+
+    monkeypatch.setattr(vm_lab, "require_unprivileged_start", lambda: None)
+    monkeypatch.setattr(vm_lab, "vm_start_admission_lock", recording_lock)
+    monkeypatch.setattr(vm_lab, "docker_run", lambda *_args, **_kwargs: pytest.fail("plain VARS reached Docker"))
+    monkeypatch.setattr(vm_lab, "_cmd_start", lambda *_args: pytest.fail("plain VARS reached _cmd_start"))
+
+    with pytest.raises(RunnerError, match=r"no Microsoft-enrolled PK/KEK/db entries.*OVMF_CODE_4M.fd \+"):
+        vm_lab.cmd_start(GENERIC_PROFILE, args)
+
+    assert lock_calls == []
+    assert not (tmp_path / "guest-state").exists()
+
+
+def test_secure_boot_accepts_the_debian_secboot_pair_fixture(monkeypatch, tmp_path, ovmf_firmware_pairs):
+    args = start_args_with_firmware(
+        tmp_path,
+        ovmf_firmware_pairs.secure_code_alias,
+        ovmf_firmware_pairs.secure_vars,
+        "--secure-boot",
+    )
+    lock_calls = []
+    starts = []
+
+    @vm_lab.contextlib.contextmanager
+    def recording_lock(*lock_args, **_kwargs):
+        lock_calls.append(lock_args)
+        yield
+
+    monkeypatch.setattr(vm_lab, "require_unprivileged_start", lambda: None)
+    monkeypatch.setattr(vm_lab, "vm_start_admission_lock", recording_lock)
+    monkeypatch.setattr(vm_lab, "_cmd_start", lambda profile, parsed: starts.append((profile, parsed)) or 0)
+
+    assert args.secure_boot is True
+    assert vm_lab.cmd_start(GENERIC_PROFILE, args) == 0
+    assert lock_calls == [("vm_lab.py", str(tmp_path / "locks"))]
+    assert len(starts) == 1
+    started_profile, started_args = starts[0]
+    assert started_args is args
+    assert (started_profile.guest_memory_mib, started_profile.cpus) == (2048, 2)
+    assert [(forward.host_port, forward.guest_port) for forward in started_profile.forwards] == [(2222, 22)]
+
+
+def test_plain_pair_stays_legal_without_secure_boot_intent(monkeypatch, tmp_path, ovmf_firmware_pairs):
+    args = start_args_with_firmware(tmp_path, ovmf_firmware_pairs.plain_code, ovmf_firmware_pairs.plain_vars)
+    starts = []
+
+    @vm_lab.contextlib.contextmanager
+    def recording_lock(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(vm_lab, "require_unprivileged_start", lambda: None)
+    monkeypatch.setattr(vm_lab, "vm_start_admission_lock", recording_lock)
+    monkeypatch.setattr(vm_lab, "_cmd_start", lambda profile, parsed: starts.append((profile, parsed)) or 0)
+
+    assert args.secure_boot is False
+    assert vm_lab.cmd_start(GENERIC_PROFILE, args) == 0
+    assert len(starts) == 1
+    started_profile, started_args = starts[0]
+    assert started_args is args
+    assert (started_profile.guest_memory_mib, started_profile.cpus) == (2048, 2)
+    assert [(forward.host_port, forward.guest_port) for forward in started_profile.forwards] == [(2222, 22)]
 
 
 def test_admission_with_no_running_guests_lists_none(monkeypatch):

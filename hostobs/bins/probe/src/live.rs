@@ -240,6 +240,12 @@ fn annotate_refusal(error: AnnotateError) -> AnnotateRefusal {
     }
 }
 
+hostobs_serve::unavailable_query_backend!(
+    ProbeBackend,
+    hostobs_serve::codes::Pool::Rows,
+    hostobs_serve::codes::Pool::Procs
+);
+
 impl Backend for ProbeBackend {
     fn identity(&self) -> Identity {
         self.identity.clone()

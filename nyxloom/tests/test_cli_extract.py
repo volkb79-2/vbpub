@@ -136,7 +136,8 @@ def _write_opencode_fixture(tmp_path: Path, n_sessions: int = 1) -> Path:
     db = tmp_path / "opencode.db"
     conn = sqlite3.connect(db)
     conn.executescript(
-        "CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);"
+        "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, agent TEXT, "
+        "time_created INTEGER, time_updated INTEGER);"
         "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, "
         "time_updated INTEGER, data TEXT);"
         "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, "
@@ -144,7 +145,10 @@ def _write_opencode_fixture(tmp_path: Path, n_sessions: int = 1) -> Path:
     )
     for n in range(n_sessions):
         sid = f"s{n}"
-        conn.execute("INSERT INTO session VALUES (?, ?)", (sid, 100 + n))
+        conn.execute(
+            "INSERT INTO session VALUES (?, NULL, ?, NULL, ?, ?)",
+            (sid, f"Synthetic session {n}", 1, 100 + n),
+        )
         conn.execute(
             "INSERT INTO message VALUES (?, ?, 1, 1, ?)",
             (f"m{n}a", sid, json.dumps({"role": "user"})),
@@ -604,6 +608,44 @@ def test_extract_report_json_output(tmp_path, capsys):
     parsed = json.loads(out)
     assert isinstance(parsed, list)
     assert parsed  # at least one block
+
+
+def test_empty_pi_report_keeps_the_pi_json_shape_when_format_is_detected(tmp_path, capsys):
+    fp = tmp_path / "empty-pi.jsonl"
+    fp.write_text(json.dumps({
+        "type": "session", "version": 3, "id": "pi-empty",
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": str(tmp_path),
+    }) + "\n", encoding="utf-8")
+
+    assert harness_main(["extract-report", str(fp), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"blocks": [], "pi_call_ledger": []}
+
+
+def test_pi_extract_lossless_dispatch_and_readable_report_ledger(tmp_path, capsys):
+    fp = tmp_path / "pi-session.jsonl"
+    fp.write_text("\n".join(json.dumps(record) for record in (
+        {"type": "session", "version": 3, "id": "pi-one", "cwd": str(tmp_path)},
+        {"type": "message", "message": {
+            "role": "user", "content": [{"type": "text", "text": "Synthetic prompt."}],
+        }},
+        {"type": "message", "message": {
+            "role": "assistant", "timestamp": "2026-01-01T00:00:01Z",
+            "content": [{"type": "text", "text": "Synthetic answer."}],
+            "usage": {"input": 7, "output": 2}, "cost": {"total": 0.125},
+        }},
+    )) + "\n", encoding="utf-8")
+
+    assert harness_main(["extract-lossless", str(fp), "--format", "pi"]) == 0
+    dump = capsys.readouterr().out
+    assert "Synthetic prompt." in dump
+    assert "Synthetic answer." in dump
+
+    assert harness_main(["extract-report", str(fp), "--type", "report-sheet"]) == 0
+    report = capsys.readouterr().out
+    assert "Pi recorded per-call usage and cost" in report
+    assert 'usage={"input":7,"output":2}' in report
+    assert 'cost={"total":0.125}' in report
 
 
 def test_extract_report_works_for_codex_too(tmp_path, capsys):
@@ -1162,6 +1204,74 @@ def test_extract_sessions_empty_directory_without_a_hint_is_explicit(tmp_path, c
     assert exit_code == 1
     assert "no Claude Code" in err
     assert "pass a specific session-log file instead" in err
+
+
+def test_extract_sessions_pi_infers_roots_and_reports_flat_listing(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "pi-sessions"
+    record = {
+        "type": "session", "version": 3, "id": "pi-session",
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": str(tmp_path),
+    }
+    path = root / "encoded" / "session.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr("nyxloom.session_extract.locate._pi_sessions_roots", lambda: [root])
+
+    assert harness_main(["extract-sessions", "pi"]) == 0
+    output = capsys.readouterr()
+    assert "pi-session" in output.out
+    assert "flat session listing" in output.err
+
+    assert harness_main(["extract-sessions", str(root), "--format", "pi", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["id"] for item in payload] == ["pi-session"]
+
+
+def test_extract_sessions_pi_rejects_conflict_and_empty_configured_store(
+    tmp_path, capsys, monkeypatch,
+):
+    assert harness_main(["extract-sessions", "pi", "--format", "codex"]) == 1
+    assert "conflicting with --format" in capsys.readouterr().err
+
+    empty_root = tmp_path / "empty-pi"
+    empty_root.mkdir()
+    monkeypatch.setattr(
+        "nyxloom.session_extract.locate._pi_sessions_roots", lambda: [empty_root],
+    )
+    assert harness_main(["extract-sessions", "pi"]) == 1
+    assert "no Pi sessions found" in capsys.readouterr().err
+
+
+def test_extract_sessions_pi_accepts_a_single_session_file(tmp_path, capsys):
+    path = tmp_path / "pi-session.jsonl"
+    path.write_text(json.dumps({
+        "type": "session", "version": 3, "id": "single-pi",
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": str(tmp_path),
+    }) + "\n", encoding="utf-8")
+
+    assert harness_main(["extract-sessions", str(path), "--format", "pi"]) == 0
+    output = capsys.readouterr()
+    assert "single-pi" in output.out
+    assert "flat session listing" in output.err
+
+
+@pytest.mark.parametrize("configured_by_env", [True, False], ids=["opencode-db", "xdg-data-home"])
+def test_extract_sessions_opencode_infers_database_location(
+    tmp_path, capsys, monkeypatch, configured_by_env,
+):
+    if configured_by_env:
+        database = _write_opencode_fixture(tmp_path)
+        monkeypatch.setenv("OPENCODE_DB", str(database))
+    else:
+        data_home = tmp_path / "xdg-data"
+        opencode_home = data_home / "opencode"
+        opencode_home.mkdir(parents=True)
+        database = _write_opencode_fixture(opencode_home)
+        monkeypatch.delenv("OPENCODE_DB", raising=False)
+        monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+
+    assert harness_main(["extract-sessions", "opencode"]) == 0
+    assert "s0" in capsys.readouterr().out
 
 
 def test_session_discovery_rejects_an_unsupported_directory_format(tmp_path):

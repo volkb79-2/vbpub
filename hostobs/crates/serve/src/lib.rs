@@ -29,8 +29,11 @@ pub mod encode;
 pub mod hub;
 pub mod limits;
 pub mod lines;
+pub mod query;
 pub mod registry;
 pub mod selection;
 pub mod server;
+#[cfg(test)]
+pub(crate) mod test_json;
 pub mod tick;
 pub mod verbs;
