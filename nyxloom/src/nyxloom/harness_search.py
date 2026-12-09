@@ -331,6 +331,8 @@ def _path_modified_utc(path: Path) -> str:
     """Return filesystem mtime for fast-mode date ranking, labeled as a proxy."""
     try:
         modified = path.stat().st_mtime
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(
             f"session search is indeterminate; could not read file metadata for {path}: "
@@ -751,7 +753,10 @@ def _claude_sessions(
     for path in _walk_files(root, progress=progress):
         if path.suffix != ".jsonl":
             continue
-        is_transcript, transcript_session_id = _claude_transcript_metadata(path)
+        try:
+            is_transcript, transcript_session_id = _claude_transcript_metadata(path)
+        except FileNotFoundError:
+            continue
         if not is_transcript:
             continue
         try:
@@ -799,7 +804,7 @@ def _claude_transcript_metadata(path: Path) -> tuple[bool, str | None]:
                     session_id = record["sessionId"]
                     return True, session_id if isinstance(session_id, str) else None
     except FileNotFoundError:
-        return False, None
+        raise
     except OSError as exc:
         raise SearchError(f"could not inspect Claude Code session {path}: {exc}") from exc
     return False, None
@@ -845,9 +850,12 @@ def _codex_sessions(
             file_identity = _path_identity(path)
             if file_identity is not None and file_identity in seen_files:
                 continue
+            try:
+                metadata = _codex_metadata(path)
+            except FileNotFoundError:
+                continue
             if file_identity is not None:
                 seen_files.add(file_identity)
-            metadata = _codex_metadata(path)
             if metadata is None or not isinstance(metadata.get("session_id"), str):
                 continue
             session_id = metadata.get("id") or str(path)
@@ -882,7 +890,7 @@ def _codex_metadata(path: Path) -> dict[str, Any] | None:
                 if seen_session_meta and supported:
                     break
     except FileNotFoundError:
-        return None
+        raise
     except OSError as exc:
         raise SearchError(f"could not inspect Codex session {path}: {exc}") from exc
     return first_payload if supported else None
@@ -2434,7 +2442,10 @@ def _documents(
                 if not counts:
                     activity_by_identity[file_identity] = None
                 elif fast:
-                    activity_by_identity[file_identity] = _path_modified_utc(source)
+                    try:
+                        activity_by_identity[file_identity] = _path_modified_utc(source)
+                    except FileNotFoundError:
+                        continue
                 else:
                     try:
                         activity_by_identity[file_identity] = _jsonl_last_activity(

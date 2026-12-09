@@ -384,6 +384,15 @@ def test_fast_file_mtime_refuses_metadata_and_timestamp_conversion_errors(
     with pytest.raises(search.SearchError, match="file metadata.*PermissionError"):
         search._path_modified_utc(path)
 
+    def fail_missing_stat(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("fixture disappeared before mtime read")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_missing_stat)
+    with pytest.raises(FileNotFoundError, match="disappeared before mtime read"):
+        search._path_modified_utc(path)
+
     monkeypatch.setattr(Path, "stat", original_stat)
 
     def fail_gmtime(_timestamp):
@@ -447,7 +456,7 @@ def test_walk_files_refuses_unreadable_entries_and_symlink_targets(tmp_path, mon
 def test_walk_files_skips_entries_that_disappear_after_scan(tmp_path, monkeypatch):
     root = tmp_path / "tree"
     root.mkdir()
-    vanished = root / "vanished.jsonl"
+    vanished = root / "a-vanished.jsonl"
     survivor = root / "survivor.jsonl"
     vanished.write_text("{}\n", encoding="utf-8")
     survivor.write_text("{}\n", encoding="utf-8")
@@ -709,7 +718,7 @@ def test_claude_discovery_skips_transcripts_that_disappear_during_metadata_read(
 ):
     root = tmp_path / "projects"
     vanished = _write_jsonl(
-        root / "project" / "vanished.jsonl",
+        root / "project" / "a-vanished.jsonl",
         {"sessionId": "vanished", "parentUuid": None},
     )
     survivor = _write_jsonl(
@@ -735,7 +744,7 @@ def test_claude_discovery_skips_transcripts_that_disappear_before_resolution(
 ):
     root = tmp_path / "projects"
     vanished = _write_jsonl(
-        root / "project" / "vanished.jsonl",
+        root / "project" / "a-vanished.jsonl",
         {"sessionId": "vanished", "parentUuid": None},
     )
     survivor = _write_jsonl(
@@ -799,7 +808,7 @@ def test_codex_discovery_skips_rollouts_that_disappear_during_metadata_read(
 ):
     root = tmp_path / "codex-sessions"
     vanished = _write_jsonl(
-        root / "rollout-vanished.jsonl",
+        root / "rollout-aaa-vanished.jsonl",
         {"type": "session_meta", "payload": {
             "id": "vanished", "session_id": "vanished-thread", "cli_version": "1",
         }},
@@ -821,6 +830,32 @@ def test_codex_discovery_skips_rollouts_that_disappear_during_metadata_read(
     found = search._codex_sessions((root,))
     assert [(row.session_id, row.source) for row in found] == [
         ("survivor", str(survivor)),
+    ]
+
+
+def test_codex_discovery_does_not_dedupe_a_survivor_after_alias_disappears(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex-sessions"
+    vanished = _write_jsonl(
+        root / "rollout-a-vanished.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "session", "session_id": "thread", "cli_version": "1",
+        }},
+    )
+    survivor = root / "rollout-z-survivor.jsonl"
+    os.link(vanished, survivor)
+    original_open = Path.open
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == vanished:
+            raise FileNotFoundError("fixture alias disappeared during metadata read")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    found = search._codex_sessions((root,))
+    assert [(row.session_id, row.source) for row in found] == [
+        ("session", str(survivor)),
     ]
 
 
@@ -1579,6 +1614,43 @@ def test_documents_fast_mode_uses_rg_counts_and_file_mtime_without_tail_reads(
     [unmatched] = search._documents("codex", ("qcow",), fast=True)
     assert unmatched.term_counts == Counter()
     assert unmatched.last_activity is None
+
+
+def test_documents_fast_mode_skips_transcripts_that_disappear_before_mtime(
+    tmp_path, monkeypatch,
+):
+    vanished = tmp_path / "a-vanished.jsonl"
+    survivor = tmp_path / "z-survivor.jsonl"
+    vanished.write_text("{}\n", encoding="utf-8")
+    survivor.write_text("{}\n", encoding="utf-8")
+    sessions = [
+        search._DiscoveredSession("codex", "vanished", str(vanished)),
+        search._DiscoveredSession("codex", "survivor", str(survivor)),
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts",
+        lambda paths, **_kwargs: {str(path): 1 for path in paths},
+    )
+    monkeypatch.setattr(
+        search, "_ripgrep_raw_counts",
+        lambda paths, *_args, **_kwargs: {
+            str(path): Counter(qcow=1) for path in paths
+        },
+    )
+    monkeypatch.setattr(search, "_path_modified_epoch", lambda _path: None)
+    original_mtime = search._path_modified_utc
+
+    def disappear(path):
+        if path == vanished:
+            raise FileNotFoundError("fixture disappeared before fast mtime")
+        return original_mtime(path)
+
+    monkeypatch.setattr(search, "_path_modified_utc", disappear)
+    documents = search._documents("codex", ("qcow",), fast=True)
+    assert [(document.session_id, document.source) for document in documents] == [
+        ("survivor", str(survivor)),
+    ]
 
 
 def test_ripgrep_candidate_stream_uses_bounded_process_workers(

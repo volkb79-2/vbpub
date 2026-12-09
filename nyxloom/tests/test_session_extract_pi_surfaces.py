@@ -330,6 +330,33 @@ def test_pi_directory_with_jsonl_candidates_does_not_fall_back_to_project_roots(
         sessions.list_agents(root, fmt="pi")
 
 
+def test_pi_directory_with_only_disappearing_candidate_uses_project_roots(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "project"
+    candidate = _write(root / "vanished.jsonl", _header())
+    marker = object()
+
+    def disappear(path, **_kwargs):
+        if path == candidate:
+            raise FileNotFoundError("fixture disappeared during sniff")
+        return False
+
+    monkeypatch.setattr(pi, "sniff", disappear)
+    monkeypatch.setattr(
+        "nyxloom.session_extract.locate._pi_sessions_roots",
+        lambda: [tmp_path / "configured-pi-root"],
+    )
+
+    def project_fallback(_roots, *, project, recurse):
+        assert project == root
+        assert recurse is True
+        return [marker]
+
+    monkeypatch.setattr(sessions, "list_pi_sessions_from_roots", project_fallback)
+    assert sessions.list_agents(root, fmt="pi") == [marker]
+
+
 def test_empty_configured_pi_root_does_not_fall_back_to_project_roots(
     tmp_path, monkeypatch,
 ):
